@@ -80,4 +80,6 @@ jobs:
         run: cargo test --manifest-path core/Cargo.toml
 
       - name: Test valdorian-desk-host
-        run: cargo test --manifest-path src-tauri/Cargo.toml --lib
+        run: |
+          mkdir -p dist
+          cargo test --manifest-path src-tauri/Cargo.toml --lib
