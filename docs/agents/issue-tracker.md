@@ -17,7 +17,7 @@ Issues, specs, and pull requests for this repo live on your self-hosted **Forgej
 - **List / create labels:** `GET /api/v1/repos/$FORGEJO_OWNER/$FORGEJO_REPO/labels` to resolve label IDs; `POST /api/v1/repos/$FORGEJO_OWNER/$FORGEJO_REPO/labels` with `{"name":"ready-for-agent","color":"#2f855a"}` to create missing labels.
 - **Apply / remove labels:** `POST /api/v1/repos/$FORGEJO_OWNER/$FORGEJO_REPO/issues/<number>/labels` with `{"labels":[<id>,...]}` to add; `DELETE /api/v1/repos/$FORGEJO_OWNER/$FORGEJO_REPO/issues/<number>/labels/<id>` to remove.
 - **Close:** Post a closing comment first, then `PATCH /api/v1/repos/$FORGEJO_OWNER/$FORGEJO_REPO/issues/<number>` with `{"state":"closed"}` (or `tea issues close <number>`).
-- **Pull requests:** Always go through `skills/commit-push-pr/SKILL.md` + `skills/pr/SKILL.md` (`git push -u forgejo HEAD`, open PR against `master`, attach Summary / Evidence / Merge Danger body).
+- **Pull requests:** Always go through `skills/commit-push-pr/SKILL.md` + `skills/pr/SKILL.md` (`git push -u forgejo HEAD`, open PR against `main`, attach Summary / Evidence / Merge Danger body).
 
 ## Default Ticket & Follow-Up Labels
 
