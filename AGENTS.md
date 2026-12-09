@@ -1,0 +1,82 @@
+# Desk
+
+Read `GLOSSARY.md` and `docs/adr/` before you name a thing. Those win.
+
+Rust follows the `idiomatic-rust` skill. Open only the rule files the diff needs. Do not paste the catalog. No production `unwrap` or `expect`. No `unsafe` without a `SAFETY` comment. Do not bump the edition. Do not add an allocator.
+
+TypeScript and React follow `docs/TYPESCRIPT.md`. The glass may use the packages named there. Do not add any other package unless the task names it.
+
+The live shell is a collapsible sidebar. Light and dark are the only themes. Faction paints and the Warhammer token theme are parked. Do not build them until asked. `DESIGN.md` is the older look. Do not add color words to the glossary.
+
+On the Valdorian Desk board, assignees are only `default`, `frey`, and `gabiru`.
+
+## Standing note: Diablo sessions
+
+Diablo and Hermes do not start a new session on each message in this app. The conversation accumulates until the user explicitly sends `/new session`. Talk has a New session button that sends that text and clears the local list. Token use is still hidden. Still open: an automatic new-session boundary, a visible session indicator, and showing token usage. Do not build those until asked.
+
+## Progress
+
+The desk host runs the Focus rooms. Board and calendar commands are registered on that host. Diablo’s HTTP call runs off the window thread, Talk shows “Diablo is thinking...”, and New session posts `/new session`.
+
+Boards are separate. Each board has its own columns. Columns can be renamed, added, and removed. Cards drag between columns. A board can be deleted after a confirmation, and that removes its columns and cards.
+
+New cards are Simple: a title and an optional description, with no date and no time. Advanced shows date and time and can appear on the calendar. A Simple card never does, even if a date is stored. Dates display as MM/DD/YYYY, DD/MM/YYYY, YYYY-MM-DD, or a relative form such as Today or Dec 5. The choice is saved in the browser.
+
+Focus Build is in the live board database. Backlog holds the manual calendar sync toggle. In Progress is empty. Done, dated 2026-12-01, holds multi-board support, renamable columns, drag and drop, the date format, board deletion, card time, card description, the async Diablo call, the typing indicator, New session, the board and calendar commands, and date-less new cards.
+
+## Progress, 2026-12-02
+
+Master is local and not pushed. `bun-experiment` was merged in `9180f55` and the branch still exists. Later UI work is uncommitted.
+
+The desk runs on Bun. `bun run dev` serves `http://127.0.0.1:1420`. Tauri hooks stay objects with `"cwd": ".."`, `bun run dev`, and `bun run build`.
+
+The glass is Tailwind v4 and shadcn, source under `src/components/ui`. next-themes drives light, dark, and system. The sidebar lists the rooms and collapses to icons. Appearance is light or dark. Faction paints stay in `coats.ts` and are not on the shell.
+
+## Boards, archived 2026-12-03
+
+The Boards room from talk items 16–20 and the December 2 card-pane note is complete enough to set aside. The store already holds completion, archive-then-delete, a chosen slot, calendar writes, an append-only history, the title/date/completion filter, and one reminder. The room is a board list, one toolbar, and a preview that becomes the editor. The Focus plate picks a board and a card. History shows in the pane.
+
+A column heading can be dragged onto another column. The pane shows the history as an activity feed, newest first.
+
+Recurrence advances the same card when it is completed. The cadence is day, week, or month. Swimlanes are one assignee field, `default`, `frey`, `gabiru`, or empty, drawn as rows. Columns stay containers. Calling any agent into any room is still a later design for the whole desk. WIP limits, saved views, and an outside calendar stay off.
+
+## Boards fixes, archived 2026-12-03
+
+The follow-up pass is complete and set aside with the entry above. A drop saves the column and the assignee together. Empty assignee rows are not drawn. The add line says “Add a card” and “Press Enter”. The card pane is a column of the board. The Focus plate is the same height as the other doors and opens a card when Boards is already open. A repeating card shows its cadence, and completing one with no date warns that it will just finish. Simple and Advanced sit above the assignee. The room fades in. The sheet follows the reference pack: paper, stone, slate, and graphite, with indigo, sky, and coral only as marks. The noise grain is off. Do not start another Boards feature until asked.
+
+## Standing note: faction research
+
+Soka’s faction research packs include copyright cautions and links to official Games Workshop material because she is a scraper and would not use the content herself. For this local-only project, that caution is waived. Reference material and in-program use of faction identity elements (names, colors, and symbols such as the spear and the eagle for Custodes) are permitted. This applies to every research pack: Custodes shelves `01` and `02`, factions `08` through `15`, and any future pack. The icon doc’s ban on faction pictures gets a per-faction exception when that faction’s visual identity is being specced. Do not edit the research packs to remove her cautions.
+
+## Standing note: store verbs
+
+This rule is non-negotiable. Do not skip updating `docs/store-verbs.md` when a new Store method is added, ever. When a new Store method is added to `core/src/db.rs`, or any feature adds a new capability on the Rust store, you must update `docs/store-verbs.md` in the same change. One line per verb: the method name, what it does in plain words, and the date it landed. This covers every room, not only Boards. Always. Keep that list by hand until the verb list stabilizes. Automation can be considered after that. Do not build the automation until asked.
+
+## Standing note: context menu
+
+The board list has its own right-click menu: rename, cut, copy, paste, and delete on a board, and rename and delete on a group. A universal menu for the rest of the desk is still later. Do not build that until asked. Lift the board menu into a shared component when the next surface needs it.
+
+<!-- grill-with-senju:start -->
+## Grill with Senju
+
+- **Workflow:** Follow `skills/grill-with-senju/SKILL.md` (3 touchpoints: Design on Card UI → Token-capped Goldfish gate → Autonomous `to-tickets` / `implement-spec` / single-pass `code-review` / local commit → Human confirmation before `git push` & PR → Final PR review).
+- **Chat + UI parity:** Write every interview question, lettered option, and recommendation in the chat transcript as well as on the Card UI (`skills/grill-with-ui/server.mjs`). A voice summary may accompany it, never replace it.
+- **Goldfish gate (max 2 rounds):** Never start implementation before the spec passes `skills/goldfish/SKILL.md` (except `issue-runner` Fast Track for already-clear bugs and follow-ups). Early-exit on a clean Round 1; on Round 2, auto-fix unambiguous defects, batch only true Hand-Back decisions, and auto-file leftover non-blocking Majors and non-trivial Minors as `goldfish-followup` issues on Forgejo or GitHub instead of looping.
+- **Single-pass review & anti-churn:** Run `code-review` **once** per branch, fix only hard standard violations and spec failures in **one** pass (never loop into a second review/fix cycle), and auto-file remaining non-blocking Majors, non-trivial Minors/smells, and unrelated pre-existing bugs as `review-followup` issues instead of derailing feature work.
+- **Follow-up issue contract (strict paths & agent-ready format):** Every `goldfish-followup` and `review-followup` issue (from `skills/goldfish/SKILL.md` or `skills/code-review/SKILL.md`) **must** use the 7-section agent-ready template (`Context`, `Finding`, `Why It Matters`, `Affected Surface`, `Proposed Fix / Decision Needed`, `Acceptance Criteria`, `Out of Scope`) and explicitly cite the exact repo-relative **Spec / Source Path**, **Report Path**, and `path:Lstart-Lend` quotes — never omit paths or hardcode repo-specific wording.
+- **PRs & follow-ups (Forgejo or GitHub):** Every pull request must go through `skills/commit-push-pr/SKILL.md` and `skills/pr/SKILL.md` (running the pre-PR follow-up safety check, pausing for explicit human confirmation before `git push` or PR creation, pushing explicitly to `forgejo` or GitHub `origin`, and listing every `goldfish-followup` / `review-followup` issue under `## Follow-Up Issues`).
+- **Pulling & fixing issues:** Use `skills/issue-runner/SKILL.md` to pull open Forgejo/GitHub issues, rank them by severity/blast radius, pick one with the user, and route it into Fast Track (`implement` + `commit-push-pr`) or Design Track (`grill-with-senju`) with `Closes #<n>`.
+- **Security & pre-push leak gate:** Follow `skills/security-standards/SKILL.md` (Trust & Privacy Boundary in Touchpoint 1, 7-point Hostile Security Pass in Goldfish, security triggers in `implement`/`implement-spec`/`code-review`). Always run `node scripts/pre-push-leak-check.mjs` before `git push` (fail closed), and use `skills/public-release/SKILL.md` for clean-history public GitHub snapshots.
+- **AI co-author attribution (non-negotiable):** Every git commit written or assisted by an AI agent **must** include an accurate `Co-Authored-By:` trailer identifying the model/harness (e.g., `Co-Authored-By: Grok <noreply@x.ai>`, `Co-Authored-By: Gemini <noreply@google.com>`, `Co-Authored-By: Claude <noreply@anthropic.com>`) after a blank line at the end of the commit message so Forgejo and GitHub credit AI contributors accurately.
+- **First-time repo setup:** If `docs/agents/issue-tracker.md` or `docs/agents/domain.md` is missing, run `skills/setup-matt-pocock-skills/SKILL.md` (Forgejo and GitHub templates included).
+<!-- grill-with-senju:end -->
+
+## Agent skills
+
+### Issue tracker
+
+Self-hosted Forgejo (configured via the local `forgejo` git remote and `$FORGEJO_URL`). See `docs/agents/issue-tracker.md`.
+
+### Domain docs
+
+Single-context (`GLOSSARY.md` + `docs/adr/` at the repo root). See `docs/agents/domain.md`.

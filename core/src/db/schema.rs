@@ -1,0 +1,1553 @@
+use rusqlite::params;
+
+use super::agents::{port_from_endpoint, profile_api_base};
+use super::*;
+
+const SCHEMA_V1: &str = "
+CREATE TABLE IF NOT EXISTS books (
+    id INTEGER PRIMARY KEY,
+    title TEXT NOT NULL,
+    author TEXT NOT NULL,
+    status TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS notes (
+    id INTEGER PRIMARY KEY,
+    book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    content TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS highlights (
+    id INTEGER PRIMARY KEY,
+    book_id INTEGER NOT NULL REFERENCES books(id) ON DELETE CASCADE,
+    note_id INTEGER REFERENCES notes(id) ON DELETE SET NULL,
+    text TEXT NOT NULL,
+    location TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS research_entries (
+    id INTEGER PRIMARY KEY,
+    book_id INTEGER REFERENCES books(id) ON DELETE SET NULL,
+    title TEXT NOT NULL,
+    content TEXT NOT NULL,
+    source TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    updated_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS agents (
+    id INTEGER PRIMARY KEY,
+    name TEXT NOT NULL,
+    role TEXT NOT NULL,
+    last_active TEXT
+);
+
+CREATE INDEX IF NOT EXISTS notes_book_id ON notes(book_id);
+CREATE INDEX IF NOT EXISTS highlights_book_id ON highlights(book_id);
+CREATE INDEX IF NOT EXISTS research_entries_book_id ON research_entries(book_id);
+";
+
+/// Default NetBird API bases (port 8642 only).
+
+impl Store {
+    pub(super) fn migrate(&self) -> Result<(), String> {
+        let initial_version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+        let seed_legacy_agents = initial_version > 0;
+        let version = initial_version;
+
+        if version < 1 {
+            self.conn
+                .execute_batch(SCHEMA_V1)
+                .map_err(|err| err.to_string())?;
+            self.conn
+                .pragma_update(None, "user_version", 1)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 2 {
+            self.migrate_v2(seed_legacy_agents)?;
+            self.conn
+                .pragma_update(None, "user_version", 2)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 3 {
+            self.migrate_v3()?;
+            self.conn
+                .pragma_update(None, "user_version", 3)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 4 {
+            self.migrate_v4()?;
+            self.conn
+                .pragma_update(None, "user_version", 4)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 5 {
+            self.migrate_v5(seed_legacy_agents)?;
+            self.conn
+                .pragma_update(None, "user_version", 5)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 6 {
+            self.migrate_v6()?;
+            self.conn
+                .pragma_update(None, "user_version", 6)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 7 {
+            self.migrate_v7()?;
+            self.conn
+                .pragma_update(None, "user_version", 7)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 8 {
+            self.migrate_v8()?;
+            self.conn
+                .pragma_update(None, "user_version", 8)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 9 {
+            self.migrate_v9()?;
+            self.conn
+                .pragma_update(None, "user_version", 9)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 10 {
+            self.migrate_v10()?;
+            self.conn
+                .pragma_update(None, "user_version", 10)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 11 {
+            self.migrate_v11()?;
+            self.conn
+                .pragma_update(None, "user_version", 11)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 12 {
+            self.migrate_v12()?;
+            self.conn
+                .pragma_update(None, "user_version", 12)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 13 {
+            self.migrate_v13()?;
+            self.conn
+                .pragma_update(None, "user_version", 13)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 14 {
+            self.migrate_v14()?;
+            self.conn
+                .pragma_update(None, "user_version", 14)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 15 {
+            self.migrate_v15()?;
+            self.conn
+                .pragma_update(None, "user_version", 15)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 16 {
+            self.migrate_v16()?;
+            self.conn
+                .pragma_update(None, "user_version", 16)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 17 {
+            self.migrate_v17()?;
+            self.conn
+                .pragma_update(None, "user_version", 17)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 18 {
+            self.migrate_v18()?;
+            self.conn
+                .pragma_update(None, "user_version", 18)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 19 {
+            self.migrate_v19()?;
+            self.conn
+                .pragma_update(None, "user_version", 19)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 20 {
+            self.migrate_v20()?;
+            self.conn
+                .pragma_update(None, "user_version", 20)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 21 {
+            self.migrate_v21()?;
+            self.conn
+                .pragma_update(None, "user_version", 21)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 22 {
+            self.migrate_v22()?;
+            self.conn
+                .pragma_update(None, "user_version", 22)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 23 {
+            self.migrate_v23()?;
+            self.conn
+                .pragma_update(None, "user_version", 23)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 24 {
+            self.migrate_v24()?;
+            self.conn
+                .pragma_update(None, "user_version", 24)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 25 {
+            self.migrate_v25()?;
+            self.conn
+                .pragma_update(None, "user_version", 25)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 26 {
+            self.migrate_v26()?;
+            self.conn
+                .pragma_update(None, "user_version", 26)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 27 {
+            self.migrate_v27()?;
+            self.conn
+                .pragma_update(None, "user_version", 27)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 28 {
+            self.migrate_v28(seed_legacy_agents)?;
+            self.conn
+                .pragma_update(None, "user_version", 28)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 29 {
+            self.migrate_v29()?;
+            self.conn
+                .pragma_update(None, "user_version", 29)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 30 {
+            self.migrate_v30()?;
+            self.conn
+                .pragma_update(None, "user_version", 30)
+                .map_err(|err| err.to_string())?;
+        }
+
+        Ok(())
+    }
+
+    /// Phase 3 tables and columns: Focus lines/sittings, multi-draft Lyceum metadata, and Library local file sources.
+    fn migrate_v30(&self) -> Result<(), String> {
+        let sitting_sql = if self.table_exists("board_cards") {
+            "CREATE TABLE IF NOT EXISTS focus_sittings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                body TEXT NOT NULL DEFAULT '',
+                pinned_card_id INTEGER REFERENCES board_cards(id) ON DELETE SET NULL,
+                updated_at TEXT NOT NULL
+            );"
+        } else {
+            "CREATE TABLE IF NOT EXISTS focus_sittings (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                body TEXT NOT NULL DEFAULT '',
+                pinned_card_id INTEGER,
+                updated_at TEXT NOT NULL
+            );"
+        };
+        self.conn
+            .execute_batch(&format!(
+                "
+                CREATE TABLE IF NOT EXISTS focus_lines (
+                    id INTEGER PRIMARY KEY,
+                    text TEXT NOT NULL,
+                    done INTEGER NOT NULL DEFAULT 0,
+                    position INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                {sitting_sql}
+                INSERT OR IGNORE INTO focus_sittings (id, body, pinned_card_id, updated_at)
+                VALUES (1, '', NULL, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'));
+                "
+            ))
+            .map_err(|err| err.to_string())?;
+        if self.table_exists("drafts") {
+            if !self.column_exists("drafts", "folder") {
+                self.conn
+                    .execute(
+                        "ALTER TABLE drafts ADD COLUMN folder TEXT NOT NULL DEFAULT ''",
+                        [],
+                    )
+                    .map_err(|err| err.to_string())?;
+            }
+            if !self.column_exists("drafts", "tags_json") {
+                self.conn
+                    .execute(
+                        "ALTER TABLE drafts ADD COLUMN tags_json TEXT NOT NULL DEFAULT '[]'",
+                        [],
+                    )
+                    .map_err(|err| err.to_string())?;
+            }
+        }
+        if self.table_exists("books") {
+            if !self.column_exists("books", "source_kind") {
+                self.conn
+                    .execute(
+                        "ALTER TABLE books ADD COLUMN source_kind TEXT NOT NULL DEFAULT 'manual'",
+                        [],
+                    )
+                    .map_err(|err| err.to_string())?;
+            }
+            if !self.column_exists("books", "source_path") {
+                self.conn
+                    .execute(
+                        "ALTER TABLE books ADD COLUMN source_path TEXT NOT NULL DEFAULT ''",
+                        [],
+                    )
+                    .map_err(|err| err.to_string())?;
+            }
+            if !self.column_exists("books", "source_url") {
+                self.conn
+                    .execute(
+                        "ALTER TABLE books ADD COLUMN source_url TEXT NOT NULL DEFAULT ''",
+                        [],
+                    )
+                    .map_err(|err| err.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The moment a queued card was last accepted by Diablo, plus direct-chat session totals.
+    fn migrate_v29(&self) -> Result<(), String> {
+        if self.table_exists("board_cards") && !self.column_exists("board_cards", "diablo_synced_at")
+        {
+            self.conn
+                .execute(
+                    "ALTER TABLE board_cards ADD COLUMN diablo_synced_at TEXT",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        if !self.table_exists("agents") {
+            return Ok(());
+        }
+        if !self.column_exists("agents", "hermes_session_id") {
+            self.conn
+                .execute(
+                    "ALTER TABLE agents ADD COLUMN hermes_session_id TEXT",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        if !self.column_exists("agents", "prompt_tokens") {
+            self.conn
+                .execute(
+                    "ALTER TABLE agents ADD COLUMN prompt_tokens INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        if !self.column_exists("agents", "completion_tokens") {
+            self.conn
+                .execute(
+                    "ALTER TABLE agents ADD COLUMN completion_tokens INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+
+    /// Drawer threads, desk settings, and (for legacy DB upgrades) the Diablo and Frey rows.
+    fn migrate_v28(&self, seed_legacy_agents: bool) -> Result<(), String> {
+        self.ensure_highlight_updated_at()?;
+        self.ensure_room_agent_columns()?;
+        self.conn
+            .execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS desk_settings (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    mcp_port INTEGER NOT NULL DEFAULT 14210,
+                    netbird_bind_ip TEXT
+                );
+                INSERT INTO desk_settings (id, mcp_port)
+                SELECT 1, 14210
+                WHERE NOT EXISTS (SELECT 1 FROM desk_settings WHERE id = 1);
+
+                CREATE TABLE IF NOT EXISTS scoped_threads (
+                    id INTEGER PRIMARY KEY,
+                    scope_type TEXT NOT NULL CHECK (scope_type IN (
+                        'card', 'board', 'focus', 'draft', 'book', 'calendar', 'home'
+                    )),
+                    scope_id TEXT NOT NULL,
+                    agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+                    hermes_session_id TEXT,
+                    model TEXT,
+                    prompt_tokens INTEGER NOT NULL DEFAULT 0,
+                    completion_tokens INTEGER NOT NULL DEFAULT 0,
+                    updated_at TEXT NOT NULL,
+                    UNIQUE (scope_type, scope_id, agent_id)
+                );
+                CREATE TABLE IF NOT EXISTS scoped_messages (
+                    id INTEGER PRIMARY KEY,
+                    thread_id INTEGER NOT NULL REFERENCES scoped_threads(id) ON DELETE CASCADE,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS scoped_messages_thread_id
+                    ON scoped_messages(thread_id, id);
+
+                CREATE TABLE IF NOT EXISTS mcp_audit_log (
+                    id INTEGER PRIMARY KEY,
+                    tool_name TEXT NOT NULL,
+                    args_json TEXT NOT NULL,
+                    outcome TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE TRIGGER IF NOT EXISTS mcp_audit_log_no_update
+                BEFORE UPDATE ON mcp_audit_log
+                BEGIN
+                    SELECT RAISE(ABORT, 'mcp_audit_log is append-only');
+                END;
+                CREATE TRIGGER IF NOT EXISTS mcp_audit_log_no_delete
+                BEFORE DELETE ON mcp_audit_log
+                BEGIN
+                    SELECT RAISE(ABORT, 'mcp_audit_log is append-only');
+                END;
+                ",
+            )
+            .map_err(|err| err.to_string())?;
+        if seed_legacy_agents {
+            self.ensure_named_agent(
+                "Diablo",
+                "calendar",
+                &format!("{DEFAULT_OPTIPLEX_BASE}/v1"),
+                "diablo",
+                "peers/optiplex.env",
+            )?;
+            self.ensure_named_agent(
+                "Frey",
+                "agent",
+                &profile_api_base(DEFAULT_MAINRIG_BASE, Some("frey")),
+                "frey",
+                "profiles/frey/.env",
+            )?;
+        }
+        self.copy_card_diablo_lines()?;
+        Ok(())
+    }
+
+    /// Copy each card's Diablo lines into one drawer thread. A thread that already has lines is left alone.
+    fn copy_card_diablo_lines(&self) -> Result<(), String> {
+        if !self.table_exists("card_diablo_lines") || !self.table_exists("scoped_threads") {
+            return Ok(());
+        }
+        let diablo_id: i64 = match self.conn.query_row(
+            "SELECT id FROM agents WHERE name = 'Diablo' ORDER BY id LIMIT 1",
+            [],
+            |row| row.get(0),
+        ) {
+            Ok(id) => id,
+            Err(rusqlite::Error::QueryReturnedNoRows) => return Ok(()),
+            Err(err) => return Err(err.to_string()),
+        };
+        let mut statement = self
+            .conn
+            .prepare("SELECT DISTINCT card_id FROM card_diablo_lines ORDER BY card_id")
+            .map_err(|err| err.to_string())?;
+        let card_ids = statement
+            .query_map([], |row| row.get::<_, i64>(0))
+            .map_err(|err| err.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())?;
+        drop(statement);
+
+        for card_id in card_ids {
+            let tx = self
+                .conn
+                .unchecked_transaction()
+                .map_err(|err| err.to_string())?;
+            let scope_id = card_id.to_string();
+            let existing: Option<i64> = match tx.query_row(
+                "SELECT id FROM scoped_threads
+                 WHERE scope_type = 'card' AND scope_id = ?1 AND agent_id = ?2",
+                params![scope_id, diablo_id],
+                |row| row.get(0),
+            ) {
+                Ok(id) => Some(id),
+                Err(rusqlite::Error::QueryReturnedNoRows) => None,
+                Err(err) => return Err(err.to_string()),
+            };
+            let thread_id = if let Some(id) = existing {
+                id
+            } else {
+                tx.execute(
+                    "INSERT INTO scoped_threads (
+                        scope_type, scope_id, agent_id, prompt_tokens, completion_tokens, updated_at
+                     ) VALUES ('card', ?1, ?2, 0, 0, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                    params![scope_id, diablo_id],
+                )
+                .map_err(|err| err.to_string())?;
+                tx.last_insert_rowid()
+            };
+            let copied: i64 = tx
+                .query_row(
+                    "SELECT COUNT(*) FROM scoped_messages WHERE thread_id = ?1",
+                    [thread_id],
+                    |row| row.get(0),
+                )
+                .map_err(|err| err.to_string())?;
+            if copied > 0 {
+                continue;
+            }
+            let mut lines = tx
+                .prepare(
+                    "SELECT role, content FROM card_diablo_lines WHERE card_id = ?1 ORDER BY id",
+                )
+                .map_err(|err| err.to_string())?;
+            let copied_lines = lines
+                .query_map([card_id], |row| {
+                    Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+                })
+                .map_err(|err| err.to_string())?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|err| err.to_string())?;
+            drop(lines);
+            for (role, content) in copied_lines {
+                tx.execute(
+                    "INSERT INTO scoped_messages (thread_id, role, content, created_at)
+                     VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                    params![thread_id, role, content],
+                )
+                .map_err(|err| err.to_string())?;
+            }
+            tx.commit().map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn ensure_room_agent_columns(&self) -> Result<(), String> {
+        if !self.table_exists("room_agents") {
+            return Ok(());
+        }
+        if !self.column_exists("room_agents", "position") {
+            self.conn
+                .execute(
+                    "ALTER TABLE room_agents ADD COLUMN position INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        if !self.column_exists("room_agents", "hermes_session_id") {
+            self.conn
+                .execute(
+                    "ALTER TABLE room_agents ADD COLUMN hermes_session_id TEXT",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        if !self.column_exists("room_agents", "prompt_tokens") {
+            self.conn
+                .execute(
+                    "ALTER TABLE room_agents ADD COLUMN prompt_tokens INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        if !self.column_exists("room_agents", "completion_tokens") {
+            self.conn
+                .execute(
+                    "ALTER TABLE room_agents ADD COLUMN completion_tokens INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn ensure_highlight_updated_at(&self) -> Result<(), String> {
+        if !self.table_exists("highlights") {
+            return Ok(());
+        }
+        if !self.column_exists("highlights", "updated_at") {
+            self.conn
+                .execute("ALTER TABLE highlights ADD COLUMN updated_at TEXT", [])
+                .map_err(|err| err.to_string())?;
+        }
+        self.conn
+            .execute(
+                "UPDATE highlights SET updated_at = created_at WHERE updated_at IS NULL",
+                [],
+            )
+            .map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
+    /// Insert one agent when that name is missing. An existing row is left as it is.
+    fn ensure_named_agent(
+        &self,
+        name: &str,
+        role: &str,
+        endpoint: &str,
+        profile: &str,
+        env_path: &str,
+    ) -> Result<(), String> {
+        let exists: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM agents WHERE name = ?1",
+                [name],
+                |row| row.get(0),
+            )
+            .map_err(|err| err.to_string())?;
+        if exists > 0 {
+            return Ok(());
+        }
+        self.conn
+            .execute(
+                "INSERT INTO agents (name, role, endpoint, port, profile, env_path, last_active)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, NULL)",
+                params![
+                    name,
+                    role,
+                    endpoint,
+                    port_from_endpoint(endpoint),
+                    profile,
+                    env_path
+                ],
+            )
+            .map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
+    /// The first priority column stopped at 5. This widens that check to 99 and keeps stored numbers.
+    fn migrate_v27(&self) -> Result<(), String> {
+        if !self.column_exists("board_cards", "priority") {
+            self.conn
+                .execute(
+                    "ALTER TABLE board_cards ADD COLUMN priority INTEGER CHECK (priority IS NULL OR (priority >= 1 AND priority <= 99))",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+            return Ok(());
+        }
+        self.conn
+            .execute(
+                "ALTER TABLE board_cards ADD COLUMN priority_wide INTEGER CHECK (priority_wide IS NULL OR (priority_wide >= 1 AND priority_wide <= 99))",
+                [],
+            )
+            .map_err(|err| err.to_string())?;
+        self.conn
+            .execute("UPDATE board_cards SET priority_wide = priority", [])
+            .map_err(|err| err.to_string())?;
+        self.conn
+            .execute("ALTER TABLE board_cards DROP COLUMN priority", [])
+            .map_err(|err| err.to_string())?;
+        self.conn
+            .execute(
+                "ALTER TABLE board_cards RENAME COLUMN priority_wide TO priority",
+                [],
+            )
+            .map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
+    fn migrate_v26(&self) -> Result<(), String> {
+        if !self.column_exists("board_cards", "priority") {
+            self.conn
+                .execute(
+                    "ALTER TABLE board_cards ADD COLUMN priority INTEGER CHECK (priority IS NULL OR (priority >= 1 AND priority <= 5))",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn migrate_v25(&self) -> Result<(), String> {
+        self.conn
+            .execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS board_groups (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                ",
+            )
+            .map_err(|err| err.to_string())?;
+        if !self.column_exists("boards", "group_id") {
+            self.conn
+                .execute("ALTER TABLE boards ADD COLUMN group_id INTEGER", [])
+                .map_err(|err| err.to_string())?;
+        }
+        if !self.column_exists("boards", "position") {
+            self.conn
+                .execute(
+                    "ALTER TABLE boards ADD COLUMN position INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        let groups: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM board_groups", [], |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+        let group_id = if groups == 0 {
+            self.conn
+                .execute(
+                    "INSERT INTO board_groups (name, position, created_at, updated_at)
+                     VALUES ('General', 0, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+            self.conn.last_insert_rowid()
+        } else {
+            self.conn
+                .query_row(
+                    "SELECT id FROM board_groups ORDER BY position, id LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|err| err.to_string())?
+        };
+        let mut statement = self
+            .conn
+            .prepare("SELECT id FROM boards WHERE group_id IS NULL ORDER BY id")
+            .map_err(|err| err.to_string())?;
+        let ids = statement
+            .query_map([], |row| row.get::<_, i64>(0))
+            .map_err(|err| err.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())?;
+        let mut position: i64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(position), -1) FROM boards WHERE group_id = ?1",
+                [group_id],
+                |row| row.get(0),
+            )
+            .map_err(|err| err.to_string())?;
+        for id in ids {
+            position += 1;
+            self.conn
+                .execute(
+                    "UPDATE boards SET group_id = ?1, position = ?2 WHERE id = ?3",
+                    params![group_id, position, id],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn migrate_v24(&self) -> Result<(), String> {
+        if !self.column_exists("board_cards", "cadence") {
+            self.conn
+                .execute(
+                    "ALTER TABLE board_cards ADD COLUMN cadence TEXT CHECK (cadence IN ('day', 'week', 'month'))",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        if !self.column_exists("board_cards", "assignee") {
+            self.conn
+                .execute(
+                    "ALTER TABLE board_cards ADD COLUMN assignee TEXT CHECK (assignee IN ('default', 'frey', 'gabiru'))",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn migrate_v23(&self) -> Result<(), String> {
+        self.conn
+            .execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS card_diablo_lines (
+                    id INTEGER PRIMARY KEY,
+                    card_id INTEGER NOT NULL REFERENCES board_cards(id) ON DELETE CASCADE,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS card_diablo_lines_card
+                    ON card_diablo_lines(card_id, id);
+                ",
+            )
+            .map_err(|err| err.to_string())
+    }
+
+    fn migrate_v22(&self) -> Result<(), String> {
+        if !self.column_exists("board_cards", "remind_minutes") {
+            self.conn
+                .execute("ALTER TABLE board_cards ADD COLUMN remind_minutes INTEGER", [])
+                .map_err(|err| err.to_string())?;
+        }
+        if !self.column_exists("board_cards", "reminded_at") {
+            self.conn
+                .execute("ALTER TABLE board_cards ADD COLUMN reminded_at TEXT", [])
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn migrate_v21(&self) -> Result<(), String> {
+        self.conn
+            .execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS board_card_events (
+                    id INTEGER PRIMARY KEY,
+                    card_id INTEGER NOT NULL REFERENCES board_cards(id) ON DELETE CASCADE,
+                    at TEXT NOT NULL,
+                    field TEXT NOT NULL,
+                    old_value TEXT,
+                    new_value TEXT,
+                    actor TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS board_card_events_card
+                    ON board_card_events(card_id, id);
+                CREATE INDEX IF NOT EXISTS board_cards_column
+                    ON board_cards(column_id);
+                CREATE INDEX IF NOT EXISTS board_cards_date
+                    ON board_cards(card_date);
+                ",
+            )
+            .map_err(|err| err.to_string())
+    }
+
+    fn migrate_v20(&self) -> Result<(), String> {
+        if !self.column_exists("board_cards", "diablo_marked_at") {
+            self.conn
+                .execute("ALTER TABLE board_cards ADD COLUMN diablo_marked_at TEXT", [])
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn migrate_v19(&self) -> Result<(), String> {
+        if !self.column_exists("board_cards", "archived_at") {
+            self.conn
+                .execute("ALTER TABLE board_cards ADD COLUMN archived_at TEXT", [])
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn migrate_v18(&self) -> Result<(), String> {
+        if !self.column_exists("board_cards", "completed_at") {
+            self.conn
+                .execute("ALTER TABLE board_cards ADD COLUMN completed_at TEXT", [])
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn migrate_v17(&self) -> Result<(), String> {
+        if !self.column_exists("board_cards", "card_type") {
+            self.conn
+                .execute(
+                    "ALTER TABLE board_cards ADD COLUMN card_type TEXT NOT NULL DEFAULT 'simple'",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        self.conn
+            .execute(
+                "UPDATE board_cards SET card_type = 'advanced' WHERE card_date IS NOT NULL",
+                [],
+            )
+            .map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
+    fn migrate_v16(&self) -> Result<(), String> {
+        if !self.column_exists("board_cards", "at_time") {
+            self.conn
+                .execute("ALTER TABLE board_cards ADD COLUMN at_time TEXT", [])
+                .map_err(|err| err.to_string())?;
+        }
+        if !self.column_exists("board_cards", "description") {
+            self.conn
+                .execute("ALTER TABLE board_cards ADD COLUMN description TEXT", [])
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn migrate_v15(&self) -> Result<(), String> {
+        self.conn
+            .execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS boards (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS board_columns (
+                    id INTEGER PRIMARY KEY,
+                    board_id INTEGER NOT NULL,
+                    name TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS board_columns_board
+                    ON board_columns(board_id, position, id);
+                ",
+            )
+            .map_err(|err| err.to_string())?;
+        let boards: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM boards", [], |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+        if boards == 0 {
+            self.conn
+                .execute(
+                    "INSERT INTO boards (name, created_at, updated_at)
+                     VALUES ('Board', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        let board_id: i64 = self
+            .conn
+            .query_row("SELECT id FROM boards ORDER BY id LIMIT 1", [], |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+        let columns: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM board_columns WHERE board_id = ?1",
+                [board_id],
+                |row| row.get(0),
+            )
+            .map_err(|err| err.to_string())?;
+        if columns == 0 {
+            self.seed_columns(board_id)?;
+        }
+        if !self.column_exists("board_cards", "board_id") {
+            self.conn
+                .execute("ALTER TABLE board_cards ADD COLUMN board_id INTEGER", [])
+                .map_err(|err| err.to_string())?;
+        }
+        if !self.column_exists("board_cards", "column_id") {
+            self.conn
+                .execute("ALTER TABLE board_cards ADD COLUMN column_id INTEGER", [])
+                .map_err(|err| err.to_string())?;
+        }
+        self.conn
+            .execute(
+                "UPDATE board_cards SET board_id = ?1 WHERE board_id IS NULL",
+                [board_id],
+            )
+            .map_err(|err| err.to_string())?;
+        self.conn
+            .execute(
+                "UPDATE board_cards
+                 SET column_id = (
+                     SELECT c.id FROM board_columns c
+                     WHERE c.board_id = board_cards.board_id
+                       AND c.position = CASE board_cards.lane
+                           WHEN 'week' THEN 1
+                           WHEN 'routines' THEN 2
+                           ELSE 0
+                       END
+                 )
+                 WHERE column_id IS NULL",
+                [],
+            )
+            .map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
+    pub(super) fn seed_columns(&self, board_id: i64) -> Result<(), String> {
+        for (position, name) in [(0_i64, "Today"), (1, "Week"), (2, "Routines")] {
+            self.conn
+                .execute(
+                    "INSERT INTO board_columns (board_id, name, position, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                    params![board_id, name, position],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn migrate_v14(&self) -> Result<(), String> {
+        if self.table_exists("notes") && !self.column_exists("notes", "location") {
+            self.conn
+                .execute(
+                    "ALTER TABLE notes ADD COLUMN location TEXT NOT NULL DEFAULT ''",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn migrate_v13(&self) -> Result<(), String> {
+        self.conn
+            .execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS chat_threads (
+                    id INTEGER PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS chat_messages (
+                    id INTEGER PRIMARY KEY,
+                    thread_id INTEGER NOT NULL REFERENCES chat_threads(id) ON DELETE CASCADE,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS chat_messages_thread
+                    ON chat_messages(thread_id, id);
+                ",
+            )
+            .map_err(|err| err.to_string())
+    }
+
+    fn migrate_v12(&self) -> Result<(), String> {
+        if !self.column_exists("calendar_events", "at_time") {
+            self.conn
+                .execute("ALTER TABLE calendar_events ADD COLUMN at_time TEXT", [])
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn migrate_v11(&self) -> Result<(), String> {
+        if !self.column_exists("board_cards", "card_date") {
+            self.conn
+                .execute("ALTER TABLE board_cards ADD COLUMN card_date TEXT", [])
+                .map_err(|err| err.to_string())?;
+        }
+        self.conn
+            .execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS calendar_events (
+                    id INTEGER PRIMARY KEY,
+                    day TEXT NOT NULL,
+                    kind TEXT NOT NULL,
+                    text TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS calendar_events_day
+                    ON calendar_events(day, id);
+                ",
+            )
+            .map_err(|err| err.to_string())
+    }
+
+    fn migrate_v10(&self) -> Result<(), String> {
+        self.conn
+            .execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS drafts (
+                    id INTEGER PRIMARY KEY,
+                    title TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                ",
+            )
+            .map_err(|err| err.to_string())
+    }
+
+    fn migrate_v9(&self) -> Result<(), String> {
+        self.conn
+            .execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS board_cards (
+                    id INTEGER PRIMARY KEY,
+                    lane TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS board_cards_lane
+                    ON board_cards(lane, position, id);
+                ",
+            )
+            .map_err(|err| err.to_string())
+    }
+
+    fn migrate_v8(&self) -> Result<(), String> {
+        if !self.column_exists("room_messages", "speaker") {
+            self.conn
+                .execute(
+                    "ALTER TABLE room_messages ADD COLUMN speaker TEXT NOT NULL DEFAULT 'You'",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn migrate_v7(&self) -> Result<(), String> {
+        self.conn
+            .execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS rooms (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS room_agents (
+                    room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+                    agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+                    PRIMARY KEY (room_id, agent_id)
+                );
+                CREATE TABLE IF NOT EXISTS room_messages (
+                    id INTEGER PRIMARY KEY,
+                    room_id INTEGER NOT NULL REFERENCES rooms(id) ON DELETE CASCADE,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS room_messages_room_id
+                    ON room_messages(room_id, id);
+                ",
+            )
+            .map_err(|err| err.to_string())
+    }
+
+    fn migrate_v6(&self) -> Result<(), String> {
+        if !self.column_exists("agents", "env_path") {
+            self.conn
+                .execute("ALTER TABLE agents ADD COLUMN env_path TEXT", [])
+                .map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+
+    fn migrate_v2(&self, seed_legacy_agents: bool) -> Result<(), String> {
+        let has_endpoint: bool = self
+            .conn
+            .prepare("SELECT COUNT(*) FROM pragma_table_info('agents') WHERE name = 'endpoint'")
+            .and_then(|mut stmt| {
+                stmt.query_row([], |row| row.get::<_, i64>(0))
+                    .map(|n| n > 0)
+            })
+            .map_err(|err| err.to_string())?;
+
+        if !has_endpoint {
+            self.conn
+                .execute("ALTER TABLE agents ADD COLUMN endpoint TEXT", [])
+                .map_err(|err| err.to_string())?;
+            self.conn
+                .execute("ALTER TABLE agents ADD COLUMN profile TEXT", [])
+                .map_err(|err| err.to_string())?;
+        }
+
+        if !seed_legacy_agents {
+            return Ok(());
+        }
+
+        self.conn
+            .execute(
+                "UPDATE agents SET name = 'Constantine Valdor' WHERE name = 'FIL'",
+                [],
+            )
+            .map_err(|err| err.to_string())?;
+
+        let base = DEFAULT_MAINRIG_BASE;
+        let backfill = [
+            (
+                "Constantine Valdor",
+                "main agent",
+                profile_api_base(base, None),
+                None::<&str>,
+            ),
+            (
+                "Chat",
+                "One-on-one conversation",
+                profile_api_base(base, None),
+                None,
+            ),
+            (
+                "Browser",
+                "Browser pane",
+                profile_api_base(base, None),
+                None,
+            ),
+            (
+                "Code",
+                "Code view",
+                profile_api_base(base, Some("gabiru")),
+                Some("gabiru"),
+            ),
+            (
+                "Markdown",
+                "Markdown editing",
+                profile_api_base(base, Some("hakuro")),
+                Some("hakuro"),
+            ),
+        ];
+
+        for (name, role, endpoint, profile) in backfill {
+            let updated = self
+                .conn
+                .execute(
+                    "UPDATE agents SET role = ?2, endpoint = ?3, profile = ?4
+                     WHERE name = ?1 AND (endpoint IS NULL OR endpoint = '')",
+                    params![name, role, endpoint, profile],
+                )
+                .map_err(|err| err.to_string())?;
+
+            if updated == 0 {
+                let exists: i64 = self
+                    .conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM agents WHERE name = ?1",
+                        [name],
+                        |row| row.get(0),
+                    )
+                    .map_err(|err| err.to_string())?;
+                if exists == 0 {
+                    self.conn
+                        .execute(
+                            "INSERT INTO agents (name, role, endpoint, profile, last_active)
+                             VALUES (?1, ?2, ?3, ?4, NULL)",
+                            params![name, role, endpoint, profile],
+                        )
+                        .map_err(|err| err.to_string())?;
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn migrate_v3(&self) -> Result<(), String> {
+        if !self.column_exists("agents", "port") {
+            self.conn
+                .execute("ALTER TABLE agents ADD COLUMN port INTEGER", [])
+                .map_err(|err| err.to_string())?;
+        }
+        if !self.column_exists("agents", "model") {
+            self.conn
+                .execute("ALTER TABLE agents ADD COLUMN model TEXT", [])
+                .map_err(|err| err.to_string())?;
+        }
+
+        let mut statement = self
+            .conn
+            .prepare("SELECT id, endpoint FROM agents WHERE port IS NULL AND endpoint IS NOT NULL")
+            .map_err(|err| err.to_string())?;
+        let rows = statement
+            .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+            .map_err(|err| err.to_string())?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())?;
+        drop(statement);
+
+        for (id, endpoint) in rows {
+            if let Some(port) = port_from_endpoint(&endpoint) {
+                self.conn
+                    .execute("UPDATE agents SET port = ?1 WHERE id = ?2", params![port, id])
+                    .map_err(|err| err.to_string())?;
+            }
+        }
+        Ok(())
+    }
+
+    fn migrate_v5(&self, seed_legacy_agents: bool) -> Result<(), String> {
+        if !seed_legacy_agents {
+            return Ok(());
+        }
+        let exists: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM agents WHERE lower(name) = 'optiplex'",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|err| err.to_string())?;
+        if exists > 0 {
+            return Ok(());
+        }
+        let endpoint = format!("{DEFAULT_OPTIPLEX_BASE}/v1");
+        self.conn
+            .execute(
+                "INSERT INTO agents (name, role, endpoint, port, model, profile, last_active)
+                 VALUES ('OptiPlex', 'main agent', ?1, 8642, 'hermes-agent', NULL, NULL)",
+                [endpoint],
+            )
+            .map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
+    fn migrate_v4(&self) -> Result<(), String> {
+        self.conn
+            .execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS agent_messages (
+                    id INTEGER PRIMARY KEY,
+                    agent_id INTEGER NOT NULL REFERENCES agents(id) ON DELETE CASCADE,
+                    role TEXT NOT NULL,
+                    content TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS agent_messages_agent_id
+                    ON agent_messages(agent_id, id);
+                ",
+            )
+            .map_err(|err| err.to_string())
+    }
+
+    fn column_exists(&self, table: &str, column: &str) -> bool {
+        let sql = format!("SELECT COUNT(*) FROM pragma_table_info('{table}') WHERE name = ?1");
+        self.conn
+            .query_row(&sql, [column], |row| row.get::<_, i64>(0))
+            .map(|count| count > 0)
+            .unwrap_or(false)
+    }
+
+    fn table_exists(&self, name: &str) -> bool {
+        self.conn
+            .query_row(
+                "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                [name],
+                |row| row.get::<_, i64>(0),
+            )
+            .map(|count| count > 0)
+            .unwrap_or(false)
+    }
+
+    /// Insert the sample book and its note once. Later rows are left alone.
+    pub(super) fn seed_if_empty(&self) -> Result<(), String> {
+        if !self.table_exists("books") {
+            return Ok(());
+        }
+
+        let book_count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM books", [], |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+        if book_count == 0 {
+            let tx = self
+                .conn
+                .unchecked_transaction()
+                .map_err(|err| err.to_string())?;
+            tx.execute(
+                "INSERT INTO books (title, author, status, created_at, updated_at)
+                 VALUES (?1, ?2, 'reading', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                params![
+                    "How to Read a Book",
+                    "Mortimer J. Adler, Charles Van Doren"
+                ],
+            )
+            .map_err(|err| err.to_string())?;
+            let book_id = tx.last_insert_rowid();
+            tx.execute(
+                "INSERT INTO notes (book_id, content, created_at, updated_at)
+                 VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                params![
+                    book_id,
+                    "Inspectional. The four levels are one ladder: Elementary, Inspectional, Analytical, Syntopical."
+                ],
+            )
+            .map_err(|err| err.to_string())?;
+            tx.commit().map_err(|err| err.to_string())?;
+        }
+        Ok(())
+    }
+}

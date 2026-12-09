@@ -1,0 +1,357 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Valdorian Desk Architecture</title>
+  <style>
+    :root {
+      --paper: #f4f1ea;
+      --ink: #1c1b19;
+      --soft: #5c5852;
+      --line: #d9d3c7;
+      --db: #e7efe8;
+      --db-edge: #3d7a4a;
+      --store: #e7eef8;
+      --store-edge: #3a4fd1;
+      --bridge: #f3efe4;
+      --bridge-edge: #8a8175;
+      --mcp: #f8ebe6;
+      --mcp-edge: #c45b42;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      min-height: 100vh;
+      background: var(--paper);
+      color: var(--ink);
+      font-family: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+    }
+
+    main {
+      width: min(880px, calc(100% - 32px));
+      margin: 0 auto;
+      padding: 40px 0 64px;
+    }
+
+    h1 {
+      margin: 0 0 8px;
+      font-size: 2rem;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+    }
+
+    .lede {
+      margin: 0 0 28px;
+      max-width: 40rem;
+      color: var(--soft);
+      font-size: 1.05rem;
+      line-height: 1.45;
+    }
+
+    .legend {
+      display: flex;
+      gap: 18px;
+      margin-bottom: 28px;
+      color: var(--soft);
+      font-family: "Segoe UI", sans-serif;
+      font-size: 0.82rem;
+    }
+
+    .legend span {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+    }
+
+    .swatch {
+      width: 18px;
+      height: 12px;
+      border: 1.5px solid var(--ink);
+      border-radius: 3px;
+    }
+
+    .swatch.next { border-style: dashed; }
+
+    .stack {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 0 16px;
+    }
+
+    .box {
+      border: 1.5px solid var(--line);
+      border-radius: 16px;
+      padding: 16px 18px 18px;
+      background: white;
+    }
+
+    .box h2 {
+      margin: 0 0 6px;
+      font-family: "Segoe UI", sans-serif;
+      font-size: 0.95rem;
+      font-weight: 650;
+      letter-spacing: 0.01em;
+    }
+
+    .path {
+      margin: 0 0 8px;
+      font-family: "Segoe UI", sans-serif;
+      font-size: 0.78rem;
+      color: var(--soft);
+    }
+
+    .box p {
+      margin: 0;
+      font-size: 0.98rem;
+      line-height: 1.4;
+    }
+
+    .tag {
+      display: inline-block;
+      margin-bottom: 8px;
+      padding: 2px 8px;
+      border-radius: 999px;
+      font-family: "Segoe UI", sans-serif;
+      font-size: 0.68rem;
+      font-weight: 650;
+      letter-spacing: 0.04em;
+      text-transform: uppercase;
+    }
+
+    .today .tag { color: #245c32; background: #d7eadb; }
+    .next .tag { color: #8a3b2a; background: #f6ddd6; }
+    .next { border-style: dashed; }
+
+    .db {
+      background: var(--db);
+      border-color: var(--db-edge);
+    }
+
+    .store {
+      background: var(--store);
+      border-color: var(--store-edge);
+    }
+
+    .bridge { background: var(--bridge); border-color: var(--bridge-edge); }
+    .mcp { background: var(--mcp); border-color: var(--mcp-edge); }
+
+    .span-2 { grid-column: 1 / -1; }
+
+    .mcp-wrap {
+      grid-column: 2;
+    }
+
+    .arrow {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      height: 42px;
+      color: var(--soft);
+      font-family: "Segoe UI", sans-serif;
+      font-size: 0.72rem;
+      letter-spacing: 0.03em;
+    }
+
+    .arrow span { line-height: 1; }
+
+    .arrow i {
+      font-style: normal;
+      font-size: 1.15rem;
+      line-height: 1;
+    }
+
+    .arrow.pair { grid-column: 1 / -1; }
+    .arrow.solo { grid-column: 2; }
+
+    .verbs {
+      margin: 8px 0 0;
+      padding: 0;
+      list-style: none;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 6px;
+    }
+
+    .verbs li {
+      padding: 3px 8px;
+      border-radius: 999px;
+      background: color-mix(in srgb, white 55%, transparent);
+      font-family: "Segoe UI", sans-serif;
+      font-size: 0.75rem;
+    }
+
+    .from-bridge { height: 56px; }
+
+    .build {
+      margin-top: 8px;
+    }
+
+    .build h2 {
+      margin: 0 0 6px;
+      font-size: 1.45rem;
+      font-weight: 650;
+      letter-spacing: -0.02em;
+    }
+
+    .build .note {
+      margin: 0 0 18px;
+      max-width: 40rem;
+      color: var(--soft);
+      line-height: 1.45;
+    }
+
+    .flow {
+      list-style: none;
+      margin: 0;
+      padding: 0;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+
+    .step {
+      width: min(640px, 100%);
+      display: grid;
+      grid-template-columns: 36px 1fr;
+      gap: 12px;
+      align-items: start;
+    }
+
+    .num {
+      width: 28px;
+      height: 28px;
+      margin-top: 14px;
+      display: grid;
+      place-items: center;
+      border-radius: 50%;
+      font-family: "Segoe UI", sans-serif;
+      font-size: 0.85rem;
+      font-weight: 700;
+      color: white;
+    }
+
+    .step.store .num { background: var(--store-edge); }
+    .step.bridge .num { background: var(--bridge-edge); }
+    .step.mcp .num { background: var(--mcp-edge); }
+
+    .step .box h3 {
+      margin: 0 0 6px;
+      font-family: "Segoe UI", sans-serif;
+      font-size: 0.95rem;
+      font-weight: 650;
+    }
+
+    .code {
+      font-family: "Segoe UI", sans-serif;
+      font-size: 0.92rem;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Valdorian Desk Architecture</h1>
+    <p class="lede">The screen, and a Hermes command beside it, both ask the same Store. The Store is the only layer that writes the database.</p>
+    <div class="legend">
+      <span><i class="swatch"></i> In the app today</span>
+      <span><i class="swatch next"></i> The next door, not built yet</span>
+    </div>
+
+    <div class="stack">
+      <article class="box mcp next mcp-wrap">
+        <div class="tag">Next</div>
+        <h2>MCP Server</h2>
+        <p class="path">Sits on the command bridge</p>
+        <p>Publishes a manifest of verbs so an agent can see named tools, such as move card or queue for Diablo. It does not talk to the database itself.</p>
+      </article>
+
+      <div class="arrow solo" aria-hidden="true"><span>calls</span><i>↓</i></div>
+
+      <article class="box bridge today">
+        <div class="tag">Today</div>
+        <h2>Tauri bridge</h2>
+        <p class="path">src-tauri/src/lib.rs</p>
+        <p>The counter the screen uses. Each button is a one-line forward into the Store. main.rs only starts the window and registers these calls.</p>
+      </article>
+
+      <article class="box bridge next" id="command-bridge">
+        <div class="tag">Next</div>
+        <h2>Command bridge</h2>
+        <p class="path">A thin command for Hermes</p>
+        <p>Hermes types a command. That command calls the same Store methods. It does not invent a second set of rules.</p>
+      </article>
+
+      <div class="arrow"><span>calls</span><i>↓</i></div>
+      <div class="arrow"><span>calls</span><i>↓</i></div>
+
+      <article class="box store today span-2">
+        <div class="tag">Today</div>
+        <h2>Store</h2>
+        <p class="path">core/src/db.rs</p>
+        <p>The rules. This is where a board, a card, an assignee, and a Diablo mark actually change.</p>
+        <ul class="verbs">
+          <li>create board</li>
+          <li>move card</li>
+          <li>set assignee</li>
+          <li>queue for Diablo</li>
+        </ul>
+      </article>
+
+      <div class="arrow pair"><span>writes</span><i>↓</i></div>
+
+      <article class="box db today span-2">
+        <div class="tag">Today</div>
+        <h2>SQLite database</h2>
+        <p class="path">focus.db</p>
+        <p>The data. Boards, columns, cards, history, and the Diablo mark live here, on this computer.</p>
+      </article>
+
+      <div class="arrow solo from-bridge"><span>from the Command bridge</span><i>↓</i></div>
+    </div>
+
+    <section class="build" aria-labelledby="build-title">
+      <h2 id="build-title">Building the Command Bridge</h2>
+      <p class="note">Four steps, top to bottom. Each one is still the dashed box above. None of these files exist yet.</p>
+      <ol class="flow">
+        <li class="step store">
+          <div class="num">1</div>
+          <article class="box store next">
+            <h3>Define the verb list</h3>
+            <p class="path">core/src/commands.rs</p>
+            <p>A small Rust module. Each verb is a typed function: <span class="code">create_board</span>, <span class="code">move_card</span>, <span class="code">set_assignee</span>, <span class="code">queue_for_diablo</span>. Each one maps one-to-one onto a Store method already in db.rs.</p>
+          </article>
+        </li>
+        <li class="arrow" aria-hidden="true"><span>then</span><i>↓</i></li>
+        <li class="step bridge">
+          <div class="num">2</div>
+          <article class="box bridge next">
+            <h3>Expose via Tauri command registration</h3>
+            <p class="path">src-tauri/src/lib.rs</p>
+            <p>Each verb becomes a <span class="code">#[tauri::command]</span> function. It locks the Store and forwards the call, the same pattern as the commands the screen already uses.</p>
+          </article>
+        </li>
+        <li class="arrow" aria-hidden="true"><span>then</span><i>↓</i></li>
+        <li class="step bridge">
+          <div class="num">3</div>
+          <article class="box bridge next">
+            <h3>CLI entry point</h3>
+            <p class="path">src-tauri/src/bin/desk-cli.rs</p>
+            <p>A small binary. It parses a terminal line such as <span class="code">desk create-board "Pantry"</span>, calls that same command function locally, and prints the result as JSON.</p>
+          </article>
+        </li>
+        <li class="arrow" aria-hidden="true"><span>then</span><i>↓</i></li>
+        <li class="step mcp">
+          <div class="num">4</div>
+          <article class="box mcp next">
+            <h3>Test loop</h3>
+            <p class="path">Hermes, before MCP wraps it</p>
+            <p>Hermes runs the CLI command and gets JSON back. That proves the verb works. The MCP server is only added after this loop is true.</p>
+          </article>
+        </li>
+      </ol>
+    </section>
+  </main>
+</body>
+</html>

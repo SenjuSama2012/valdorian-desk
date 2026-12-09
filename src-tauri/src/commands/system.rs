@@ -1,0 +1,589 @@
+use std::path::{Path, PathBuf};
+use std::sync::Mutex;
+use serde::{Deserialize, Serialize};
+use tauri::Emitter;
+use tauri_plugin_updater::UpdaterExt;
+use valdorian_desk::{Desk, Door, Paint, Room};
+use crate::{diagnostics, mcp, HermesState, HostState};
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub(crate) enum GlassDoor {
+    Focus,
+    Boards,
+    Lyceum,
+    Library,
+    Chat,
+    Calendar,
+}
+
+impl From<GlassDoor> for Door {
+    fn from(door: GlassDoor) -> Self {
+        match door {
+            GlassDoor::Focus => Door::Focus,
+            GlassDoor::Boards => Door::Boards,
+            GlassDoor::Lyceum => Door::Lyceum,
+            GlassDoor::Library => Door::Library,
+            GlassDoor::Chat => Door::Chat,
+            GlassDoor::Calendar => Door::Calendar,
+        }
+    }
+}
+
+impl From<Door> for GlassDoor {
+    fn from(door: Door) -> Self {
+        match door {
+            Door::Focus => GlassDoor::Focus,
+            Door::Boards => GlassDoor::Boards,
+            Door::Lyceum => GlassDoor::Lyceum,
+            Door::Library => GlassDoor::Library,
+            Door::Chat => GlassDoor::Chat,
+            Door::Calendar => GlassDoor::Calendar,
+        }
+    }
+}
+
+/// One door on Home, with the name the glass shows for it.
+#[derive(Debug, Serialize)]
+pub(crate) struct DoorButton {
+    door: GlassDoor,
+    name: &'static str,
+}
+
+/// What the glass shows. It carries no id and no coat.
+#[derive(Debug, Serialize)]
+#[serde(tag = "room")]
+pub(crate) enum View {
+    Home {
+        name: &'static str,
+        doors: Vec<DoorButton>,
+    },
+    Empty {
+        name: &'static str,
+    },
+    Calendar {
+        name: &'static str,
+        piles: &'static [&'static str],
+    },
+}
+
+impl View {
+    pub(crate) fn of(desk: &Desk) -> Self {
+        let name = desk.place().shown(Paint::Quiet);
+
+        match desk.room() {
+            Room::Home => View::Home {
+                name,
+                doors: desk
+                    .doors()
+                    .iter()
+                    .map(|&door| DoorButton {
+                        door: door.into(),
+                        name: door.place().shown(Paint::Quiet),
+                    })
+                    .collect(),
+            },
+            Room::Empty => View::Empty { name },
+            Room::Calendar => View::Calendar {
+                name,
+                piles: desk.room().piles(),
+            },
+        }
+    }
+}
+
+const DESK_LOST: &str = "the desk cannot be reached";
+
+/// The room that is open now.
+#[tauri::command]
+pub(crate) fn look(desk: tauri::State<'_, Mutex<Desk>>) -> Result<View, &'static str> {
+    let desk = desk.lock().map_err(|_| DESK_LOST)?;
+    Ok(View::of(&desk))
+}
+
+/// Clicks a door on the desk, then shows the room that opened.
+#[tauri::command]
+pub(crate) fn click(door: GlassDoor, desk: tauri::State<'_, Mutex<Desk>>) -> Result<View, &'static str> {
+    let mut desk = desk.lock().map_err(|_| DESK_LOST)?;
+    desk.click(door.into());
+    Ok(View::of(&desk))
+}
+
+/// Returns the desk to Home, then shows it.
+#[tauri::command]
+pub(crate) fn home(desk: tauri::State<'_, Mutex<Desk>>) -> Result<View, &'static str> {
+    let mut desk = desk.lock().map_err(|_| DESK_LOST)?;
+    desk.home();
+    Ok(View::of(&desk))
+}
+
+
+
+#[derive(Serialize)]
+pub(crate) struct UpdateOffer {
+    version: String,
+    notes: Option<String>,
+}
+
+fn explain_update(err: &str) -> String {
+    let lower = err.to_lowercase();
+    if lower.contains("connection")
+        || lower.contains("refused")
+        || lower.contains("dns")
+        || lower.contains("timed out")
+        || lower.contains("network")
+        || lower.contains("os error")
+        || lower.contains("sending request")
+        || lower.contains("failed to fetch")
+    {
+        return "Could not reach the update server.".to_string();
+    }
+    if err.chars().count() > 180 {
+        return "Could not reach the update server.".to_string();
+    }
+    err.to_string()
+}
+
+fn is_private_updater_host(parsed: &reqwest::Url) -> bool {
+    match parsed.host() {
+        Some(url::Host::Domain(domain)) => {
+            let lower = domain.trim_end_matches('.').to_ascii_lowercase();
+            lower == "localhost"
+        }
+        Some(url::Host::Ipv4(v4)) => {
+            let octets = v4.octets();
+            let is_cgnat = octets[0] == 100 && (octets[1] & 0b1100_0000) == 64;
+            v4.is_loopback() || v4.is_private() || is_cgnat
+        }
+        Some(url::Host::Ipv6(v6)) => v6.is_loopback(),
+        None => false,
+    }
+}
+
+fn read_forgejo_updater_token(parsed: &reqwest::Url) -> Option<String> {
+    if !is_private_updater_host(parsed) {
+        return None;
+    }
+    let token_path = std::env::var("FORGEJO_TOKEN_FILE")
+        .ok()
+        .map(PathBuf::from)
+        .or_else(|| std::env::var("HOME").ok().map(|h| PathBuf::from(h).join(".config/forgejo/token")))?;
+    let token = std::fs::read_to_string(token_path).ok()?;
+    let trimmed = token.trim();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
+    }
+}
+
+async fn resolve_update_endpoint(url: &str) -> Result<(reqwest::Url, Option<String>), String> {
+    let trimmed = url.trim();
+    if trimmed.is_empty() {
+        return Err("No update source set.".to_string());
+    }
+    let parsed =
+        reqwest::Url::parse(trimmed).map_err(|_| "The update address is not a URL.".to_string())?;
+    if parsed.scheme() != "https" && !(parsed.scheme() == "http" && is_private_updater_host(&parsed)) {
+        return Err("Public update addresses must use https://.".to_string());
+    }
+    let token = read_forgejo_updater_token(&parsed);
+
+    // Forgejo's /releases/latest/download/<asset> web redirect does not accept API tokens on
+    // private instances; resolve the latest release's asset URL via /api/v1/repos/<o>/<r>/releases/latest.
+    let path = parsed.path();
+    if let Some((repo_prefix, asset_name)) = path.split_once("/releases/latest/download/") {
+        let repo_path = repo_prefix.trim_matches('/');
+        if !repo_path.is_empty() && !asset_name.is_empty() {
+            let mut api_url = parsed.clone();
+            api_url.set_path(&format!("/api/v1/repos/{repo_path}/releases/latest"));
+            api_url.set_query(None);
+            let client = reqwest::Client::builder()
+                .redirect(reqwest::redirect::Policy::none())
+                .build()
+                .map_err(|err| explain_update(&err.to_string()))?;
+            let mut req = client.get(api_url);
+            if let Some(ref tok) = token {
+                req = req.header("Authorization", format!("token {tok}"));
+            }
+            let resp = req
+                .send()
+                .await
+                .map_err(|err| explain_update(&err.to_string()))?;
+            if resp.status().is_success() {
+                if let Ok(json) = resp.json::<serde_json::Value>().await {
+                    if let Some(assets) = json.get("assets").and_then(|v| v.as_array()) {
+                        if let Some(download_url) = assets.iter().find_map(|asset| {
+                            let name = asset.get("name").and_then(|v| v.as_str())?;
+                            if name == asset_name {
+                                asset.get("browser_download_url").and_then(|v| v.as_str())
+                            } else {
+                                None
+                            }
+                        }) {
+                            if let Ok(resolved) = reqwest::Url::parse(download_url) {
+                                let same_origin = resolved.scheme() == parsed.scheme()
+                                    && resolved.host_str() == parsed.host_str()
+                                    && resolved.port_or_known_default()
+                                        == parsed.port_or_known_default();
+                                let resolved_token = if same_origin { token } else { None };
+                                return Ok((resolved, resolved_token));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    Ok((parsed, token))
+}
+
+async fn updater_at(
+    app: &tauri::AppHandle,
+    url: &str,
+) -> Result<tauri_plugin_updater::Updater, String> {
+    let (parsed, token) = resolve_update_endpoint(url).await?;
+    let mut builder = app
+        .updater_builder()
+        .endpoints(vec![parsed])
+        .map_err(|err| explain_update(&err.to_string()))?;
+    if let Some(tok) = token {
+        builder = builder
+            .header("Authorization", format!("token {tok}"))
+            .map_err(|err| explain_update(&err.to_string()))?;
+    }
+    builder
+        .build()
+        .map_err(|err| explain_update(&err.to_string()))
+}
+
+async fn offer_update(app: tauri::AppHandle, url: String) -> Result<Option<UpdateOffer>, String> {
+    if url.trim().is_empty() {
+        return Err("No update source set.".to_string());
+    }
+    let updater = updater_at(&app, &url).await?;
+    match updater
+        .check()
+        .await
+        .map_err(|err| explain_update(&err.to_string()))?
+    {
+        None => Ok(None),
+        Some(update) => Ok(Some(UpdateOffer {
+            version: update.version,
+            notes: update.body,
+        })),
+    }
+}
+
+pub(crate) const FORGEJO_LATEST_URL: &str =
+    "https://github.com/SenjuSama2012/valdorian-desk/releases/latest/download/latest.json";
+const UPDATE_URL_ENV: &str = "VALDORIAN_UPDATE_URL";
+
+pub(crate) fn resolve_default_update_url(env_override: Option<&str>) -> String {
+    env_override
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .unwrap_or(FORGEJO_LATEST_URL)
+        .to_string()
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+pub(crate) struct UpdateStatusInfo {
+    version: String,
+    default_url: String,
+    appimage_path: Option<String>,
+    rollback_available: bool,
+}
+
+pub(crate) fn current_appimage_path() -> Option<PathBuf> {
+    std::env::var("APPIMAGE")
+        .ok()
+        .map(|value| value.trim().to_string())
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn rollback_path_for(appimage: &Path) -> PathBuf {
+    let mut name = appimage.as_os_str().to_os_string();
+    name.push(".prev");
+    PathBuf::from(name)
+}
+
+pub(crate) fn backup_appimage_before_update(appimage: &Path) -> Result<PathBuf, String> {
+    if !appimage.exists() {
+        return Err(format!("Current AppImage not found at {}", appimage.display()));
+    }
+    let backup = rollback_path_for(appimage);
+    std::fs::copy(appimage, &backup)
+        .map_err(|err| format!("Could not save rollback backup: {err}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(appimage) {
+            let _ = std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(meta.permissions().mode()));
+        }
+    }
+    Ok(backup)
+}
+
+pub(crate) fn restore_appimage_rollback(appimage: &Path) -> Result<(), String> {
+    let backup = rollback_path_for(appimage);
+    if !backup.exists() {
+        return Err("No previous AppImage backup (.prev) is available for rollback.".to_string());
+    }
+    let staged = appimage.with_extension("AppImage.rollback");
+    std::fs::copy(&backup, &staged)
+        .map_err(|err| format!("Could not stage rollback image: {err}"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        if let Ok(meta) = std::fs::metadata(&backup) {
+            let _ = std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(meta.permissions().mode()));
+        }
+    }
+    std::fs::rename(&staged, appimage)
+        .map_err(|err| format!("Could not restore previous AppImage: {err}"))?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+struct UpdateProgressEvent {
+    stage: String,
+    downloaded: u64,
+    total: Option<u64>,
+}
+
+async fn download_update(
+    app: tauri::AppHandle,
+    log: &diagnostics::DiagnosticsLog,
+    url: String,
+) -> Result<(), String> {
+    let _ = app.emit(
+        "desk://update-progress",
+        UpdateProgressEvent {
+            stage: "checking".to_string(),
+            downloaded: 0,
+            total: None,
+        },
+    );
+    let updater = updater_at(&app, &url).await?;
+    let Some(update) = updater
+        .check()
+        .await
+        .map_err(|err| explain_update(&err.to_string()))?
+    else {
+        return Err("You're on the latest version.".to_string());
+    };
+    if let Some(appimage) = current_appimage_path() {
+        let _ = app.emit(
+            "desk://update-progress",
+            UpdateProgressEvent {
+                stage: "backup".to_string(),
+                downloaded: 0,
+                total: None,
+            },
+        );
+        let backup = backup_appimage_before_update(&appimage)?;
+        log.record(
+            "INFO",
+            "updater",
+            &format!("Saved rollback backup to {}", backup.display()),
+        );
+    }
+    log.record(
+        "INFO",
+        "updater",
+        &format!("Installing Valdorian Desk {}", update.version),
+    );
+    let app_for_chunk = app.clone();
+    let app_for_finish = app.clone();
+    let downloaded_total = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let last_emitted = std::sync::Arc::new(std::sync::atomic::AtomicU64::new(0));
+    let downloaded_finish = downloaded_total.clone();
+    update
+        .download_and_install(
+            move |chunk_len, content_len| {
+                let next = downloaded_total
+                    .fetch_add(chunk_len as u64, std::sync::atomic::Ordering::Relaxed)
+                    + chunk_len as u64;
+                let prev = last_emitted.load(std::sync::atomic::Ordering::Relaxed);
+                let is_done = content_len.map(|t| next >= t).unwrap_or(false);
+                if next.saturating_sub(prev) >= 262_144 || prev == 0 || is_done {
+                    last_emitted.store(next, std::sync::atomic::Ordering::Relaxed);
+                    let _ = app_for_chunk.emit(
+                        "desk://update-progress",
+                        UpdateProgressEvent {
+                            stage: "downloading".to_string(),
+                            downloaded: next,
+                            total: content_len,
+                        },
+                    );
+                }
+            },
+            move || {
+                let final_bytes =
+                    downloaded_finish.load(std::sync::atomic::Ordering::Relaxed);
+                let _ = app_for_finish.emit(
+                    "desk://update-progress",
+                    UpdateProgressEvent {
+                        stage: "installing".to_string(),
+                        downloaded: final_bytes,
+                        total: Some(final_bytes),
+                    },
+                );
+            },
+        )
+        .await
+        .map_err(|err| {
+            let msg = explain_update(&err.to_string());
+            log.record("ERROR", "updater", &msg);
+            msg
+        })?;
+    app.restart();
+}
+
+#[tauri::command]
+pub(crate) fn update_status(app: tauri::AppHandle) -> UpdateStatusInfo {
+    let appimage = current_appimage_path();
+    let rollback_available = appimage
+        .as_deref()
+        .map(|path| rollback_path_for(path).exists())
+        .unwrap_or(false);
+    let env_override = std::env::var(UPDATE_URL_ENV).ok();
+    UpdateStatusInfo {
+        version: app.package_info().version.to_string(),
+        default_url: resolve_default_update_url(env_override.as_deref()),
+        appimage_path: appimage.map(|path| path.display().to_string()),
+        rollback_available,
+    }
+}
+
+#[tauri::command]
+pub(crate) async fn check_for_update(
+    app: tauri::AppHandle,
+    url: String,
+) -> Result<Option<UpdateOffer>, String> {
+    offer_update(app, url).await
+}
+
+#[tauri::command]
+pub(crate) async fn install_update(
+    app: tauri::AppHandle,
+    diag: tauri::State<'_, diagnostics::DiagnosticsLog>,
+    url: String,
+) -> Result<(), String> {
+    download_update(app, diag.inner(), url).await
+}
+
+#[tauri::command]
+pub(crate) fn rollback_update(
+    app: tauri::AppHandle,
+    diag: tauri::State<'_, diagnostics::DiagnosticsLog>,
+) -> Result<(), String> {
+    let appimage = current_appimage_path()
+        .ok_or_else(|| "Rollback is only available when running from an installed AppImage.".to_string())?;
+    restore_appimage_rollback(&appimage)?;
+    diag.record(
+        "WARN",
+        "updater",
+        &format!("Rolled back {} from .prev backup; restarting", appimage.display()),
+    );
+    app.restart();
+}
+
+
+#[tauri::command]
+pub(crate) async fn mcp_approve(
+    app: tauri::AppHandle,
+    hermes: tauri::State<'_, HermesState>,
+    proposal_id: String,
+) -> Result<serde_json::Value, String> {
+    let port = hermes.maybe_port()?;
+    mcp::approve_from_app(app, port, proposal_id).await
+}
+
+#[tauri::command]
+pub(crate) fn mcp_deny(app: tauri::AppHandle, proposal_id: String) -> Result<serde_json::Value, String> {
+    mcp::deny_from_app(&app, &proposal_id)
+}
+
+#[tauri::command]
+pub(crate) fn desk_settings(state: tauri::State<'_, HostState>) -> Result<focus_core::DeskSettings, String> {
+    state.with_store(|store| store.desk_settings())
+}
+
+#[tauri::command]
+pub(crate) fn set_desk_settings(
+    state: tauri::State<'_, HostState>,
+    mcp_port: i64,
+    netbird_bind_ip: Option<String>,
+) -> Result<focus_core::DeskSettings, String> {
+    state.with_store(|store| store.set_desk_settings(mcp_port, netbird_bind_ip.as_deref()))
+}
+
+#[tauri::command]
+pub(crate) async fn rebind_mcp_listener(app: tauri::AppHandle) -> Result<(), String> {
+    mcp::rebind(&app).await
+}
+
+#[tauri::command]
+pub(crate) fn mcp_listener_error(runtime: tauri::State<'_, mcp::McpRuntime>) -> Option<String> {
+    runtime.peek_error()
+}
+
+#[tauri::command]
+pub(crate) fn detect_mesh_bind_ips() -> Vec<String> {
+    mcp::detect_local_mesh_ips()
+}
+
+#[tauri::command]
+pub(crate) fn connect_local_hermes_mcp(port: i64) -> Result<String, String> {
+    mcp::connect_local_hermes_mcp(port)
+}
+
+#[tauri::command]
+pub(crate) fn read_mcp_token_for_copy() -> Result<String, String> {
+    mcp::read_mcp_token_for_copy()
+}
+
+#[tauri::command]
+pub(crate) fn create_mcp_pairing_code(
+    runtime: tauri::State<'_, mcp::McpRuntime>,
+) -> mcp::PairingCodeResponse {
+    runtime.issue_pairing_code()
+}
+
+
+#[tauri::command]
+pub(crate) fn log_frontend_error(
+    log: tauri::State<'_, diagnostics::DiagnosticsLog>,
+    level: String,
+    source: String,
+    message: String,
+    stack: Option<String>,
+) {
+    let combined = match stack.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(trace) => format!("{message} | stack: {}", trace.replace('\n', " ↳ ")),
+        None => message,
+    };
+    log.record(&level, &source, &combined);
+}
+
+#[tauri::command]
+pub(crate) fn read_desk_logs(
+    log: tauri::State<'_, diagnostics::DiagnosticsLog>,
+    tail_lines: Option<usize>,
+) -> Result<Vec<String>, String> {
+    log.tail(tail_lines.unwrap_or(200))
+}
+
+#[tauri::command]
+pub(crate) fn clear_desk_logs(log: tauri::State<'_, diagnostics::DiagnosticsLog>) -> Result<(), String> {
+    log.clear()
+}
+
+#[tauri::command]
+pub(crate) fn desk_log_path(log: tauri::State<'_, diagnostics::DiagnosticsLog>) -> String {
+    log.path_string()
+}
+

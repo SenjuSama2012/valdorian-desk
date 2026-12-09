@@ -1,0 +1,202 @@
+use tauri::Manager;
+use crate::{library_files, research_browser, vaults, HostState};
+
+#[tauri::command]
+pub(crate) fn latest_draft(state: tauri::State<'_, HostState>) -> Result<Option<focus_core::Draft>, String> {
+    state.with_store(|store| store.latest_draft())
+}
+
+#[tauri::command]
+pub(crate) fn save_draft(
+    state: tauri::State<'_, HostState>,
+    id: Option<i64>,
+    title: String,
+    body: String,
+) -> Result<focus_core::Draft, String> {
+    state.with_store(|store| store.save_draft(id, &title, &body))
+}
+
+
+#[tauri::command]
+pub(crate) fn list_drafts(
+    state: tauri::State<'_, HostState>,
+    query: Option<String>,
+) -> Result<Vec<focus_core::Draft>, String> {
+    state.with_store(|store| store.list_drafts(query.as_deref()))
+}
+
+#[tauri::command]
+pub(crate) fn get_draft(state: tauri::State<'_, HostState>, id: i64) -> Result<focus_core::Draft, String> {
+    state.with_store(|store| store.get_draft(id))
+}
+
+#[tauri::command]
+pub(crate) fn save_draft_meta(
+    state: tauri::State<'_, HostState>,
+    id: Option<i64>,
+    title: String,
+    body: String,
+    folder: String,
+    tags: Vec<String>,
+) -> Result<focus_core::Draft, String> {
+    state.with_store(|store| store.save_draft_meta(id, &title, &body, &folder, &tags))
+}
+
+#[tauri::command]
+pub(crate) fn delete_draft(state: tauri::State<'_, HostState>, id: i64) -> Result<(), String> {
+    state.with_store(|store| store.delete_draft(id))
+}
+
+#[tauri::command]
+pub(crate) fn push_draft_to_board_column(
+    state: tauri::State<'_, HostState>,
+    draft_id: i64,
+    board_id: i64,
+    column_id: i64,
+    include_body: bool,
+) -> Result<focus_core::BoardCard, String> {
+    state.with_store(|store| store.push_draft_to_board_column(draft_id, board_id, column_id, include_body))
+}
+
+#[tauri::command]
+pub(crate) fn export_draft_markdown(app: tauri::AppHandle, path: String, content: String) -> Result<(), String> {
+    let app_data_dir = app.path().app_data_dir().ok();
+    library_files::write_markdown_file(&path, &content, app_data_dir.as_deref())
+}
+
+
+#[tauri::command]
+pub(crate) fn vault_list_mounted(
+    registry: tauri::State<'_, vaults::VaultRegistry>,
+) -> Result<Vec<vaults::MountedVault>, String> {
+    registry.list()
+}
+
+#[tauri::command]
+pub(crate) fn vault_mount(
+    registry: tauri::State<'_, vaults::VaultRegistry>,
+    name: String,
+    root_path: String,
+    read_only: bool,
+) -> Result<vaults::MountedVault, String> {
+    registry.mount(&name, &root_path, read_only)
+}
+
+#[tauri::command]
+pub(crate) fn vault_set_read_only(
+    registry: tauri::State<'_, vaults::VaultRegistry>,
+    vault_id: String,
+    read_only: bool,
+) -> Result<vaults::MountedVault, String> {
+    registry.set_read_only(&vault_id, read_only)
+}
+
+#[tauri::command]
+pub(crate) fn vault_unmount(
+    registry: tauri::State<'_, vaults::VaultRegistry>,
+    vault_id: String,
+) -> Result<Vec<vaults::MountedVault>, String> {
+    registry.unmount(&vault_id)
+}
+
+#[tauri::command]
+pub(crate) async fn vault_list_files(
+    registry: tauri::State<'_, vaults::VaultRegistry>,
+    vault_id: String,
+) -> Result<Vec<vaults::VaultFileEntry>, String> {
+    let vault = registry.get(&vault_id)?;
+    tauri::async_runtime::spawn_blocking(move || vaults::list_files_for_vault(&vault))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn vault_read_note(
+    registry: tauri::State<'_, vaults::VaultRegistry>,
+    vault_id: String,
+    rel_path: String,
+) -> Result<vaults::VaultNoteContent, String> {
+    let vault = registry.get(&vault_id)?;
+    tauri::async_runtime::spawn_blocking(move || vaults::read_note_for_vault(&vault, &rel_path))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn vault_write_note(
+    registry: tauri::State<'_, vaults::VaultRegistry>,
+    vault_id: String,
+    rel_path: String,
+    body: String,
+    expected_mtime_ms: Option<u64>,
+) -> Result<vaults::VaultNoteContent, String> {
+    let vault = registry.get(&vault_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        vaults::write_note_for_vault(&vault, &rel_path, &body, expected_mtime_ms)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn vault_create_note(
+    registry: tauri::State<'_, vaults::VaultRegistry>,
+    vault_id: String,
+    rel_path: String,
+    body: String,
+) -> Result<vaults::VaultNoteContent, String> {
+    let vault = registry.get(&vault_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        vaults::create_note_for_vault(&vault, &rel_path, &body)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn vault_search_files(
+    registry: tauri::State<'_, vaults::VaultRegistry>,
+    vault_id: String,
+    query: String,
+    limit: Option<usize>,
+) -> Result<Vec<vaults::VaultSearchHit>, String> {
+    let vault = registry.get(&vault_id)?;
+    let cap = limit.unwrap_or(50).min(200);
+    tauri::async_runtime::spawn_blocking(move || vaults::search_files_for_vault(&vault, &query, cap))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub(crate) fn research_browser_open(
+    app: tauri::AppHandle,
+    url: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<String, String> {
+    research_browser::open_research_browser(&app, &url, x, y, width, height)
+}
+
+#[tauri::command]
+pub(crate) fn research_browser_bounds(
+    app: tauri::AppHandle,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    research_browser::set_research_browser_bounds(&app, x, y, width, height)
+}
+
+#[tauri::command]
+pub(crate) fn research_browser_set_visible(app: tauri::AppHandle, visible: bool) -> Result<(), String> {
+    research_browser::set_research_browser_visible(&app, visible)
+}
+
+#[tauri::command]
+pub(crate) fn research_browser_close(app: tauri::AppHandle) -> Result<(), String> {
+    research_browser::close_research_browser(&app)
+}
+

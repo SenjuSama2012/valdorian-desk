@@ -1,0 +1,140 @@
+import { describe, expect, test } from "bun:test";
+import {
+  buildFolderTree,
+  computeBacklinks,
+  computeWritingStats,
+  docKey,
+  extractHeadings,
+  extractWikiLinks,
+  LYCEUM_SNAPSHOTS_KEY,
+  NOTE_TEMPLATES,
+  parseFrontmatter,
+  readDocSnapshots,
+  recombineFrontmatter,
+  renderTemplate,
+  saveDocSnapshot,
+  stripForCleanMarkdown,
+  type IndexDoc,
+} from "./lyceumModel";
+
+function makeStorage(): Storage {
+  const map = new Map<string, string>();
+  return {
+    get length() {
+      return map.size;
+    },
+    clear() {
+      map.clear();
+    },
+    getItem(key: string) {
+      return map.get(key) ?? null;
+    },
+    key(i: number) {
+      return Array.from(map.keys())[i] ?? null;
+    },
+    removeItem(key: string) {
+      map.delete(key);
+    },
+    setItem(key: string, value: string) {
+      map.set(key, value);
+    },
+  };
+}
+
+describe("Frontmatter lossless parsing", () => {
+  test("preserves multi-line YAML arrays, comments, and CRLF verbatim", () => {
+    const raw = "---\r\ntitle: Stoicism\r\n# comment\r\ntags:\r\n  - philosophy\r\n  - notes\r\n---\r\n# Heading\r\nBody";
+    const parsed = parseFrontmatter(raw);
+    expect(parsed.hasFrontmatter).toBe(true);
+    expect(parsed.properties).toEqual([
+      { key: "title", value: "Stoicism" },
+      { key: "tags", value: "philosophy, notes" },
+    ]);
+    expect(parsed.body).toBe("# Heading\r\nBody");
+    expect(recombineFrontmatter(parsed.rawFrontmatter, "# Heading\r\nEdited")).toBe(
+      "---\r\ntitle: Stoicism\r\n# comment\r\ntags:\r\n  - philosophy\r\n  - notes\r\n---\r\n# Heading\r\nEdited",
+    );
+  });
+
+  test("returns raw text unchanged when no frontmatter exists", () => {
+    const parsed = parseFrontmatter("# Just markdown\nHello");
+    expect(parsed.hasFrontmatter).toBe(false);
+    expect(parsed.rawFrontmatter).toBeNull();
+    expect(parsed.body).toBe("# Just markdown\nHello");
+  });
+});
+
+describe("Markdown intelligence helpers", () => {
+  test("extractHeadings skips fenced code blocks and supports levels 1..4", () => {
+    const md = [
+      "# Top",
+      "```markdown",
+      "## Not A Heading",
+      "```",
+      "## Section Two",
+      "#### Deep Point",
+    ].join("\n");
+    expect(extractHeadings(md).map((h) => [h.level, h.text, h.line])).toEqual([
+      [1, "Top", 1],
+      [2, "Section Two", 5],
+      [4, "Deep Point", 6],
+    ]);
+  });
+
+  test("extractWikiLinks parses targets and aliases while skipping code", () => {
+    const md = "See [[Stoicism]] and [[Marcus Aurelius|Marcus]] not `[[Ignored]]`\n```\n[[InFence]]\n```";
+    expect(extractWikiLinks(md)).toEqual(["Stoicism", "Marcus Aurelius"]);
+  });
+
+  test("computeBacklinks separates linked and unlinked mentions", () => {
+    const docs: IndexDoc[] = [
+      { key: "draft:1", ref: { kind: "draft", draftId: 1 }, title: "Stoicism", body: "Self", readOnly: false },
+      { key: "draft:2", ref: { kind: "draft", draftId: 2 }, title: "Notes", body: "Read [[Stoicism]] today", readOnly: false },
+      { key: "draft:3", ref: { kind: "draft", draftId: 3 }, title: "Essay", body: "Modern stoicism helps focus.", readOnly: false },
+    ];
+    const result = computeBacklinks("Stoicism", docs, "draft:1");
+    expect(result.linked.map((h) => h.docKey)).toEqual(["draft:2"]);
+    expect(result.unlinked.map((h) => h.docKey)).toEqual(["draft:3"]);
+  });
+
+  test("buildFolderTree nests folders alphabetically", () => {
+    const tree = buildFolderTree([
+      { key: "a", ref: { kind: "draft", draftId: 1 }, title: "Root Note", folder: "", readOnly: false },
+      { key: "b", ref: { kind: "draft", draftId: 2 }, title: "Sub Note", folder: "Research/Wiki", readOnly: true },
+    ]);
+    expect(tree.items.map((i) => i.title)).toEqual(["Root Note"]);
+    expect(tree.children[0]?.name).toBe("Research");
+    expect(tree.children[0]?.children[0]?.name).toBe("Wiki");
+    expect(tree.children[0]?.children[0]?.items[0]?.title).toBe("Sub Note");
+  });
+
+  test("computeWritingStats, renderTemplate, and stripForCleanMarkdown", () => {
+    expect(computeWritingStats("one two three")).toEqual({ words: 3, chars: 13, readingMinutes: 1 });
+    expect(computeWritingStats("   ")).toEqual({ words: 0, chars: 3, readingMinutes: 0 });
+    const rendered = renderTemplate(NOTE_TEMPLATES[0], { title: "Test", date: "2026-12-08", time: "20:00" });
+    expect(rendered.title).toBe("2026-12-08");
+    expect(rendered.body).toContain("# 2026-12-08");
+    expect(stripForCleanMarkdown("---\ntags: a\n---\nHello [[World|Earth]] and [[Mars]]")).toBe(
+      "Hello Earth and Mars",
+    );
+  });
+});
+
+describe("Bounded version snapshots", () => {
+  test("recovers from corrupt JSON, skips consecutive duplicates, and enforces 10-snapshot cap", () => {
+    const storage = makeStorage();
+    storage.setItem(LYCEUM_SNAPSHOTS_KEY, "{bad");
+    const key = docKey({ kind: "draft", draftId: 7 });
+    expect(readDocSnapshots(key, storage)).toEqual([]);
+
+    for (let i = 1; i <= 12; i += 1) {
+      saveDocSnapshot(key, `v${i}`, "Title", `Body ${i}`, storage);
+    }
+    // Duplicate consecutive body should not create a new entry
+    saveDocSnapshot(key, "dup", "Title", "Body 12", storage);
+
+    const snaps = readDocSnapshots(key, storage);
+    expect(snaps.length).toBe(10);
+    expect(snaps[0]?.label).toBe("v12");
+  });
+});

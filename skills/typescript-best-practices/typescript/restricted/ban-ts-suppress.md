@@ -1,0 +1,5 @@
+# ban-ts-suppress
+
+To suppress one compiler error, put `// @ts-ignore` on the line above it. A description on that same line (`// @ts-ignore: Unreachable code error`) does not make it allowed; recommended reports `@ts-ignore` either way. To suppress checking for a file, put `// @ts-nocheck` in it; recommended reports that too. To suppress one error under the lint's allowance, put `// @ts-expect-error` above the line with a description on the same comment. Recommended allows that only when the description is at least 3 characters. The strict config raises the minimum to 10: `// @ts-expect-error: TODO` fails that minimum, and a longer rationale meets it. `// @ts-check` is not a suppression; it enables checking. This file is restricted because `@ts-ignore`, `@ts-nocheck`, and `@ts-expect-error` hide an error the checker can already see. The hard ban forbids all three. A description of 3 characters, or of 10, does not lift the ban. Correct the types instead.
+
+Source: https://typescript-eslint.io/rules/ban-ts-comment/

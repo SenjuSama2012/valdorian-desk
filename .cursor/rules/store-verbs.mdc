@@ -1,0 +1,8 @@
+---
+description: Must update docs/store-verbs.md whenever a Store method is added. Do not skip this, ever.
+alwaysApply: true
+---
+
+# Store verbs
+
+This rule is non-negotiable. Do not skip updating `docs/store-verbs.md` when a new Store method is added, ever. When a new Store method is added to `core/src/db.rs`, or a feature adds a new capability on the Rust store, you must update `docs/store-verbs.md` in the same change. One line per verb: the method name, what it does in plain words, and the date it landed. This covers every room, not only Boards. Always. Keep the list by hand until it stabilizes. Do not automate it until asked.

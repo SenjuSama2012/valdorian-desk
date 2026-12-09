@@ -1,0 +1,605 @@
+use rusqlite::params;
+
+use super::*;
+
+impl Store {
+    pub fn list_board_groups(&self) -> Result<Vec<BoardGroup>, String> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT id, name, position FROM board_groups ORDER BY position, id")
+            .map_err(|err| err.to_string())?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(BoardGroup {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    position: row.get(2)?,
+                })
+            })
+            .map_err(|err| err.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())
+    }
+
+    pub fn create_board_group(&self, name: &str) -> Result<BoardGroup, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("A group needs a name.".to_string());
+        }
+        let position: i64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM board_groups",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(|err| err.to_string())?;
+        self.conn
+            .execute(
+                "INSERT INTO board_groups (name, position, created_at, updated_at)
+                 VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                params![name, position],
+            )
+            .map_err(|err| err.to_string())?;
+        let id = self.conn.last_insert_rowid();
+        self.conn
+            .query_row(
+                "SELECT id, name, position FROM board_groups WHERE id = ?1",
+                [id],
+                |row| {
+                    Ok(BoardGroup {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        position: row.get(2)?,
+                    })
+                },
+            )
+            .map_err(|err| err.to_string())
+    }
+
+    pub fn list_boards(&self) -> Result<Vec<Board>, String> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT b.id, b.name, b.group_id, b.position
+                 FROM boards b
+                 LEFT JOIN board_groups g ON g.id = b.group_id
+                 ORDER BY COALESCE(g.position, 0), COALESCE(g.id, 0), b.position, b.id",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(Board {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    group_id: row.get(2)?,
+                    position: row.get(3)?,
+                })
+            })
+            .map_err(|err| err.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())
+    }
+
+    pub fn create_board(&self, name: &str) -> Result<Board, String> {
+        self.create_board_in(name, None)
+    }
+
+    pub fn create_board_in(&self, name: &str, group_id: Option<i64>) -> Result<Board, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("A board needs a name.".to_string());
+        }
+        let group_id = match group_id {
+            Some(id) => id,
+            None => self
+                .conn
+                .query_row(
+                    "SELECT id FROM board_groups ORDER BY position, id LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|_| "A board needs a group.".to_string())?,
+        };
+        let position: i64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM boards WHERE group_id = ?1",
+                [group_id],
+                |row| row.get(0),
+            )
+            .map_err(|err| err.to_string())?;
+        self.conn
+            .execute(
+                "INSERT INTO boards (name, group_id, position, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                params![name, group_id, position],
+            )
+            .map_err(|err| err.to_string())?;
+        let id = self.conn.last_insert_rowid();
+        self.seed_columns(id)?;
+        self.board(id)
+    }
+
+    pub fn rename_board(&self, id: i64, name: &str) -> Result<Board, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("A board needs a name.".to_string());
+        }
+        let _board = self.board(id)?;
+        self.conn
+            .execute(
+                "UPDATE boards
+                 SET name = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                 WHERE id = ?2",
+                params![name, id],
+            )
+            .map_err(|err| err.to_string())?;
+        self.board(id)
+    }
+
+    pub fn rename_board_group(&self, id: i64, name: &str) -> Result<BoardGroup, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("A group needs a name.".to_string());
+        }
+        let groups = self.list_board_groups()?;
+        if !groups.iter().any(|group| group.id == id) {
+            return Err(format!("No group with id {id}"));
+        }
+        self.conn
+            .execute(
+                "UPDATE board_groups
+                 SET name = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                 WHERE id = ?2",
+                params![name, id],
+            )
+            .map_err(|err| err.to_string())?;
+        self.list_board_groups()?
+            .into_iter()
+            .find(|group| group.id == id)
+            .ok_or_else(|| format!("No group with id {id}"))
+    }
+
+    /// A new board in `group_id` with the same columns and cards. History stays on the original.
+    pub fn copy_board(&self, id: i64, group_id: i64) -> Result<Board, String> {
+        let source = self.board(id)?;
+        let group_exists: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM board_groups WHERE id = ?1",
+                [group_id],
+                |row| row.get(0),
+            )
+            .map_err(|err| err.to_string())?;
+        if group_exists == 0 {
+            return Err("That group is gone.".to_string());
+        }
+        let columns = self.list_columns(id)?;
+        let cards = self.card_snapshots(id)?;
+        let position: i64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM boards WHERE group_id = ?1",
+                [group_id],
+                |row| row.get(0),
+            )
+            .map_err(|err| err.to_string())?;
+        self.conn
+            .execute("SAVEPOINT copy_board", [])
+            .map_err(|err| err.to_string())?;
+        let created = (|| -> Result<i64, String> {
+            self.conn
+                .execute(
+                    "INSERT INTO boards (name, group_id, position, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                    params![source.name, group_id, position],
+                )
+                .map_err(|err| err.to_string())?;
+            let new_id = self.conn.last_insert_rowid();
+            let mut column_ids = std::collections::HashMap::new();
+            for column in &columns {
+                self.conn
+                    .execute(
+                        "INSERT INTO board_columns (board_id, name, position, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                        params![new_id, column.name, column.position],
+                    )
+                    .map_err(|err| err.to_string())?;
+                column_ids.insert(column.id, self.conn.last_insert_rowid());
+            }
+            for card in &cards {
+                let column_id = match column_ids.get(&card.column_id).copied() {
+                    Some(column_id) => column_id,
+                    None => return Err("A card lost its column.".to_string()),
+                };
+                self.conn
+                    .execute(
+                        "INSERT INTO board_cards (
+                            lane, title, position, board_id, column_id, card_date, at_time, description,
+                            card_type, completed_at, archived_at, diablo_marked_at, remind_minutes,
+                            reminded_at, cadence, assignee, priority, created_at, updated_at
+                         ) VALUES (
+                            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                            strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                         )",
+                        params![
+                            card.lane,
+                            card.title,
+                            card.position,
+                            new_id,
+                            column_id,
+                            card.card_date,
+                            card.at_time,
+                            card.description,
+                            card.card_type,
+                            card.completed_at,
+                            card.archived_at,
+                            card.diablo_marked_at,
+                            card.remind_minutes,
+                            card.reminded_at,
+                            card.cadence,
+                            card.assignee,
+                            card.priority,
+                        ],
+                    )
+                    .map_err(|err| err.to_string())?;
+            }
+            Ok(new_id)
+        })();
+        match created {
+            Ok(new_id) => {
+                self.conn
+                    .execute("RELEASE copy_board", [])
+                    .map_err(|err| err.to_string())?;
+                self.board(new_id)
+            }
+            Err(err) => {
+                let _ = self.conn.execute("ROLLBACK TO copy_board", []);
+                let _ = self.conn.execute("RELEASE copy_board", []);
+                Err(err)
+            }
+        }
+    }
+
+    fn card_snapshots(&self, board_id: i64) -> Result<Vec<CardSnapshot>, String> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT column_id, lane, title, position, card_date, at_time, description, card_type,
+                        completed_at, archived_at, diablo_marked_at, remind_minutes, reminded_at, cadence, assignee, priority
+                 FROM board_cards WHERE board_id = ?1 ORDER BY position, id",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = statement
+            .query_map([board_id], |row| {
+                Ok(CardSnapshot {
+                    column_id: row.get(0)?,
+                    lane: row.get(1)?,
+                    title: row.get(2)?,
+                    position: row.get(3)?,
+                    card_date: row.get(4)?,
+                    at_time: row.get(5)?,
+                    description: row.get(6)?,
+                    card_type: row.get(7)?,
+                    completed_at: row.get(8)?,
+                    archived_at: row.get(9)?,
+                    diablo_marked_at: row.get(10)?,
+                    remind_minutes: row.get(11)?,
+                    reminded_at: row.get(12)?,
+                    cadence: row.get(13)?,
+                    assignee: row.get(14)?,
+                    priority: row.get(15)?,
+                })
+            })
+            .map_err(|err| err.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())
+    }
+
+    pub fn move_board(&self, id: i64, group_id: i64, index: i64) -> Result<Vec<Board>, String> {
+        let current = self.board(id)?;
+        let group_exists: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM board_groups WHERE id = ?1",
+                [group_id],
+                |row| row.get(0),
+            )
+            .map_err(|err| err.to_string())?;
+        if group_exists == 0 {
+            return Err("That group is gone.".to_string());
+        }
+        let mut target = self.group_board_ids(group_id)?;
+        target.retain(|board_id| *board_id != id);
+        let slot = usize::try_from(index.max(0)).unwrap_or(target.len());
+        let slot = slot.min(target.len());
+        target.insert(slot, id);
+        for (position, board_id) in target.iter().enumerate() {
+            let position = i64::try_from(position).map_err(|_| "A group holds too many boards.".to_string())?;
+            self.conn
+                .execute(
+                    "UPDATE boards SET group_id = ?1, position = ?2, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3",
+                    params![group_id, position, board_id],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        if current.group_id != group_id {
+            let left = self.group_board_ids(current.group_id)?;
+            for (position, board_id) in left.iter().enumerate() {
+                let position = i64::try_from(position).map_err(|_| "A group holds too many boards.".to_string())?;
+                self.conn
+                    .execute(
+                        "UPDATE boards SET position = ?1 WHERE id = ?2",
+                        params![position, board_id],
+                    )
+                    .map_err(|err| err.to_string())?;
+            }
+        }
+        self.list_boards()
+    }
+
+    /// Move this group's boards onto General, then remove the group.
+    /// General itself stays, so a board always has a home.
+    pub fn delete_board_group(&self, id: i64) -> Result<Vec<BoardGroup>, String> {
+        let groups = self.list_board_groups()?;
+        if !groups.iter().any(|group| group.id == id) {
+            return Err(format!("No group with id {id}"));
+        }
+        let home_id = match groups
+            .iter()
+            .find(|group| group.name == "General")
+            .or_else(|| groups.first())
+        {
+            Some(group) => group.id,
+            None => return Err("A board needs a group.".to_string()),
+        };
+        if home_id == id {
+            return Err("General stays so boards have a home.".to_string());
+        }
+        let moving = self.group_board_ids(id)?;
+        let start: i64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM boards WHERE group_id = ?1",
+                [home_id],
+                |row| row.get(0),
+            )
+            .map_err(|err| err.to_string())?;
+        self.conn
+            .execute("SAVEPOINT delete_board_group", [])
+            .map_err(|err| err.to_string())?;
+        let moved = (|| -> Result<(), String> {
+            for (offset, board_id) in moving.iter().enumerate() {
+                let offset = i64::try_from(offset).map_err(|_| "A group holds too many boards.".to_string())?;
+                let position = start
+                    .checked_add(offset)
+                    .ok_or_else(|| "A group holds too many boards.".to_string())?;
+                self.conn
+                    .execute(
+                        "UPDATE boards
+                         SET group_id = ?1, position = ?2, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                         WHERE id = ?3",
+                        params![home_id, position, board_id],
+                    )
+                    .map_err(|err| err.to_string())?;
+            }
+            self.conn
+                .execute("DELETE FROM board_groups WHERE id = ?1", [id])
+                .map_err(|err| err.to_string())?;
+            Ok(())
+        })();
+        if let Err(err) = moved {
+            let _ = self.conn.execute("ROLLBACK TO delete_board_group", []);
+            let _ = self.conn.execute("RELEASE delete_board_group", []);
+            return Err(err);
+        }
+        self.conn
+            .execute("RELEASE delete_board_group", [])
+            .map_err(|err| err.to_string())?;
+        self.list_board_groups()
+    }
+
+    pub fn delete_board(&self, id: i64) -> Result<Vec<Board>, String> {
+        let _board = self.board(id)?;
+        self.conn
+            .execute("DELETE FROM board_cards WHERE board_id = ?1", [id])
+            .map_err(|err| err.to_string())?;
+        self.conn
+            .execute("DELETE FROM board_columns WHERE board_id = ?1", [id])
+            .map_err(|err| err.to_string())?;
+        self.conn
+            .execute("DELETE FROM boards WHERE id = ?1", [id])
+            .map_err(|err| err.to_string())?;
+        self.list_boards()
+    }
+
+    pub fn list_columns(&self, board_id: i64) -> Result<Vec<BoardColumn>, String> {
+        let _board = self.board(board_id)?;
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id, board_id, name, position
+                 FROM board_columns WHERE board_id = ?1 ORDER BY position, id",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = statement
+            .query_map([board_id], |row| {
+                Ok(BoardColumn {
+                    id: row.get(0)?,
+                    board_id: row.get(1)?,
+                    name: row.get(2)?,
+                    position: row.get(3)?,
+                })
+            })
+            .map_err(|err| err.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())
+    }
+
+    pub fn rename_column(&self, id: i64, name: &str) -> Result<Vec<BoardColumn>, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("A column needs a name.".to_string());
+        }
+        let column = self.column(id)?;
+        self.conn
+            .execute(
+                "UPDATE board_columns
+                 SET name = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                 WHERE id = ?2",
+                params![name, id],
+            )
+            .map_err(|err| err.to_string())?;
+        self.conn
+            .execute(
+                "UPDATE board_cards SET lane = ?1 WHERE column_id = ?2",
+                params![name, id],
+            )
+            .map_err(|err| err.to_string())?;
+        self.list_columns(column.board_id)
+    }
+
+    pub fn move_column(&self, id: i64, index: i64) -> Result<Vec<BoardColumn>, String> {
+        let column = self.column(id)?;
+        let mut ids = self.column_ids(column.board_id)?;
+        ids.retain(|column_id| *column_id != id);
+        let slot = usize::try_from(index.max(0)).unwrap_or(ids.len());
+        let slot = slot.min(ids.len());
+        ids.insert(slot, id);
+        for (position, column_id) in ids.iter().enumerate() {
+            let position =
+                i64::try_from(position).map_err(|_| "A board holds too many columns.".to_string())?;
+            self.conn
+                .execute(
+                    "UPDATE board_columns
+                     SET position = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                     WHERE id = ?2",
+                    params![position, column_id],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        self.list_columns(column.board_id)
+    }
+
+    pub fn create_column(&self, board_id: i64, name: &str) -> Result<Vec<BoardColumn>, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("A column needs a name.".to_string());
+        }
+        let _board = self.board(board_id)?;
+        let position = self.next_column_position(board_id)?;
+        self.conn
+            .execute(
+                "INSERT INTO board_columns (board_id, name, position, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                params![board_id, name, position],
+            )
+            .map_err(|err| err.to_string())?;
+        self.list_columns(board_id)
+    }
+
+    pub fn delete_column(&self, id: i64) -> Result<Vec<BoardColumn>, String> {
+        let column = self.column(id)?;
+        let occupied: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM board_cards WHERE column_id = ?1",
+                [id],
+                |row| row.get(0),
+            )
+            .map_err(|err| err.to_string())?;
+        if occupied > 0 {
+            return Err("Move the cards off this column first.".to_string());
+        }
+        let total: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM board_columns WHERE board_id = ?1",
+                [column.board_id],
+                |row| row.get(0),
+            )
+            .map_err(|err| err.to_string())?;
+        if total <= 1 {
+            return Err("A board keeps at least one column.".to_string());
+        }
+        self.conn
+            .execute("DELETE FROM board_columns WHERE id = ?1", [id])
+            .map_err(|err| err.to_string())?;
+        self.list_columns(column.board_id)
+    }
+
+
+    fn group_board_ids(&self, group_id: i64) -> Result<Vec<i64>, String> {
+        let mut statement = self
+            .conn
+            .prepare("SELECT id FROM boards WHERE group_id = ?1 ORDER BY position, id")
+            .map_err(|err| err.to_string())?;
+        let rows = statement
+            .query_map([group_id], |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())
+    }
+
+    pub(super) fn board(&self, id: i64) -> Result<Board, String> {
+        self.conn
+            .query_row(
+                "SELECT id, name, group_id, position FROM boards WHERE id = ?1",
+                [id],
+                |row| {
+                    Ok(Board {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        group_id: row.get(2)?,
+                        position: row.get(3)?,
+                    })
+                },
+            )
+            .map_err(|_| format!("No board with id {id}"))
+    }
+
+    pub(super) fn column(&self, id: i64) -> Result<BoardColumn, String> {
+        self.conn
+            .query_row(
+                "SELECT id, board_id, name, position FROM board_columns WHERE id = ?1",
+                [id],
+                |row| {
+                    Ok(BoardColumn {
+                        id: row.get(0)?,
+                        board_id: row.get(1)?,
+                        name: row.get(2)?,
+                        position: row.get(3)?,
+                    })
+                },
+            )
+            .map_err(|_| format!("No column with id {id}"))
+    }
+
+
+    fn column_ids(&self, board_id: i64) -> Result<Vec<i64>, String> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id FROM board_columns WHERE board_id = ?1 ORDER BY position, id",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = statement
+            .query_map([board_id], |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())
+    }
+
+
+    fn next_column_position(&self, board_id: i64) -> Result<i64, String> {
+        self.conn
+            .query_row(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM board_columns WHERE board_id = ?1",
+                [board_id],
+                |row| row.get(0),
+            )
+            .map_err(|err| err.to_string())
+    }
+
+}

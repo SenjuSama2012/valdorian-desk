@@ -1,0 +1,38 @@
+---
+name: grill-with-docs
+description: Single-session design interview on the local Card UI. Loads grilling and domain-modeling, settles GLOSSARY.md and ADRs, writes one spec on disk, then hands off to Goldfish before any code is written.
+---
+
+# Grill with Docs
+
+Single-session front-end of the Grill with Senju pipeline. For work bigger than one session, start with `skills/wayfinder/SKILL.md` instead.
+
+**Rule:** Do **not** write product code or start `implement` / `implement-spec` during this skill. Your finish line is a buildable spec on disk ready for `skills/goldfish/SKILL.md`.
+
+## 1. Load the Interview & Domain Disciplines
+
+Read and follow:
+1. `skills/grilling/SKILL.md` — design-tree frontier rounds; word questions so "yes" accepts your recommendation; look up codebase facts yourself via subagents instead of asking the user.
+2. `skills/domain-modeling/SKILL.md` — write settled vocabulary to `GLOSSARY.md` immediately; write an ADR under `docs/adr/` only when a decision is hard to reverse, surprising without context, and a real trade-off.
+3. `skills/grill-with-ui/SKILL.md` — publish each round to the local Card UI (`skills/grill-with-ui/server.mjs`) and collect answers via `wait` or `monitor`.
+
+If your host uses the helper script, you can load all three via:
+```sh
+node scripts/skill-tool.mjs grilling domain-modeling grill-with-ui
+```
+
+## 2. Run the Interview
+
+* Publish every round of frontier questions **both** as readable text in chat (numbered questions, lettered options, explicit recommendation) **and** on the Card UI via `node skills/grill-with-ui/server.mjs patch --session <dir>`.
+* Whenever a frontier question involves screen layout, navigation, or interaction flows, attach an optional `preview: { format: "openui", defaultVariant, variants }` block with 2–3 structurally different `OpenUI Lang` variants so the user can toggle live previews inside the Card UI before any product code is written.
+* **Auto-scoped Trust & Privacy Boundary check:** Consult `skills/security-standards/SKILL.md`. Whenever the feature crosses a security/privacy boundary (new config/endpoints, untrusted inputs/rendering/webviews, auth/secrets/network listeners, file I/O/archives, AI/MCP tools, or logging/deletion), include concise frontier questions on the Card UI where option **A** accepts the safe default (config-first with RFC 2606 placeholders, backend-authoritative validation + scriptless/sandboxed rendering, loopback/least-privilege auth + keychain/`0600` secrets, redacted logs/toasts + authoritative cascade delete). Skip asking questions for boundaries the feature clearly does not touch.
+* Wait for the user's response via `node skills/grill-with-ui/server.mjs wait --session <dir>` (or monitor wake / chat reply). Never assume a timeout is approval.
+* Keep `GLOSSARY.md` updated as terms crystallize. Never treat `GLOSSARY.md` as the implementation plan.
+
+## 3. Write the Spec & Hand Off to Goldfish
+
+When the design-tree frontier is empty and the user confirms shared understanding:
+1. Synthesize the settled decisions into one concrete, buildable spec file on disk (default `docs/design.md`, or `docs/specs/<feature>.md` if the repo uses a specs folder). Always emit a concise `## Trust & Privacy Boundary` section capturing the settled safe defaults (config/defaults, untrusted inputs/sandbox, auth/secrets/network, logs/retention/deletion) referencing `skills/security-standards/SKILL.md`. For UI-bearing features, include a **UI Surface Contract** section capturing the approved layout hierarchy, component roles, interactive states (loading/empty/error), and responsive rules, referencing `skills/ui-ux-standards/SKILL.md`. You may follow `skills/to-spec/SKILL.md` for seam structure, but write the spec to disk **without** applying `ready-for-agent` until Goldfish passes.
+   **Known gap:** The spec is written, but creating `docs/design.md` is optional and skipped by design — the card server already labels the session doc as `docs/design.md`, and this skip was a deliberate earlier call, not an oversight, so do not re-litigate it.
+2. Keep the Card UI session alive during Goldfish in case a `Hand back` batch needs UI cards (or stop it cleanly afterward with `node skills/grill-with-ui/server.mjs stop --session <dir>`).
+3. Hand off directly to `skills/goldfish/SKILL.md` on that spec file — **do not jump straight to `implement` or `implement-spec` before Goldfish passes**.

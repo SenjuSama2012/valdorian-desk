@@ -1,0 +1,542 @@
+mod calibre_browser;
+mod commands;
+mod coordinator;
+mod diagnostics;
+mod docked_webview;
+mod hermes;
+mod library_adler;
+mod library_files;
+mod mcp;
+mod media;
+mod research_browser;
+mod vaults;
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use tauri::Manager;
+use valdorian_desk::Desk;
+
+pub struct HostState {
+    store: Mutex<focus_core::Store>,
+    room_chains: Mutex<HashSet<i64>>,
+    cancels: Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
+    proposals: Mutex<mcp::ProposalQueue>,
+}
+
+pub(crate) struct RoomChainGuard<'a> {
+    state: &'a HostState,
+    room_id: i64,
+}
+
+impl Drop for RoomChainGuard<'_> {
+    fn drop(&mut self) {
+        if let Ok(mut chains) = self.state.room_chains.lock() {
+            chains.remove(&self.room_id);
+        }
+    }
+}
+
+impl HostState {
+    pub fn open(dir: &Path) -> Result<Self, String> {
+        let store = focus_core::Store::open(&dir.join("focus.db"))?;
+        Ok(Self {
+            store: Mutex::new(store),
+            room_chains: Mutex::new(HashSet::new()),
+            cancels: Mutex::new(HashMap::new()),
+            proposals: Mutex::new(mcp::ProposalQueue::new()),
+        })
+    }
+
+    pub(crate) fn begin_room_chain(&self, room_id: i64) -> Result<RoomChainGuard<'_>, String> {
+        let mut chains = self.room_chains.lock().map_err(|err| err.to_string())?;
+        if !chains.insert(room_id) {
+            return Err("A chain is already running in this room.".to_string());
+        }
+        Ok(RoomChainGuard {
+            state: self,
+            room_id,
+        })
+    }
+
+    pub(crate) fn register_cancel(&self, turn_id: &str) -> Result<hermes::TurnCancel, String> {
+        let (sender, receiver) = hermes::idle_cancel();
+        let mut cancels = self.cancels.lock().map_err(|err| err.to_string())?;
+        cancels.insert(turn_id.to_string(), sender);
+        Ok(receiver)
+    }
+
+    pub(crate) fn cancel_turn(&self, turn_id: &str) -> Result<(), String> {
+        let cancels = self.cancels.lock().map_err(|err| err.to_string())?;
+        if let Some(sender) = cancels.get(turn_id) {
+            let _ = sender.send(true);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn clear_cancel(&self, turn_id: &str) {
+        if let Ok(mut cancels) = self.cancels.lock() {
+            cancels.remove(turn_id);
+        }
+    }
+
+    pub fn with_store<T>(
+        &self,
+        f: impl FnOnce(&focus_core::Store) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.lock_store(f)?
+    }
+
+    pub(crate) fn lock_store<T>(
+        &self,
+        f: impl FnOnce(&focus_core::Store) -> T,
+    ) -> Result<T, String> {
+        let store = self.store.lock().map_err(|err| err.to_string())?;
+        Ok(f(&store))
+    }
+
+    pub(crate) fn proposals(&self) -> &Mutex<mcp::ProposalQueue> {
+        &self.proposals
+    }
+}
+
+pub(crate) struct HermesState(Mutex<Option<Arc<dyn hermes::HermesPort>>>);
+
+impl HermesState {
+    pub(crate) fn port(&self) -> Result<Arc<dyn hermes::HermesPort>, String> {
+        let guard = self.0.lock().map_err(|err| err.to_string())?;
+        guard
+            .as_ref()
+            .ok_or_else(|| "Hermes client not configured".to_string())
+            .cloned()
+    }
+
+    pub(crate) fn maybe_port(&self) -> Result<Option<Arc<dyn hermes::HermesPort>>, String> {
+        let guard = self.0.lock().map_err(|err| err.to_string())?;
+        Ok(guard.clone())
+    }
+}
+
+/// A door as it crosses between the glass and the host.
+
+pub fn run() -> Result<(), tauri::Error> {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_opener::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
+        .manage(Mutex::new(Desk::open()))
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            let diag = diagnostics::DiagnosticsLog::open(&dir);
+            diag.record("INFO", "boot", "Valdorian Desk host starting.");
+            let state = HostState::open(&dir).map_err(|err| {
+                diag.record("ERROR", "store", &format!("HostState::open failed: {err}"));
+                std::io::Error::other(err)
+            })?;
+            let hermes_port: Option<Arc<dyn hermes::HermesPort>> = match hermes::HermesClient::from_env() {
+                Ok(client) => {
+                    diag.record("INFO", "hermes", "Hermes client configured from environment.");
+                    Some(Arc::new(client) as Arc<dyn hermes::HermesPort>)
+                }
+                Err(err) => {
+                    diag.record("WARN", "hermes", &format!("Hermes client not configured: {err}"));
+                    None
+                }
+            };
+
+            let adler_store = library_adler::LibraryAdlerStore::open(&dir, Some(&diag));
+            app.manage(diag);
+            app.manage(state);
+            app.manage(HermesState(Mutex::new(hermes_port.clone())));
+            app.manage(mcp::McpRuntime::new());
+            app.manage(vaults::VaultRegistry::open(&dir));
+            app.manage(adler_store);
+
+            // On Linux, use a native single WebviewWindow (avoiding GtkFixed multi-webview overhead
+            // that degrades WebKitGTK hover/compositing latency); docked Research & Calibre browsers
+            // open in companion windows on Linux.
+            #[cfg(target_os = "linux")]
+            {
+                tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
+                    .title("Valdorian Desk")
+                    .inner_size(1440.0, 900.0)
+                    .build()?;
+            }
+            #[cfg(not(target_os = "linux"))]
+            {
+                let main_win = tauri::window::WindowBuilder::new(app, "main")
+                    .title("Valdorian Desk")
+                    .inner_size(1440.0, 900.0)
+                    .build()?;
+                let init_logical = main_win
+                    .inner_size()
+                    .ok()
+                    .zip(main_win.scale_factor().ok())
+                    .map(|(phys, scale)| phys.to_logical::<f64>(scale))
+                    .unwrap_or_else(|| tauri::LogicalSize::new(1440.0, 900.0));
+                main_win.add_child(
+                    tauri::webview::WebviewBuilder::new("main", tauri::WebviewUrl::default())
+                        .auto_resize(),
+                    tauri::LogicalPosition::new(0.0, 0.0),
+                    init_logical,
+                )?;
+            }
+
+            if let Some(port) = hermes_port {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    coordinator::backfill_missing_models(&handle.state::<HostState>(), port).await;
+                });
+            }
+
+            let handle = app.handle().clone();
+            if let Err(err) = mcp::start(&handle) {
+                eprintln!("MCP listener did not start: {err}");
+                handle
+                    .state::<diagnostics::DiagnosticsLog>()
+                    .record("ERROR", "mcp", &format!("MCP listener did not start: {err}"));
+                mcp::emit_listener_error(&handle, &err);
+            } else {
+                handle
+                    .state::<diagnostics::DiagnosticsLog>()
+                    .record("INFO", "mcp", "Embedded Desk MCP listener started.");
+            }
+
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            commands::system::look,
+            commands::system::click,
+            commands::system::home,
+            commands::library::list_books,
+            commands::library::add_book,
+            commands::library::list_book_notes,
+            commands::library::add_book_note,
+            commands::library::list_book_highlights,
+            commands::library::add_book_highlight,
+            commands::conclave::list_chat_threads,
+            commands::conclave::create_chat_thread,
+            commands::conclave::chat_lines,
+            commands::conclave::send_chat,
+            commands::boards::list_boards,
+            commands::boards::list_board_groups,
+            commands::boards::create_board_group,
+            commands::boards::delete_board_group,
+            commands::boards::rename_board_group,
+            commands::boards::rename_board,
+            commands::boards::copy_board,
+            commands::boards::create_board,
+            commands::boards::move_board,
+            commands::boards::delete_board,
+            commands::boards::list_columns,
+            commands::boards::rename_column,
+            commands::boards::create_column,
+            commands::boards::delete_column,
+            commands::boards::list_board_cards,
+            commands::boards::add_board_card,
+            commands::boards::move_board_card,
+            commands::boards::place_board_card,
+            commands::boards::move_column,
+            commands::boards::update_board_card,
+            commands::boards::delete_board_card,
+            commands::lyceum::latest_draft,
+            commands::lyceum::save_draft,
+            commands::boards::push_draft_to_board,
+            commands::calendar::list_calendar_events,
+            commands::calendar::add_calendar_event,
+            commands::calendar::update_calendar_event,
+            commands::calendar::delete_calendar_event,
+            commands::boards::list_dated_board_cards,
+            commands::boards::set_board_card_date,
+            commands::boards::set_board_card_time,
+            commands::boards::set_board_card_description,
+            commands::boards::set_board_card_type,
+            commands::boards::set_board_card_completed,
+            commands::boards::set_board_card_cadence,
+            commands::boards::set_board_card_assignee,
+            commands::boards::set_board_card_priority,
+            commands::boards::set_board_card_diablo_mark,
+            commands::boards::confirm_diablo_card,
+            commands::boards::list_card_diablo_lines,
+            commands::boards::reply_diablo_card,
+            commands::boards::set_board_card_reminder,
+            commands::boards::dismiss_board_card_reminder,
+            commands::boards::due_board_cards,
+            commands::boards::list_card_events,
+            commands::boards::list_archived_board_cards,
+            commands::boards::archive_board_card,
+            commands::boards::restore_board_card,
+            commands::conclave::list_agents,
+            commands::conclave::list_rooms,
+            commands::conclave::create_room,
+            commands::conclave::room_agent_ids,
+            commands::conclave::add_room_agent,
+            commands::conclave::remove_room_agent,
+            commands::conclave::room_thread,
+            commands::conclave::room_say,
+            commands::conclave::update_agent,
+            commands::conclave::add_agent,
+            commands::conclave::save_gateway_api_key,
+            commands::conclave::delete_agent,
+            commands::conclave::probe_hermes_gateway,
+            commands::conclave::probe_hermes_profile,
+            commands::conclave::hermes_list_agents,
+            commands::conclave::agent_chat,
+            commands::conclave::agent_thread,
+            commands::conclave::hermes_send_message,
+            commands::calendar::calendar_ask_diablo,
+            commands::calendar::hermes_new_session,
+            commands::conclave::hermes_dry_run,
+            commands::system::update_status,
+            commands::system::check_for_update,
+            commands::system::install_update,
+            commands::system::rollback_update,
+            commands::boards::list_queued_diablo_cards,
+            commands::conclave::open_scoped_thread,
+            commands::conclave::scoped_messages,
+            commands::conclave::scoped_thread,
+            commands::conclave::set_scoped_session,
+            commands::conclave::stream_scoped_turn,
+            commands::calendar::settle_talk_midnight,
+            commands::conclave::stream_agent_chat,
+            commands::conclave::cancel_agent_turn,
+            commands::conclave::rename_room,
+            commands::conclave::delete_room,
+            commands::conclave::set_room_agent_session,
+            commands::conclave::list_room_seats,
+            commands::conclave::set_agent_session,
+            commands::system::mcp_approve,
+            commands::system::mcp_deny,
+            commands::conclave::reorder_room_agents,
+            commands::system::desk_settings,
+            commands::system::set_desk_settings,
+            commands::system::rebind_mcp_listener,
+            commands::system::mcp_listener_error,
+            commands::system::detect_mesh_bind_ips,
+            commands::system::connect_local_hermes_mcp,
+            commands::system::read_mcp_token_for_copy,
+            commands::system::create_mcp_pairing_code,
+            commands::focus::list_focus_lines,
+            commands::focus::add_focus_line,
+            commands::focus::set_focus_line_done,
+            commands::focus::update_focus_line,
+            commands::focus::delete_focus_line,
+            commands::focus::focus_sitting,
+            commands::focus::save_focus_sitting,
+            commands::focus::set_focus_pinned_card,
+            commands::focus::graduate_focus_line,
+            commands::focus::import_focus_legacy,
+            commands::lyceum::list_drafts,
+            commands::lyceum::get_draft,
+            commands::lyceum::save_draft_meta,
+            commands::lyceum::delete_draft,
+            commands::lyceum::push_draft_to_board_column,
+            commands::lyceum::export_draft_markdown,
+            commands::library::add_book_with_source,
+            commands::library::update_book,
+            commands::library::delete_book,
+            commands::library::search_library,
+            commands::library::update_book_note,
+            commands::library::delete_book_note,
+            commands::library::update_book_highlight,
+            commands::library::delete_book_highlight,
+            commands::library::read_book_file,
+            commands::system::log_frontend_error,
+            commands::system::read_desk_logs,
+            commands::system::clear_desk_logs,
+            commands::system::desk_log_path,
+            commands::focus::media_status,
+            commands::focus::media_control,
+            commands::lyceum::vault_list_mounted,
+            commands::lyceum::vault_mount,
+            commands::lyceum::vault_set_read_only,
+            commands::lyceum::vault_unmount,
+            commands::lyceum::vault_list_files,
+            commands::lyceum::vault_read_note,
+            commands::lyceum::vault_write_note,
+            commands::lyceum::vault_create_note,
+            commands::lyceum::vault_search_files,
+            commands::lyceum::research_browser_open,
+            commands::lyceum::research_browser_bounds,
+            commands::lyceum::research_browser_set_visible,
+            commands::lyceum::research_browser_close,
+            commands::library::library_adler_load,
+            commands::library::library_adler_save_book,
+            commands::library::library_adler_delete_book,
+            commands::library::library_calibre_save_config,
+            commands::library::library_export_dossier_file,
+            commands::library::calibre_browser_open,
+            commands::library::calibre_browser_bounds,
+            commands::library::calibre_browser_set_visible,
+            commands::library::calibre_browser_close
+        ])
+        .run(tauri::generate_context!())
+}
+
+#[cfg(test)]
+mod host_tests {
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    use valdorian_desk::{Desk, Door};
+
+    use super::{HermesState, HostState};
+    use crate::commands::system::{GlassDoor, View};
+
+    fn unique_temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("focus-host-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        dir
+    }
+
+    #[test]
+    fn add_board_card_persists() {
+        let dir = unique_temp_dir("add-board-card-persists");
+        let state = HostState::open(&dir).expect("host state");
+        let first = state
+            .with_store(|store| store.list_boards())
+            .expect("boards")
+            .remove(0);
+        let today = state
+            .with_store(|store| store.list_columns(first.id))
+            .expect("columns")
+            .remove(0);
+        state
+            .with_store(|store| store.rename_column(today.id, "Prep"))
+            .expect("rename");
+        let cards = state
+            .with_store(|store| {
+                store.add_board_card(first.id, today.id, "Pay the bill")?;
+                store.list_board_cards(first.id)
+            })
+            .expect("add");
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].column_id, today.id);
+        assert_eq!(cards[0].title, "Pay the bill");
+        assert_eq!(cards[0].card_type, "simple");
+        state
+            .with_store(|store| store.set_board_card_date(cards[0].id, Some("2026-12-01")))
+            .expect("date");
+        assert!(state
+            .with_store(|store| store.dated_board_cards())
+            .expect("hidden")
+            .is_empty());
+        state
+            .with_store(|store| store.set_board_card_type(cards[0].id, "advanced"))
+            .expect("advanced");
+        let second = state
+            .with_store(|store| store.create_board("Kitchen"))
+            .expect("second");
+        let kitchen = state
+            .with_store(|store| store.list_columns(second.id))
+            .expect("kitchen");
+        assert_eq!(kitchen[0].name, "Today");
+        state
+            .with_store(|store| store.add_board_card(second.id, kitchen[0].id, "Stock"))
+            .expect("stock");
+        assert_eq!(
+            state
+                .with_store(|store| store.list_board_cards(first.id))
+                .expect("first")
+                .len(),
+            1
+        );
+        let dated = state
+            .with_store(|store| store.dated_board_cards())
+            .expect("dated");
+        assert_eq!(dated.len(), 1);
+        assert_eq!(dated[0].title, "Pay the bill");
+        assert_eq!(dated[0].board_name, "Board");
+        let completed = state
+            .with_store(|store| {
+                let card = store.set_board_card_completed(dated[0].id, true)?;
+                store.list_board_cards(card.board_id)
+            })
+            .expect("complete");
+        assert!(completed
+            .iter()
+            .any(|card| card.id == dated[0].id && card.completed_at.is_some()));
+        assert_eq!(
+            state
+                .with_store(|store| store.dated_board_cards())
+                .expect("still dated")
+                .len(),
+            1
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn with_store_surfaces_errors() {
+        let dir = unique_temp_dir("with-store-errors");
+        let state = HostState::open(&dir).expect("host state");
+        let err = state
+            .with_store(|store| store.rename_board(-999, "Nope"))
+            .expect_err("missing board should error");
+        assert!(!err.is_empty());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn hermes_state_returns_error_when_unconfigured() {
+        let state = HermesState(Mutex::new(None));
+        let err = match state.port() {
+            Ok(_) => panic!("expected unconfigured error"),
+            Err(err) => err,
+        };
+        assert_eq!(err, "Hermes client not configured");
+    }
+
+    #[test]
+    fn brain_view_tracks_click_and_home() {
+        let mut desk = Desk::open();
+        match View::of(&desk) {
+            View::Home { doors, .. } => assert_eq!(doors.len(), 6),
+            other => panic!("expected Home view, got {other:?}"),
+        }
+        let door: Door = GlassDoor::Calendar.into();
+        desk.click(door);
+        match View::of(&desk) {
+            View::Calendar { piles, .. } => assert_eq!(piles.len(), 3),
+            other => panic!("expected Calendar view, got {other:?}"),
+        }
+        desk.home();
+        assert!(matches!(View::of(&desk), View::Home { .. }));
+    }
+
+    #[test]
+    fn appimage_backup_and_rollback_roundtrip() {
+        let dir = unique_temp_dir("appimage-rollback");
+        let appimage = dir.join("valdorian-desk.AppImage");
+        std::fs::write(&appimage, b"v0.1.0-binary").expect("write original");
+        let backup = crate::commands::system::backup_appimage_before_update(&appimage).expect("backup");
+        assert_eq!(backup, dir.join("valdorian-desk.AppImage.prev"));
+        std::fs::write(&appimage, b"v0.2.0-broken").expect("overwrite with bad update");
+        crate::commands::system::restore_appimage_rollback(&appimage).expect("rollback");
+        assert_eq!(std::fs::read(&appimage).expect("read restored"), b"v0.1.0-binary");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn resolve_default_update_url_uses_env_override_when_non_empty() {
+        assert_eq!(
+            crate::commands::system::resolve_default_update_url(None),
+            crate::commands::system::FORGEJO_LATEST_URL
+        );
+        assert_eq!(
+            crate::commands::system::resolve_default_update_url(Some("")),
+            crate::commands::system::FORGEJO_LATEST_URL
+        );
+        assert_eq!(
+            crate::commands::system::resolve_default_update_url(Some("   ")),
+            crate::commands::system::FORGEJO_LATEST_URL
+        );
+        assert_eq!(
+            crate::commands::system::resolve_default_update_url(Some("  https://updates.example/latest.json  ")),
+            "https://updates.example/latest.json"
+        );
+    }
+}
+

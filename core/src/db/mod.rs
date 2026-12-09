@@ -1,0 +1,2213 @@
+mod agents;
+mod boards;
+mod calendar;
+mod cards;
+mod focus;
+mod platform;
+mod reader;
+mod schema;
+mod writer;
+
+pub use cards::{diablo_calendar_body, diablo_calendar_message};
+
+use std::path::Path;
+
+use rusqlite::Connection;
+
+/// A note the reader typed for one book, at a marker they chose.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct BookNote {
+    pub id: i64,
+    pub book_id: i64,
+    pub content: String,
+    pub location: String,
+}
+
+/// A highlight on one book. The location is a marker, not a tracked page.
+/// `updated_at` stays off the serialized payload so the glass highlight shape does not change.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct BookHighlight {
+    pub id: i64,
+    pub book_id: i64,
+    pub text: String,
+    pub location: String,
+    #[serde(skip_serializing)]
+    pub updated_at: String,
+}
+
+/// One book, plus how many notes are attached to it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct BookSummary {
+    pub id: i64,
+    pub title: String,
+    pub author: String,
+    pub status: String,
+    pub note_count: i64,
+    pub source_kind: String,
+    pub source_path: String,
+    pub source_url: String,
+    pub updated_at: String,
+}
+
+/// Cross-entity Library search hits across books, notes, and highlights.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LibrarySearchResult {
+    pub books: Vec<BookSummary>,
+    pub notes: Vec<BookNote>,
+    pub highlights: Vec<BookHighlight>,
+}
+
+/// One Focus sheet line stored in SQLite.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FocusLine {
+    pub id: i64,
+    pub text: String,
+    pub done: bool,
+    pub position: i64,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// The active Focus sitting note and optional pinned board card.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct FocusSitting {
+    pub id: i64,
+    pub body: String,
+    pub pinned_card_id: Option<i64>,
+    pub updated_at: String,
+}
+
+/// One stored line in an agent thread. Keyed by `agent_id` (`agents.id`).
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AgentMessage {
+    pub id: i64,
+    pub agent_id: i64,
+    pub role: String,
+    pub content: String,
+    pub created_at: String,
+}
+
+/// A shared room. Messages belong to the room, not to one agent.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RoomSummary {
+    pub id: i64,
+    pub name: String,
+    pub description: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// A parent row in the board pane. Boards sit under one group.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct BoardGroup {
+    pub id: i64,
+    pub name: String,
+    pub position: i64,
+}
+
+/// One named board. Cards and columns belong to it.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Board {
+    pub id: i64,
+    pub name: String,
+    pub group_id: i64,
+    pub position: i64,
+}
+
+/// One column on a board. The name is whatever the user last wrote.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct BoardColumn {
+    pub id: i64,
+    pub board_id: i64,
+    pub name: String,
+    pub position: i64,
+}
+
+/// One kanban card. It sits on one column of one board.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct BoardCard {
+    pub id: i64,
+    pub column_id: i64,
+    pub title: String,
+    pub position: i64,
+    pub card_date: Option<String>,
+    pub at_time: Option<String>,
+    pub description: Option<String>,
+    pub card_type: String,
+    pub board_id: i64,
+    pub board_name: String,
+    pub completed_at: Option<String>,
+    pub archived_at: Option<String>,
+    pub lane: String,
+    pub diablo_marked_at: Option<String>,
+    pub remind_minutes: Option<i64>,
+    pub reminded_at: Option<String>,
+    pub cadence: Option<String>,
+    pub assignee: Option<String>,
+    pub priority: Option<i64>,
+}
+
+struct CardSnapshot {
+    column_id: i64,
+    lane: String,
+    title: String,
+    position: i64,
+    card_date: Option<String>,
+    at_time: Option<String>,
+    description: Option<String>,
+    card_type: String,
+    completed_at: Option<String>,
+    archived_at: Option<String>,
+    diablo_marked_at: Option<String>,
+    remind_minutes: Option<i64>,
+    reminded_at: Option<String>,
+    cadence: Option<String>,
+    assignee: Option<String>,
+    priority: Option<i64>,
+}
+
+/// One turn in a card's Diablo thread. It is not Talk, and it is not another card's thread.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CardDiabloLine {
+    pub id: i64,
+    pub card_id: i64,
+    pub role: String,
+    pub content: String,
+}
+
+/// One stored change to a card. The actor is the desk, because there is no user table.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CardEvent {
+    pub id: i64,
+    pub card_id: i64,
+    pub at: String,
+    pub field: String,
+    pub old_value: Option<String>,
+    pub new_value: Option<String>,
+    pub actor: String,
+}
+
+/// One conversation in Chat. Last talk is a thread here, not its own room.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ChatThread {
+    pub id: i64,
+    pub title: String,
+    pub updated_at: String,
+}
+
+/// One stored line in a Chat thread.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ChatLine {
+    pub id: i64,
+    pub thread_id: i64,
+    pub role: String,
+    pub content: String,
+}
+
+
+
+/// A note or task kept on a calendar day. The board does not read these.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct CalendarEvent {
+    pub id: i64,
+    pub day: String,
+    pub kind: String,
+    pub text: String,
+    pub at_time: Option<String>,
+}
+
+
+
+/// One saved draft. Pushing it onto a board does not read the board back.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct Draft {
+    pub id: i64,
+    pub title: String,
+    pub body: String,
+    pub folder: String,
+    pub tags: Vec<String>,
+    pub updated_at: String,
+}
+
+/// One seated agent in a room, in position order when listed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RoomSeat {
+    pub room_id: i64,
+    pub agent_id: i64,
+    pub position: i64,
+    pub hermes_session_id: Option<String>,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+}
+
+/// One line stored on a room. Broadcast to members is separate.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct RoomMessage {
+    pub id: i64,
+    pub room_id: i64,
+    pub role: String,
+    pub speaker: String,
+    pub content: String,
+    pub created_at: String,
+}
+
+/// Desk agent row, including the Hermes API base for that room.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct AgentSummary {
+    pub id: i64,
+    pub name: String,
+    pub role: String,
+    pub endpoint: Option<String>,
+    pub port: Option<i64>,
+    pub model: Option<String>,
+    pub profile: Option<String>,
+    pub env_path: Option<String>,
+    pub last_active: Option<String>,
+    pub hermes_session_id: Option<String>,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+}
+
+/// MCP listener settings stored on the desk.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DeskSettings {
+    pub mcp_port: i64,
+    pub netbird_bind_ip: Option<String>,
+}
+
+/// One drawer thread for a scope and one agent.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ScopedThread {
+    pub id: i64,
+    pub scope_type: String,
+    pub scope_id: String,
+    pub agent_id: i64,
+    pub hermes_session_id: Option<String>,
+    pub model: Option<String>,
+    pub prompt_tokens: i64,
+    pub completion_tokens: i64,
+    pub updated_at: String,
+}
+
+/// One append-only MCP audit row.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct McpAuditEntry {
+    pub id: i64,
+    pub tool_name: String,
+    pub args_json: String,
+    pub outcome: String,
+    pub created_at: String,
+}
+
+/// Version of one row captured before a confirm-gated MCP delete.
+/// Container targets also record how many children they have and the newest child stamp.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct McpGuard {
+    pub updated_at: String,
+    pub child_count: i64,
+    pub max_child_updated_at: Option<String>,
+}
+
+/// The row a confirm-gated MCP delete snapshots. Callers pass this instead of a label string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum McpGuardTarget {
+    Board,
+    BoardGroup,
+    Column,
+    BoardCard,
+    CalendarEvent,
+    Room,
+    Agent,
+    ScopedThread,
+    Draft,
+    Book,
+    BookNote,
+    BookHighlight,
+}
+
+impl McpGuardTarget {
+    pub fn from_name(name: &str) -> Result<Self, String> {
+        match name {
+            "board" => Ok(Self::Board),
+            "board_group" => Ok(Self::BoardGroup),
+            "column" => Ok(Self::Column),
+            "board_card" => Ok(Self::BoardCard),
+            "calendar_event" => Ok(Self::CalendarEvent),
+            "room" => Ok(Self::Room),
+            "agent" => Ok(Self::Agent),
+            "scoped_thread" => Ok(Self::ScopedThread),
+            "draft" => Ok(Self::Draft),
+            "book" => Ok(Self::Book),
+            "book_note" => Ok(Self::BookNote),
+            "book_highlight" => Ok(Self::BookHighlight),
+            other => Err(format!("Unknown guard target '{other}'.")),
+        }
+    }
+}
+
+/// One line on a drawer thread, oldest first when listed.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct ScopedMessage {
+    pub id: i64,
+    pub thread_id: i64,
+    pub role: String,
+    pub content: String,
+    pub created_at: String,
+}
+
+/// SQLite handle for the desk.
+pub struct Store {
+    conn: Connection,
+}
+
+
+pub const DEFAULT_MAINRIG_BASE: &str = "http://127.0.0.1:8642";
+pub const DEFAULT_AKANE_BASE: &str = "http://127.0.0.1:8642";
+pub const DEFAULT_OPTIPLEX_BASE: &str = "http://127.0.0.1:8642";
+
+
+impl Store {
+    /// Open or create the database, migrate, and seed when the desk is empty.
+    pub fn open(path: &Path) -> Result<Self, String> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|err| err.to_string())?;
+        }
+
+        let conn = Connection::open(path).map_err(|err| err.to_string())?;
+        conn.pragma_update(None, "foreign_keys", "ON")
+            .map_err(|err| err.to_string())?;
+        conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(|err| err.to_string())?;
+
+        let store = Self { conn };
+        store.migrate()?;
+        store.seed_if_empty()?;
+        Ok(store)
+    }
+
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{McpGuardTarget, Store};
+
+    fn seed_fixture_agents(store: &Store) {
+        let _ = store.insert_agent(
+            "Constantine Valdor",
+            "main agent",
+            Some("http://127.0.0.1:8642/v1"),
+            Some(8642),
+            None,
+            None,
+            None,
+        );
+        let _ = store.insert_agent(
+            "Chat",
+            "One-on-one conversation",
+            Some("http://127.0.0.1:8642/v1"),
+            Some(8642),
+            None,
+            None,
+            None,
+        );
+        let _ = store.insert_agent(
+            "Diablo",
+            "calendar",
+            Some("http://127.0.0.1:8642/v1"),
+            Some(8642),
+            None,
+            Some("diablo"),
+            Some("peers/optiplex.env"),
+        );
+        let _ = store.insert_agent(
+            "Frey",
+            "agent",
+            Some("http://127.0.0.1:8642/p/frey/v1"),
+            Some(8642),
+            None,
+            Some("frey"),
+            Some("profiles/frey/.env"),
+        );
+        let _ = store.insert_agent(
+            "Code",
+            "Code view",
+            Some("http://127.0.0.1:8642/p/gabiru/v1"),
+            Some(8642),
+            None,
+            Some("gabiru"),
+            None,
+        );
+    }
+
+    #[test]
+    fn fresh_database_seeds_sample_book_and_zero_placeholder_agents() {
+        let path = std::env::temp_dir().join(format!("focus-schema-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+
+        let store = Store::open(&path).expect("open");
+        let books = store.list_books().expect("list books");
+        let agents = store.list_agents().expect("list agents");
+
+        assert_eq!(books.len(), 1);
+        assert!(agents.is_empty(), "fresh DB must start with zero placeholder agents");
+
+        let added = store
+            .insert_agent(
+                "Diablo",
+                "calendar",
+                Some("http://127.0.0.1:8642/v1"),
+                Some(8642),
+                None,
+                Some("diablo"),
+                Some("peers/optiplex.env"),
+            )
+            .expect("insert");
+        store.delete_agent(added.id).expect("delete last agent");
+        drop(store);
+
+        let reopened = Store::open(&path).expect("reopen");
+        let after_reopen = reopened.list_agents().expect("list after reopen");
+        let _ = std::fs::remove_file(&path);
+        assert!(after_reopen.is_empty(), "reopen must not resurrect placeholder agents");
+    }
+
+    #[test]
+    fn migration_adds_diablo_and_frey_when_agents_already_exist() {
+        let path = std::env::temp_dir().join(format!("focus-v28-agents-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        {
+            let conn = rusqlite::Connection::open(&path).expect("fixture");
+            conn.execute_batch(
+                "CREATE TABLE agents (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    endpoint TEXT,
+                    port INTEGER,
+                    model TEXT,
+                    profile TEXT,
+                    env_path TEXT,
+                    last_active TEXT
+                );
+                INSERT INTO agents (name, role, endpoint, port, model, profile, last_active)
+                VALUES ('OptiPlex', 'main agent', 'http://127.0.0.1:8642/v1', 8642, 'hermes-agent', NULL, NULL);
+                PRAGMA user_version = 27;",
+            )
+            .expect("fixture schema");
+        }
+
+        let store = Store::open(&path).expect("open");
+        let agents = store.list_agents().expect("agents");
+        let _ = std::fs::remove_file(&path);
+
+        assert!(agents.iter().any(|agent| agent.name == "OptiPlex"));
+        assert_eq!(agents.iter().filter(|agent| agent.name == "Diablo").count(), 1);
+        assert_eq!(agents.iter().filter(|agent| agent.name == "Frey").count(), 1);
+        let diablo = agents.iter().find(|agent| agent.name == "Diablo").expect("diablo");
+        assert_eq!(diablo.role, "calendar");
+        assert_eq!(
+            diablo.endpoint.as_deref(),
+            Some("http://127.0.0.1:8642/v1")
+        );
+        assert_eq!(diablo.port, Some(8642));
+        assert_eq!(diablo.profile.as_deref(), Some("diablo"));
+        assert_eq!(diablo.env_path.as_deref(), Some("peers/optiplex.env"));
+        let frey = agents.iter().find(|agent| agent.name == "Frey").expect("frey");
+        assert_eq!(frey.role, "agent");
+        assert_eq!(
+            frey.endpoint.as_deref(),
+            Some("http://127.0.0.1:8642/p/frey/v1")
+        );
+        assert_eq!(frey.port, Some(8642));
+        assert_eq!(frey.profile.as_deref(), Some("frey"));
+        assert_eq!(frey.env_path.as_deref(), Some("profiles/frey/.env"));
+        let optiplex = agents
+            .iter()
+            .find(|agent| agent.name == "OptiPlex")
+            .expect("optiplex");
+        assert_eq!(optiplex.role, "main agent");
+        assert!(optiplex.profile.is_none());
+    }
+
+    #[test]
+    fn migration_keeps_an_existing_diablo_row() {
+        let path = std::env::temp_dir().join(format!(
+            "focus-v28-keep-diablo-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        {
+            let conn = rusqlite::Connection::open(&path).expect("fixture");
+            conn.execute_batch(
+                "CREATE TABLE agents (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    endpoint TEXT,
+                    port INTEGER,
+                    model TEXT,
+                    profile TEXT,
+                    env_path TEXT,
+                    last_active TEXT
+                );
+                INSERT INTO agents (name, role, endpoint, port, profile)
+                VALUES ('Diablo', 'kept', 'http://127.0.0.1:8642/kept', 8642, NULL);
+                PRAGMA user_version = 27;",
+            )
+            .expect("fixture schema");
+        }
+
+        let store = Store::open(&path).expect("open");
+        let agents = store.list_agents().expect("agents");
+        let _ = std::fs::remove_file(&path);
+
+        let diablos: Vec<_> = agents.iter().filter(|agent| agent.name == "Diablo").collect();
+        assert_eq!(diablos.len(), 1);
+        assert_eq!(diablos[0].role, "kept");
+        assert_eq!(
+            diablos[0].endpoint.as_deref(),
+            Some("http://127.0.0.1:8642/kept")
+        );
+        assert!(diablos[0].profile.is_none());
+        assert!(agents.iter().any(|agent| agent.name == "Frey"));
+    }
+
+    #[test]
+    fn desk_settings_keep_the_mcp_port_and_netbird_bind() {
+        let path = std::env::temp_dir().join(format!("focus-desk-settings-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+
+        let settings = store.desk_settings().expect("settings");
+        assert_eq!(settings.mcp_port, 14210);
+        assert!(settings.netbird_bind_ip.is_none());
+
+        let port_err = store.set_desk_settings(0, None).expect_err("port zero");
+        assert!(port_err.to_lowercase().contains("port"));
+        assert!(store.set_desk_settings(65536, None).is_err());
+        assert!(store.set_desk_settings(-1, None).is_err());
+        let ip_err = store
+            .set_desk_settings(14210, Some("0.0.0.0"))
+            .expect_err("wildcard");
+        assert!(ip_err.contains("RFC 6598"));
+        let lan_a = std::net::Ipv4Addr::new(192, 168, 1, 10).to_string();
+        let lan_b = std::net::Ipv4Addr::new(10, 1, 2, 3).to_string();
+        assert!(store.set_desk_settings(14210, Some("127.0.0.1")).is_err());
+        assert!(store.set_desk_settings(14210, Some(&lan_a)).is_err());
+        assert!(store.set_desk_settings(14210, Some(&lan_b)).is_err());
+        assert!(store.set_desk_settings(14210, Some("100.63.255.255")).is_err());
+        assert!(store.set_desk_settings(14210, Some("100.128.0.0")).is_err());
+        assert!(store.set_desk_settings(14210, Some("not-an-ip")).is_err());
+
+        let stayed = store.desk_settings().expect("unchanged");
+        assert_eq!(stayed.mcp_port, 14210);
+        assert!(stayed.netbird_bind_ip.is_none());
+
+        let cgnat_1 = std::net::Ipv4Addr::new(100, 64, 0, 1).to_string();
+        let cgnat_low = std::net::Ipv4Addr::new(100, 64, 0, 0).to_string();
+        let cgnat_high = std::net::Ipv4Addr::new(100, 127, 255, 255).to_string();
+        let cgnat_mid = std::net::Ipv4Addr::new(100, 100, 1, 1).to_string();
+        let cgnat_8 = std::net::Ipv4Addr::new(100, 64, 0, 8).to_string();
+
+        let padded = format!(" {cgnat_1} ");
+        let saved = store
+            .set_desk_settings(14211, Some(&padded))
+            .expect("save");
+        assert_eq!(saved.mcp_port, 14211);
+        assert_eq!(saved.netbird_bind_ip.as_deref(), Some(cgnat_1.as_str()));
+        let low = store
+            .set_desk_settings(1, Some(&cgnat_low))
+            .expect("low port");
+        assert_eq!(low.mcp_port, 1);
+        assert_eq!(low.netbird_bind_ip.as_deref(), Some(cgnat_low.as_str()));
+        let high = store
+            .set_desk_settings(65535, Some(&cgnat_high))
+            .expect("high port");
+        assert_eq!(high.mcp_port, 65535);
+        assert_eq!(high.netbird_bind_ip.as_deref(), Some(cgnat_high.as_str()));
+        let inside = store
+            .set_desk_settings(14210, Some(&cgnat_mid))
+            .expect("inside");
+        assert_eq!(inside.netbird_bind_ip.as_deref(), Some(cgnat_mid.as_str()));
+
+        let cleared = store.set_desk_settings(14210, Some("  ")).expect("blank");
+        assert_eq!(cleared.mcp_port, 14210);
+        assert!(cleared.netbird_bind_ip.is_none());
+        store
+            .set_desk_settings(14212, Some(&cgnat_8))
+            .expect("set again");
+        let none = store.set_desk_settings(14212, None).expect("none");
+        assert_eq!(none.mcp_port, 14212);
+        assert!(none.netbird_bind_ip.is_none());
+
+        let reopened = Store::open(&path).expect("reopen");
+        let again = reopened.desk_settings().expect("reload");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(again.mcp_port, 14212);
+        assert!(again.netbird_bind_ip.is_none());
+    }
+
+    #[test]
+    fn scoped_thread_keeps_one_drawer_per_scope_and_agent() {
+        let path = std::env::temp_dir().join(format!("focus-scoped-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        seed_fixture_agents(&store);
+        let agents = store.list_agents().expect("agents");
+        let diablo = agents.iter().find(|agent| agent.name == "Diablo").expect("diablo");
+        let frey = agents.iter().find(|agent| agent.name == "Frey").expect("frey");
+
+        let scope_err = store
+            .open_scoped_thread("conclave", "1", diablo.id)
+            .expect_err("scope");
+        assert!(scope_err.to_lowercase().contains("scope"));
+        assert!(store.open_scoped_thread("Card", "1", diablo.id).is_err());
+        assert!(store.open_scoped_thread("card", "  ", diablo.id).is_err());
+        let missing_agent = store
+            .open_scoped_thread("card", "1", i64::MAX)
+            .expect_err("agent");
+        assert!(missing_agent.contains("agent"));
+
+        for scope in ["card", "board", "focus", "draft", "book", "calendar", "home"] {
+            store
+                .open_scoped_thread(scope, "global", diablo.id)
+                .expect(scope);
+        }
+
+        let first = store
+            .open_scoped_thread("card", "42", diablo.id)
+            .expect("open");
+        assert_eq!(first.scope_type, "card");
+        assert_eq!(first.scope_id, "42");
+        assert_eq!(first.agent_id, diablo.id);
+        assert!(first.hermes_session_id.is_none());
+        assert_eq!(first.prompt_tokens, 0);
+        assert_eq!(first.completion_tokens, 0);
+        assert!(!first.updated_at.is_empty());
+        let again = store
+            .open_scoped_thread("card", "42", diablo.id)
+            .expect("again");
+        assert_eq!(again.id, first.id);
+        let other_agent = store
+            .open_scoped_thread("card", "42", frey.id)
+            .expect("frey thread");
+        assert_ne!(other_agent.id, first.id);
+
+        assert!(store.scoped_messages(first.id).expect("empty").is_empty());
+        let missing_thread = store
+            .append_scoped_message(i64::MAX, "user", "nope")
+            .expect_err("missing thread");
+        assert!(missing_thread.to_lowercase().contains("thread"));
+
+        let opened_at = first.updated_at.clone();
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        store
+            .append_scoped_message(first.id, "user", "first")
+            .expect("user");
+        store
+            .append_scoped_message(first.id, "assistant", "second")
+            .expect("assistant");
+        let messages = store.scoped_messages(first.id).expect("messages");
+        assert_eq!(messages.len(), 2);
+        assert!(messages[0].id < messages[1].id);
+        assert_eq!(messages[0].thread_id, first.id);
+        assert_eq!(messages[0].role, "user");
+        assert_eq!(messages[0].content, "first");
+        assert_eq!(messages[1].role, "assistant");
+        assert_eq!(messages[1].content, "second");
+        let touched = store
+            .open_scoped_thread("card", "42", diablo.id)
+            .expect("touched");
+        assert_ne!(touched.updated_at, opened_at);
+        assert!(store
+            .scoped_messages(other_agent.id)
+            .expect("other messages")
+            .is_empty());
+
+        let with_session = store
+            .set_scoped_session(first.id, "sess-1")
+            .expect("session");
+        assert_eq!(with_session.hermes_session_id.as_deref(), Some("sess-1"));
+        assert!(store.set_scoped_session(i64::MAX, "sess-1").is_err());
+
+        let counted = store.add_scoped_tokens(first.id, 10, 4).expect("tokens");
+        assert_eq!(counted.prompt_tokens, 10);
+        assert_eq!(counted.completion_tokens, 4);
+        let saturated = store
+            .add_scoped_tokens(first.id, i64::MAX, 1)
+            .expect("saturate");
+        assert_eq!(saturated.prompt_tokens, i64::MAX);
+        assert_eq!(saturated.completion_tokens, 5);
+        assert!(store.add_scoped_tokens(i64::MAX, 1, 1).is_err());
+
+        let reopened = Store::open(&path).expect("reopen");
+        let thread = reopened
+            .open_scoped_thread("card", "42", diablo.id)
+            .expect("reload");
+        let lines = reopened.scoped_messages(thread.id).expect("lines");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(thread.id, first.id);
+        assert_eq!(thread.hermes_session_id.as_deref(), Some("sess-1"));
+        assert_eq!(thread.prompt_tokens, i64::MAX);
+        assert_eq!(thread.completion_tokens, 5);
+        assert_eq!(lines.len(), 2);
+        assert_eq!(lines[0].content, "first");
+        assert_eq!(lines[1].content, "second");
+    }
+
+    #[test]
+    fn mcp_audit_log_appends_and_keeps_every_row() {
+        let path = std::env::temp_dir().join(format!("focus-mcp-audit-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        let first = store
+            .append_mcp_audit("add_board_card", "{\"title\":\"Milk\"}", "ok")
+            .expect("first");
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].tool_name, "add_board_card");
+        assert_eq!(first[0].args_json, "{\"title\":\"Milk\"}");
+        assert_eq!(first[0].outcome, "ok");
+        assert!(!first[0].created_at.is_empty());
+        let second = store
+            .append_mcp_audit("delete_board", "{}", "pending")
+            .expect("second");
+        assert_eq!(second.len(), 2);
+        assert!(second[0].id < second[1].id);
+        assert_eq!(second[0].tool_name, "add_board_card");
+        assert_eq!(second[1].tool_name, "delete_board");
+        assert_eq!(second[1].outcome, "pending");
+
+        let reopened = Store::open(&path).expect("reopen");
+        let third = reopened
+            .append_mcp_audit("list_boards", "{}", "ok")
+            .expect("third");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(third.len(), 3);
+        assert_eq!(third[0].args_json, "{\"title\":\"Milk\"}");
+        assert_eq!(third[1].outcome, "pending");
+        assert_eq!(third[2].tool_name, "list_boards");
+    }
+
+    #[test]
+    fn mcp_guard_counts_a_new_card_on_its_board() {
+        let path = std::env::temp_dir().join(format!("focus-mcp-guard-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        let board = store.list_boards().expect("boards").remove(0);
+        let before = store
+            .mcp_guard(McpGuardTarget::Board, board.id)
+            .expect("before");
+        assert!(before.child_count > 0);
+        let column = store.list_columns(board.id).expect("columns").remove(0);
+        let card = store
+            .add_board_card(board.id, column.id, "Milk")
+            .expect("card");
+        let after = store
+            .mcp_guard(McpGuardTarget::Board, board.id)
+            .expect("after");
+        assert_eq!(after.child_count, before.child_count + 1);
+        assert!(after.max_child_updated_at.is_some());
+        let card_guard = store
+            .mcp_guard(McpGuardTarget::BoardCard, card.id)
+            .expect("card guard");
+        assert_eq!(card_guard.child_count, 0);
+        assert!(!card_guard.updated_at.is_empty());
+        assert!(store
+            .mcp_guard(McpGuardTarget::Board, i64::MAX)
+            .is_err());
+        assert!(McpGuardTarget::from_name("nope").is_err());
+        assert!(store
+            .mcp_guard(McpGuardTarget::Column, column.id)
+            .is_ok());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn highlights_backfill_updated_at_and_new_rows_write_it() {
+        let legacy = std::env::temp_dir().join(format!(
+            "focus-highlight-backfill-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&legacy);
+        {
+            let conn = rusqlite::Connection::open(&legacy).expect("fixture");
+            conn.execute_batch(
+                "CREATE TABLE agents (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    endpoint TEXT,
+                    port INTEGER,
+                    model TEXT,
+                    profile TEXT,
+                    env_path TEXT,
+                    last_active TEXT
+                );
+                CREATE TABLE highlights (
+                    id INTEGER PRIMARY KEY,
+                    book_id INTEGER NOT NULL,
+                    text TEXT NOT NULL,
+                    location TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                INSERT INTO highlights (book_id, text, location, created_at)
+                VALUES (7, 'kept line', 'Page 3', '2026-03-04T05:06:07.000Z');
+                PRAGMA user_version = 27;",
+            )
+            .expect("fixture schema");
+        }
+        let store = Store::open(&legacy).expect("open legacy");
+        let marks = store.list_book_highlights(7).expect("marks");
+        let _ = std::fs::remove_file(&legacy);
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].text, "kept line");
+        assert_eq!(marks[0].location, "Page 3");
+        assert_eq!(marks[0].updated_at, "2026-03-04T05:06:07.000Z");
+
+        let path = std::env::temp_dir().join(format!("focus-highlight-new-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        let book = store
+            .list_books()
+            .expect("books")
+            .into_iter()
+            .next()
+            .expect("book");
+        let mark = store
+            .add_book_highlight(book.id, "new line", "Page 9")
+            .expect("add");
+        assert!(!mark.updated_at.is_empty());
+        let reopened = Store::open(&path).expect("reopen");
+        let saved = reopened
+            .list_book_highlights(book.id)
+            .expect("list")
+            .into_iter()
+            .find(|item| item.id == mark.id)
+            .expect("saved");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(saved.text, "new line");
+        assert_eq!(saved.updated_at, mark.updated_at);
+    }
+
+    #[test]
+    fn room_seats_follow_position_and_can_be_reordered() {
+        let path = std::env::temp_dir().join(format!("focus-room-order-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        seed_fixture_agents(&store);
+        let agents = store.list_agents().expect("agents");
+        let diablo = agents.iter().find(|agent| agent.name == "Diablo").expect("diablo");
+        let frey = agents.iter().find(|agent| agent.name == "Frey").expect("frey");
+        let gabiru = agents
+            .iter()
+            .find(|agent| agent.profile.as_deref() == Some("gabiru"))
+            .expect("gabiru");
+        let room = store.create_room("Conclave", "Seats").expect("room");
+        store.add_room_agent(room.id, frey.id).expect("seat frey");
+        store.add_room_agent(room.id, diablo.id).expect("seat diablo");
+        store.add_room_agent(room.id, gabiru.id).expect("seat gabiru");
+        store.add_room_agent(room.id, frey.id).expect("seat frey again");
+        assert_eq!(
+            store.room_agent_ids(room.id).expect("seated"),
+            vec![frey.id, diablo.id, gabiru.id]
+        );
+
+        store
+            .reorder_room_agents(room.id, &[gabiru.id, frey.id, diablo.id])
+            .expect("reorder");
+        assert_eq!(
+            store.room_agent_ids(room.id).expect("reordered"),
+            vec![gabiru.id, frey.id, diablo.id]
+        );
+
+        let scribe = store
+            .insert_agent(
+                "Scribe",
+                "notes",
+                Some("http://127.0.0.1:8642/v1"),
+                Some(8642),
+                None,
+                None,
+                None,
+            )
+            .expect("scribe");
+        store.add_room_agent(room.id, scribe.id).expect("seat scribe");
+        assert_eq!(
+            store.room_agent_ids(room.id).expect("with scribe"),
+            vec![gabiru.id, frey.id, diablo.id, scribe.id]
+        );
+
+        let missing = store
+            .reorder_room_agents(room.id, &[gabiru.id, frey.id])
+            .expect_err("missing seats");
+        assert!(missing.to_lowercase().contains("seated"));
+        assert!(store
+            .reorder_room_agents(room.id, &[gabiru.id, frey.id, diablo.id, scribe.id, scribe.id])
+            .is_err());
+        assert!(store
+            .reorder_room_agents(room.id, &[gabiru.id, frey.id, diablo.id, i64::MAX])
+            .is_err());
+        assert!(store.reorder_room_agents(i64::MAX, &[gabiru.id]).is_err());
+        assert_eq!(
+            store.room_agent_ids(room.id).expect("unchanged"),
+            vec![gabiru.id, frey.id, diablo.id, scribe.id]
+        );
+
+        let reopened = Store::open(&path).expect("reopen");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(
+            reopened.room_agent_ids(room.id).expect("reload"),
+            vec![gabiru.id, frey.id, diablo.id, scribe.id]
+        );
+    }
+
+    #[test]
+    fn rename_and_delete_room_drop_members_and_messages() {
+        let path = std::env::temp_dir().join(format!("focus-room-delete-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        seed_fixture_agents(&store);
+        let diablo = store
+            .list_agents()
+            .expect("agents")
+            .into_iter()
+            .find(|agent| agent.name == "Diablo")
+            .expect("diablo");
+        let room = store.create_room("Draft name", "A room").expect("room");
+        store.add_room_agent(room.id, diablo.id).expect("seat");
+        store
+            .append_room_message(room.id, "user", "You", "hello")
+            .expect("say");
+
+        assert!(store.rename_room(room.id, "   ").is_err());
+        let renamed = store.rename_room(room.id, "  Conclave  ").expect("rename");
+        assert_eq!(renamed.id, room.id);
+        assert_eq!(renamed.name, "Conclave");
+        let missing = store.rename_room(i64::MAX, "Nope").expect_err("missing room");
+        assert!(missing.contains("room"));
+        assert_eq!(store.room(room.id).expect("still there").name, "Conclave");
+
+        let reopened = Store::open(&path).expect("reopen");
+        assert_eq!(reopened.room(room.id).expect("reloaded").name, "Conclave");
+        assert_eq!(reopened.room_agent_ids(room.id).expect("seats").len(), 1);
+        assert_eq!(reopened.room_thread(room.id).expect("lines").len(), 1);
+
+        reopened.delete_room(room.id).expect("delete");
+        assert!(reopened.room(room.id).is_err());
+        assert!(reopened
+            .list_rooms()
+            .expect("rooms")
+            .iter()
+            .all(|item| item.id != room.id));
+        assert!(reopened.room_agent_ids(room.id).expect("seats gone").is_empty());
+        assert!(reopened.room_thread(room.id).expect("lines gone").is_empty());
+        assert!(reopened.delete_room(room.id).is_err());
+
+        let again = Store::open(&path).expect("still open");
+        let _ = std::fs::remove_file(&path);
+        assert!(again
+            .list_rooms()
+            .expect("rooms")
+            .iter()
+            .all(|item| item.id != room.id));
+        assert!(again.room_thread(room.id).expect("still empty").is_empty());
+        assert!(again.room_agent_ids(room.id).expect("still unseated").is_empty());
+    }
+
+    #[test]
+    fn delete_agent_allows_deleting_any_agent_and_cascades() {
+        let path = std::env::temp_dir().join(format!("focus-delete-agent-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        seed_fixture_agents(&store);
+        let agents = store.list_agents().expect("agents");
+        let diablo = agents.iter().find(|agent| agent.name == "Diablo").expect("diablo");
+        let frey = agents.iter().find(|agent| agent.name == "Frey").expect("frey");
+        let gabiru = agents
+            .iter()
+            .find(|agent| agent.profile.as_deref() == Some("gabiru"))
+            .expect("gabiru");
+
+        let missing = store.delete_agent(i64::MAX).expect_err("missing");
+        assert!(missing.contains("No agent"));
+
+        for agent in [diablo, frey, gabiru] {
+            store.delete_agent(agent.id).expect("any agent can be deleted");
+        }
+
+        let endpoint = Some("http://127.0.0.1:8642/v1");
+        let scribe = store
+            .insert_agent("Scribe", "notes", endpoint, Some(8642), None, None, None)
+            .expect("scribe");
+        let room = store.create_room("Desk", "").expect("room");
+        store.add_room_agent(room.id, scribe.id).expect("seat");
+        store
+            .append_agent_message(scribe.id, "user", "hello")
+            .expect("line");
+        let thread = store
+            .open_scoped_thread("home", "global", scribe.id)
+            .expect("thread");
+        store
+            .append_scoped_message(thread.id, "user", "note")
+            .expect("scoped");
+        store.delete_agent(scribe.id).expect("delete scribe");
+        assert!(store
+            .list_agents()
+            .expect("after scribe")
+            .iter()
+            .all(|agent| agent.id != scribe.id));
+        assert!(store.agent_thread(scribe.id).expect("thread gone").is_empty());
+        assert!(store
+            .room_agent_ids(room.id)
+            .expect("seats")
+            .iter()
+            .all(|id| *id != scribe.id));
+        assert!(store.set_scoped_session(thread.id, "gone").is_err());
+        let gone = store.delete_agent(scribe.id).expect_err("already gone");
+        assert!(gone.contains("No agent"));
+
+        let reopened = Store::open(&path).expect("reopen");
+        let names: Vec<_> = reopened
+            .list_agents()
+            .expect("reload")
+            .into_iter()
+            .map(|agent| agent.name)
+            .collect();
+        let _ = std::fs::remove_file(&path);
+        assert!(names.iter().all(|name| name != "Diablo"));
+        assert!(names.iter().all(|name| name != "Frey"));
+        assert!(names.iter().all(|name| name != "Code"));
+        assert!(names.iter().all(|name| name != "Scribe"));
+    }
+
+    #[test]
+    fn migration_copies_card_diablo_lines_once() {
+        let path = std::env::temp_dir().join(format!(
+            "focus-diablo-copy-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let (card_id, other_id, diablo_id) = {
+            let store = Store::open(&path).expect("open");
+            seed_fixture_agents(&store);
+            let diablo = store
+                .list_agents()
+                .expect("agents")
+                .into_iter()
+                .find(|agent| agent.name == "Diablo")
+                .expect("diablo");
+            let board = store.list_boards().expect("boards").remove(0);
+            let column = store.list_columns(board.id).expect("columns").remove(0);
+            let card = store
+                .add_board_card(board.id, column.id, "Queue")
+                .expect("card");
+            let other = store
+                .add_board_card(board.id, column.id, "Other")
+                .expect("other");
+            store
+                .append_card_diablo_line(card.id, "user", "queue this")
+                .expect("user");
+            store
+                .append_card_diablo_line(card.id, "assistant", "Create, compare, or ignore.")
+                .expect("assistant");
+            store
+                .append_card_diablo_line(other.id, "user", "other card")
+                .expect("other line");
+            (card.id, other.id, diablo.id)
+        };
+        {
+            let conn = rusqlite::Connection::open(&path).expect("rewind");
+            conn.pragma_update(None, "user_version", 27)
+                .expect("version");
+        }
+
+        let store = Store::open(&path).expect("copied");
+        let thread = store
+            .open_scoped_thread("card", &card_id.to_string(), diablo_id)
+            .expect("thread");
+        let messages = store.scoped_messages(thread.id).expect("messages");
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].role, "user");
+        assert_eq!(messages[0].content, "queue this");
+        assert_eq!(messages[1].role, "assistant");
+        assert_eq!(messages[1].content, "Create, compare, or ignore.");
+        let other = store
+            .open_scoped_thread("card", &other_id.to_string(), diablo_id)
+            .expect("other thread");
+        assert_ne!(other.id, thread.id);
+        let other_messages = store.scoped_messages(other.id).expect("other messages");
+        assert_eq!(other_messages.len(), 1);
+        assert_eq!(other_messages[0].content, "other card");
+        let legacy = store.list_card_diablo_lines(card_id).expect("legacy");
+        assert_eq!(legacy.len(), 2);
+
+        store
+            .append_card_diablo_line(card_id, "user", "create")
+            .expect("still on the old table");
+        assert_eq!(store.list_card_diablo_lines(card_id).expect("legacy grew").len(), 3);
+        assert_eq!(store.scoped_messages(thread.id).expect("not switched").len(), 2);
+        drop(store);
+
+        {
+            let conn = rusqlite::Connection::open(&path).expect("rewind again");
+            conn.pragma_update(None, "user_version", 27)
+                .expect("version");
+        }
+        let store = Store::open(&path).expect("idempotent");
+        let thread = store
+            .open_scoped_thread("card", &card_id.to_string(), diablo_id)
+            .expect("same thread");
+        let messages = store.scoped_messages(thread.id).expect("still two");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].content, "queue this");
+        assert_eq!(messages[1].content, "Create, compare, or ignore.");
+    }
+
+    #[test]
+    fn thread_reloads_for_the_same_agent_row() {
+        let path = std::env::temp_dir().join(format!("focus-thread-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+
+        let orchestrator_id = {
+            let store = Store::open(&path).expect("open");
+            seed_fixture_agents(&store);
+            let agents = store.list_agents().expect("agents");
+            let orchestrator = agents
+                .iter()
+                .find(|agent| agent.name == "Constantine Valdor")
+                .expect("orchestrator");
+            let other = agents.iter().find(|agent| agent.name == "Chat").expect("chat");
+            store
+                .append_agent_message(orchestrator.id, "user", "Stay on this row.")
+                .expect("user");
+            store
+                .append_agent_message(orchestrator.id, "assistant", "Kept.")
+                .expect("assistant");
+            assert!(store.agent_thread(other.id).expect("other").is_empty());
+            orchestrator.id
+        };
+
+        let store = Store::open(&path).expect("reopen");
+        let thread = store.agent_thread(orchestrator_id).expect("reload");
+        let _ = std::fs::remove_file(&path);
+
+        assert_eq!(thread.len(), 2);
+        assert_eq!(thread[0].agent_id, orchestrator_id);
+        assert_eq!(thread[0].content, "Stay on this row.");
+        assert_eq!(thread[1].role, "assistant");
+        assert_eq!(thread[1].content, "Kept.");
+    }
+
+    #[test]
+    fn edits_agent_fields_and_keeps_mainrig() {
+        let path = std::env::temp_dir().join(format!("focus-edit-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        seed_fixture_agents(&store);
+        let orchestrator = store
+            .list_agents()
+            .expect("agents")
+            .into_iter()
+            .find(|agent| agent.name == "Constantine Valdor")
+            .expect("orchestrator");
+        let saved = store
+            .update_agent(
+                orchestrator.id,
+                "Constantine Valdor",
+                "orchestrator",
+                Some("http://127.0.0.1:8642/v1"),
+                Some(8642),
+                Some("hermes-agent"),
+                None,
+                None,
+            )
+            .expect("save");
+        let reloaded = Store::open(&path)
+            .expect("reopen")
+            .list_agents()
+            .expect("list")
+            .into_iter()
+            .find(|agent| agent.id == orchestrator.id)
+            .expect("row");
+        assert_eq!(saved.role, "orchestrator");
+        assert_eq!(reloaded.role, "orchestrator");
+        assert_eq!(reloaded.model.as_deref(), Some("hermes-agent"));
+
+        let added = store
+            .insert_agent(
+                "Akane",
+                "laptop",
+                Some("http://127.0.0.1:8642/v1"),
+                Some(8642),
+                None,
+                None,
+                Some("/home/user/.hermes/peers/peer.env"),
+            )
+            .expect("add");
+        let found = store
+            .list_agents()
+            .expect("list after add")
+            .into_iter()
+            .find(|agent| agent.id == added.id)
+            .expect("new row");
+        let room = store
+            .create_room("Desk", "Shared room for the agents on this desk.")
+            .expect("room");
+        store
+            .add_room_agent(room.id, orchestrator.id)
+            .expect("add member");
+        store.add_room_agent(room.id, added.id).expect("add second");
+        store
+            .remove_room_agent(room.id, added.id)
+            .expect("remove");
+        let members = store.room_agent_ids(room.id).expect("members");
+        assert_eq!(members, vec![orchestrator.id]);
+        store
+            .append_room_message(room.id, "user", "You", "This stays on the room.")
+            .expect("say");
+        let reopened = Store::open(&path).expect("reopen room");
+        let lines = reopened.room_thread(room.id).expect("room thread");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].content, "This stays on the room.");
+        assert_eq!(found.name, "Akane");
+        assert_eq!(
+            found.env_path.as_deref(),
+            Some("/home/user/.hermes/peers/peer.env")
+        );
+        assert!(store
+            .update_agent(
+                orchestrator.id,
+                "Constantine Valdor",
+                "orchestrator",
+                Some("http://127.0.0.1:9/v1"),
+                Some(9),
+                None,
+                None,
+                None,
+            )
+            .is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    #[ignore = "touches the user's live Focus database"]
+    fn upgrade_user_database() {
+        let home = std::env::var("HOME").expect("HOME");
+        let path = std::path::PathBuf::from(home).join(".local/share/calibrate.desk.focus/focus.db");
+        if !path.exists() {
+            return;
+        }
+        let store = Store::open(&path).expect("open");
+        let agents = store.list_agents().expect("agents");
+        for agent in &agents {
+            eprintln!(
+                "{} | {} | {:?} | {:?}",
+                agent.id, agent.name, agent.role, agent.endpoint
+            );
+        }
+        assert!(agents.iter().any(|a| a.name == "Constantine Valdor"));
+    }
+
+    #[test]
+    fn board_card_moves_and_reloads() {
+        let path = std::env::temp_dir().join(format!("focus-board-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        let board = store.list_boards().expect("boards").remove(0);
+        let columns = store.list_columns(board.id).expect("columns");
+        let today = columns.iter().find(|column| column.name == "Today").expect("today");
+        let week = columns.iter().find(|column| column.name == "Week").expect("week");
+        let routines = columns
+            .iter()
+            .find(|column| column.name == "Routines")
+            .expect("routines");
+        let note = store
+            .add_board_card(board.id, today.id, " Write the note ")
+            .expect("add today");
+        let water = store
+            .add_board_card(board.id, routines.id, "Water")
+            .expect("add routines");
+        assert!(store.add_board_card(board.id, today.id, "  ").is_err());
+        assert!(store.add_board_card(board.id, 0, "Later").is_err());
+        let moved = store.move_board_card(note.id, week.id, None).expect("move");
+        assert_eq!(moved.column_id, week.id);
+        assert_eq!(moved.title, "Write the note");
+        let reopened = Store::open(&path).expect("reopen");
+        let cards = reopened.list_board_cards(board.id).expect("list");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(cards.len(), 2);
+        assert!(cards.iter().any(|card| card.id == moved.id && card.column_id == week.id));
+        assert!(cards
+            .iter()
+            .any(|card| card.id == water.id && card.column_id == routines.id));
+        assert!(cards.iter().all(|card| card.column_id != today.id));
+    }
+
+    #[test]
+    fn boards_keep_their_own_columns() {
+        let path = std::env::temp_dir().join(format!("focus-boards-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        let first = store.list_boards().expect("boards").remove(0);
+        let second = store.create_board("Kitchen").expect("create");
+        let renamed = store
+            .rename_column(
+                store.list_columns(second.id).expect("cols").remove(0).id,
+                "Prep",
+            )
+            .expect("rename");
+        assert_eq!(renamed[0].name, "Prep");
+        let first_names: Vec<_> = store
+            .list_columns(first.id)
+            .expect("first")
+            .into_iter()
+            .map(|column| column.name)
+            .collect();
+        assert_eq!(first_names, vec!["Today", "Week", "Routines"]);
+        let prep = store.list_columns(second.id).expect("second").remove(0);
+        store
+            .add_board_card(second.id, prep.id, "Stock")
+            .expect("card");
+        assert!(store.list_board_cards(first.id).expect("empty").is_empty());
+        let stock = store.list_board_cards(second.id).expect("one");
+        assert_eq!(stock.len(), 1);
+        assert!(stock[0].card_date.is_none());
+        assert!(stock[0].at_time.is_none());
+        assert!(stock[0].description.is_none());
+        store
+            .set_board_card_date(stock[0].id, Some("2026-12-05"))
+            .expect("date");
+        assert!(store.dated_board_cards().expect("hidden").is_empty());
+        store
+            .set_board_card_type(stock[0].id, "advanced")
+            .expect("advanced");
+        store
+            .set_board_card_time(stock[0].id, Some("09:30"))
+            .expect("time");
+        store
+            .set_board_card_description(stock[0].id, "Buy flour")
+            .expect("note");
+        assert_eq!(store.dated_board_cards().expect("dated").len(), 1);
+        store
+            .set_board_card_type(stock[0].id, "simple")
+            .expect("simple");
+        assert!(store.dated_board_cards().expect("hidden again").is_empty());
+        store
+            .set_board_card_type(stock[0].id, "advanced")
+            .expect("advanced again");
+        let gone = store.delete_board(second.id).expect("delete board");
+        assert!(gone.iter().all(|board| board.id != second.id));
+        assert!(store.dated_board_cards().expect("dated").is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn board_card_edits_and_deletes() {
+        let path = std::env::temp_dir().join(format!("focus-board-edit-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        let board = store.list_boards().expect("boards").remove(0);
+        let columns = store.list_columns(board.id).expect("columns");
+        let today = columns.iter().find(|column| column.name == "Today").expect("today");
+        let week = columns.iter().find(|column| column.name == "Week").expect("week");
+        let note = store
+            .add_board_card(board.id, today.id, "Write the note")
+            .expect("add");
+        let kept = store
+            .add_board_card(board.id, week.id, "Keep")
+            .expect("keep");
+        assert!(store.update_board_card(note.id, "  ").is_err());
+        let edited = store
+            .update_board_card(note.id, " Revise the note ")
+            .expect("edit");
+        assert_eq!(edited.title, "Revise the note");
+        assert_eq!(edited.column_id, today.id);
+        assert!(store.delete_board_card(note.id).is_err());
+        store.archive_board_card(note.id).expect("archive");
+        store.delete_board_card(note.id).expect("delete");
+        assert!(store.delete_board_card(note.id).is_err());
+        let cards = Store::open(&path)
+            .expect("reopen")
+            .list_board_cards(board.id)
+            .expect("list");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].id, kept.id);
+        assert_eq!(cards[0].title, "Keep");
+    }
+
+    #[test]
+    fn draft_saves_and_pushes_one_way() {
+        let path = std::env::temp_dir().join(format!("focus-draft-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        assert!(store.latest_draft().expect("empty").is_none());
+        let created = store
+            .save_draft(None, "Note", "# Hello")
+            .expect("create");
+        let saved = store
+            .save_draft(Some(created.id), "Note", "# Hello\n\nMore")
+            .expect("update");
+        assert_eq!(saved.id, created.id);
+        let reopened = Store::open(&path).expect("reopen");
+        let loaded = reopened.latest_draft().expect("latest").expect("row");
+        assert_eq!(loaded.body, "# Hello\n\nMore");
+        reopened
+            .push_draft_to_board(loaded.id, "week")
+            .expect("push");
+        assert!(reopened.push_draft_to_board(loaded.id, "dump").is_err());
+        let board = reopened.list_boards().expect("boards").remove(0);
+        let cards = reopened.list_board_cards(board.id).expect("cards");
+        let still = reopened.latest_draft().expect("still").expect("row");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].title, "Note");
+        let columns = reopened.list_columns(board.id).expect("columns");
+        let week = columns.iter().find(|column| column.position == 1).expect("week");
+        assert_eq!(cards[0].column_id, week.id);
+        assert_eq!(still.body, "# Hello\n\nMore");
+    }
+
+    #[test]
+    fn calendar_keeps_entries_and_reads_dated_cards() {
+        let path = std::env::temp_dir().join(format!("focus-calendar-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        let board = store.list_boards().expect("boards").remove(0);
+        let today = store
+            .list_columns(board.id)
+            .expect("columns")
+            .into_iter()
+            .find(|column| column.name == "Today")
+            .expect("today");
+        let card = store
+            .add_board_card(board.id, today.id, "Pay the bill")
+            .expect("card");
+        store
+            .set_board_card_type(card.id, "advanced")
+            .expect("advanced");
+        store
+            .set_board_card_date(card.id, Some("2026-12-01"))
+            .expect("date");
+        assert!(store
+            .set_board_card_date(card.id, Some("tomorrow"))
+            .is_err());
+        let entry = store
+            .add_calendar_event("2026-12-01", "task", " Call Diablo ", Some("09:30"))
+            .expect("entry");
+        assert!(store
+            .add_calendar_event("2026-12-01", "reminder", "no", None)
+            .is_err());
+        assert!(store
+            .add_calendar_event("2026-12-01", "note", "Late", Some("25:00"))
+            .is_err());
+        let reopened = Store::open(&path).expect("reopen");
+        let events = reopened.list_calendar_events().expect("events");
+        let dated = reopened.dated_board_cards().expect("dated");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].id, entry.id);
+        assert_eq!(events[0].text, "Call Diablo");
+        assert_eq!(events[0].kind, "task");
+        assert_eq!(events[0].at_time.as_deref(), Some("09:30"));
+        assert_eq!(dated.len(), 1);
+        assert_eq!(dated[0].card_date.as_deref(), Some("2026-12-01"));
+        assert_eq!(dated[0].title, "Pay the bill");
+        assert!(store
+            .set_board_card_date(card.id, Some("2026-02-31"))
+            .is_err());
+        let edited = reopened
+            .update_calendar_event(entry.id, " Call again ", None)
+            .expect("edit entry");
+        assert_eq!(edited.text, "Call again");
+        assert!(edited.at_time.is_none());
+        reopened.delete_calendar_event(entry.id).expect("delete entry");
+        assert!(reopened.list_calendar_events().expect("gone").is_empty());
+        assert!(reopened.delete_calendar_event(entry.id).is_err());
+    }
+
+    #[test]
+    fn diablo_mark_history_and_reminder() {
+        let path = std::env::temp_dir().join(format!("focus-diablo-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        let board = store.list_boards().expect("boards").remove(0);
+        let today = store
+            .list_columns(board.id)
+            .expect("columns")
+            .into_iter()
+            .find(|column| column.name == "Today")
+            .expect("today");
+        let card = store
+            .add_board_card(board.id, today.id, "Pay the bill")
+            .expect("card");
+        assert!(store.diablo_calendar_request(card.id).is_err());
+        store
+            .set_board_card_diablo_mark(card.id, true)
+            .expect("mark");
+        assert!(store.diablo_calendar_request(card.id).is_err());
+        store
+            .set_board_card_type(card.id, "advanced")
+            .expect("advanced");
+        store
+            .set_board_card_date(card.id, Some("2026-12-01"))
+            .expect("date");
+        store
+            .set_board_card_time(card.id, Some("09:30"))
+            .expect("time");
+        let message = store.diablo_calendar_request(card.id).expect("message");
+        assert!(message.starts_with("/workspace-calendar\n"));
+        assert!(message.contains(&format!("card_id: {}", card.id)));
+        assert!(message.contains("date: 2026-12-01"));
+        assert!(message.contains("time: 09:30"));
+        store
+            .set_board_card_reminder(card.id, Some(15))
+            .expect("lead");
+        assert!(store
+            .set_board_card_reminder(card.id, Some(-1))
+            .is_err());
+        assert!(store
+            .due_board_cards("2026-12-01 09:00")
+            .expect("early")
+            .is_empty());
+        assert_eq!(
+            store
+                .due_board_cards("2026-12-01 09:15")
+                .expect("due")
+                .len(),
+            1
+        );
+        store
+            .set_board_card_completed(card.id, true)
+            .expect("complete");
+        assert!(store
+            .due_board_cards("2026-12-01 09:15")
+            .expect("quiet")
+            .is_empty());
+        let events = store.list_card_events(card.id).expect("events");
+        assert!(events.iter().any(|event| event.field == "diablo" && event.actor == "desk"));
+        assert!(events.iter().any(|event| event.field == "completion"));
+        assert!(events.iter().any(|event| event.field == "date"));
+        store
+            .set_board_card_completed(card.id, false)
+            .expect("reopen");
+        store.archive_board_card(card.id).expect("archive");
+        assert!(store
+            .due_board_cards("2026-12-01 12:00")
+            .expect("archived")
+            .is_empty());
+        let filed = store.list_card_events(card.id).expect("filed");
+        assert!(filed.iter().any(|event| event.field == "archive"));
+        store.delete_board_card(card.id).expect("delete");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_card_keeps_its_own_diablo_thread() {
+        let path = std::env::temp_dir().join(format!("focus-diablo-thread-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        let board = store.list_boards().expect("boards").remove(0);
+        let today = store
+            .list_columns(board.id)
+            .expect("columns")
+            .into_iter()
+            .find(|column| column.name == "Today")
+            .expect("today");
+        let first = store.add_board_card(board.id, today.id, "Pay the bill").expect("first");
+        let second = store.add_board_card(board.id, today.id, "Walk").expect("second");
+        store
+            .append_card_diablo_line(first.id, "user", "/workspace-calendar\ncard_id: 1")
+            .expect("open");
+        store
+            .append_card_diablo_line(first.id, "assistant", "Create, compare, or ignore.")
+            .expect("reply");
+        store
+            .append_card_diablo_line(first.id, "user", "create")
+            .expect("choice");
+        let turns = store.card_diablo_turns(first.id).expect("turns");
+        assert_eq!(turns.len(), 3);
+        assert_eq!(turns[2], ("user".to_string(), "create".to_string()));
+        assert!(store.list_card_diablo_lines(second.id).expect("other").is_empty());
+        assert!(store.append_card_diablo_line(first.id, "note", "no").is_err());
+        store.archive_board_card(first.id).expect("archive");
+        store.delete_board_card(first.id).expect("delete");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn completing_a_card_keeps_its_column_and_calendar() {
+        let path = std::env::temp_dir().join(format!("focus-complete-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        let board = store.list_boards().expect("boards").remove(0);
+        let today = store
+            .list_columns(board.id)
+            .expect("columns")
+            .into_iter()
+            .find(|column| column.name == "Today")
+            .expect("today");
+        let card = store
+            .add_board_card(board.id, today.id, "Pay the bill")
+            .expect("card");
+        assert!(card.completed_at.is_none());
+        store
+            .set_board_card_type(card.id, "advanced")
+            .expect("advanced");
+        store
+            .set_board_card_date(card.id, Some("2026-12-01"))
+            .expect("date");
+        let done = store
+            .set_board_card_completed(card.id, true)
+            .expect("complete");
+        let again = store
+            .set_board_card_completed(card.id, true)
+            .expect("complete again");
+        assert_eq!(again.completed_at, done.completed_at);
+        assert!(again.completed_at.is_some());
+        assert_eq!(again.column_id, today.id);
+        assert_eq!(again.position, card.position);
+        assert_eq!(again.card_type, "advanced");
+        assert_eq!(again.card_date.as_deref(), Some("2026-12-01"));
+        assert!(store
+            .list_board_cards(board.id)
+            .expect("list")
+            .iter()
+            .any(|item| item.id == card.id && item.completed_at.is_some()));
+        assert_eq!(store.dated_board_cards().expect("dated").len(), 1);
+        assert_eq!(
+            store.delete_column(today.id).expect_err("occupied"),
+            "Move the cards off this column first."
+        );
+        let reopened = store
+            .set_board_card_completed(card.id, false)
+            .expect("reopen");
+        assert!(reopened.completed_at.is_none());
+        assert_eq!(reopened.column_id, today.id);
+        assert_eq!(reopened.card_date.as_deref(), Some("2026-12-01"));
+        assert!(store.set_board_card_completed(0, true).is_err());
+        let persisted = Store::open(&path)
+            .expect("reload")
+            .list_board_cards(board.id)
+            .expect("list");
+        let _ = std::fs::remove_file(&path);
+        assert!(persisted.iter().any(|item| item.id == card.id && item.completed_at.is_none()));
+    }
+
+    #[test]
+    fn archiving_a_card_hides_it_until_restore() {
+        let path = std::env::temp_dir().join(format!("focus-archive-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        let board = store.list_boards().expect("boards").remove(0);
+        let today = store
+            .list_columns(board.id)
+            .expect("columns")
+            .into_iter()
+            .find(|column| column.name == "Today")
+            .expect("today");
+        let card = store
+            .add_board_card(board.id, today.id, "Pay the bill")
+            .expect("card");
+        store
+            .set_board_card_type(card.id, "advanced")
+            .expect("advanced");
+        store
+            .set_board_card_date(card.id, Some("2026-12-01"))
+            .expect("date");
+        store
+            .set_board_card_completed(card.id, true)
+            .expect("complete");
+        assert_eq!(
+            store.delete_board_card(card.id).expect_err("active"),
+            "Archive a card before deleting it."
+        );
+        let archived = store.archive_board_card(card.id).expect("archive");
+        let again = store.archive_board_card(card.id).expect("archive again");
+        assert_eq!(again.archived_at, archived.archived_at);
+        assert!(again.archived_at.is_some());
+        assert_eq!(again.column_id, today.id);
+        assert_eq!(again.completed_at, archived.completed_at);
+        assert_eq!(again.card_date.as_deref(), Some("2026-12-01"));
+        assert!(store.list_board_cards(board.id).expect("open").is_empty());
+        assert!(store.dated_board_cards().expect("calendar").is_empty());
+        assert_eq!(store.list_archived_board_cards(board.id).expect("archived").len(), 1);
+        assert_eq!(
+            store.delete_column(today.id).expect_err("occupied"),
+            "Move the cards off this column first."
+        );
+        let restored = store.restore_board_card(card.id).expect("restore");
+        assert!(restored.archived_at.is_none());
+        assert_eq!(restored.column_id, today.id);
+        assert!(restored.completed_at.is_some());
+        assert_eq!(store.dated_board_cards().expect("back").len(), 1);
+        store.archive_board_card(card.id).expect("archive again");
+        let left = store.delete_board_card(card.id).expect("delete");
+        assert!(left.is_empty());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_card_can_take_a_slot_and_a_column_can_move() {
+        let path = std::env::temp_dir().join(format!("focus-slot-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        let board = store.list_boards().expect("boards").remove(0);
+        let columns = store.list_columns(board.id).expect("columns");
+        let today = columns.iter().find(|column| column.name == "Today").expect("today");
+        let week = columns.iter().find(|column| column.name == "Week").expect("week");
+        let first = store.add_board_card(board.id, today.id, "First").expect("first");
+        let second = store.add_board_card(board.id, today.id, "Second").expect("second");
+        store
+            .move_board_card(second.id, today.id, Some(0))
+            .expect("slot");
+        let ordered = store.list_board_cards(board.id).expect("list");
+        let today_titles: Vec<_> = ordered
+            .iter()
+            .filter(|card| card.column_id == today.id)
+            .map(|card| card.title.as_str())
+            .collect();
+        assert_eq!(today_titles, vec!["Second", "First"]);
+        store.move_board_card(first.id, today.id, None).expect("same");
+        let still = store.list_board_cards(board.id).expect("still");
+        assert_eq!(
+            still.iter().find(|card| card.id == first.id).expect("first").position,
+            ordered.iter().find(|card| card.id == first.id).expect("was").position
+        );
+        let moved = store
+            .move_board_card(second.id, week.id, Some(0))
+            .expect("week");
+        assert_eq!(moved.column_id, week.id);
+        assert_eq!(moved.lane, "Week");
+        store.rename_column(week.id, "Soon").expect("rename");
+        let renamed = store.list_board_cards(board.id).expect("renamed");
+        assert_eq!(
+            renamed.iter().find(|card| card.id == second.id).expect("second").lane,
+            "Soon"
+        );
+        let shifted = store.move_column(week.id, 0).expect("column");
+        assert_eq!(shifted[0].id, week.id);
+        let placed = store
+            .place_board_card(first.id, week.id, None, Some("frey"))
+            .expect("place");
+        assert_eq!(placed.column_id, week.id);
+        assert_eq!(placed.assignee.as_deref(), Some("frey"));
+        let stayed = store.list_board_cards(board.id).expect("stayed");
+        let before = stayed
+            .iter()
+            .find(|card| card.id == second.id)
+            .expect("second")
+            .column_id;
+        assert_eq!(
+            store
+                .place_board_card(second.id, today.id, None, Some("someone"))
+                .expect_err("bad assignee"),
+            "Assignee is default, frey, or gabiru."
+        );
+        let after = store.list_board_cards(board.id).expect("after");
+        assert_eq!(
+            after.iter().find(|card| card.id == second.id).expect("second").column_id,
+            before
+        );
+        assert!(after
+            .iter()
+            .find(|card| card.id == second.id)
+            .expect("second")
+            .assignee
+            .is_none());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn a_card_priority_is_one_through_five() {
+        let path = std::env::temp_dir().join(format!("focus-priority-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        let board = store.list_boards().expect("boards").remove(0);
+        let today = store
+            .list_columns(board.id)
+            .expect("columns")
+            .into_iter()
+            .next()
+            .expect("column");
+        let card = store.add_board_card(board.id, today.id, "Rank").expect("add");
+        assert!(card.priority.is_none());
+        let set = store.set_board_card_priority(card.id, Some(99)).expect("set");
+        assert_eq!(set.priority, Some(99));
+        assert_eq!(
+            store
+                .set_board_card_priority(card.id, Some(100))
+                .expect_err("range"),
+            "Priority is 1 through 99, or empty."
+        );
+        let cleared = store.set_board_card_priority(card.id, None).expect("clear");
+        assert!(cleared.priority.is_none());
+        let events = store.list_card_events(card.id).expect("events");
+        assert!(events.iter().any(|event| event.field == "priority"));
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn existing_boards_sit_in_general_and_can_move() {
+        let path = std::env::temp_dir().join(format!("focus-groups-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        let groups = store.list_board_groups().expect("groups");
+        assert_eq!(groups[0].name, "General");
+        let boards = store.list_boards().expect("boards");
+        assert!(boards.iter().all(|board| board.group_id == groups[0].id));
+        let house = store.create_board_group("House").expect("house");
+        let first = boards[0].id;
+        let moved = store.move_board(first, house.id, 0).expect("move");
+        assert_eq!(
+            moved.iter().find(|board| board.id == first).expect("moved").group_id,
+            house.id
+        );
+        let software = store.create_board_in("Desk", Some(groups[0].id)).expect("desk");
+        assert_eq!(software.group_id, groups[0].id);
+        let housed = store.create_board_in("Kitchen", Some(house.id)).expect("kitchen");
+        let left = store.delete_board_group(house.id).expect("delete group");
+        assert!(left.iter().all(|group| group.id != house.id));
+        let boards = store.list_boards().expect("boards");
+        assert_eq!(
+            boards.iter().find(|board| board.id == first).expect("first").group_id,
+            groups[0].id
+        );
+        assert_eq!(
+            boards.iter().find(|board| board.id == housed.id).expect("housed").group_id,
+            groups[0].id
+        );
+        assert!(store.delete_board_group(groups[0].id).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn rename_and_copy_keep_the_board_cards() {
+        let path = std::env::temp_dir().join(format!("focus-copy-board-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        let board = store.list_boards().expect("boards").remove(0);
+        let today = store
+            .list_columns(board.id)
+            .expect("columns")
+            .into_iter()
+            .find(|column| column.name == "Today")
+            .expect("today");
+        store
+            .add_board_card(board.id, today.id, "Milk")
+            .expect("card");
+        let renamed = store.rename_board(board.id, " Groceries ").expect("rename");
+        assert_eq!(renamed.name, "Groceries");
+        assert!(store.rename_board(board.id, "  ").is_err());
+        let copy = store.copy_board(board.id, board.group_id).expect("copy");
+        assert_ne!(copy.id, board.id);
+        assert_eq!(copy.name, "Groceries");
+        assert_eq!(copy.group_id, board.group_id);
+        let cards = store.list_board_cards(copy.id).expect("cards");
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].title, "Milk");
+        assert_ne!(cards[0].column_id, today.id);
+        let house = store.rename_board_group(board.group_id, "Pantry").expect("group");
+        assert_eq!(house.name, "Pantry");
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn send_chat_does_not_append_to_an_archived_thread() {
+        let path = std::env::temp_dir().join(format!(
+            "focus-chat-readonly-{}.db",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        let thread = store.create_chat_thread().expect("thread");
+        store
+            .conn
+            .execute(
+                "INSERT INTO chat_messages (thread_id, role, content, created_at)
+                 VALUES (?1, 'user', 'Kept line', '2026-12-01T00:00:00.000Z')",
+                [thread.id],
+            )
+            .expect("seed");
+        let err = store
+            .send_chat(thread.id, "A new line")
+            .expect_err("read only");
+        assert_eq!(err, "This chat thread is read-only.");
+        let lines = store.chat_lines(thread.id).expect("lines");
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].role, "user");
+        assert_eq!(lines[0].content, "Kept line");
+        let threads = store.list_chat_threads().expect("threads");
+        assert_eq!(threads[0].id, thread.id);
+        assert_eq!(threads[0].title, "New chat");
+        let reopened = Store::open(&path).expect("reopen");
+        let _ = std::fs::remove_file(&path);
+        let kept = reopened.chat_lines(thread.id).expect("kept");
+        assert_eq!(kept.len(), 1);
+        assert_eq!(kept[0].content, "Kept line");
+        assert_eq!(
+            reopened.list_chat_threads().expect("listed")[0].id,
+            thread.id
+        );
+    }
+
+    #[test]
+    fn reader_notes_and_highlights_keep_a_marker() {
+        let path = std::env::temp_dir().join(format!("focus-reader-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        let book = store.list_books().expect("books").into_iter().next().expect("book");
+        assert!(store.add_book_note(book.id, "  ", "Chapter 1").is_err());
+        store
+            .add_book_note(book.id, "The first level includes the ones under it.", "Chapter 1")
+            .expect("note");
+        store
+            .add_book_highlight(book.id, "Inspectional reading", "Page 18")
+            .expect("highlight");
+        let reopened = Store::open(&path).expect("reopen");
+        let notes = reopened.list_book_notes(book.id).expect("notes");
+        let marks = reopened.list_book_highlights(book.id).expect("marks");
+        let _ = std::fs::remove_file(&path);
+        let added = notes.iter().find(|note| note.location == "Chapter 1").expect("added");
+        assert_eq!(added.content, "The first level includes the ones under it.");
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].location, "Page 18");
+        assert_eq!(marks[0].book_id, book.id);
+    }
+
+    #[test]
+    fn shelf_adds_a_book_by_title() {
+        let path = std::env::temp_dir().join(format!("focus-shelf-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        assert!(store.add_book("  ", "Someone").is_err());
+        let added = store.add_book(" The Iliad ", "Homer").expect("add");
+        let reopened = Store::open(&path).expect("reopen");
+        let books = reopened.list_books().expect("books");
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(added.title, "The Iliad");
+        assert!(books.iter().any(|book| book.id == added.id && book.author == "Homer"));
+    }
+
+    #[test]
+    fn renames_fil_on_migration() {
+        let path = std::env::temp_dir().join(format!("focus-fil-migrate-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+
+        {
+            let conn = rusqlite::Connection::open(&path).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE agents (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    role TEXT NOT NULL,
+                    last_active TEXT
+                );
+                INSERT INTO agents (name, role) VALUES ('FIL', 'main agent');
+                PRAGMA user_version = 1;",
+            )
+            .unwrap();
+        }
+
+        let store = Store::open(&path).expect("open");
+        let agents = store.list_agents().expect("list");
+        let _ = std::fs::remove_file(&path);
+
+        assert!(agents.iter().any(|a| a.name == "Constantine Valdor"));
+        assert!(!agents.iter().any(|a| a.name == "FIL"));
+    }
+
+    #[test]
+    fn audited_card_updates_record_events_and_reset_reminded_at() {
+        let path = std::env::temp_dir().join(format!("focus-audited-card-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+        let board = store.list_boards().expect("boards").remove(0);
+        let column = store.list_columns(board.id).expect("columns").remove(0);
+        let card = store
+            .add_board_card(board.id, column.id, "Check alarm")
+            .expect("add");
+        store.set_board_card_type(card.id, "advanced").expect("type");
+        store.set_board_card_date(card.id, Some("2026-12-08")).expect("date");
+        store.set_board_card_time(card.id, Some("10:00")).expect("time");
+        store.set_board_card_reminder(card.id, Some(15)).expect("reminder");
+
+        let events_before_dismiss = store.list_card_events(card.id).expect("events").len();
+        let dismissed = store.dismiss_board_card_reminder(card.id).expect("dismiss");
+        assert!(dismissed.reminded_at.is_some());
+        // dismiss_board_card_reminder stays unaudited per ADR-0012
+        assert_eq!(
+            store.list_card_events(card.id).expect("events").len(),
+            events_before_dismiss
+        );
+
+        // No-op reminder call keeps reminded_at intact and writes no duplicate event
+        let same = store.set_board_card_reminder(card.id, Some(15)).expect("same");
+        assert!(same.reminded_at.is_some());
+        assert_eq!(
+            store.list_card_events(card.id).expect("events").len(),
+            events_before_dismiss
+        );
+
+        // Changing reminder lead clears reminded_at (ADR-0013) and records an event (ADR-0012)
+        let updated = store.set_board_card_reminder(card.id, Some(30)).expect("lead");
+        assert!(updated.reminded_at.is_none());
+        let events = store.list_card_events(card.id).expect("events");
+        assert_eq!(events.len(), events_before_dismiss + 1);
+        assert_eq!(events.last().expect("last").field, "reminder");
+        assert_eq!(events.last().expect("last").old_value.as_deref(), Some("15"));
+        assert_eq!(events.last().expect("last").new_value.as_deref(), Some("30"));
+
+        // Re-dismiss then change date -> reminded_at cleared again
+        let dismissed_again = store.dismiss_board_card_reminder(card.id).expect("dismiss2");
+        assert!(dismissed_again.reminded_at.is_some());
+        let moved_date = store
+            .set_board_card_date(card.id, Some("2026-12-09"))
+            .expect("new date");
+        assert!(moved_date.reminded_at.is_none());
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn focus_lines_sitting_pin_graduate_and_idempotent_legacy_import() {
+        let path = std::env::temp_dir().join(format!("focus-phase3-focus-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+
+        let line = store.add_focus_line("Review Phase 3 spec").expect("add");
+        assert!(!line.done);
+        let renamed = store.update_focus_line(line.id, "Review Phase 3").expect("rename");
+        assert_eq!(renamed.text, "Review Phase 3");
+
+        let imported = store
+            .import_focus_legacy(
+                &[
+                    ("Review Phase 3".to_string(), false),
+                    ("Legacy line".to_string(), true),
+                ],
+                "Legacy sitting notes",
+            )
+            .expect("import");
+        assert_eq!(imported.len(), 2);
+        let sitting = store.focus_sitting().expect("sitting");
+        assert_eq!(sitting.body, "Legacy sitting notes");
+
+        // Re-importing does not duplicate or overwrite existing sitting text
+        store.save_focus_sitting("Updated sitting").expect("save sitting");
+        let imported_again = store
+            .import_focus_legacy(&[("Legacy line".to_string(), true)], "Old text")
+            .expect("import2");
+        assert_eq!(imported_again.len(), 2);
+        assert_eq!(store.focus_sitting().expect("sitting2").body, "Updated sitting");
+
+        // Pin card, archive card -> pin clears gracefully
+        let board = store.list_boards().expect("boards").remove(0);
+        let column = store.list_columns(board.id).expect("columns").remove(0);
+        let card = store.add_board_card(board.id, column.id, "Pinned task").expect("card");
+        let pinned = store.set_focus_pinned_card(Some(card.id)).expect("pin");
+        assert_eq!(pinned.pinned_card_id, Some(card.id));
+        store.archive_board_card(card.id).expect("archive");
+        assert_eq!(store.focus_sitting().expect("cleared").pinned_card_id, None);
+
+        // Graduate Focus line -> creates board card and marks line done
+        let grad = store
+            .graduate_focus_line(line.id, board.id, column.id)
+            .expect("graduate");
+        assert_eq!(grad.title, "Review Phase 3");
+        let lines = store.list_focus_lines().expect("lines");
+        assert!(lines.iter().any(|l| l.id == line.id && l.done));
+
+        store.delete_focus_line(line.id).expect("delete");
+        assert_eq!(store.list_focus_lines().expect("after delete").len(), 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn lyceum_multi_draft_and_board_column_push() {
+        let path = std::env::temp_dir().join(format!("focus-phase3-lyceum-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+
+        let d1 = store
+            .save_draft_meta(
+                None,
+                "Custodes Notes",
+                "Golden armor and vigil.",
+                "Lore",
+                &["40k".to_string(), "custodes".to_string()],
+            )
+            .expect("d1");
+        let d2 = store
+            .save_draft_meta(None, "Shopping List", "Coffee beans", "Personal", &[])
+            .expect("d2");
+        assert_eq!(store.list_drafts(None).expect("all").len(), 2);
+        assert_eq!(store.list_drafts(Some("custodes")).expect("search").len(), 1);
+        assert_eq!(store.get_draft(d1.id).expect("get").folder, "Lore");
+
+        let guard = store.mcp_guard(McpGuardTarget::Draft, d1.id).expect("guard");
+        assert!(!guard.updated_at.is_empty());
+
+        let board = store.list_boards().expect("boards").remove(0);
+        let column = store.list_columns(board.id).expect("columns").remove(0);
+        let pushed = store
+            .push_draft_to_board_column(d1.id, board.id, column.id, true)
+            .expect("push");
+        assert_eq!(pushed.title, "Custodes Notes");
+        assert_eq!(pushed.description.as_deref(), Some("Golden armor and vigil."));
+
+        store.delete_draft(d2.id).expect("delete");
+        assert_eq!(store.list_drafts(None).expect("left").len(), 1);
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn library_crud_sources_search_and_guards() {
+        let path = std::env::temp_dir().join(format!("focus-phase3-library-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+
+        let book = store
+            .add_book_with_source(
+                "Meditations",
+                "Marcus Aurelius",
+                "pdf",
+                "/tmp/meditations.pdf",
+                "",
+            )
+            .expect("add");
+        assert_eq!(book.source_kind, "pdf");
+        let updated = store
+            .update_book(book.id, "Meditations (Hays)", "Marcus Aurelius", "finished", None, None)
+            .expect("update");
+        assert_eq!(updated.status, "finished");
+
+        let note = store.add_book_note(book.id, "Obstacle is the way", "Book 5").expect("note");
+        let note = store
+            .update_book_note(note.id, "The obstacle becomes the way", "Book 5.20")
+            .expect("edit note");
+        assert_eq!(note.location, "Book 5.20");
+
+        let mark = store
+            .add_book_highlight(book.id, "Waste no more time", "Book 10")
+            .expect("mark");
+        let mark = store
+            .update_book_highlight(mark.id, "Waste no more time arguing", "Book 10.16")
+            .expect("edit mark");
+        assert_eq!(mark.location, "Book 10.16");
+
+        let hits = store.search_library("obstacle").expect("search");
+        assert_eq!(hits.notes.len(), 1);
+        let book_guard = store.mcp_guard(McpGuardTarget::Book, book.id).expect("book guard");
+        assert_eq!(book_guard.child_count, 2);
+        assert!(store.mcp_guard(McpGuardTarget::BookNote, note.id).is_ok());
+        assert!(store.mcp_guard(McpGuardTarget::BookHighlight, mark.id).is_ok());
+
+        store.delete_book_note(note.id).expect("del note");
+        store.delete_book_highlight(mark.id).expect("del mark");
+        store.delete_book(book.id).expect("del book");
+        assert!(store.get_book(book.id).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+}

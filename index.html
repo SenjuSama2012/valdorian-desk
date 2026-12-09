@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Valdorian Desk</title>
+    <script>
+      (function () {
+        try {
+          var stored = localStorage.getItem("app-theme") || "system";
+          var theme = stored;
+          if (theme === "system") {
+            theme = matchMedia("(prefers-color-scheme: dark)").matches ? "dark" : "light";
+          }
+          if (theme !== "light" && theme !== "dark") {
+            theme = "light";
+          }
+          document.documentElement.classList.add(theme);
+          document.documentElement.style.colorScheme = theme;
+          var text = localStorage.getItem("desk-text-size");
+          if (text === "small" || text === "large") {
+            document.documentElement.setAttribute("data-text", text);
+          }
+          var paint = localStorage.getItem("desk-paint") || "neutral";
+          var validPaints = ["neutral", "study", "midnight", "emerald", "amber", "custodes", "iron-hands", "necrons", "aeldari", "drukhari", "black-templars", "world-eaters", "mechanicus", "dark-mechanicum"];
+          if (validPaints.indexOf(paint) === -1) {
+            paint = "neutral";
+          }
+          document.documentElement.setAttribute("data-paint", paint);
+          var skin = localStorage.getItem("desk-skin") || "command-studio";
+          if (skin !== "command-studio" && skin !== "atelier" && skin !== "monolith") {
+            skin = "command-studio";
+          }
+          document.documentElement.setAttribute("data-skin", skin);
+        } catch (e) {}
+      })();
+    </script>
+  </head>
+  <body>
+    <div id="root"></div>
+    <script type="module" src="/src/main.tsx"></script>
+  </body>
+</html>

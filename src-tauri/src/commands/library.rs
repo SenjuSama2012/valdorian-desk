@@ -1,0 +1,290 @@
+use crate::{calibre_browser, library_adler, library_files, vaults, HostState};
+
+#[tauri::command]
+pub(crate) fn list_books(state: tauri::State<'_, HostState>) -> Result<Vec<focus_core::BookSummary>, String> {
+    state.with_store(|store| store.list_books())
+}
+
+#[tauri::command]
+pub(crate) fn add_book(
+    state: tauri::State<'_, HostState>,
+    title: String,
+    author: String,
+) -> Result<Vec<focus_core::BookSummary>, String> {
+    state.with_store(|store| {
+        store.add_book(&title, &author)?;
+        store.list_books()
+    })
+}
+
+#[tauri::command]
+pub(crate) fn list_book_notes(
+    state: tauri::State<'_, HostState>,
+    book_id: i64,
+) -> Result<Vec<focus_core::BookNote>, String> {
+    state.with_store(|store| store.list_book_notes(book_id))
+}
+
+#[tauri::command]
+pub(crate) fn add_book_note(
+    state: tauri::State<'_, HostState>,
+    book_id: i64,
+    content: String,
+    location: String,
+) -> Result<Vec<focus_core::BookNote>, String> {
+    state.with_store(|store| {
+        store.add_book_note(book_id, &content, &location)?;
+        store.list_book_notes(book_id)
+    })
+}
+
+#[tauri::command]
+pub(crate) fn list_book_highlights(
+    state: tauri::State<'_, HostState>,
+    book_id: i64,
+) -> Result<Vec<focus_core::BookHighlight>, String> {
+    state.with_store(|store| store.list_book_highlights(book_id))
+}
+
+#[tauri::command]
+pub(crate) fn add_book_highlight(
+    state: tauri::State<'_, HostState>,
+    book_id: i64,
+    text: String,
+    location: String,
+) -> Result<Vec<focus_core::BookHighlight>, String> {
+    state.with_store(|store| {
+        store.add_book_highlight(book_id, &text, &location)?;
+        store.list_book_highlights(book_id)
+    })
+}
+
+
+#[tauri::command]
+pub(crate) fn add_book_with_source(
+    state: tauri::State<'_, HostState>,
+    title: String,
+    author: String,
+    source_kind: String,
+    source_path: String,
+    source_url: String,
+) -> Result<focus_core::BookSummary, String> {
+    let validated_url = library_adler::validate_reference_url(&source_url)?;
+    let (final_kind, final_path) = if source_kind == "pdf" || source_kind == "epub" || source_kind == "md" {
+        let (canonical, kind) = library_files::validate_library_file(&source_path)?;
+        (kind.to_string(), canonical.to_string_lossy().to_string())
+    } else {
+        (source_kind, source_path)
+    };
+    state.with_store(|store| {
+        store.add_book_with_source(&title, &author, &final_kind, &final_path, &validated_url)
+    })
+}
+
+#[tauri::command]
+pub(crate) fn update_book(
+    state: tauri::State<'_, HostState>,
+    id: i64,
+    title: String,
+    author: String,
+    status: String,
+    source_path: Option<String>,
+    source_url: Option<String>,
+) -> Result<focus_core::BookSummary, String> {
+    let validated_url = match source_url {
+        Some(url) if !url.trim().is_empty() => Some(library_adler::validate_reference_url(&url)?),
+        other => other,
+    };
+    let validated_path = match source_path {
+        Some(path) if !path.trim().is_empty() => {
+            let (canonical, _) = library_files::validate_library_file(&path)?;
+            Some(canonical.to_string_lossy().to_string())
+        }
+        other => other,
+    };
+    state.with_store(|store| {
+        store.update_book(
+            id,
+            &title,
+            &author,
+            &status,
+            validated_path.as_deref(),
+            validated_url.as_deref(),
+        )
+    })
+}
+
+#[tauri::command]
+pub(crate) fn delete_book(
+    state: tauri::State<'_, HostState>,
+    adler: tauri::State<'_, library_adler::LibraryAdlerStore>,
+    id: i64,
+) -> Result<(), String> {
+    state.with_store(|store| store.delete_book(id))?;
+    let _ = adler.delete_book(id);
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn search_library(
+    state: tauri::State<'_, HostState>,
+    query: String,
+) -> Result<focus_core::LibrarySearchResult, String> {
+    state.with_store(|store| store.search_library(&query))
+}
+
+#[tauri::command]
+pub(crate) fn update_book_note(
+    state: tauri::State<'_, HostState>,
+    id: i64,
+    content: String,
+    location: String,
+) -> Result<focus_core::BookNote, String> {
+    state.with_store(|store| store.update_book_note(id, &content, &location))
+}
+
+#[tauri::command]
+pub(crate) fn delete_book_note(
+    state: tauri::State<'_, HostState>,
+    adler: tauri::State<'_, library_adler::LibraryAdlerStore>,
+    id: i64,
+) -> Result<(), String> {
+    state.with_store(|store| store.delete_book_note(id))?;
+    let _ = adler.prune_mark_meta(&format!("note:{id}"));
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn update_book_highlight(
+    state: tauri::State<'_, HostState>,
+    id: i64,
+    text: String,
+    location: String,
+) -> Result<focus_core::BookHighlight, String> {
+    state.with_store(|store| store.update_book_highlight(id, &text, &location))
+}
+
+#[tauri::command]
+pub(crate) fn delete_book_highlight(
+    state: tauri::State<'_, HostState>,
+    adler: tauri::State<'_, library_adler::LibraryAdlerStore>,
+    id: i64,
+) -> Result<(), String> {
+    state.with_store(|store| store.delete_book_highlight(id))?;
+    let _ = adler.prune_mark_meta(&format!("highlight:{id}"));
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn library_adler_load(
+    adler: tauri::State<'_, library_adler::LibraryAdlerStore>,
+) -> Result<library_adler::LibraryAdlerSnapshot, String> {
+    adler.snapshot()
+}
+
+#[tauri::command]
+pub(crate) fn library_adler_save_book(
+    state: tauri::State<'_, HostState>,
+    adler: tauri::State<'_, library_adler::LibraryAdlerStore>,
+    book_id: i64,
+    book_state: library_adler::BookAdlerState,
+) -> Result<library_adler::BookAdlerState, String> {
+    if book_id <= 0 {
+        return Err("Invalid book ID.".to_string());
+    }
+    state.with_store(|store| store.get_book(book_id))?;
+    adler.save_book(book_id, book_state)
+}
+
+#[tauri::command]
+pub(crate) fn library_adler_delete_book(
+    adler: tauri::State<'_, library_adler::LibraryAdlerStore>,
+    book_id: i64,
+) -> Result<(), String> {
+    adler.delete_book(book_id)
+}
+
+#[tauri::command]
+pub(crate) fn library_calibre_save_config(
+    adler: tauri::State<'_, library_adler::LibraryAdlerStore>,
+    primary_url: String,
+    lan_url: String,
+    active_endpoint: String,
+) -> Result<library_adler::CalibreConfig, String> {
+    adler.save_calibre_config(primary_url, lan_url, active_endpoint)
+}
+
+#[tauri::command]
+pub(crate) fn library_export_dossier_file(
+    adler: tauri::State<'_, library_adler::LibraryAdlerStore>,
+    registry: tauri::State<'_, vaults::VaultRegistry>,
+    dir_path: String,
+    file_stem: String,
+    markdown: String,
+    json_payload: Option<String>,
+    overwrite: bool,
+) -> Result<library_adler::LibraryExportResult, String> {
+    library_adler::export_dossier_file(
+        &dir_path,
+        &file_stem,
+        &markdown,
+        json_payload.as_deref(),
+        overwrite,
+        adler.app_data_dir(),
+        Some(&registry),
+    )
+}
+
+#[tauri::command]
+pub(crate) fn calibre_browser_open(
+    app: tauri::AppHandle,
+    adler: tauri::State<'_, library_adler::LibraryAdlerStore>,
+    url: String,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+    force_window: Option<bool>,
+) -> Result<String, String> {
+    calibre_browser::open_calibre_browser(
+        &app,
+        &adler,
+        &url,
+        x,
+        y,
+        width,
+        height,
+        force_window.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
+pub(crate) fn calibre_browser_bounds(
+    app: tauri::AppHandle,
+    x: f64,
+    y: f64,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    calibre_browser::set_calibre_browser_bounds(&app, x, y, width, height)
+}
+
+#[tauri::command]
+pub(crate) fn calibre_browser_set_visible(app: tauri::AppHandle, visible: bool) -> Result<(), String> {
+    calibre_browser::set_calibre_browser_visible(&app, visible)
+}
+
+#[tauri::command]
+pub(crate) fn calibre_browser_close(app: tauri::AppHandle) -> Result<(), String> {
+    calibre_browser::close_calibre_browser(&app)
+}
+
+#[tauri::command]
+pub(crate) fn read_book_file(state: tauri::State<'_, HostState>, book_id: i64) -> Result<Vec<u8>, String> {
+    let book = state.with_store(|store| store.get_book(book_id))?;
+    if book.source_path.trim().is_empty() {
+        return Err("This book does not have a local file attached.".to_string());
+    }
+    library_files::read_validated_book_bytes(&book.source_path)
+}
+

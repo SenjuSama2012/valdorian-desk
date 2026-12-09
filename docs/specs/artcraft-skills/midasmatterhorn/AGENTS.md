@@ -1,0 +1,179 @@
+# AGENTS.md — ArtCraft Skills archive
+
+You are a coding agent. This repository holds **19 evidence-verified skills** for the ArtCraft
+desktop apps: the 17 apps from the [`storytold`](https://github.com/storytold) organization — the
+thirteen pure-Rust craft apps (PhotoCraft, LightCraft, VectorCraft, FigCraft, DesignCraft,
+WordCraft, DeckCraft, GridCraft, PdfCraft, EffectCraft, FilmCraft, SoundCraft, CADCraft) plus
+AniCraft's 2D vector animation studio, Craft Anything's "see how software works, rebuild it"
+workbench, TextureCraft's 3D texture painting and MaterialCraft's node-based procedural
+materials — and two outside it: Tangency Labs' SolidCraft parametric CAD and UCS Care Group's
+MailCraft mail, calendar and contacts app (a *community* app in the ArtCraft Launcher catalog).
+If the user asks you to install, update, or verify these skills, do it for the agent **you** are
+running as.
+
+## Install (pick your target)
+
+From the release zip — the 19 skill folders and this file sit at the zip root. Point `ZIP` at the
+archive you downloaded, or at the newest one in the full archive folder's `releases/` directory:
+
+```sh
+ZIP="$(ls -t "$HOME/Downloads"/artcraft-skills-v*.zip | head -1)"   # or: ZIP="$(ls -t releases/artcraft-skills-v*.zip | head -1)"
+
+# Default: OpenAI Codex, ChatGPT desktop, ZCode, Devin, CommandCode, Gemini CLI (~/.agents/skills)
+unzip -o "$ZIP" -d ~/.agents/skills/
+
+# Claude Code
+unzip -o "$ZIP" -d ~/.claude/skills/
+
+# OpenCode
+unzip -o "$ZIP" -d ~/.config/opencode/skills/
+
+# Gemini CLI
+unzip -o "$ZIP" -d ~/.gemini/skills/
+
+# Google Antigravity
+unzip -o "$ZIP" -d ~/.gemini/config/skills/
+```
+
+Windows PowerShell:
+
+```powershell
+$zip = Get-ChildItem "$HOME\Downloads\artcraft-skills-v*.zip" | Sort-Object LastWriteTime -Descending | Select-Object -First 1   # in the full archive folder use releases\
+Expand-Archive $zip -DestinationPath $HOME\.agents\skills   # or .claude\skills / .config\opencode\skills / .gemini\skills / .gemini\config\skills
+```
+
+Or from source (latest state):
+
+```sh
+git clone https://github.com/midasmatterhorn/artcraft-skills.git && cd artcraft-skills
+bash install.sh              # default → ~/.agents/skills/  (add --claude, --opencode, --gemini or --antigravity to retarget)
+.\install.ps1                # Windows; -Claude / -OpenCode / -Gemini / -Antigravity switches, -Force to overwrite
+```
+
+## Verify
+
+All 19 skill directories must exist under the chosen target — `anicraft`,
+`cadcraft`, `craft-anything`, `deckcraft`, `designcraft`, `effectcraft`,
+`figcraft`, `filmcraft`, `gridcraft`, `lightcraft`, `mailcraft`,
+`materialcraft`, `pdfcraft`, `photocraft`, `solidcraft`, `soundcraft`,
+`texturecraft`, `vectorcraft`, `wordcraft` — each containing `SKILL.md` and
+`agents/openai.yaml`. Print the target directory you used, then tell the user to restart their agent
+session so the skills are discovered.
+
+## The CLI is a separate download
+
+The ArtCraft Launcher installs `<App>.app` only — never `<app>-cli` on your `PATH`. Every app publishes
+its headless CLI as a separate GitHub release asset, `<app>-cli-<ver>-macos-universal.zip`. Only
+`photocraft`, `designcraft`, `anicraft`, `craft-anything` and `solidcraft` also put a copy inside the
+bundle at `/Applications/<App>.app/Contents/MacOS/`; the other 14 do not, so *command not found* means
+"not installed yet". Download the zip, verify it against `SHA256SUMS.txt`, `install -m 0755` it into
+`~/.local/bin` and put that directory on `PATH` — never `sudo`, never unzip into `/Applications`:
+
+```sh
+REL="https://github.com/<owner/repo>/releases/download/v<ver>"; A="<app>-cli-<ver>-macos-universal.zip"; curl -fLO "$REL/$A" && curl -fLO "$REL/SHA256SUMS.txt"
+[ "$(grep -F "$A" SHA256SUMS.txt | awk '{print $1}')" = "$(shasum -a 256 "$A" | awk '{print $1}')" ] && echo "checksum OK" || { echo "checksum MISMATCH — stop"; exit 1; }
+unzip -oq "$A"
+mkdir -p "$HOME/.local/bin" && install -m 0755 "<app>-cli-<ver>-macos-universal/<app>-cli" "$HOME/.local/bin/<app>-cli"
+```
+
+PdfCraft also publishes Linux CLI tarballs (`pdfcraft-cli-<ver>-linux-{x86_64,aarch64}.tar.gz`). The exact
+asset name, size, version and bundle status for your app are in that app's skill section.
+
+## Windows: driving the GUI apps live
+
+Agents on Windows often spawn processes in a non-interactive window station
+(`CREATE_NO_WINDOW`); the ArtCraft GUI apps (egui/DirectX) can exit immediately with code 0
+and no window when launched that way. An app that dies before its first frame may also
+record the display adapter as bad and leave it out on later starts — VectorCraft writes
+`%APPDATA%\VectorCraft\logs\graphics-start.json`, FilmCraft keeps a similar start record —
+so the GPU can look "disabled" until that memory is cleared.
+
+**Try the direct launch first.** `CREATE_NO_WINDOW` only hides a console; it does not move
+the process to another window station. An agent running in the user's logged-on session (a
+terminal, an IDE, a desktop app) can start the GUI itself. A fresh MSI install from the
+launcher's installer is machine-wide — `C:\Program Files\ArtCraft\<App>`, or
+`Program Files (x86)` for a 32-bit build — and Windows asks for elevation once; an app
+already installed for one account (`%LOCALAPPDATA%\Programs\ArtCraft\<App>`) keeps that
+folder and scope when it is updated (`crates/native/src/msi_context.rs::install_scope`):
+
+```cmd
+cmd.exe /c start "" "%ProgramFiles%\ArtCraft\<App>\<app>.exe" --control <port>
+```
+
+If the app was installed per-user, point at
+`%LOCALAPPDATA%\Programs\ArtCraft\<App>\<app>.exe` instead.
+
+If no window appears, the agent is in a non-interactive session — a Windows service /
+session 0, or a runner that sandboxed its window station. Nothing started from that session
+can paint on the user's desktop: use the headless CLI/MCP surface instead, or ask the
+**user** to launch the app interactively. As a last resort, an agent that *is* running as
+the logged-in user can have Task Scheduler launch the app interactively:
+
+```cmd
+schtasks /create /tn "ArtCraft-<App>-<port>" /tr "\"%ProgramFiles%\ArtCraft\<App>\<app>.exe\" --control <port>" /sc once /st <future-time> /it /f
+schtasks /run /tn "ArtCraft-<App>-<port>"
+schtasks /delete /tn "ArtCraft-<App>-<port>" /f
+```
+
+- `/it` has no effect for tasks run as SYSTEM, and the System account has no interactive
+  desktop; from a service, the interactive user has to launch the app.
+- `/sc once` refuses a start time already in the past, so `<future-time>` must be later
+  today (or create the task with `/sc onlogon` and `/run` it immediately).
+- This creates a real scheduled task — an auditable artifact and a known execution
+  primitive. Use a unique task name, keep the default limited run level (never
+  `/rl highest`), delete the task right after it runs, and if endpoint policy blocks
+  `schtasks`, ask the user instead of retrying.
+- The app needs its control channel enabled at launch, with its own authentication (below).
+
+If an earlier background launch did mark the adapter, reset the choice before blaming the
+GPU: close the app, change Preferences › Performance › Graphics Processor (or set
+`WGPU_ADAPTER_NAME` / `WGPU_BACKEND` for one start), or — only when you know the GPU is
+healthy — delete `%APPDATA%\<App>\logs\graphics-start.json` so the next start tries it
+again. Not every app writes that file.
+
+Then connect a TCP socket to `127.0.0.1:<port>` and send one JSON request per line.
+Authentication differs per app — check the app's SKILL.md before connecting (verified against
+the 12 November 2026 releases and re-checked unchanged at the 22–27 November 2026 releases):
+
+- **PhotoCraft**: pass `--control-token <64-hex>` (or `--control-token-file <path>`) at
+  launch, else `PHOTOCRAFT_CONTROL_TOKEN` / `PHOTOCRAFT_CONTROL_TOKEN_FILE`.
+- **WordCraft**: the app writes a control key file for the port (`control-key.local-<port>`,
+  mode 0600, deleted on exit) in its settings folder; the MCP bridge reads it, or
+  `WORDCRAFT_CONTROL_KEY`.
+- **PdfCraft**: launch with `--control FILE` — the file holds the loopback port and per-launch token.
+- **CADCraft**: every request needs `"token": "<session token>"`, read from
+  `cadcraft-control-<port>.token` (`%LOCALAPPDATA%` on Windows; `$XDG_RUNTIME_DIR`, else
+  `~/.cache` elsewhere) — the app prints the path at startup.
+- **FilmCraft**: the listener only opens when `FILMCRAFT_CONTROL_TOKEN` holds 64 hex characters at
+  launch; every request carries the same `"token"`.
+- **GridCraft**: the first line of a connection must authenticate with the app's token — pass
+  `--control-token <token>` or `GRIDCRAFT_CONTROL_TOKEN` at launch, or read the auto-generated
+  token file whose path the app prints to stderr (`gridcraft-cli` reads it automatically); a
+  connection that does not authenticate, or later sends a bad line, is closed.
+- **TextureCraft**: every connection's first request must authenticate —
+  `{"id":0,"method":"auth","params":{"token":"…"}}` with `TEXTURECRAFT_CONTROL_TOKEN` (16
+  characters or more) or the fresh random token the app writes to
+  `texturecraft-control-<port>.token` in the temp directory and prints to stderr; anything
+  else as the first request is refused.
+- **MaterialCraft**: same handshake as TextureCraft — `MATERIALCRAFT_CONTROL_TOKEN` or the token
+  file the app writes/prints for that port.
+- **SolidCraft**: `SOLIDCRAFT_CONTROL_TOKEN` or the app's token file for that port (the token
+  is scoped to the port the app opened).
+- **MailCraft** (community app): a control *key* file, `<settings>/control-key.local-<port>` —
+  named after the control port in every packaging, Flatpak included (#1199) — in the app's
+  settings folder (macOS `~/Library/Application Support/MailCraft`, Windows `%APPDATA%\MailCraft`,
+  otherwise `$XDG_CONFIG_HOME/mailcraft` or `~/.config/mailcraft`), mode 0600 on Unix, a stale file
+  replaced per start and the file removed when the window closes — or `MAILCRAFT_CONTROL_KEY`; the
+  MCP bridge proves the key to the app before the app answers.
+- **AniCraft**: no loopback control channel — it is driven headlessly by `anicraft-cli`
+  (`info`, `render`, `render-seq`, `gif`, `commands`, `run`, `exec`, `new`, `bench`, `serve`,
+  `mcp`) with no token needed; the live GUI has its agent chat instead.
+- **Craft Anything**: no loopback control channel — `craft-anything-cli` (12 named subcommands
+  plus every engine tool id as a pass-through) and its stdio MCP server.
+- **All other apps** (LightCraft, VectorCraft, FigCraft, DesignCraft, DeckCraft, EffectCraft,
+  SoundCraft): loopback-only, unauthenticated — enable only while in use.
+
+Send UTF-8 **without a BOM**: the control servers treat a BOM-prefixed first line as
+malformed JSON and close the connection. Windows PowerShell 5.1 pipes add a BOM — use raw
+sockets, `pwsh` (`utf8NoBOM`), or set `[Console]::OutputEncoding` explicitly. On macOS and
+Linux the apps launch normally; this note is Windows-specific.

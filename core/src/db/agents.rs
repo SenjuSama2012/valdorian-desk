@@ -1,0 +1,671 @@
+use rusqlite::params;
+
+use super::*;
+
+pub(super) fn profile_api_base(host_base: &str, profile: Option<&str>) -> String {
+    let host = host_base.trim_end_matches('/');
+    match profile.filter(|p| !p.is_empty() && *p != "default") {
+        Some(slug) => format!("{host}/p/{slug}/v1"),
+        None => format!("{host}/v1"),
+    }
+}
+
+
+impl Store {
+    pub fn list_agents(&self) -> Result<Vec<AgentSummary>, String> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id, name, role, endpoint, port, model, profile, env_path, last_active,
+                        hermes_session_id, prompt_tokens, completion_tokens
+                 FROM agents ORDER BY id",
+            )
+            .map_err(|err| err.to_string())?;
+
+        let rows = statement
+            .query_map([], |row| {
+                Ok(AgentSummary {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    role: row.get(2)?,
+                    endpoint: row.get(3)?,
+                    port: row.get(4)?,
+                    model: row.get(5)?,
+                    profile: row.get(6)?,
+                    env_path: row.get(7)?,
+                    last_active: row.get(8)?,
+                    hermes_session_id: row.get(9)?,
+                    prompt_tokens: row.get(10)?,
+                    completion_tokens: row.get(11)?,
+                })
+            })
+            .map_err(|err| err.to_string())?;
+
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())
+    }
+
+    /// Resolve API base URL for a desk agent by name or Hermes profile slug.
+    pub fn agent_api_base(&self, name_or_profile: &str) -> Result<String, String> {
+        if let Ok(endpoint) = self.conn.query_row(
+            "SELECT endpoint FROM agents WHERE name = ?1",
+            [name_or_profile],
+            |row| row.get::<_, Option<String>>(0),
+        ) {
+            if let Some(endpoint) = endpoint.filter(|e| !e.is_empty()) {
+                return Ok(endpoint);
+            }
+        }
+        if let Ok(endpoint) = self.conn.query_row(
+            "SELECT endpoint FROM agents WHERE profile = ?1",
+            [name_or_profile],
+            |row| row.get::<_, Option<String>>(0),
+        ) {
+            if let Some(endpoint) = endpoint.filter(|e| !e.is_empty()) {
+                return Ok(endpoint);
+            }
+        }
+
+        let profile = if name_or_profile.is_empty() || name_or_profile == "default" {
+            None
+        } else {
+            Some(name_or_profile)
+        };
+        Ok(profile_api_base(DEFAULT_MAINRIG_BASE, profile))
+    }
+
+    /// MainRig rows that still have no model. Endpoint is the `/v1` base.
+    pub fn agents_missing_model(&self) -> Result<Vec<AgentSummary>, String> {
+        Ok(self
+            .list_agents()?
+            .into_iter()
+            .filter(|agent| {
+                matches!(
+                    agent.model.as_deref().unwrap_or("").trim(),
+                    "" | "not stored"
+                )
+            })
+            .filter(|agent| {
+                agent
+                    .endpoint
+                    .as_deref()
+                    .is_some_and(|endpoint| endpoint.starts_with(super::DEFAULT_MAINRIG_BASE))
+            })
+            .collect())
+    }
+
+    /// Messages for one agent row, oldest first. The key is `agents.id`.
+    pub fn agent_thread(&self, agent_id: i64) -> Result<Vec<AgentMessage>, String> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id, agent_id, role, content, created_at
+                 FROM agent_messages
+                 WHERE agent_id = ?1
+                 ORDER BY id",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = statement
+            .query_map([agent_id], |row| {
+                Ok(AgentMessage {
+                    id: row.get(0)?,
+                    agent_id: row.get(1)?,
+                    role: row.get(2)?,
+                    content: row.get(3)?,
+                    created_at: row.get(4)?,
+                })
+            })
+            .map_err(|err| err.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())
+    }
+
+    pub fn append_agent_message(
+        &self,
+        agent_id: i64,
+        role: &str,
+        content: &str,
+    ) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO agent_messages (agent_id, role, content, created_at)
+                 VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                params![agent_id, role, content],
+            )
+            .map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
+    /// Write the editable card fields. Name and role are required. Endpoint and port must stay on MainRig port 8642.
+    pub fn update_agent(
+        &self,
+        id: i64,
+        name: &str,
+        role: &str,
+        endpoint: Option<&str>,
+        port: Option<i64>,
+        model: Option<&str>,
+        profile: Option<&str>,
+        env_path: Option<&str>,
+    ) -> Result<AgentSummary, String> {
+        let name = name.trim();
+        let role = role.trim();
+        if name.is_empty() || role.is_empty() {
+            return Err("Name and role are required.".to_string());
+        }
+        let endpoint = blank(endpoint);
+        if let Some(endpoint) = endpoint.as_deref() {
+            if !endpoint.contains(":8642") {
+                return Err("Endpoint must include port 8642.".to_string());
+            }
+        }
+        if let Some(port) = port {
+            if port != 8642 {
+                return Err("Port stays 8642.".to_string());
+            }
+        }
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE agents
+                 SET name = ?1, role = ?2, endpoint = ?3, port = ?4, model = ?5, profile = ?6,
+                     env_path = ?7
+                 WHERE id = ?8",
+                params![
+                    name,
+                    role,
+                    endpoint,
+                    port,
+                    blank(model),
+                    blank(profile),
+                    blank(env_path),
+                    id
+                ],
+            )
+            .map_err(|err| err.to_string())?;
+        if changed == 0 {
+            return Err(format!("No agent with id {id}"));
+        }
+        self.list_agents()?
+            .into_iter()
+            .find(|agent| agent.id == id)
+            .ok_or_else(|| format!("No agent with id {id}"))
+    }
+
+    /// Register a new agent row. A pasted key is not stored here; the caller saves it in an env file and passes that path.
+    pub fn insert_agent(
+        &self,
+        name: &str,
+        role: &str,
+        endpoint: Option<&str>,
+        port: Option<i64>,
+        model: Option<&str>,
+        profile: Option<&str>,
+        env_path: Option<&str>,
+    ) -> Result<AgentSummary, String> {
+        let name = name.trim();
+        let role = role.trim();
+        if name.is_empty() || role.is_empty() {
+            return Err("Name and role are required.".to_string());
+        }
+        let endpoint = blank(endpoint);
+        if let Some(endpoint) = endpoint.as_deref() {
+            if !endpoint.contains(":8642") {
+                return Err("Endpoint must include port 8642.".to_string());
+            }
+        }
+        let port = port.unwrap_or(8642);
+        if port != 8642 {
+            return Err("Port stays 8642.".to_string());
+        }
+        self.conn
+            .execute(
+                "INSERT INTO agents (name, role, endpoint, port, model, profile, env_path, last_active)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
+                params![
+                    name,
+                    role,
+                    endpoint,
+                    port,
+                    blank(model),
+                    blank(profile),
+                    blank(env_path)
+                ],
+            )
+            .map_err(|err| err.to_string())?;
+        let id = self.conn.last_insert_rowid();
+        self.list_agents()?
+            .into_iter()
+            .find(|agent| agent.id == id)
+            .ok_or_else(|| format!("No agent with id {id}"))
+    }
+
+    /// Delete any Desk agent by id.
+    pub fn delete_agent(&self, agent_id: i64) -> Result<(), String> {
+        let changed = self
+            .conn
+            .execute("DELETE FROM agents WHERE id = ?1", [agent_id])
+            .map_err(|err| err.to_string())?;
+        if changed == 0 {
+            return Err(format!("No agent with id {agent_id}"));
+        }
+        Ok(())
+    }
+
+    pub fn create_room(&self, name: &str, description: &str) -> Result<RoomSummary, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Room name is required.".to_string());
+        }
+        self.conn
+            .execute(
+                "INSERT INTO rooms (name, description, created_at, updated_at)
+                 VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                params![name, description.trim()],
+            )
+            .map_err(|err| err.to_string())?;
+        let id = self.conn.last_insert_rowid();
+        self.room(id)
+    }
+
+    pub fn list_rooms(&self) -> Result<Vec<RoomSummary>, String> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id, name, description, created_at, updated_at
+                 FROM rooms ORDER BY id",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(RoomSummary {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    description: row.get(2)?,
+                    created_at: row.get(3)?,
+                    updated_at: row.get(4)?,
+                })
+            })
+            .map_err(|err| err.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())
+    }
+
+    pub fn room(&self, id: i64) -> Result<RoomSummary, String> {
+        self.list_rooms()?
+            .into_iter()
+            .find(|room| room.id == id)
+            .ok_or_else(|| format!("No room with id {id}"))
+    }
+
+    pub fn rename_room(&self, room_id: i64, name: &str) -> Result<RoomSummary, String> {
+        let name = name.trim();
+        if name.is_empty() {
+            return Err("Room name is required.".to_string());
+        }
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE rooms
+                 SET name = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                 WHERE id = ?2",
+                params![name, room_id],
+            )
+            .map_err(|err| err.to_string())?;
+        if changed == 0 {
+            return Err(format!("No room with id {room_id}"));
+        }
+        self.room(room_id)
+    }
+
+    /// Delete a room. Seated agents and messages go with it.
+    pub fn delete_room(&self, room_id: i64) -> Result<(), String> {
+        let changed = self
+            .conn
+            .execute("DELETE FROM rooms WHERE id = ?1", [room_id])
+            .map_err(|err| err.to_string())?;
+        if changed == 0 {
+            return Err(format!("No room with id {room_id}"));
+        }
+        Ok(())
+    }
+
+    pub fn add_room_agent(&self, room_id: i64, agent_id: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT INTO room_agents (room_id, agent_id, position)
+                 VALUES (
+                    ?1,
+                    ?2,
+                    COALESCE((SELECT MAX(position) FROM room_agents WHERE room_id = ?1), -1) + 1
+                 )
+                 ON CONFLICT (room_id, agent_id) DO NOTHING",
+                params![room_id, agent_id],
+            )
+            .map_err(|err| err.to_string())?;
+        self.touch_room(room_id)
+    }
+
+    pub fn remove_room_agent(&self, room_id: i64, agent_id: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "DELETE FROM room_agents WHERE room_id = ?1 AND agent_id = ?2",
+                params![room_id, agent_id],
+            )
+            .map_err(|err| err.to_string())?;
+        self.touch_room(room_id)
+    }
+
+    pub fn room_agent_ids(&self, room_id: i64) -> Result<Vec<i64>, String> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT agent_id FROM room_agents WHERE room_id = ?1 ORDER BY position, agent_id",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = statement
+            .query_map([room_id], |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())
+    }
+
+    /// Seat order is the index in `ordered`. The list must be each seated agent once.
+    pub fn reorder_room_agents(&self, room_id: i64, ordered: &[i64]) -> Result<(), String> {
+        self.room(room_id)?;
+        let seated = self.room_agent_ids(room_id)?;
+        let mut seen = Vec::new();
+        for agent_id in ordered {
+            if seen.contains(agent_id) {
+                return Err(format!("Reorder lists agent {agent_id} more than once."));
+            }
+            if !seated.contains(agent_id) {
+                return Err(format!("Agent {agent_id} is not seated in this room."));
+            }
+            seen.push(*agent_id);
+        }
+        if seen.len() != seated.len() {
+            return Err("Reorder must list each seated agent once.".to_string());
+        }
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|err| err.to_string())?;
+        for (index, agent_id) in ordered.iter().enumerate() {
+            let position = i64::try_from(index).map_err(|_| "Reorder is too long.".to_string())?;
+            tx.execute(
+                "UPDATE room_agents SET position = ?1 WHERE room_id = ?2 AND agent_id = ?3",
+                params![position, room_id, agent_id],
+            )
+            .map_err(|err| err.to_string())?;
+        }
+        tx.commit().map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
+    pub fn room_thread(&self, room_id: i64) -> Result<Vec<RoomMessage>, String> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id, room_id, role, speaker, content, created_at
+                 FROM room_messages WHERE room_id = ?1 ORDER BY id",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = statement
+            .query_map([room_id], |row| {
+                Ok(RoomMessage {
+                    id: row.get(0)?,
+                    room_id: row.get(1)?,
+                    role: row.get(2)?,
+                    speaker: row.get(3)?,
+                    content: row.get(4)?,
+                    created_at: row.get(5)?,
+                })
+            })
+            .map_err(|err| err.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())
+    }
+
+    /// Store a line on the room. `speaker` is who it is attributed to.
+    pub fn append_room_message(
+        &self,
+        room_id: i64,
+        role: &str,
+        speaker: &str,
+        content: &str,
+    ) -> Result<Vec<RoomMessage>, String> {
+        self.conn
+            .execute(
+                "INSERT INTO room_messages (room_id, role, speaker, content, created_at)
+                 VALUES (?1, ?2, ?3, ?4, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                params![room_id, role, speaker, content],
+            )
+            .map_err(|err| err.to_string())?;
+        self.touch_room(room_id)?;
+        self.room_thread(room_id)
+    }
+
+    fn touch_room(&self, room_id: i64) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE rooms SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?1",
+                [room_id],
+            )
+            .map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
+
+    pub fn list_chat_threads(&self) -> Result<Vec<ChatThread>, String> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id, title, updated_at FROM chat_threads ORDER BY updated_at DESC, id DESC",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(ChatThread {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    updated_at: row.get(2)?,
+                })
+            })
+            .map_err(|err| err.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())
+    }
+
+    pub fn create_chat_thread(&self) -> Result<ChatThread, String> {
+        self.conn
+            .execute(
+                "INSERT INTO chat_threads (title, created_at, updated_at)
+                 VALUES ('New chat', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                [],
+            )
+            .map_err(|err| err.to_string())?;
+        let id = self.conn.last_insert_rowid();
+        self.chat_thread(id)
+    }
+
+    pub fn chat_lines(&self, thread_id: i64) -> Result<Vec<ChatLine>, String> {
+        let _thread = self.chat_thread(thread_id)?;
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id, thread_id, role, content
+                 FROM chat_messages WHERE thread_id = ?1 ORDER BY id",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = statement
+            .query_map([thread_id], |row| {
+                Ok(ChatLine {
+                    id: row.get(0)?,
+                    thread_id: row.get(1)?,
+                    role: row.get(2)?,
+                    content: row.get(3)?,
+                })
+            })
+            .map_err(|err| err.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())
+    }
+
+    /// Archived chat threads are read-only. This does not append a line.
+    pub fn send_chat(&self, thread_id: i64, _content: &str) -> Result<Vec<ChatLine>, String> {
+        self.chat_thread(thread_id)?;
+        Err("This chat thread is read-only.".to_string())
+    }
+
+    fn chat_thread(&self, id: i64) -> Result<ChatThread, String> {
+        self.list_chat_threads()?
+            .into_iter()
+            .find(|thread| thread.id == id)
+            .ok_or_else(|| format!("No chat with id {id}"))
+    }
+
+
+    /// Store the Hermes session id for a direct chat. Blank clears it.
+    pub fn set_agent_session(&self, agent_id: i64, session_id: &str) -> Result<AgentSummary, String> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE agents SET hermes_session_id = ?1 WHERE id = ?2",
+                params![blank(Some(session_id)), agent_id],
+            )
+            .map_err(|err| err.to_string())?;
+        if changed == 0 {
+            return Err(format!("No agent with id {agent_id}"));
+        }
+        self.agent_summary(agent_id)
+    }
+
+    /// Add prompt and completion tokens on a direct chat. The totals stop at the integer limits.
+    pub fn add_agent_tokens(
+        &self,
+        agent_id: i64,
+        prompt_delta: i64,
+        completion_delta: i64,
+    ) -> Result<AgentSummary, String> {
+        let agent = self.agent_summary(agent_id)?;
+        let prompt_tokens = agent.prompt_tokens.saturating_add(prompt_delta).max(0);
+        let completion_tokens = agent.completion_tokens.saturating_add(completion_delta).max(0);
+        self.conn
+            .execute(
+                "UPDATE agents SET prompt_tokens = ?1, completion_tokens = ?2 WHERE id = ?3",
+                params![prompt_tokens, completion_tokens, agent_id],
+            )
+            .map_err(|err| err.to_string())?;
+        self.agent_summary(agent_id)
+    }
+
+    fn agent_summary(&self, agent_id: i64) -> Result<AgentSummary, String> {
+        self.list_agents()?
+            .into_iter()
+            .find(|agent| agent.id == agent_id)
+            .ok_or_else(|| format!("No agent with id {agent_id}"))
+    }
+
+    /// Seated agents in position order, with the Hermes session and token totals.
+    pub fn room_seats(&self, room_id: i64) -> Result<Vec<RoomSeat>, String> {
+        self.room(room_id)?;
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT room_id, agent_id, position, hermes_session_id, prompt_tokens, completion_tokens
+                 FROM room_agents
+                 WHERE room_id = ?1
+                 ORDER BY position, agent_id",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = statement
+            .query_map([room_id], |row| {
+                Ok(RoomSeat {
+                    room_id: row.get(0)?,
+                    agent_id: row.get(1)?,
+                    position: row.get(2)?,
+                    hermes_session_id: row.get(3)?,
+                    prompt_tokens: row.get(4)?,
+                    completion_tokens: row.get(5)?,
+                })
+            })
+            .map_err(|err| err.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())
+    }
+
+    /// Store the Hermes session id for one seated agent. Blank clears it.
+    pub fn set_room_agent_session(
+        &self,
+        room_id: i64,
+        agent_id: i64,
+        session_id: &str,
+    ) -> Result<(), String> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE room_agents SET hermes_session_id = ?1 WHERE room_id = ?2 AND agent_id = ?3",
+                params![blank(Some(session_id)), room_id, agent_id],
+            )
+            .map_err(|err| err.to_string())?;
+        if changed == 0 {
+            return Err("That agent is not seated in this room.".to_string());
+        }
+        Ok(())
+    }
+
+    /// Add prompt and completion tokens for one seated agent.
+    pub fn add_room_agent_tokens(
+        &self,
+        room_id: i64,
+        agent_id: i64,
+        prompt_delta: i64,
+        completion_delta: i64,
+    ) -> Result<RoomSeat, String> {
+        let seat = self
+            .room_seats(room_id)?
+            .into_iter()
+            .find(|seat| seat.agent_id == agent_id)
+            .ok_or_else(|| "That agent is not seated in this room.".to_string())?;
+        let prompt_tokens = seat.prompt_tokens.saturating_add(prompt_delta).max(0);
+        let completion_tokens = seat.completion_tokens.saturating_add(completion_delta).max(0);
+        self.conn
+            .execute(
+                "UPDATE room_agents
+                 SET prompt_tokens = ?1, completion_tokens = ?2
+                 WHERE room_id = ?3 AND agent_id = ?4",
+                params![prompt_tokens, completion_tokens, room_id, agent_id],
+            )
+            .map_err(|err| err.to_string())?;
+        self.room_seats(room_id)?
+            .into_iter()
+            .find(|seat| seat.agent_id == agent_id)
+            .ok_or_else(|| "That agent is not seated in this room.".to_string())
+    }
+
+    pub fn set_agent_model(&self, id: i64, model: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE agents SET model = ?1 WHERE id = ?2",
+                params![model, id],
+            )
+            .map_err(|err| err.to_string())?;
+        Ok(())
+    }
+}
+
+pub(super) fn blank(value: Option<&str>) -> Option<String> {
+    value
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(str::to_string)
+}
+
+pub(super) fn port_from_endpoint(endpoint: &str) -> Option<i64> {
+    let after_scheme = endpoint.split_once("://")?.1;
+    let host = after_scheme.split('/').next()?;
+    let port = host.rsplit_once(':')?.1;
+    port.parse().ok()
+}
+

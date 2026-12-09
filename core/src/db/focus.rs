@@ -1,0 +1,274 @@
+use rusqlite::params;
+
+use super::*;
+
+impl Store {
+    /// List Focus lines in position order, newest first when positions match.
+    pub fn list_focus_lines(&self) -> Result<Vec<FocusLine>, String> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id, text, done, position, created_at, updated_at
+                 FROM focus_lines
+                 ORDER BY position ASC, id DESC",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = statement
+            .query_map([], |row| {
+                let done_int: i64 = row.get(2)?;
+                Ok(FocusLine {
+                    id: row.get(0)?,
+                    text: row.get(1)?,
+                    done: done_int != 0,
+                    position: row.get(3)?,
+                    created_at: row.get(4)?,
+                    updated_at: row.get(5)?,
+                })
+            })
+            .map_err(|err| err.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())
+    }
+
+    /// Add one Focus line at the top of the sheet.
+    pub fn add_focus_line(&self, text: &str) -> Result<FocusLine, String> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err("A Focus line needs text.".to_string());
+        }
+        let min_pos: Option<i64> = self
+            .conn
+            .query_row("SELECT MIN(position) FROM focus_lines", [], |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+        let next_pos = min_pos.map_or(0, |pos| pos - 1);
+        self.conn
+            .execute(
+                "INSERT INTO focus_lines (text, done, position, created_at, updated_at)
+                 SELECT ?1, 0, ?2, stamp, stamp
+                 FROM (SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS stamp)",
+                params![trimmed, next_pos],
+            )
+            .map_err(|err| err.to_string())?;
+        self.focus_line(self.conn.last_insert_rowid())
+    }
+
+    /// Mark one Focus line open or done.
+    pub fn set_focus_line_done(&self, id: i64, done: bool) -> Result<FocusLine, String> {
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE focus_lines
+                 SET done = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                 WHERE id = ?2",
+                params![i64::from(done), id],
+            )
+            .map_err(|err| err.to_string())?;
+        if changed == 0 {
+            return Err(format!("No Focus line with id {id}"));
+        }
+        self.focus_line(id)
+    }
+
+    /// Edit the text of one Focus line.
+    pub fn update_focus_line(&self, id: i64, text: &str) -> Result<FocusLine, String> {
+        let trimmed = text.trim();
+        if trimmed.is_empty() {
+            return Err("A Focus line needs text.".to_string());
+        }
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE focus_lines
+                 SET text = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                 WHERE id = ?2",
+                params![trimmed, id],
+            )
+            .map_err(|err| err.to_string())?;
+        if changed == 0 {
+            return Err(format!("No Focus line with id {id}"));
+        }
+        self.focus_line(id)
+    }
+
+    /// Delete one Focus line.
+    pub fn delete_focus_line(&self, id: i64) -> Result<(), String> {
+        let changed = self
+            .conn
+            .execute("DELETE FROM focus_lines WHERE id = ?1", [id])
+            .map_err(|err| err.to_string())?;
+        if changed == 0 {
+            return Err(format!("No Focus line with id {id}"));
+        }
+        Ok(())
+    }
+
+    /// Return the current Focus sitting note and pinned board card (clearing gracefully if archived).
+    pub fn focus_sitting(&self) -> Result<FocusSitting, String> {
+        self.ensure_focus_sitting_row()?;
+        let (body, pinned_card_id, updated_at): (String, Option<i64>, String) = self
+            .conn
+            .query_row(
+                "SELECT body, pinned_card_id, updated_at FROM focus_sittings WHERE id = 1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .map_err(|err| err.to_string())?;
+        let pinned_card_id = match pinned_card_id {
+            Some(card_id) => {
+                let active: i64 = self
+                    .conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM board_cards WHERE id = ?1 AND archived_at IS NULL",
+                        [card_id],
+                        |row| row.get(0),
+                    )
+                    .map_err(|err| err.to_string())?;
+                if active > 0 {
+                    Some(card_id)
+                } else {
+                    self.conn
+                        .execute(
+                            "UPDATE focus_sittings SET pinned_card_id = NULL WHERE id = 1",
+                            [],
+                        )
+                        .map_err(|err| err.to_string())?;
+                    None
+                }
+            }
+            None => None,
+        };
+        Ok(FocusSitting {
+            id: 1,
+            body,
+            pinned_card_id,
+            updated_at,
+        })
+    }
+
+    /// Save the Focus sitting note body.
+    pub fn save_focus_sitting(&self, body: &str) -> Result<FocusSitting, String> {
+        self.ensure_focus_sitting_row()?;
+        self.conn
+            .execute(
+                "UPDATE focus_sittings
+                 SET body = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                 WHERE id = 1",
+                [body],
+            )
+            .map_err(|err| err.to_string())?;
+        self.focus_sitting()
+    }
+
+    /// Pin or unpin one live board card on the Focus sitting.
+    pub fn set_focus_pinned_card(&self, card_id: Option<i64>) -> Result<FocusSitting, String> {
+        self.ensure_focus_sitting_row()?;
+        if let Some(id) = card_id {
+            let active: i64 = self
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM board_cards WHERE id = ?1 AND archived_at IS NULL",
+                    [id],
+                    |row| row.get(0),
+                )
+                .map_err(|err| err.to_string())?;
+            if active == 0 {
+                return Err(format!("No active board card with id {id}"));
+            }
+        }
+        self.conn
+            .execute(
+                "UPDATE focus_sittings
+                 SET pinned_card_id = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                 WHERE id = 1",
+                [card_id],
+            )
+            .map_err(|err| err.to_string())?;
+        self.focus_sitting()
+    }
+
+    /// Create a board card from a Focus line and mark the Focus line done.
+    pub fn graduate_focus_line(
+        &self,
+        line_id: i64,
+        board_id: i64,
+        column_id: i64,
+    ) -> Result<BoardCard, String> {
+        let line = self.focus_line(line_id)?;
+        let card = self.add_board_card(board_id, column_id, &line.text)?;
+        self.set_focus_line_done(line_id, true)?;
+        Ok(card)
+    }
+
+    /// Merge legacy localStorage Focus lines and sitting note into SQLite without overwriting existing rows.
+    pub fn import_focus_legacy(
+        &self,
+        lines: &[(String, bool)],
+        sitting_body: &str,
+    ) -> Result<Vec<FocusLine>, String> {
+        self.ensure_focus_sitting_row()?;
+        let existing = self.list_focus_lines()?;
+        let mut max_pos = existing
+            .iter()
+            .map(|line| line.position)
+            .max()
+            .unwrap_or(-1);
+        for (raw_text, done) in lines {
+            let trimmed = raw_text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let duplicate = existing
+                .iter()
+                .any(|line| line.text.eq_ignore_ascii_case(trimmed));
+            if duplicate {
+                continue;
+            }
+            max_pos += 1;
+            self.conn
+                .execute(
+                    "INSERT INTO focus_lines (text, done, position, created_at, updated_at)
+                     SELECT ?1, ?2, ?3, stamp, stamp
+                     FROM (SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS stamp)",
+                    params![trimmed, i64::from(*done), max_pos],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        let current = self.focus_sitting()?;
+        if current.body.trim().is_empty() && !sitting_body.trim().is_empty() {
+            self.save_focus_sitting(sitting_body)?;
+        }
+        self.list_focus_lines()
+    }
+
+    fn focus_line(&self, id: i64) -> Result<FocusLine, String> {
+        self.conn
+            .query_row(
+                "SELECT id, text, done, position, created_at, updated_at
+                 FROM focus_lines WHERE id = ?1",
+                [id],
+                |row| {
+                    let done_int: i64 = row.get(2)?;
+                    Ok(FocusLine {
+                        id: row.get(0)?,
+                        text: row.get(1)?,
+                        done: done_int != 0,
+                        position: row.get(3)?,
+                        created_at: row.get(4)?,
+                        updated_at: row.get(5)?,
+                    })
+                },
+            )
+            .map_err(|_| format!("No Focus line with id {id}"))
+    }
+
+    fn ensure_focus_sitting_row(&self) -> Result<(), String> {
+        self.conn
+            .execute(
+                "INSERT OR IGNORE INTO focus_sittings (id, body, pinned_card_id, updated_at)
+                 VALUES (1, '', NULL, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                [],
+            )
+            .map_err(|err| err.to_string())?;
+        Ok(())
+    }
+}

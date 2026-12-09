@@ -1,0 +1,1037 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grill with Senju</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f7f4ee, #16130f);
+    --panel: light-dark(#ffffff, #1e1a15);
+    --ink: light-dark(#1f1c18, #ece7dd);
+    --ink-2: light-dark(#625b51, #b3aa9c);
+    --ink-3: light-dark(#9a9285, #7d7568);
+    --rule: light-dark(#e6e0d4, #322c24);
+    --hover: light-dark(#efebe3, #2a241d);
+    --accent: light-dark(#9a3a26, #d9d1c3);
+    --accent-line: light-dark(#e7c9c0, #4a4238);
+    --ok: light-dark(#3d6b4a, #7fb08d);
+    --ok-soft: light-dark(#e3eee5, #1f2b22);
+    --stage: light-dark(#b8791f, #d9a441);
+    --stage-soft: light-dark(#f8ecd2, #2e2616);
+    --stage-line: light-dark(#ecd6ae, #4a3a1c);
+    --careful: light-dark(#9a3a26, #e0785c);
+    --careful-soft: light-dark(#fbefeb, #38211b);
+    --careful-line: light-dark(#e7c9c0, #5a2e24);
+    --taste: light-dark(#5d4a86, #b4a2e0);
+    --taste-soft: light-dark(#f1edf7, #251f33);
+    --taste-line: light-dark(#d6cde6, #3d3352);
+    --check-ink: light-dark(#7f5413, #e0b45a);
+    --skim-ink: light-dark(#625b51, #b3aa9c);
+    --chip-g-bg: light-dark(#e3eee5, #1f2b22);
+    --chip-g-ink: light-dark(#2f5a3b, #8fc29d);
+    --chip-g-line: light-dark(#c7dccb, #2f4a36);
+    --chip-x-bg: light-dark(#f8ecd2, #2e2616);
+    --chip-x-ink: light-dark(#7f5413, #e0b45a);
+    --chip-x-line: light-dark(#ead3a2, #4a3a1c);
+    --chip-p-bg: light-dark(#fbe4dd, #38211b);
+    --chip-p-ink: light-dark(#9a3a26, #ec8b72);
+    --chip-p-line: light-dark(#f0c7bb, #5a2e24);
+    --on-fill: light-dark(#ffffff, #16130f);
+    --warn-soft: light-dark(#fbe9e4, #38211b);
+    --serif: "Iowan Old Style", Charter, Georgia, "Times New Roman", serif;
+    --sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Helvetica, Arial, sans-serif;
+  }
+  :root[data-theme="light"] { color-scheme: light; }
+  :root[data-theme="dark"] { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  html, body { margin: 0; height: 100%; }
+  body {
+    font-family: var(--sans);
+    font-size: 15px;
+    line-height: 1.5;
+    color: var(--ink);
+    background: var(--bg);
+    display: grid;
+    grid-template-rows: auto auto 1fr auto;
+    height: 100vh;
+  }
+  button {
+    font-family: var(--sans);
+    font-weight: 500;
+    font-size: 14px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    border: 1px solid var(--rule);
+    background: var(--panel);
+    color: var(--ink);
+    cursor: pointer;
+  }
+  button:hover { border-color: var(--ink-3); }
+  button.primary { background: var(--accent); border-color: var(--accent); color: var(--on-fill); }
+  button:disabled { background: var(--ink-3); border-color: var(--ink-3); color: #fff; cursor: default; }
+  #banner { display: none; padding: 8px 24px; background: var(--warn-soft); color: var(--accent); }
+  #banner.show { display: block; }
+  header {
+    position: relative;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px 14px;
+    padding: 12px 20px;
+    background: var(--panel);
+    border-bottom: 1px solid var(--rule);
+  }
+  header h1 { font-family: var(--serif); font-weight: 500; font-size: 20px; margin: 0; }
+  header .path, #status { color: var(--ink-2); font-size: 13px; }
+  #status { margin-left: auto; }
+  .dot { display: inline-block; width: 8px; height: 8px; border-radius: 50%; background: var(--ok); margin-right: 6px; }
+  .dot.working { background: var(--stage); }
+  .dot.gone { background: var(--ink-3); }
+  .seg { font-size: 12px; padding: 4px 8px; }
+  .seg[aria-pressed="true"] { background: var(--accent); border-color: var(--accent); color: var(--on-fill); }
+  #terms {
+    display: none;
+    position: absolute;
+    right: 20px;
+    top: calc(100% + 4px);
+    width: min(420px, calc(100vw - 32px));
+    max-height: 60vh;
+    overflow: auto;
+    background: var(--panel);
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    padding: 8px 16px 12px;
+    box-shadow: 0 8px 24px rgba(0,0,0,.08);
+    z-index: 5;
+  }
+  #terms.show { display: block; }
+  .term { padding: 8px 0; border-bottom: 1px solid var(--rule); font-size: 14px; }
+  .term:last-child { border-bottom: 0; }
+  .term b { font-family: var(--serif); font-weight: 500; }
+  .avoid { display: block; color: var(--ink-3); font-size: 12px; }
+  #desk { display: grid; grid-template-columns: 220px 1fr 260px; min-height: 0; }
+  nav, aside { background: var(--bg); overflow: auto; }
+  nav { border-right: 1px solid var(--rule); padding: 8px 0 20px; }
+  aside { border-left: 1px solid var(--rule); padding: 14px 16px 24px; }
+  .round { padding: 14px 16px 4px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); }
+  .round.current { color: var(--accent); }
+  .item { padding: 8px 16px; cursor: pointer; border-left: 3px solid transparent; }
+  .item:hover { background: var(--hover); }
+  .item.selected { background: var(--panel); border-left-color: var(--accent); }
+  .item .id { font-size: 12px; color: var(--ink-3); }
+  .item .t { display: block; }
+  .item .badge { display: inline-block; margin-left: 4px; font-size: 11px; color: var(--stage); }
+  .item .badge.ok { color: var(--ok); }
+  main { overflow: auto; padding: 28px 36px 48px; background: var(--panel); }
+  .crumb { font-size: 12px; color: var(--ink-3); }
+  .imp { display: inline-flex; gap: 8px; margin: 10px 0; padding: 3px 8px; border-radius: 999px; border: 1px solid var(--rule); font-size: 12px; }
+  .imp.careful { color: var(--careful); background: var(--careful-soft); border-color: var(--careful-line); }
+  .imp.check { color: var(--check-ink); background: var(--stage-soft); border-color: var(--stage-line); }
+  .imp.yours { color: var(--taste); background: var(--taste-soft); border-color: var(--taste-line); }
+  .imp.skim { color: var(--skim-ink); background: var(--bg); }
+  h2 { font-family: var(--serif); font-weight: 500; font-size: 28px; line-height: 1.15; margin: 4px 0 8px; }
+  .body { color: var(--ink-2); max-width: 64ch; }
+  .opt {
+    display: grid;
+    grid-template-columns: 28px 1fr;
+    gap: 10px;
+    padding: 10px 12px;
+    margin: 8px 0;
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    cursor: pointer;
+    background: var(--panel);
+  }
+  .opt:hover { border-color: var(--ink-3); }
+  .opt .k { font-family: var(--serif); font-size: 18px; color: var(--ink-3); }
+  .opt.rec { border-color: var(--accent); }
+  .opt.rec .k, .opt .tag { color: var(--accent); }
+  .opt.lean { border-color: var(--taste); }
+  .opt.lean .k, .opt.lean .tag { color: var(--taste); }
+  .opt.chosen { background: var(--ok-soft); border-color: var(--ok); }
+  .opt.chosen .k, .opt.chosen .tag { color: var(--ok); }
+  .opt.staged { box-shadow: 0 0 0 1px var(--stage); border-color: var(--stage); background: var(--stage-soft); }
+  .tag { font-size: 11px; letter-spacing: .06em; text-transform: uppercase; }
+  .chips { display: flex; flex-wrap: wrap; gap: 5px; margin-top: 8px; }
+  .chip { font-size: 11.5px; line-height: 1; padding: 4px 8px; border-radius: 999px; border: 1px solid transparent; }
+  .chip.g { background: var(--chip-g-bg); color: var(--chip-g-ink); border-color: var(--chip-g-line); }
+  .chip.x { background: var(--chip-x-bg); color: var(--chip-x-ink); border-color: var(--chip-x-line); }
+  .chip.p { background: var(--chip-p-bg); color: var(--chip-p-ink); border-color: var(--chip-p-line); }
+  .why { color: var(--ink-2); font-size: 14px; }
+  .why b { color: var(--accent); }
+  .staged-preview { margin-top: 10px; padding: 8px 10px; border-radius: 8px; border: 1px solid var(--stage-line); background: var(--stage-soft); font-size: 13px; color: var(--ink); }
+  textarea { width: 100%; min-height: 64px; font: inherit; font-size: 14px; padding: 8px 10px; border: 1px solid var(--rule); border-radius: 8px; background: var(--panel); color: var(--ink); }
+  .row { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 10px; }
+  .aside-k { margin: 0 0 8px; font-size: 11px; letter-spacing: .08em; text-transform: uppercase; color: var(--ink-3); }
+  .msg { padding: 10px 0; border-top: 1px solid var(--rule); font-size: 14px; }
+  .who { font-size: 12px; color: var(--ink-3); }
+  footer {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 10px 20px;
+    border-top: 1px solid var(--rule);
+    background: var(--panel);
+  }
+  #staged { color: var(--ink-2); font-size: 13px; flex: 1; }
+  #send-err { color: var(--careful); font-size: 13px; }
+  .empty { color: var(--ink-3); }
+  @media (max-width: 860px) {
+    body { height: auto; }
+    #desk { grid-template-columns: 1fr; }
+    nav, aside { border: 0; border-top: 1px solid var(--rule); }
+  }
+  .preview-panel {
+    margin: 14px 0 18px;
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    background: var(--panel);
+    padding: 12px;
+    min-width: 0;
+  }
+  .preview-bar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .preview-tabs {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .preview-tab {
+    font-size: 12px;
+    padding: 5px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--rule);
+    background: transparent;
+    color: var(--ink-2);
+    cursor: pointer;
+  }
+  .preview-tab[aria-selected="true"] {
+    background: var(--accent);
+    color: var(--on-fill);
+    border-color: var(--accent);
+    font-weight: 600;
+  }
+  .preview-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+  }
+  .preview-actions button {
+    font-size: 12px;
+    padding: 5px 10px;
+  }
+  .preview-warn {
+    font-size: 12px;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--careful);
+    background: var(--warn-soft, rgba(217, 119, 6, 0.1));
+    color: var(--ink);
+    margin-bottom: 10px;
+  }
+  .preview-loading {
+    font-size: 12px;
+    color: var(--ink-2);
+    padding: 14px 10px;
+  }
+  .preview-source {
+    margin: 10px 0 0;
+    padding: 10px;
+    border-radius: 6px;
+    border: 1px solid var(--rule);
+    background: var(--bg);
+    color: var(--ink);
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    overflow-x: auto;
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+  #preview-modal {
+    position: fixed;
+    inset: 0;
+    z-index: 999;
+    background: rgba(0, 0, 0, 0.55);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+  #preview-modal[hidden] { display: none; }
+  .preview-modal-card {
+    width: min(1040px, 100%);
+    max-height: 90vh;
+    overflow-y: auto;
+    background: var(--panel);
+    border: 1px solid var(--rule);
+    border-radius: 10px;
+    padding: 16px;
+  }
+</style>
+</head>
+<body>
+<div id="banner"></div>
+<header>
+  <h1 id="topic">Grill with Senju</h1>
+  <span class="path" id="doc"></span>
+  <button type="button" id="terms-toggle" aria-expanded="false">Terms</button>
+  <span id="status"><span class="dot"></span>connecting</span>
+  <span>
+    <button type="button" class="seg" data-theme="system" aria-pressed="true">System</button>
+    <button type="button" class="seg" data-theme="light">Light</button>
+    <button type="button" class="seg" data-theme="dark">Dark</button>
+  </span>
+  <div id="terms"></div>
+</header>
+<div id="desk">
+  <nav id="nav"></nav>
+  <main id="main">
+    <div id="main-head"></div>
+    <div id="preview-region" class="preview-panel" hidden>
+      <div class="preview-bar">
+        <div class="preview-tabs" id="preview-tabs" role="tablist" aria-label="Preview variants"></div>
+        <div class="preview-actions">
+          <button type="button" id="preview-pick"></button>
+          <button type="button" id="preview-source-toggle" aria-expanded="false">Source</button>
+          <button type="button" id="preview-expand">Expand</button>
+        </div>
+      </div>
+      <div id="preview-warn" class="preview-warn" hidden></div>
+      <div id="preview-loading" class="preview-loading" hidden>Loading OpenUI preview...</div>
+      <div id="preview-host"></div>
+      <pre id="preview-source" class="preview-source" hidden></pre>
+    </div>
+    <div id="main-body"></div>
+  </main>
+  <aside id="aside"></aside>
+</div>
+<div id="preview-modal" role="dialog" aria-modal="true" aria-label="Expanded OpenUI preview" hidden>
+  <div class="preview-modal-card">
+    <div class="preview-bar">
+      <div class="preview-tabs" id="modal-preview-tabs" role="tablist" aria-label="Expanded preview variants"></div>
+      <div class="preview-actions">
+        <button type="button" id="modal-preview-pick"></button>
+        <button type="button" id="modal-preview-source-toggle" aria-expanded="false">Source</button>
+        <button type="button" id="modal-preview-close">Close</button>
+      </div>
+    </div>
+    <div id="modal-preview-warn" class="preview-warn" hidden></div>
+    <div id="modal-preview-loading" class="preview-loading" hidden>Loading OpenUI preview...</div>
+    <div id="modal-preview-host"></div>
+    <pre id="modal-preview-source" class="preview-source" hidden></pre>
+  </div>
+</div>
+<footer>
+  <span id="staged">Nothing staged.</span>
+  <span id="send-err"></span>
+  <button type="button" id="send" class="primary" disabled>Send to agent</button>
+</footer>
+<script>
+(function () {
+  "use strict";
+  var S = null, lastStateJson = "", selected = null, staged = {}, sentPending = {}, sentPendingSeq = 0;
+  var drafts = {}, gone = false, inFlight = false, sendError = "", lastOk = Date.now();
+  var activePreviewByQ = {}, sourceOpenByQ = {}, previewLoaderState = "idle";
+  var inlineMount = null, inlineMountKey = "", modalMount = null, modalMountKey = "", modalOpen = false;
+  var LEVEL = { skim: "Skim", check: "Check", careful: "Decide carefully", yours: "Your call" };
+  var $ = function (id) { return document.getElementById(id); };
+
+  function esc(s) {
+    return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+      return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+    });
+  }
+
+  function resolveEffectiveTheme() {
+    var attr = document.documentElement.getAttribute("data-theme");
+    if (attr === "dark" || attr === "light") return attr;
+    if (window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches) return "dark";
+    return "light";
+  }
+
+  function applyTheme(mode) {
+    var root = document.documentElement;
+    if (mode === "light" || mode === "dark") root.setAttribute("data-theme", mode);
+    else root.removeAttribute("data-theme");
+    document.querySelectorAll(".seg").forEach(function (b) {
+      b.setAttribute("aria-pressed", b.getAttribute("data-theme") === (mode || "system") ? "true" : "false");
+    });
+    try { localStorage.setItem("grill-senju-theme", mode || "system"); } catch (e) {}
+    if (S) syncPreview();
+  }
+  var stored = null;
+  try { stored = localStorage.getItem("grill-senju-theme"); } catch (e) {}
+  applyTheme(stored || "system");
+  if (window.matchMedia) {
+    var darkMq = window.matchMedia("(prefers-color-scheme: dark)");
+    if (darkMq && typeof darkMq.addEventListener === "function") {
+      darkMq.addEventListener("change", function () { if (S) syncPreview(); });
+    }
+  }
+  document.querySelectorAll(".seg").forEach(function (b) {
+    b.addEventListener("click", function () { applyTheme(b.getAttribute("data-theme")); });
+  });
+
+  $("terms-toggle").onclick = function () {
+    var open = $("terms").classList.toggle("show");
+    $("terms-toggle").setAttribute("aria-expanded", open ? "true" : "false");
+  };
+  document.addEventListener("click", function (e) {
+    if (!e.target.closest("#terms") && e.target.id !== "terms-toggle") {
+      $("terms").classList.remove("show");
+      $("terms-toggle").setAttribute("aria-expanded", "false");
+    }
+  });
+
+  function qs() { return (S && S.questions) || []; }
+  function byId(id) { return qs().filter(function (q) { return q.id === id; })[0] || null; }
+  function recKey(q) { return q.rec && (q.rec.option || (q.rec.options && q.rec.options[0])) || ""; }
+  function chipKind(mark) { return mark === "good" ? "g" : mark === "poor" ? "p" : "x"; }
+  function axisLabel(key) {
+    var axes = (S && Array.isArray(S.axes)) ? S.axes : [];
+    for (var i = 0; i < axes.length; i++) {
+      if (axes[i] && axes[i].key === key && axes[i].name) return axes[i].name;
+    }
+    return key;
+  }
+  function stagedCount() { return Object.keys(staged).length; }
+  function hasStagedFor(qid) {
+    return Boolean(staged[qid] || Object.keys(staged).some(function (k) { return k.indexOf(qid + ":thread:") === 0; }));
+  }
+  function pendingCount() {
+    var serverPending = (S && Array.isArray(S.pendingSeqs)) ? S.pendingSeqs.length : 0;
+    var localPending = sentPendingSeq > ((S && S.agent && S.agent.handled) || 0) ? 1 : 0;
+    return Math.max(serverPending, localPending);
+  }
+
+  function saveDrafts() {
+    if (!selected) return;
+    var free = $("free");
+    var thread = $("thread");
+    if (free) drafts[selected + ":free"] = free.value;
+    if (thread) drafts[selected + ":thread"] = thread.value;
+  }
+
+  function captureFocus() {
+    var el = document.activeElement;
+    if (!el || (el.id !== "free" && el.id !== "thread")) return null;
+    return { id: el.id, start: el.selectionStart, end: el.selectionEnd };
+  }
+
+  function restoreDrafts(focused) {
+    if (!selected) return;
+    var free = $("free");
+    var thread = $("thread");
+    if (free && drafts[selected + ":free"] != null) free.value = drafts[selected + ":free"];
+    if (thread && drafts[selected + ":thread"] != null) thread.value = drafts[selected + ":thread"];
+    if (focused) {
+      var el = document.getElementById(focused.id);
+      if (el) {
+        el.focus();
+        if (typeof focused.start === "number" && el.setSelectionRange) {
+          var end = typeof focused.end === "number" ? focused.end : focused.start;
+          el.setSelectionRange(focused.start, end);
+        }
+      }
+    }
+  }
+
+  function renderTerms() {
+    var terms = (S && Array.isArray(S.terms)) ? S.terms : [];
+    $("terms-toggle").textContent = "Terms" + (terms.length ? " · " + terms.length : "");
+    $("terms").innerHTML = terms.length
+      ? terms.map(function (t) {
+          if (!t || typeof t !== "object") return "";
+          var avoidList = Array.isArray(t.avoid) ? t.avoid : (typeof t.avoid === "string" && t.avoid ? [t.avoid] : []);
+          var avoid = avoidList.length ? '<span class="avoid">Avoid: ' + avoidList.map(esc).join(", ") + "</span>" : "";
+          return '<div class="term"><b>' + esc(t.term) + "</b> — " + esc(t.def || "") + avoid + "</div>";
+        }).join("")
+      : '<div class="term empty">No terms yet. The agent adds vocabulary here as it settles.</div>';
+  }
+
+  function renderStatus() {
+    var pending = pendingCount();
+    var working = (S && S.agent && S.agent.status === "working") || pending > 0;
+    var dot = '<span class="dot' + (gone ? " gone" : (working ? " working" : "")) + '"></span>';
+    var text = "connecting";
+    if (gone) text = "server gone";
+    else if (S && S.agent) {
+      if (S.agent.status === "working") text = "Agent working";
+      else if (pending > 0) text = "Sent · waiting on agent (" + pending + " queued)";
+      else text = "Agent waiting" + (S.agent.handled ? " · handled #" + S.agent.handled : "");
+    }
+    $("status").innerHTML = dot + text;
+  }
+
+  function renderNav() {
+    var nav = $("nav");
+    if (!S) { nav.innerHTML = ""; return; }
+    var groups = {};
+    qs().forEach(function (q) {
+      var r = Number(q.round);
+      if (!Number.isFinite(r) || r < 1) r = 1;
+      (groups[r] = groups[r] || []).push(q);
+    });
+    var rounds = Object.keys(groups).map(Number).sort(function (a, b) { return a - b; });
+    if (!rounds.length) { nav.innerHTML = '<div class="round">Waiting for the first round.</div>'; return; }
+    var cur = rounds[rounds.length - 1];
+    nav.innerHTML = rounds.map(function (r) {
+      var head = '<div class="round' + (r === cur ? " current" : "") + '">Round ' + r + (r === cur ? " · current" : "") + "</div>";
+      var items = (groups[r] || []).map(function (q) {
+        var lv = LEVEL[q.level] ? " · " + LEVEL[q.level] : "";
+        var badge = "";
+        if (q.status === "answered") badge = '<span class="badge ok">✓</span>';
+        else if (hasStagedFor(q.id)) badge = '<span class="badge">●</span>';
+        else if (sentPending[q.id]) badge = '<span class="badge">⏳</span>';
+        return '<div class="item' + (q.id === selected ? " selected" : "") + '" data-q="' + esc(q.id) + '"><span class="id">' + esc(q.id).toUpperCase() + lv + badge + '</span><span class="t">' + esc(q.title) + "</span></div>";
+      }).join("");
+      return head + items;
+    }).join("");
+  }
+
+  function unmountInline() {
+    if (inlineMount && typeof inlineMount.unmount === "function") {
+      try { inlineMount.unmount(); } catch (e) {}
+    }
+    inlineMount = null;
+    inlineMountKey = "";
+  }
+
+  function unmountModal() {
+    if (modalMount && typeof modalMount.unmount === "function") {
+      try { modalMount.unmount(); } catch (e) {}
+    }
+    modalMount = null;
+    modalMountKey = "";
+  }
+
+  function closePreviewModal(returnFocus) {
+    if (!modalOpen) return;
+    modalOpen = false;
+    unmountModal();
+    $("preview-modal").hidden = true;
+    if (returnFocus && $("preview-expand") && !$("preview-region").hidden) {
+      $("preview-expand").focus();
+    }
+  }
+
+  function ensurePreviewBundle() {
+    if (previewLoaderState !== "idle") return;
+    if (window.GrillOpenUIPreview && typeof window.GrillOpenUIPreview.mount === "function") {
+      previewLoaderState = "ready";
+      return;
+    }
+    previewLoaderState = "loading";
+    var sc = document.createElement("script");
+    sc.src = "/assets/openui-preview.bundle.js";
+    sc.async = true;
+    sc.onload = function () {
+      previewLoaderState = (window.GrillOpenUIPreview && typeof window.GrillOpenUIPreview.mount === "function") ? "ready" : "failed";
+      syncPreview();
+    };
+    sc.onerror = function () {
+      previewLoaderState = "failed";
+      syncPreview();
+    };
+    document.head.appendChild(sc);
+  }
+
+  function activeVariantFor(q) {
+    if (!q || !q.preview || q.preview.format !== "openui" || !Array.isArray(q.preview.variants) || !q.preview.variants.length) {
+      return null;
+    }
+    var list = q.preview.variants;
+    var curKey = activePreviewByQ[q.id];
+    var found = curKey ? list.filter(function (v) { return v.k === curKey; })[0] : null;
+    if (!found) {
+      var defKey = q.preview.defaultVariant || list[0].k;
+      found = list.filter(function (v) { return v.k === defKey; })[0] || list[0];
+      activePreviewByQ[q.id] = found.k;
+    }
+    return found;
+  }
+
+  function isOptionSelected(q, k) {
+    if (!q || !k) return false;
+    if (staged[q.id]) return staged[q.id].option === k;
+    return Boolean(q.answer && q.answer.option === k);
+  }
+
+  function renderPreviewSlot(q, variant, ids) {
+    var tabsEl = $(ids.tabs);
+    var pickBtn = $(ids.pick);
+    var srcToggle = $(ids.srcToggle);
+    var warnEl = $(ids.warn);
+    var loadEl = $(ids.loading);
+    var hostEl = $(ids.host);
+    var srcEl = $(ids.source);
+
+    tabsEl.innerHTML = q.preview.variants.map(function (v) {
+      var isSel = v.k === variant.k;
+      var label = (v.label && v.label.trim()) ? ("Option " + v.k + " · " + v.label) : ("Option " + v.k);
+      return '<button type="button" class="preview-tab" role="tab" aria-selected="' + (isSel ? "true" : "false") + '" data-pvar="' + esc(v.k) + '">' + esc(label) + "</button>";
+    }).join("");
+
+    var matchingOpt = (q.options || []).some(function (o) { return o.k === variant.k; });
+    var picked = isOptionSelected(q, variant.k);
+    pickBtn.disabled = !matchingOpt;
+    pickBtn.textContent = picked ? ("Selected ✓ (Option " + variant.k + ")") : ("Pick Option " + variant.k);
+    pickBtn.className = picked ? "primary" : "";
+
+    var showSource = Boolean(sourceOpenByQ[q.id]);
+    srcEl.textContent = variant.code || "";
+
+    var theme = resolveEffectiveTheme();
+    var mountKey = previewLoaderState + "\0" + q.id + "\0" + variant.k + "\0" + variant.code + "\0" + theme;
+
+    if (previewLoaderState === "loading" || previewLoaderState === "idle") {
+      ids.unmount();
+      hostEl.hidden = true;
+      warnEl.hidden = true;
+      loadEl.hidden = false;
+      srcEl.hidden = !showSource;
+      srcToggle.setAttribute("aria-expanded", showSource ? "true" : "false");
+      return;
+    }
+
+    loadEl.hidden = true;
+
+    if (previewLoaderState === "failed" || !window.GrillOpenUIPreview || typeof window.GrillOpenUIPreview.mount !== "function") {
+      ids.unmount();
+      hostEl.hidden = true;
+      warnEl.textContent = "Preview renderer unavailable — showing raw OpenUI Lang source.";
+      warnEl.hidden = false;
+      srcEl.hidden = false;
+      srcToggle.setAttribute("aria-expanded", "true");
+      return;
+    }
+
+    if (ids.getKey() !== mountKey) {
+      ids.unmount();
+      var res = null;
+      try {
+        res = window.GrillOpenUIPreview.mount(hostEl, { code: variant.code, theme: theme });
+      } catch (err) {
+        res = { ok: false, partial: false, warnings: [], error: err && err.message ? err.message : "Preview render failed", unmount: function () {} };
+      }
+      if (!res || !res.ok) {
+        hostEl.hidden = true;
+        warnEl.textContent = "Preview syntax error: " + ((res && res.error) || "Unable to render OpenUI Lang");
+        warnEl.hidden = false;
+        sourceOpenByQ[q.id] = true;
+        srcEl.hidden = false;
+        srcToggle.setAttribute("aria-expanded", "true");
+        ids.setMount(null, mountKey);
+        return;
+      }
+      hostEl.hidden = false;
+      if (res.partial && Array.isArray(res.warnings) && res.warnings.length) {
+        warnEl.textContent = "Partial preview: " + res.warnings[0];
+        warnEl.hidden = false;
+      } else {
+        warnEl.hidden = true;
+      }
+      ids.setMount(res, mountKey);
+    }
+
+    srcEl.hidden = !showSource;
+    srcToggle.setAttribute("aria-expanded", showSource ? "true" : "false");
+  }
+
+  function syncPreview() {
+    var q = byId(selected);
+    var region = $("preview-region");
+    var hasAnyPreview = qs().some(function (x) { return x && x.preview && x.preview.format === "openui"; });
+    if (hasAnyPreview) ensurePreviewBundle();
+
+    var variant = activeVariantFor(q);
+    if (!variant) {
+      unmountInline();
+      region.hidden = true;
+      closePreviewModal(false);
+      return;
+    }
+
+    region.hidden = false;
+    renderPreviewSlot(q, variant, {
+      tabs: "preview-tabs",
+      pick: "preview-pick",
+      srcToggle: "preview-source-toggle",
+      warn: "preview-warn",
+      loading: "preview-loading",
+      host: "preview-host",
+      source: "preview-source",
+      getKey: function () { return inlineMountKey; },
+      setMount: function (m, k) { inlineMount = m; inlineMountKey = k; },
+      unmount: unmountInline
+    });
+
+    if (modalOpen) {
+      $("preview-modal").hidden = false;
+      renderPreviewSlot(q, variant, {
+        tabs: "modal-preview-tabs",
+        pick: "modal-preview-pick",
+        srcToggle: "modal-preview-source-toggle",
+        warn: "modal-preview-warn",
+        loading: "modal-preview-loading",
+        host: "modal-preview-host",
+        source: "modal-preview-source",
+        getKey: function () { return modalMountKey; },
+        setMount: function (m, k) { modalMount = m; modalMountKey = k; },
+        unmount: unmountModal
+      });
+    }
+  }
+
+  function renderMain() {
+    var q = byId(selected);
+    var headEl = $("main-head");
+    var bodyEl = $("main-body");
+    if (!q) {
+      headEl.innerHTML = '<p class="empty">' + (qs().length ? "Pick a question on the left." : "No questions yet. The agent will patch the first round.") + "</p>";
+      bodyEl.innerHTML = "";
+      $("aside").innerHTML = "";
+      syncPreview();
+      return;
+    }
+    var yours = q.level === "yours";
+    var rec = recKey(q);
+    var stage = staged[q.id] || {};
+    var pill = q.level
+      ? '<div class="imp ' + esc(q.level) + '">' + esc(LEVEL[q.level] || q.level) + (q.levelReason ? " <span>" + esc(q.levelReason) + "</span>" : "") + "</div>"
+      : "";
+    var opts = (q.options || []).map(function (o) {
+      var cls = "opt" + (o.k === rec ? (yours ? " lean" : " rec") : "") + (stage.option === o.k ? " staged" : "") + (q.answer && q.answer.option === o.k ? " chosen" : "");
+      var tag = o.k === rec ? '<div class="tag">' + (yours ? "My lean" : "Recommended") + "</div>" : "";
+      var chips = "";
+      if (!yours && o.ratings) {
+        chips = '<div class="chips">' + Object.keys(o.ratings).map(function (axis) {
+          var mark = o.ratings[axis];
+          return '<span class="chip ' + chipKind(mark) + '">' + esc(axisLabel(axis)) + " · " + esc(mark) + "</span>";
+        }).join("") + "</div>";
+      }
+      return '<div class="' + cls + '" data-opt="' + esc(o.k) + '" role="button" tabindex="0"><div class="k">' + esc(o.k) + "</div><div>" + tag + esc(o.text) + chips + "</div></div>";
+    }).join("");
+    var why = q.rec && q.rec.why
+      ? '<p class="why"><b>Why ' + esc(rec || "this") + ".</b> " + esc(q.rec.why) + "</p>"
+      : "";
+    var sentNotice = sentPending[q.id] && (q.status === "open" || q.status === "reopened")
+      ? '<p class="crumb">Sent to agent · awaiting next round</p>'
+      : "";
+    var chosenText = q.answer && q.answer.text
+      ? '<div class="staged-preview" style="border-color:var(--ok);background:var(--ok-soft)"><b>Recorded answer:</b> ' + esc(q.answer.text) + "</div>"
+      : "";
+    var stagedAnswerPreview = stage.kind === "text"
+      ? '<div class="staged-preview"><b>Staged answer:</b> ' + esc(stage.text) + "</div>"
+      : (stage.type === "defer" ? '<div class="staged-preview"><b>Staged:</b> Defer this question</div>'
+        : (stage.type === "reopen" ? '<div class="staged-preview"><b>Staged:</b> Reopen this question</div>' : ""));
+    headEl.innerHTML =
+      '<div class="crumb">' + esc(q.id).toUpperCase() + " · round " + esc(q.round) + " · " + esc(q.status || "open") + "</div>" +
+      pill +
+      "<h2>" + esc(q.title) + "</h2>" +
+      '<p class="body">' + esc(q.body || "") + "</p>";
+    syncPreview();
+    bodyEl.innerHTML =
+      opts + why + chosenText + sentNotice + stagedAnswerPreview +
+      '<div class="row"><textarea id="free" placeholder="Or write your own answer"></textarea></div>' +
+      '<div class="row"><button type="button" id="stage-text">Stage text</button>' +
+      (q.status === "open" || q.status === "reopened"
+        ? '<button type="button" id="defer">Defer</button>'
+        : '<button type="button" id="reopen">Reopen</button>') +
+      "</div>";
+    var thread = (Array.isArray(q.thread) ? q.thread : []).map(function (m) {
+      if (!m || typeof m !== "object") return "";
+      return '<div class="msg"><div class="who">' + esc(m.who) + "</div>" + esc(m.text) + "</div>";
+    }).join("");
+    var stagedNotes = Object.keys(staged)
+      .filter(function (k) { return k.indexOf(q.id + ":thread:") === 0; })
+      .map(function (k) {
+        return '<div class="staged-preview"><b>Staged note:</b> ' + esc(staged[k].text) + "</div>";
+      }).join("");
+    $("aside").innerHTML =
+      '<p class="aside-k">Discussion</p>' +
+      (thread || (stagedNotes ? "" : '<p class="empty">No notes on this question yet.</p>')) +
+      stagedNotes +
+      '<div class="row"><textarea id="thread" placeholder="Ask about this question"></textarea></div>' +
+      '<div class="row"><button type="button" id="stage-thread">Add to discussion</button></div>';
+  }
+
+  function renderFooter() {
+    var n = stagedCount();
+    var working = S && S.agent && S.agent.status === "working";
+    if (inFlight) {
+      $("staged").textContent = "Sending " + n + " staged item" + (n === 1 ? "" : "s") + "...";
+    } else if (n) {
+      $("staged").textContent = n + " staged";
+    } else if (pendingCount() > 0) {
+      $("staged").textContent = "Sent · waiting on agent to process your response.";
+    } else {
+      $("staged").textContent = "Nothing staged. Pick an option or write in the discussion.";
+    }
+    $("send-err").textContent = sendError;
+    $("send").disabled = !n || working || gone || inFlight;
+  }
+
+  function render() {
+    var focused = captureFocus();
+    if (S) {
+      $("topic").textContent = S.topic || "Grill with Senju";
+      $("doc").textContent = S.doc || "";
+      document.title = "Grill · " + (S.topic || "Senju");
+      var handled = (S.agent && S.agent.handled) || 0;
+      if (sentPendingSeq > 0 && handled >= sentPendingSeq) {
+        sentPending = {};
+        sentPendingSeq = 0;
+      }
+      if (!selected || !byId(selected)) {
+        var open = qs().filter(function (q) { return q.status === "open" || q.status === "reopened"; })[0];
+        selected = (open || qs()[0] || {}).id || null;
+      }
+    }
+    var banner = $("banner");
+    if (gone) { banner.className = "show"; banner.textContent = "Server gone. Restart the grill from the terminal. This tab will reconnect."; }
+    else if (S && S.note) { banner.className = "show"; banner.textContent = S.note; }
+    else { banner.className = ""; banner.textContent = ""; }
+    renderTerms();
+    renderStatus();
+    renderNav();
+    renderMain();
+    renderFooter();
+    restoreDrafts(focused);
+  }
+
+  function selectOptionByKey(k) {
+    if (!k || !selected) return;
+    var q = byId(selected);
+    if (!q) return;
+    staged[selected] = { type: "answer", q: selected, kind: k === recKey(q) ? "accept" : "option", option: k };
+    if (q.preview && q.preview.format === "openui" && Array.isArray(q.preview.variants)) {
+      if (q.preview.variants.some(function (v) { return v.k === k; })) {
+        activePreviewByQ[q.id] = k;
+      }
+    }
+    sendError = "";
+    render();
+  }
+
+  function selectOption(opt) {
+    if (!opt || !selected) return;
+    selectOptionByKey(opt.getAttribute("data-opt"));
+  }
+
+  function handleTablistKeydown(e) {
+    if (e.key !== "ArrowLeft" && e.key !== "ArrowRight") return;
+    var tab = e.target && e.target.closest ? e.target.closest('[role="tab"]') : null;
+    if (!tab) return;
+    var q = byId(selected);
+    if (!q || !q.preview || !Array.isArray(q.preview.variants) || !q.preview.variants.length) return;
+    e.preventDefault();
+    var list = q.preview.variants;
+    var curKey = tab.getAttribute("data-pvar");
+    var idx = list.findIndex(function (v) { return v.k === curKey; });
+    if (idx < 0) idx = 0;
+    var nextIdx = e.key === "ArrowRight" ? (idx + 1) % list.length : (idx - 1 + list.length) % list.length;
+    var nextKey = list[nextIdx].k;
+    activePreviewByQ[q.id] = nextKey;
+    var listEl = tab.parentElement;
+    syncPreview();
+    if (listEl) {
+      var nextBtn = listEl.querySelector('[data-pvar="' + nextKey.replace(/"/g, '\\"') + '"]');
+      if (nextBtn) nextBtn.focus();
+    }
+  }
+  $("preview-tabs").addEventListener("keydown", handleTablistKeydown);
+  $("modal-preview-tabs").addEventListener("keydown", handleTablistKeydown);
+
+  document.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && modalOpen) {
+      e.preventDefault();
+      closePreviewModal(true);
+    }
+  });
+
+  $("preview-modal").addEventListener("click", function (e) {
+    if (e.target === $("preview-modal")) closePreviewModal(true);
+  });
+
+  document.body.addEventListener("input", function (e) {
+    if (e.target && (e.target.id === "free" || e.target.id === "thread") && selected) {
+      drafts[selected + ":" + e.target.id] = e.target.value;
+    }
+  });
+
+  document.body.addEventListener("keydown", function (e) {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    var opt = e.target && e.target.closest ? e.target.closest(".opt") : null;
+    if (opt) {
+      e.preventDefault();
+      selectOption(opt);
+    }
+  });
+
+  var threadCounter = 0;
+  document.body.addEventListener("click", function (e) {
+    var item = e.target.closest(".item");
+    if (item) {
+      saveDrafts();
+      selected = item.getAttribute("data-q");
+      render();
+      return;
+    }
+    var opt = e.target.closest(".opt");
+    if (opt && selected) {
+      selectOption(opt);
+      return;
+    }
+    var ptab = e.target.closest ? e.target.closest(".preview-tab") : null;
+    if (ptab && selected) {
+      var vk = ptab.getAttribute("data-pvar");
+      if (vk) {
+        activePreviewByQ[selected] = vk;
+        syncPreview();
+      }
+      return;
+    }
+    if ((e.target.id === "preview-pick" || e.target.id === "modal-preview-pick") && selected) {
+      var pq = byId(selected);
+      var pv = activeVariantFor(pq);
+      if (pv) selectOptionByKey(pv.k);
+      return;
+    }
+    if ((e.target.id === "preview-source-toggle" || e.target.id === "modal-preview-source-toggle") && selected) {
+      sourceOpenByQ[selected] = !sourceOpenByQ[selected];
+      syncPreview();
+      return;
+    }
+    if (e.target.id === "preview-expand" && selected) {
+      modalOpen = true;
+      syncPreview();
+      var activeTab = $("modal-preview-tabs").querySelector('[aria-selected="true"]');
+      if (activeTab) activeTab.focus();
+      else $("modal-preview-close").focus();
+      return;
+    }
+    if (e.target.id === "modal-preview-close") {
+      closePreviewModal(true);
+      return;
+    }
+    if (e.target.id === "stage-text" && selected) {
+      var text = $("free").value.trim();
+      if (text) {
+        staged[selected] = { type: "answer", q: selected, kind: "text", text: text };
+        drafts[selected + ":free"] = "";
+        $("free").value = "";
+        sendError = "";
+      }
+      render();
+    }
+    if (e.target.id === "stage-thread" && selected) {
+      var note = $("thread").value.trim();
+      if (note) {
+        threadCounter += 1;
+        staged[selected + ":thread:" + threadCounter] = { type: "thread", q: selected, text: note };
+        drafts[selected + ":thread"] = "";
+        $("thread").value = "";
+        sendError = "";
+      }
+      render();
+    }
+    if (e.target.id === "defer" && selected) { staged[selected] = { type: "defer", q: selected }; sendError = ""; render(); }
+    if (e.target.id === "reopen" && selected) { staged[selected] = { type: "reopen", q: selected }; sendError = ""; render(); }
+  });
+
+  var tokenStorageKey = "grill_token:" + window.location.origin;
+  var authPrompted = false;
+
+  function getSessionToken() {
+    try { return sessionStorage.getItem(tokenStorageKey) || ""; } catch (e) { return ""; }
+  }
+
+  function requestSessionToken() {
+    if (authPrompted) return;
+    authPrompted = true;
+    var entered = window.prompt("Enter Grill session token (run: node skills/grill-with-ui/server.mjs token --session <dir>):");
+    if (entered && entered.trim()) {
+      try { sessionStorage.setItem(tokenStorageKey, entered.trim()); } catch (e) {}
+      authPrompted = false;
+    }
+  }
+
+  function authHeaders(extra) {
+    var h = extra ? Object.assign({}, extra) : {};
+    var tok = getSessionToken();
+    if (tok) h["x-grill-token"] = tok;
+    return h;
+  }
+
+  $("send").onclick = async function () {
+    if (inFlight) return;
+    var sentKeys = Object.keys(staged);
+    var sentSnapshot = {};
+    var actions = sentKeys.map(function (k) { sentSnapshot[k] = staged[k]; return staged[k]; });
+    if (!actions.length) return;
+    inFlight = true;
+    sendError = "";
+    renderFooter();
+    try {
+      var res = await fetch("/send", {
+        method: "POST",
+        headers: authHeaders({ "content-type": "application/json" }),
+        body: JSON.stringify({ actions: actions }),
+      });
+      if (res.status === 401) {
+        requestSessionToken();
+        throw new Error("unauthorized — enter session token and retry");
+      }
+      var body = await res.json();
+      if (!res.ok || !body.ok) throw new Error(body.error || "send failed");
+      actions.forEach(function (a) { if (a.q) sentPending[a.q] = true; });
+      if (typeof body.seq === "number" && body.seq > sentPendingSeq) sentPendingSeq = body.seq;
+      sentKeys.forEach(function (k) { if (staged[k] === sentSnapshot[k]) delete staged[k]; });
+      sendError = "";
+    } catch (err) {
+      sendError = "Send failed: " + err.message;
+    } finally {
+      inFlight = false;
+      render();
+    }
+  };
+
+  async function poll() {
+    try {
+      var res = await fetch("/state", { cache: "no-store", headers: authHeaders() });
+      if (res.status === 401) {
+        requestSessionToken();
+        throw new Error("401");
+      }
+      if (!res.ok) throw new Error(String(res.status));
+      var text = await res.text();
+      lastOk = Date.now();
+      var recovered = gone;
+      if (gone) gone = false;
+      if (text !== lastStateJson || recovered) {
+        lastStateJson = text;
+        S = JSON.parse(text);
+        render();
+      }
+    } catch (err) {
+      if (!gone && Date.now() - lastOk > 4000) {
+        gone = true;
+        render();
+      }
+    }
+    setTimeout(poll, 1000);
+  }
+  poll();
+})();
+</script>
+</body>
+</html>

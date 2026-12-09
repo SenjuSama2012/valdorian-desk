@@ -1,0 +1,5 @@
+# ban-non-null-erases
+
+To strip `null` and `undefined` from a type, suffix the expression with `!` (`value!`, or `example.property!.includes('baz')`). The operator asserts to the checker that the expression is non-nullable. It adds that information and inserts no runtime check, so a null value can still crash. `value!!!` does not add a check; assertions after the first do nothing. `value!?.prop` asserts before optional chaining. `value?.prop!` asserts after the chain and discards the `undefined` that `?.` just produced. This file is restricted because `!` tells the checker new information and is often a sign the code is not type-safe. The hard ban forbids every `!`. The `strict` config's `no-non-null-assertion` reports the operator. `recommended` only reports the extra `!` and the `!` after `?.`, and a single `!` those rules still show is the same operator.
+
+Sources: https://typescript-eslint.io/rules/no-non-null-assertion/ and https://google.github.io/styleguide/tsguide.html and https://typescript-eslint.io/rules/no-extra-non-null-assertion/ and https://typescript-eslint.io/rules/no-non-null-asserted-optional-chain/

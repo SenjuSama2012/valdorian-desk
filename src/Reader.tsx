@@ -1,0 +1,516 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import { useDeskToast } from "@/components/ui/toast";
+import { ConfirmDialog } from "./ConfirmDialog";
+import { useOpenAgentDrawer, usePublishScope, useStoreRefresh } from "./conclave/deskScope";
+import {
+  desk,
+  deskBridge,
+  errorMessage,
+  type BoardRecord,
+  type BookAdlerState,
+  type BookSourceKind,
+  type CalibreConfig,
+  type CalibreEndpointKey,
+  type LibrarySearchResult,
+  type MarkInk,
+  type MarkRole,
+  type ReaderBook,
+  type ReaderHighlight,
+  type ReaderNote,
+} from "./desk";
+import { AthenaeumHall } from "./library/AthenaeumHall";
+import { ExportDossierModal } from "./library/ExportDossierModal";
+import {
+  DEFAULT_CALIBRE_CONFIG,
+  defaultLocationForMode,
+  getBookAdler,
+  highlightMetaKey,
+  noteMetaKey,
+} from "./library/libraryModel";
+import { ReadingCarrel, type CarrelSourceMode } from "./library/ReadingCarrel";
+
+type LibrarySpace = "hall" | "carrel";
+
+function inferKindFromPath(path: string): BookSourceKind | null {
+  const lower = path.toLowerCase();
+  if (lower.endsWith(".pdf")) return "pdf";
+  if (lower.endsWith(".epub")) return "epub";
+  if (lower.endsWith(".md")) return "md";
+  return null;
+}
+
+function titleFromPath(path: string): string {
+  const base = path.split(/[\\/]/).pop() ?? "Untitled";
+  return base.replace(/\.(pdf|epub|md)$/i, "");
+}
+
+export function Reader() {
+  const { pushToast } = useDeskToast();
+  const openAgentDrawer = useOpenAgentDrawer();
+
+  const [space, setSpace] = useState<LibrarySpace>("hall");
+  const [carrelSource, setCarrelSource] = useState<CarrelSourceMode>("local");
+
+  const [books, setBooks] = useState<ReaderBook[]>([]);
+  const [bookId, setBookId] = useState<number | null>(null);
+  const [notes, setNotes] = useState<ReaderNote[]>([]);
+  const [marks, setMarks] = useState<ReaderHighlight[]>([]);
+  const [boards, setBoards] = useState<BoardRecord[]>([]);
+
+  const [adlerByBook, setAdlerByBook] = useState<Record<string, BookAdlerState>>({});
+  const latestAdlerRef = useRef<Record<string, BookAdlerState>>({});
+  latestAdlerRef.current = adlerByBook;
+  const saveTimersRef = useRef<Map<number, number>>(new Map());
+
+  const [calibreConfig, setCalibreConfig] = useState<CalibreConfig>(DEFAULT_CALIBRE_CONFIG);
+  const [search, setSearch] = useState("");
+  const [searchResult, setSearchResult] = useState<LibrarySearchResult | null>(null);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [confirmDelete, setConfirmDelete] = useState<ReaderBook | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const loadInitial = useCallback(async () => {
+    try {
+      const [bookList, adlerSnap, boardList] = await Promise.all([
+        desk.listBooks(),
+        desk.libraryAdlerLoad(),
+        desk.listBoards(),
+      ]);
+      setBooks(bookList);
+      setAdlerByBook(adlerSnap.books);
+      setCalibreConfig(adlerSnap.calibre);
+      setBoards(boardList);
+      setBookId((cur) => {
+        if (cur !== null && bookList.some((b) => b.id === cur)) {
+          return cur;
+        }
+        return bookList[0]?.id ?? null;
+      });
+    } catch (err: unknown) {
+      setError(errorMessage(err));
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadInitial();
+  }, [loadInitial]);
+
+  useStoreRefresh(() => {
+    void loadInitial();
+  });
+
+  // Unmount cleanup: clear pending timers & close Calibre-Web child webview
+  useEffect(() => {
+    const timers = saveTimersRef.current;
+    return () => {
+      for (const id of timers.values()) {
+        window.clearTimeout(id);
+      }
+      timers.clear();
+      void desk.calibreBrowserClose().catch(() => undefined);
+    };
+  }, []);
+
+  // Load notes & highlights for the active book
+  useEffect(() => {
+    if (bookId === null) {
+      setNotes([]);
+      setMarks([]);
+      return;
+    }
+    let cancelled = false;
+    void Promise.all([desk.listBookNotes(bookId), desk.listBookHighlights(bookId)])
+      .then(([noteRows, markRows]) => {
+        if (!cancelled) {
+          setNotes(noteRows);
+          setMarks(markRows);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setError(errorMessage(err));
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [bookId]);
+
+  // Debounced Library search
+  useEffect(() => {
+    const q = search.trim();
+    if (q.length === 0) {
+      setSearchResult(null);
+      return;
+    }
+    const timer = window.setTimeout(() => {
+      void desk
+        .searchLibrary(q)
+        .then(setSearchResult)
+        .catch((err: unknown) => setError(errorMessage(err)));
+    }, 150);
+    return () => window.clearTimeout(timer);
+  }, [search]);
+
+  const activeBook = books.find((b) => b.id === bookId) ?? null;
+  const activeAdler = activeBook ? getBookAdler(adlerByBook, activeBook.id) : null;
+
+  usePublishScope(
+    activeBook
+      ? {
+          scopeType: "book",
+          scopeId: String(activeBook.id),
+          label: `${activeBook.title}${activeBook.author ? ` — ${activeBook.author}` : ""}`,
+          dirty: false,
+        }
+      : null,
+  );
+
+  // Serialized debounced sidecar persistence so position saves never clobber Study Rail edits
+  const updateBookAdler = useCallback(
+    (targetBookId: number, updater: (cur: BookAdlerState) => BookAdlerState) => {
+      const current = getBookAdler(latestAdlerRef.current, targetBookId);
+      const next = updater(current);
+      const nextMap = { ...latestAdlerRef.current, [String(targetBookId)]: next };
+      latestAdlerRef.current = nextMap;
+      setAdlerByBook(nextMap);
+
+      const existing = saveTimersRef.current.get(targetBookId);
+      if (existing !== undefined) {
+        window.clearTimeout(existing);
+      }
+      const timer = window.setTimeout(() => {
+        saveTimersRef.current.delete(targetBookId);
+        const toSave = latestAdlerRef.current[String(targetBookId)];
+        if (toSave) {
+          void desk.libraryAdlerSaveBook(targetBookId, toSave).catch((err: unknown) => {
+            pushToast(errorMessage(err), "error");
+          });
+        }
+      }, 350);
+      saveTimersRef.current.set(targetBookId, timer);
+    },
+    [pushToast],
+  );
+
+  const handlePositionChange = useCallback(
+    (targetBookId: number, location: string, percent: number) => {
+      updateBookAdler(targetBookId, (cur) => {
+        if (cur.lastLocation === location && Math.round(cur.progressPercent) === Math.round(percent)) {
+          return cur;
+        }
+        return {
+          ...cur,
+          lastLocation: location,
+          progressPercent: Number.isFinite(percent) ? Math.max(0, Math.min(100, percent)) : cur.progressPercent,
+        };
+      });
+    },
+    [updateBookAdler],
+  );
+
+  async function handleImportLocalBook() {
+    if (!deskBridge()) {
+      pushToast("Importing local .epub/.pdf/.md books requires the desktop app.", "info");
+      return;
+    }
+    try {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const picked = await open({
+        multiple: false,
+        title: "Import Local Book (.epub, .pdf, .md)",
+        filters: [{ name: "Books", extensions: ["epub", "pdf", "md"] }],
+      });
+      if (typeof picked !== "string" || picked.trim().length === 0) {
+        return;
+      }
+      const kind = inferKindFromPath(picked);
+      if (!kind) {
+        pushToast("Only .epub, .pdf, and .md files are supported.", "error");
+        return;
+      }
+      const title = titleFromPath(picked);
+      const created = await desk.addBookWithSource(title, "", kind, picked, "");
+      setBooks((prev) => [created, ...prev]);
+      setBookId(created.id);
+      pushToast(`Imported "${created.title}".`, "success");
+    } catch (err: unknown) {
+      pushToast(errorMessage(err), "error");
+    }
+  }
+
+  async function handleRelocateActiveBook() {
+    if (!activeBook || !deskBridge()) return;
+    try {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const picked = await open({
+        multiple: false,
+        title: `Relocate "${activeBook.title}"`,
+        filters: [{ name: "Books", extensions: ["epub", "pdf", "md"] }],
+      });
+      if (typeof picked !== "string" || picked.trim().length === 0) return;
+      const updated = await desk.updateBook(
+        activeBook.id,
+        activeBook.title,
+        activeBook.author,
+        activeBook.status,
+        picked,
+        activeBook.source_url,
+      );
+      setBooks((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+      pushToast("Book file relocated.", "success");
+    } catch (err: unknown) {
+      pushToast(errorMessage(err), "error");
+    }
+  }
+
+  async function handleAddReferenceBook(title: string, author: string, url: string) {
+    try {
+      const kind: BookSourceKind = url ? "url" : "manual";
+      const created = await desk.addBookWithSource(title, author, kind, "", url);
+      setBooks((prev) => [created, ...prev]);
+      setBookId(created.id);
+      pushToast(`Added "${created.title}".`, "success");
+    } catch (err: unknown) {
+      pushToast(errorMessage(err), "error");
+    }
+  }
+
+  async function handleUpdateBook(
+    book: ReaderBook,
+    patch: { title: string; author: string; status: string; url: string },
+  ) {
+    try {
+      const updated = await desk.updateBook(
+        book.id,
+        patch.title,
+        patch.author,
+        patch.status,
+        null,
+        patch.url,
+      );
+      setBooks((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
+      pushToast("Book details updated.", "success");
+    } catch (err: unknown) {
+      pushToast(errorMessage(err), "error");
+    }
+  }
+
+  async function handleAddHighlight(
+    targetBookId: number,
+    text: string,
+    location: string,
+    meta: { ink: MarkInk; role: MarkRole; synthesis: string; topics: string[] },
+  ) {
+    try {
+      const safeLoc = defaultLocationForMode(carrelSource === "calibre", location);
+      const updated = await desk.addBookHighlight(targetBookId, text, safeLoc);
+      setMarks(updated);
+      const newest = updated[updated.length - 1];
+      if (newest) {
+        updateBookAdler(targetBookId, (cur) => ({
+          ...cur,
+          markMetas: {
+            ...cur.markMetas,
+            [highlightMetaKey(newest.id)]: meta,
+          },
+        }));
+      }
+      pushToast("Saved mark.", "success");
+    } catch (err: unknown) {
+      pushToast(errorMessage(err), "error");
+    }
+  }
+
+  async function handleDeleteHighlight(id: number) {
+    try {
+      await desk.deleteBookHighlight(id);
+      setMarks((prev) => prev.filter((m) => m.id !== id));
+      if (bookId !== null) {
+        const key = highlightMetaKey(id);
+        const cur = getBookAdler(latestAdlerRef.current, bookId);
+        if (key in cur.markMetas) {
+          const nextMetas = { ...cur.markMetas };
+          delete nextMetas[key];
+          const nextMap = { ...latestAdlerRef.current, [String(bookId)]: { ...cur, markMetas: nextMetas } };
+          latestAdlerRef.current = nextMap;
+          setAdlerByBook(nextMap);
+        }
+      }
+      pushToast("Highlight removed.", "info");
+    } catch (err: unknown) {
+      pushToast(errorMessage(err), "error");
+    }
+  }
+
+  async function handleAddNote(targetBookId: number, content: string, location: string) {
+    try {
+      const safeLoc = defaultLocationForMode(carrelSource === "calibre", location);
+      const updated = await desk.addBookNote(targetBookId, content, safeLoc);
+      setNotes(updated);
+      pushToast("Note saved.", "success");
+    } catch (err: unknown) {
+      pushToast(errorMessage(err), "error");
+    }
+  }
+
+  async function handleDeleteNote(id: number) {
+    try {
+      await desk.deleteBookNote(id);
+      setNotes((prev) => prev.filter((n) => n.id !== id));
+      if (bookId !== null) {
+        const key = noteMetaKey(id);
+        const cur = getBookAdler(latestAdlerRef.current, bookId);
+        if (key in cur.markMetas) {
+          const nextMetas = { ...cur.markMetas };
+          delete nextMetas[key];
+          const nextMap = { ...latestAdlerRef.current, [String(bookId)]: { ...cur, markMetas: nextMetas } };
+          latestAdlerRef.current = nextMap;
+          setAdlerByBook(nextMap);
+        }
+      }
+      pushToast("Note removed.", "info");
+    } catch (err: unknown) {
+      pushToast(errorMessage(err), "error");
+    }
+  }
+
+  const handleAskAgent = useCallback(
+    (agentName: "Raphael" | "Luminous", prompt: string) => {
+      openAgentDrawer(prompt, { preferredAgentName: agentName });
+    },
+    [openAgentDrawer],
+  );
+
+  return (
+    <main className="flex h-full min-h-0 min-w-0 flex-col overflow-hidden bg-background text-foreground">
+      {error ? (
+        <div
+          className="flex items-center justify-between border-b border-destructive/40 bg-destructive/10 px-4 py-1.5 text-xs text-destructive"
+          role="alert"
+        >
+          <span>{error}</span>
+          <button type="button" onClick={() => setError(null)} className="underline">
+            Dismiss
+          </button>
+        </div>
+      ) : null}
+
+      {space === "hall" ? (
+        <AthenaeumHall
+          books={books}
+          adlerByBook={adlerByBook}
+          selectedBookId={bookId}
+          selectedNotes={notes}
+          selectedHighlights={marks}
+          search={search}
+          searchResult={searchResult}
+          onSearchChange={setSearch}
+          onSelectBook={setBookId}
+          onOpenCarrel={(id) => {
+            setBookId(id);
+            setCarrelSource("local");
+            setSpace("carrel");
+          }}
+          onOpenCalibre={() => {
+            setCarrelSource("calibre");
+            setSpace("carrel");
+          }}
+          onImportLocalBook={() => void handleImportLocalBook()}
+          onAddReferenceBook={handleAddReferenceBook}
+          onUpdateBook={handleUpdateBook}
+          onDeleteBookRequest={setConfirmDelete}
+          onTogglePin={(id) =>
+            updateBookAdler(id, (cur) => ({ ...cur, pinned: !cur.pinned }))
+          }
+          onUpdateDescription={(id, description) =>
+            updateBookAdler(id, (cur) => ({ ...cur, description }))
+          }
+          onUpdateAdler={updateBookAdler}
+          onOpenExport={() => setExportOpen(true)}
+          onAskAgent={handleAskAgent}
+        />
+      ) : (
+        <ReadingCarrel
+          books={books}
+          activeBook={activeBook}
+          adler={activeAdler}
+          notes={notes}
+          highlights={marks}
+          boards={boards}
+          sourceMode={carrelSource}
+          calibreConfig={calibreConfig}
+          onBackToHall={() => setSpace("hall")}
+          onChangeSourceMode={setCarrelSource}
+          onSelectBook={setBookId}
+          onSaveCalibreConfig={async (primaryUrl, lanUrl, activeEndpoint: CalibreEndpointKey) => {
+            try {
+              const saved = await desk.libraryCalibreSaveConfig(primaryUrl, lanUrl, activeEndpoint);
+              setCalibreConfig(saved);
+              return true;
+            } catch (err: unknown) {
+              pushToast(errorMessage(err), "error");
+              return false;
+            }
+          }}
+          onUpdateAdler={updateBookAdler}
+          onPositionChange={handlePositionChange}
+          onAddHighlight={handleAddHighlight}
+          onDeleteHighlight={handleDeleteHighlight}
+          onAddNote={handleAddNote}
+          onDeleteNote={handleDeleteNote}
+          onOpenExport={() => setExportOpen(true)}
+          onRelocateBook={() => void handleRelocateActiveBook()}
+          onAskAgent={handleAskAgent}
+        />
+      )}
+
+      {activeBook && activeAdler ? (
+        <ExportDossierModal
+          open={exportOpen}
+          book={activeBook}
+          adler={activeAdler}
+          notes={notes}
+          highlights={marks}
+          onClose={() => setExportOpen(false)}
+        />
+      ) : null}
+
+      {confirmDelete ? (
+        <ConfirmDialog
+          title={`Remove “${confirmDelete.title}”?`}
+          body="This deletes the book, its notes, highlights, and Adler study metadata from Library."
+          confirmLabel="Remove"
+          onCancel={() => setConfirmDelete(null)}
+          onConfirm={() => {
+            const target = confirmDelete;
+            setConfirmDelete(null);
+            void (async () => {
+              try {
+                const pending = saveTimersRef.current.get(target.id);
+                if (pending !== undefined) {
+                  window.clearTimeout(pending);
+                  saveTimersRef.current.delete(target.id);
+                }
+                await desk.deleteBook(target.id);
+                const remainingBooks = books.filter((b) => b.id !== target.id);
+                setBooks(remainingBooks);
+                if (bookId === target.id) {
+                  setBookId(remainingBooks[0]?.id ?? null);
+                }
+                setAdlerByBook((prev) => {
+                  const next = { ...prev };
+                  delete next[String(target.id)];
+                  return next;
+                });
+                pushToast(`Removed "${target.title}".`, "info");
+              } catch (err: unknown) {
+                pushToast(errorMessage(err), "error");
+              }
+            })();
+          }}
+        />
+      ) : null}
+    </main>
+  );
+}

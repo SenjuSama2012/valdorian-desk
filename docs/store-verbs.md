@@ -1,0 +1,172 @@
+# Store verbs
+
+This list is a manual habit. When a new Store method lands in `core/src/db.rs`, add one line here in the same change. Keep doing that by hand until the verb list stabilizes. Automation can be considered after that, not before.
+
+Each line is the method name, what it does in plain words, and the day it appeared in `db.rs`. A date of 2026-12-03 on a method that is still only in the working tree means it has not been committed yet. This covers every room, not only Boards.
+
+## Store
+
+- `open` — Opens the desk database at a path. Landed 2026-12-01.
+
+## Desk settings
+
+- `desk_settings` — Reads the MCP port and the optional NetBird bind address. Landed 2026-12-07.
+- `set_desk_settings` — Saves the MCP port and the NetBird bind, or clears the bind. Landed 2026-12-07.
+
+## Reader
+
+- `list_books` — Lists the books on the shelf. Landed 2026-12-01.
+- `add_book` — Adds a book with a title and an author. Landed 2026-12-01.
+- `list_book_notes` — Lists the notes on one book. Landed 2026-12-01.
+- `add_book_note` — Adds a note to a book, with a location in the book. Landed 2026-12-01.
+- `list_book_highlights` — Lists the highlights on one book. Landed 2026-12-01.
+- `add_book_highlight` — Adds a highlight to a book. Landed 2026-12-01.
+
+## Agents
+
+- `list_agents` — Lists the desk agents. Landed 2026-12-01.
+- `agent_api_base` — Resolves the Hermes address for an agent name or profile. Landed 2026-12-01.
+- `agents_missing_model` — Lists agents that do not yet have a model name stored. Landed 2026-12-01.
+- `agent_thread` — Lists the saved messages with one agent. Landed 2026-12-01.
+- `append_agent_message` — Appends one message on an agent thread. Landed 2026-12-01.
+- `update_agent` — Updates an agent's stored name, role, address, or profile. Landed 2026-12-01.
+- `insert_agent` — Adds a new agent row. Landed 2026-12-01.
+- `set_agent_model` — Stores the model name Hermes reported for an agent. Landed 2026-12-01.
+- `delete_agent` — Deletes any Desk agent by id (core-agent lock removed 2026-12-09). Landed 2026-12-07.
+- `set_agent_session` — Stores the Hermes session id on a direct chat, or clears it. Landed 2026-12-07.
+- `add_agent_tokens` — Adds prompt and completion tokens on a direct chat. Landed 2026-12-07.
+
+## Rooms
+
+- `create_room` — Creates a room with a name and a description. Landed 2026-12-01.
+- `list_rooms` — Lists the rooms. Landed 2026-12-01.
+- `room` — Loads one room by id. Landed 2026-12-01.
+- `add_room_agent` — Seats an agent in a room. Landed 2026-12-01.
+- `remove_room_agent` — Removes an agent from a room. Landed 2026-12-01.
+- `room_agent_ids` — Lists the agent ids seated in a room. Landed 2026-12-01.
+- `room_thread` — Lists the messages in a room. Landed 2026-12-01.
+- `append_room_message` — Appends one message in a room. Landed 2026-12-01.
+- `rename_room` — Renames a room. Landed 2026-12-07.
+- `delete_room` — Deletes a room and its seated agents and messages. Landed 2026-12-07.
+- `reorder_room_agents` — Sets the seating order in a room. Landed 2026-12-07.
+- `room_seats` — Lists seated agents in position order, with session id and token totals. Landed 2026-12-07.
+- `set_room_agent_session` — Stores the Hermes session id for one seated agent, or clears it. Landed 2026-12-07.
+- `add_room_agent_tokens` — Adds prompt and completion tokens for one seated agent. Landed 2026-12-07.
+
+## Scoped threads
+
+- `open_scoped_thread` — Opens the drawer thread for one scope and one agent, or starts it. Landed 2026-12-07.
+- `scoped_thread` — Loads one drawer thread by id. Landed 2026-12-07.
+- `scoped_messages` — Lists the lines on a drawer thread, oldest first. Landed 2026-12-07.
+- `append_scoped_message` — Adds a line to a drawer thread and marks the thread updated. Landed 2026-12-07.
+- `set_scoped_session` — Stores the Hermes session id on a drawer thread. Landed 2026-12-07.
+- `add_scoped_tokens` — Adds prompt and completion tokens on a drawer thread. Landed 2026-12-07.
+
+## MCP
+
+- `append_mcp_audit` — Appends one row to the MCP audit log and returns the log, oldest first. Landed 2026-12-07.
+- `mcp_guard` — Reads one row's updated time, its child count, and the newest child stamp for an MCP confirm check. Landed 2026-12-07.
+
+## Boards
+
+- `list_board_groups` — Lists the board groups. Landed 2026-12-03.
+- `create_board_group` — Creates a group for boards. Landed 2026-12-03.
+- `rename_board_group` — Renames a group. Landed 2026-12-03.
+- `delete_board_group` — Moves that group's boards onto General, then deletes the group. General itself stays. Landed 2026-12-03.
+- `list_boards` — Lists the boards. Landed 2026-12-01.
+- `create_board` — Creates a board in the home group. Landed 2026-12-01.
+- `create_board_in` — Creates a board in a chosen group and seeds Today, Week, and Routines. Landed 2026-12-03.
+- `rename_board` — Renames a board. Landed 2026-12-03.
+- `copy_board` — Copies a board's columns and cards into a group. History stays on the original. Landed 2026-12-03.
+- `move_board` — Moves a board into a group at an index. Landed 2026-12-03.
+- `delete_board` — Deletes a board, and its columns and cards with it. Landed 2026-12-01.
+- `list_columns` — Lists one board's columns. Landed 2026-12-01.
+- `create_column` — Adds a column to a board. Landed 2026-12-01.
+- `rename_column` — Renames a column. Landed 2026-12-01.
+- `move_column` — Reorders a column. Landed 2026-12-01.
+- `delete_column` — Deletes a column when it has no cards and the board would still have one column. Landed 2026-12-01.
+
+## Cards
+
+- `list_board_cards` — Lists the cards on a board. Landed 2026-12-01.
+- `add_board_card` — Adds a Simple card with a title and no date. Landed 2026-12-01.
+- `update_board_card` — Renames a card. Landed 2026-12-01.
+- `move_board_card` — Moves a card to a column and an optional slot. Landed 2026-12-01.
+- `place_board_card` — Moves a card and sets its assignee in one save, so neither write lands alone. Landed 2026-12-03.
+- `delete_board_card` — Deletes a card that is already archived. Landed 2026-12-01.
+- `set_board_card_date` — Sets or clears a card's date. Landed 2026-12-01.
+- `set_board_card_time` — Sets or clears a card's time. Landed 2026-12-01.
+- `set_board_card_description` — Sets a card's description. Landed 2026-12-01.
+- `set_board_card_type` — Sets a card to Simple or Advanced. Landed 2026-12-01.
+- `set_board_card_cadence` — Sets a card to repeat each day, week, or month, or clears the repeat. Landed 2026-12-03.
+- `set_board_card_assignee` — Sets the assignee to default, frey, gabiru, or empty. Landed 2026-12-03.
+- `set_board_card_priority` — Sets a card's priority to 1 through 99, or clears it. Landed 2026-12-04.
+- `set_board_card_completed` — Completes a card, or advances the same card when it repeats and has a date. Landed 2026-12-01.
+- `set_board_card_reminder` — Sets how many minutes before the card to remind, or clears the reminder. Landed 2026-12-01.
+- `dismiss_board_card_reminder` — Marks a reminder as already shown. Landed 2026-12-01.
+- `due_board_cards` — Lists cards whose reminder is due. Landed 2026-12-01.
+- `list_card_events` — Lists a card's history, oldest first in storage. Landed 2026-12-01.
+- `list_archived_board_cards` — Lists the archived cards on a board. Landed 2026-12-01.
+- `archive_board_card` — Archives a card. Landed 2026-12-01.
+- `restore_board_card` — Restores an archived card. Landed 2026-12-01.
+- `dated_board_cards` — Lists cards that have a date, for the calendar. Landed 2026-12-01.
+
+## Diablo on a card
+
+- `set_board_card_diablo_mark` — Queues a card for Diablo, or clears that queue. Landed 2026-12-01.
+- `diablo_calendar_request` — Builds the text Diablo is asked about for one card. Landed 2026-12-01.
+- `list_card_diablo_lines` — Lists the Diablo chat stored on a card. Landed 2026-12-01.
+- `card_diablo_turns` — Those same lines as role and text pairs. Landed 2026-12-01.
+- `append_card_diablo_line` — Stores one Diablo chat line on a card. Landed 2026-12-01.
+- `record_diablo_sync` — Clears the Diablo queue mark and records that the card was synced. Landed 2026-12-07.
+- `queued_diablo_cards` — Lists cards marked for Diablo that are not synced yet. Landed 2026-12-07.
+
+## Calendar
+
+- `list_calendar_events` — Lists the calendar notes and tasks. Landed 2026-12-01.
+- `add_calendar_event` — Adds a calendar note or task. Landed 2026-12-01.
+- `update_calendar_event` — Updates a calendar note or task. Landed 2026-12-01.
+- `delete_calendar_event` — Deletes a calendar note or task. Landed 2026-12-01.
+
+## Chat
+
+- `list_chat_threads` — Lists chat threads. Landed 2026-12-01.
+- `create_chat_thread` — Starts a chat thread. Landed 2026-12-01.
+- `chat_lines` — Lists the lines in one thread. Landed 2026-12-01.
+- `send_chat` — Stores the user line and a stand-in reply. It does not call a model. Landed 2026-12-01.
+
+## Writer
+
+- `latest_draft` — Loads the newest draft. Landed 2026-12-01.
+- `save_draft` — Saves a draft title and body. Landed 2026-12-01.
+- `push_draft_to_board` — Copies a draft title onto a column of the first board. Landed 2026-12-01.
+- `list_drafts` — Lists Lyceum drafts newest first with optional search across title, body, folder, and tags. Landed 2026-12-08.
+- `get_draft` — Loads one Lyceum draft by id. Landed 2026-12-08.
+- `save_draft_meta` — Creates or updates a Lyceum draft with folder and tags. Landed 2026-12-08.
+- `delete_draft` — Deletes one Lyceum draft by id. Landed 2026-12-08.
+- `push_draft_to_board_column` — Copies a Lyceum draft title and optional body excerpt onto a chosen board and column. Landed 2026-12-08.
+
+## Focus
+
+- `list_focus_lines` — Lists Focus sheet lines in position order. Landed 2026-12-08.
+- `add_focus_line` — Adds a Focus line to the top of the sheet. Landed 2026-12-08.
+- `set_focus_line_done` — Marks a Focus line open or done. Landed 2026-12-08.
+- `update_focus_line` — Edits the text of one Focus line. Landed 2026-12-08.
+- `delete_focus_line` — Deletes one Focus line. Landed 2026-12-08.
+- `focus_sitting` — Returns the Focus sitting note and pinned board card, clearing archived pins. Landed 2026-12-08.
+- `save_focus_sitting` — Saves the Focus sitting note body. Landed 2026-12-08.
+- `set_focus_pinned_card` — Pins or unpins one live board card on the Focus sitting. Landed 2026-12-08.
+- `graduate_focus_line` — Creates a board card from a Focus line and marks the Focus line done. Landed 2026-12-08.
+- `import_focus_legacy` — Idempotently merges legacy localStorage Focus lines and sitting note into SQLite without overwriting existing rows. Landed 2026-12-08.
+
+## Library (Phase 3 CRUD & Search)
+
+- `get_book` — Loads one Library book summary by id. Landed 2026-12-08.
+- `add_book_with_source` — Adds a book with source kind (`manual`, `url`, `pdf`, `epub`, `md`), path, and URL. Landed 2026-12-08.
+- `update_book` — Edits a book's title, author, status, path, or URL. Landed 2026-12-08.
+- `delete_book` — Deletes a book and its notes and highlights. Landed 2026-12-08.
+- `search_library` — Searches across Library books, notes, and highlights. Landed 2026-12-08.
+- `update_book_note` — Edits one Library note's content and location. Landed 2026-12-08.
+- `delete_book_note` — Deletes one Library note. Landed 2026-12-08.
+- `update_book_highlight` — Edits one Library highlight's text and location. Landed 2026-12-08.
+- `delete_book_highlight` — Deletes one Library highlight. Landed 2026-12-08.

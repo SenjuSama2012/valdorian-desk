@@ -1,0 +1,102 @@
+# Desk
+
+The desk he opens on. Home is the first dish. The other rooms wait.
+
+## Language
+
+**Id**:
+The name that is never shown. It does not change when the theme changes.
+
+**Coat**:
+The name a place shows for the paint that owns that coat. Quiet is the only plain state, and it shows the plain name. A paint does not wear another paint's coat. The coat named on each room below is the Custodes coat.
+
+**Custodes**:
+A paint. It shows the Custodes coats. Quiet shows the plain name. Other paints show their own coats.
+
+**Frame**:
+Two senses. They are not the same use.
+The picture is the mock the Picture stage produces. The Home one is 960 by 512, at craft-assets/home-picture.png. The Home dashboard layout spec means this picture when it says the frame.
+The frame rule is the border, the outline between room and paper. The Custodes visual identity spec means this rule when it says the frame.
+_Avoid_: using the picture for the border, or the border for the picture
+
+**Quiet**:
+A palette state. The plain-name, low-emphasis visual state without faction coats or emblems. Shared by the five standard palettes. Coat and Custodes name it when the plain name shows. The Calendar mark's measurement is taken against Quiet.
+_Avoid_: a coat
+
+**Home**:
+The short display he opens on, id home, Custodes coat Aegis. It holds Focus, Boards, Lyceum, Library, Chat, and a small grid of Calendar, and where they sit is not this word.
+_Avoid_: The page, the book, Last talk
+
+**Focus**:
+A room on Home, id focus, Custodes coat Vigil.
+
+**Boards**:
+The kanban, id boards, Custodes coat Strategium.
+_Avoid_: stratagem
+
+**Lyceum**:
+The writing desk, id writing-desk, Custodes coat Scriptorium.
+_Avoid_: The page
+
+**Library**:
+The room that was the book, id library, Custodes coat Athenaeum.
+_Avoid_: the book
+
+**Chat**:
+The room where he talks to the agents, id chat, Custodes coat Conclave.
+_Avoid_: Last talk
+
+**Calendar**:
+The room the small grid opens, id calendar, Custodes coat Chronarium. It is the calendar Diablo keeps, not a second copy.
+_Avoid_: a second calendar
+
+**Span**:
+A month, a week, or a day of Calendar. A day is the 24 hours of that calendar.
+_Avoid_: a fourth span
+
+**Talk to Diablo**:
+A talk inside Calendar, with Diablo. It is not Chat, and it is not mail.
+_Avoid_: Chat
+
+**Themes**:
+The room where he reaches Mode, Paint, and Skin, id themes. No coat is filed.
+_Avoid_: a color set
+
+**Command Studio**:
+The default structural skin: rounded translucent surfaces, subtle ambient depth, and geometric sans-serif density.
+
+**Atelier**:
+A structural skin: editorial serif display headings, crisp 1px hairline borders, and square-edged sheets.
+
+**Monolith**:
+A structural skin: zero-radius architectural cells, full-bleed hairline dividers, monospace labels, and high-contrast hover states.
+
+**Agent Drawer**:
+The collapsible right-hand drawer available in every room to summon a Hermes agent with live room context attached.
+
+**Desk Status Bar**:
+The modular bottom bar holding reorderable, clickable status widgets for Hermes, Desk MCP, Focus timer, and due reminders.
+
+**Iron Hands**:
+A paint. Home Medusa, Focus Gorgon, Boards Clan, Lyceum Father, Library Vault, Chat Signal, Calendar Council. Medusa is their world. The Gorgon is the primarch's emblem. Father is the Iron Father. Council is the Iron Council.
+
+**Necrons**:
+A paint. Home Tomb, Focus Stasis, Boards Dynasty, Lyceum Cryptek, Library Crypt, Chat Canoptek, Calendar Aeon. A cryptek keeps what the tomb knows. A canoptek carries it.
+
+**Aeldari**:
+A paint. Home Craftworld, Focus Path, Boards Seer, Lyceum Bonesinger, Library Circuit, Chat Webway, Calendar Strand. The path is the life they walk. The circuit holds the dead. The strand is fate.
+
+**Drukhari**:
+A paint. Home Kabal, Focus Raid, Boards Arena, Lyceum Haemonculus, Library Ossuary, Chat Splinter, Calendar Midnight. The haemonculus is their flesh-wright. Midnight is when the raid goes out.
+
+**Black Templars**:
+A paint. Home Crusade, Focus Vow, Boards Marshal, Lyceum Oath, Library Reliquary, Chat Chapter, Calendar Campaign. These are the chapter's words for the war, the promise, the officer, the oath, the relics, the brotherhood, and the campaign.
+
+**World Eaters**:
+A paint. Home Pit, Focus Nails, Boards Warhost, Lyceum Brand, Library Skulls, Chat Howl, Calendar Rampage. The nails are the Butcher's Nails. The pit is their arena. The howl is the legion's cry.
+
+**Adeptus Mechanicus**:
+A paint, id mechanicus. Home Forge, Focus Rite, Boards Synod, Lyceum Schema, Library Noosphere, Chat Cant, Calendar Litany. The noosphere is their shared mind. The cant is how a priest speaks. The litany is said over a machine.
+
+**Dark Mechanicum**:
+A paint, id dark-mechanicum. Home Schism, Focus Warp, Boards Coven, Lyceum Heretek, Library Blight, Chat Scrapcode, Calendar Unmaking. Scrapcode is their corrupted signal. Unmaking is their opposite of a litany.

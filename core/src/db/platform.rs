@@ -1,0 +1,417 @@
+use rusqlite::params;
+
+use super::agents::blank;
+use super::*;
+
+const SCOPED_TYPES: &[&str] = &[
+    "card", "board", "focus", "draft", "book", "calendar", "home",
+];
+
+impl Store {
+    /// The one desk settings row: MCP port and optional NetBird bind address.
+    pub fn desk_settings(&self) -> Result<DeskSettings, String> {
+        self.conn
+            .query_row(
+                "SELECT mcp_port, netbird_bind_ip FROM desk_settings WHERE id = 1",
+                [],
+                |row| {
+                    Ok(DeskSettings {
+                        mcp_port: row.get(0)?,
+                        netbird_bind_ip: row.get(1)?,
+                    })
+                },
+            )
+            .map_err(|err| err.to_string())
+    }
+
+    /// Replace the MCP port and NetBird bind. An empty bind clears it.
+    pub fn set_desk_settings(
+        &self,
+        port: i64,
+        netbird_bind_ip: Option<&str>,
+    ) -> Result<DeskSettings, String> {
+        if !(1..=65535).contains(&port) {
+            return Err("MCP port must be from 1 to 65535.".to_string());
+        }
+        let bind = netbird_bind(netbird_bind_ip)?;
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE desk_settings SET mcp_port = ?1, netbird_bind_ip = ?2 WHERE id = 1",
+                params![port, bind],
+            )
+            .map_err(|err| err.to_string())?;
+        if changed == 0 {
+            self.conn
+                .execute(
+                    "INSERT INTO desk_settings (id, mcp_port, netbird_bind_ip) VALUES (1, ?1, ?2)",
+                    params![port, bind],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        self.desk_settings()
+    }
+
+    /// Get or create the one drawer thread for this scope and agent.
+    pub fn open_scoped_thread(
+        &self,
+        scope_type: &str,
+        scope_id: &str,
+        agent_id: i64,
+    ) -> Result<ScopedThread, String> {
+        if !SCOPED_TYPES.contains(&scope_type) {
+            return Err(format!("Unknown scope type '{scope_type}'."));
+        }
+        let scope_id = scope_id.trim();
+        if scope_id.is_empty() {
+            return Err("A scoped thread needs a scope id.".to_string());
+        }
+        if !self.agent_exists(agent_id)? {
+            return Err(format!("No agent with id {agent_id}"));
+        }
+        if let Some(existing) = self.find_scoped_thread(scope_type, scope_id, agent_id)? {
+            return Ok(existing);
+        }
+        self.conn
+            .execute(
+                "INSERT INTO scoped_threads (
+                    scope_type, scope_id, agent_id, prompt_tokens, completion_tokens, updated_at
+                 ) VALUES (?1, ?2, ?3, 0, 0, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                params![scope_type, scope_id, agent_id],
+            )
+            .map_err(|err| err.to_string())?;
+        self.scoped_thread(self.conn.last_insert_rowid())
+    }
+
+    /// Lines on one drawer thread, oldest first.
+    pub fn scoped_messages(&self, thread_id: i64) -> Result<Vec<ScopedMessage>, String> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id, thread_id, role, content, created_at
+                 FROM scoped_messages
+                 WHERE thread_id = ?1
+                 ORDER BY id",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = statement
+            .query_map([thread_id], |row| {
+                Ok(ScopedMessage {
+                    id: row.get(0)?,
+                    thread_id: row.get(1)?,
+                    role: row.get(2)?,
+                    content: row.get(3)?,
+                    created_at: row.get(4)?,
+                })
+            })
+            .map_err(|err| err.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())
+    }
+
+    /// Append one line and mark the thread as updated.
+    pub fn append_scoped_message(
+        &self,
+        thread_id: i64,
+        role: &str,
+        content: &str,
+    ) -> Result<(), String> {
+        self.scoped_thread(thread_id)?;
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|err| err.to_string())?;
+        tx.execute(
+            "INSERT INTO scoped_messages (thread_id, role, content, created_at)
+             VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+            params![thread_id, role, content],
+        )
+        .map_err(|err| err.to_string())?;
+        tx.execute(
+            "UPDATE scoped_threads
+             SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE id = ?1",
+            [thread_id],
+        )
+        .map_err(|err| err.to_string())?;
+        tx.commit().map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
+    /// Store the Hermes session id for a drawer thread. Blank clears it.
+    pub fn set_scoped_session(
+        &self,
+        thread_id: i64,
+        session_id: &str,
+    ) -> Result<ScopedThread, String> {
+        self.scoped_thread(thread_id)?;
+        self.conn
+            .execute(
+                "UPDATE scoped_threads SET hermes_session_id = ?1 WHERE id = ?2",
+                params![blank(Some(session_id)), thread_id],
+            )
+            .map_err(|err| err.to_string())?;
+        self.scoped_thread(thread_id)
+    }
+
+    /// Append one MCP audit row and return the log, oldest first.
+    pub fn append_mcp_audit(
+        &self,
+        tool_name: &str,
+        args_json: &str,
+        outcome: &str,
+    ) -> Result<Vec<McpAuditEntry>, String> {
+        self.conn
+            .execute(
+                "INSERT INTO mcp_audit_log (tool_name, args_json, outcome, created_at)
+                 VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                params![tool_name, args_json, outcome],
+            )
+            .map_err(|err| err.to_string())?;
+        self.mcp_audit_entries()
+    }
+
+    /// Add prompt and completion tokens. The totals stop at the integer limits.
+    pub fn add_scoped_tokens(
+        &self,
+        thread_id: i64,
+        prompt_delta: i64,
+        completion_delta: i64,
+    ) -> Result<ScopedThread, String> {
+        let thread = self.scoped_thread(thread_id)?;
+        let prompt_tokens = thread.prompt_tokens.saturating_add(prompt_delta).max(0);
+        let completion_tokens = thread
+            .completion_tokens
+            .saturating_add(completion_delta)
+            .max(0);
+        self.conn
+            .execute(
+                "UPDATE scoped_threads
+                 SET prompt_tokens = ?1, completion_tokens = ?2
+                 WHERE id = ?3",
+                params![prompt_tokens, completion_tokens, thread_id],
+            )
+            .map_err(|err| err.to_string())?;
+        self.scoped_thread(thread_id)
+    }
+
+    /// Version stamp used before a confirm-gated MCP delete.
+    pub fn mcp_guard(&self, target: McpGuardTarget, id: i64) -> Result<McpGuard, String> {
+        let (updated_sql, missing, child_sql): (&str, String, Option<&str>) = match target {
+            McpGuardTarget::Board => (
+                "SELECT updated_at FROM boards WHERE id = ?1",
+                format!("No board with id {id}"),
+                Some(
+                    "SELECT
+                        (SELECT COUNT(*) FROM board_columns WHERE board_id = ?1)
+                        + (SELECT COUNT(*) FROM board_cards WHERE board_id = ?1),
+                     (SELECT MAX(updated_at) FROM (
+                        SELECT updated_at FROM board_columns WHERE board_id = ?1
+                        UNION ALL
+                        SELECT updated_at FROM board_cards WHERE board_id = ?1
+                     ) AS child_times)",
+                ),
+            ),
+            McpGuardTarget::BoardGroup => (
+                "SELECT updated_at FROM board_groups WHERE id = ?1",
+                format!("No group with id {id}"),
+                Some("SELECT COUNT(*), MAX(updated_at) FROM boards WHERE group_id = ?1"),
+            ),
+            McpGuardTarget::Column => (
+                "SELECT updated_at FROM board_columns WHERE id = ?1",
+                format!("No column with id {id}"),
+                Some("SELECT COUNT(*), MAX(updated_at) FROM board_cards WHERE column_id = ?1"),
+            ),
+            McpGuardTarget::BoardCard => (
+                "SELECT updated_at FROM board_cards WHERE id = ?1",
+                format!("No board card with id {id}"),
+                None,
+            ),
+            McpGuardTarget::CalendarEvent => (
+                "SELECT updated_at FROM calendar_events WHERE id = ?1",
+                format!("No calendar entry with id {id}"),
+                None,
+            ),
+            McpGuardTarget::Room => (
+                "SELECT updated_at FROM rooms WHERE id = ?1",
+                format!("No room with id {id}"),
+                Some(
+                    "SELECT
+                        (SELECT COUNT(*) FROM room_messages WHERE room_id = ?1)
+                        + (SELECT COUNT(*) FROM room_agents WHERE room_id = ?1),
+                     (SELECT MAX(created_at) FROM room_messages WHERE room_id = ?1)",
+                ),
+            ),
+            McpGuardTarget::Agent => (
+                "SELECT COALESCE(last_active, '') FROM agents WHERE id = ?1",
+                format!("No agent with id {id}"),
+                Some("SELECT COUNT(*), MAX(created_at) FROM agent_messages WHERE agent_id = ?1"),
+            ),
+            McpGuardTarget::ScopedThread => (
+                "SELECT updated_at FROM scoped_threads WHERE id = ?1",
+                format!("No scoped thread with id {id}"),
+                Some("SELECT COUNT(*), MAX(created_at) FROM scoped_messages WHERE thread_id = ?1"),
+            ),
+            McpGuardTarget::Draft => (
+                "SELECT updated_at FROM drafts WHERE id = ?1",
+                format!("No draft with id {id}"),
+                None,
+            ),
+            McpGuardTarget::Book => (
+                "SELECT updated_at FROM books WHERE id = ?1",
+                format!("No book with id {id}"),
+                Some(
+                    "SELECT
+                        (SELECT COUNT(*) FROM notes WHERE book_id = ?1)
+                        + (SELECT COUNT(*) FROM highlights WHERE book_id = ?1),
+                     (SELECT MAX(updated_at) FROM (
+                        SELECT updated_at FROM notes WHERE book_id = ?1
+                        UNION ALL
+                        SELECT COALESCE(updated_at, created_at) AS updated_at FROM highlights WHERE book_id = ?1
+                     ) AS child_times)",
+                ),
+            ),
+            McpGuardTarget::BookNote => (
+                "SELECT updated_at FROM notes WHERE id = ?1",
+                format!("No note with id {id}"),
+                None,
+            ),
+            McpGuardTarget::BookHighlight => (
+                "SELECT COALESCE(updated_at, created_at) FROM highlights WHERE id = ?1",
+                format!("No highlight with id {id}"),
+                None,
+            ),
+        };
+        let updated_at = self.guard_updated_at(updated_sql, id, &missing)?;
+        let (child_count, max_child_updated_at) = match child_sql {
+            Some(sql) => self.guard_children(sql, id)?,
+            None => (0, None),
+        };
+        Ok(McpGuard {
+            updated_at,
+            child_count,
+            max_child_updated_at,
+        })
+    }
+
+    fn guard_updated_at(&self, sql: &str, id: i64, missing: &str) -> Result<String, String> {
+        match self.conn.query_row(sql, [id], |row| row.get(0)) {
+            Ok(value) => Ok(value),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Err(missing.to_string()),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    fn guard_children(&self, sql: &str, id: i64) -> Result<(i64, Option<String>), String> {
+        self.conn
+            .query_row(sql, [id], |row| Ok((row.get(0)?, row.get(1)?)))
+            .map_err(|err| err.to_string())
+    }
+
+    fn mcp_audit_entries(&self) -> Result<Vec<McpAuditEntry>, String> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id, tool_name, args_json, outcome, created_at
+                 FROM mcp_audit_log
+                 ORDER BY id",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(McpAuditEntry {
+                    id: row.get(0)?,
+                    tool_name: row.get(1)?,
+                    args_json: row.get(2)?,
+                    outcome: row.get(3)?,
+                    created_at: row.get(4)?,
+                })
+            })
+            .map_err(|err| err.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())
+    }
+
+    fn agent_exists(&self, agent_id: i64) -> Result<bool, String> {
+        let count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM agents WHERE id = ?1",
+                [agent_id],
+                |row| row.get(0),
+            )
+            .map_err(|err| err.to_string())?;
+        Ok(count > 0)
+    }
+
+    fn find_scoped_thread(
+        &self,
+        scope_type: &str,
+        scope_id: &str,
+        agent_id: i64,
+    ) -> Result<Option<ScopedThread>, String> {
+        match self.conn.query_row(
+            "SELECT id, scope_type, scope_id, agent_id, hermes_session_id, model,
+                    prompt_tokens, completion_tokens, updated_at
+             FROM scoped_threads
+             WHERE scope_type = ?1 AND scope_id = ?2 AND agent_id = ?3",
+            params![scope_type, scope_id, agent_id],
+            read_scoped_thread,
+        ) {
+            Ok(thread) => Ok(Some(thread)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(err) => Err(err.to_string()),
+        }
+    }
+
+    /// Load one drawer thread by id.
+    pub fn scoped_thread(&self, id: i64) -> Result<ScopedThread, String> {
+        match self.conn.query_row(
+            "SELECT id, scope_type, scope_id, agent_id, hermes_session_id, model,
+                    prompt_tokens, completion_tokens, updated_at
+             FROM scoped_threads
+             WHERE id = ?1",
+            [id],
+            read_scoped_thread,
+        ) {
+            Ok(thread) => Ok(thread),
+            Err(rusqlite::Error::QueryReturnedNoRows) => {
+                Err(format!("No scoped thread with id {id}"))
+            }
+            Err(err) => Err(err.to_string()),
+        }
+    }
+}
+
+/// `None` and blank text clear the bind. Anything else must be inside the RFC 6598 mesh VPN range.
+fn netbird_bind(value: Option<&str>) -> Result<Option<String>, String> {
+    let Some(text) = value.map(str::trim).filter(|text| !text.is_empty()) else {
+        return Ok(None);
+    };
+    if !is_netbird_cgnat(text) {
+        return Err("Mesh VPN bind address must be inside the RFC 6598 range (Tailscale / NetBird).".to_string());
+    }
+    Ok(Some(text.to_string()))
+}
+
+fn read_scoped_thread(row: &rusqlite::Row<'_>) -> rusqlite::Result<ScopedThread> {
+    Ok(ScopedThread {
+        id: row.get(0)?,
+        scope_type: row.get(1)?,
+        scope_id: row.get(2)?,
+        agent_id: row.get(3)?,
+        hermes_session_id: row.get(4)?,
+        model: row.get(5)?,
+        prompt_tokens: row.get(6)?,
+        completion_tokens: row.get(7)?,
+        updated_at: row.get(8)?,
+    })
+}
+
+fn is_netbird_cgnat(text: &str) -> bool {
+    let Ok(addr) = text.parse::<std::net::Ipv4Addr>() else {
+        return false;
+    };
+    let [first, second, _, _] = addr.octets();
+    first == 100 && (64..128).contains(&second)
+}

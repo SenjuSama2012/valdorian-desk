@@ -1,0 +1,21 @@
+.worktrees/
+# Forgejo token lives at ~/.config/forgejo/token and must not enter this repo
+.config/forgejo/token
+forgejo-token
+# Local environment overrides and database files
+.env
+.env.*
+!.env.example
+!.env.*.example
+forgejo.local.env
+*.local.env
+*.db
+*.sqlite
+*.sqlite3
+craft-assets/
+node_modules/
+dist/
+target/
+src-tauri/target/
+.scratch/
+docs/skills/full/impeccable/scripts/bin/

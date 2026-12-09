@@ -1,0 +1,1243 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import {
+  ArrowRight,
+  Bell,
+  Bot,
+  CalendarDays,
+  Check,
+  ChevronLeft,
+  ChevronRight,
+  Circle,
+  Flame,
+  Pin,
+  Plus,
+  RefreshCw,
+  Send,
+  X,
+} from "lucide-react";
+import { Link, useNavigate } from "react-router";
+import { Skeleton } from "@/components/ui/skeleton";
+import { useDeskToast } from "@/components/ui/toast";
+import { useDismissLayer, useHasBlockingModal } from "@/hooks/use-global-shortcuts";
+import {
+  formatDayInspectorHeading,
+  isoDate,
+  monthGridDays,
+  parseIsoDate,
+  WEEKDAYS,
+} from "./calendar/calendarModel";
+import { useOpenAgentDrawer, useStoreRefresh } from "./conclave/deskScope";
+import { formatStoredDate, formatStoredTime, readDateStyle, readMilitaryTime } from "./dates";
+import {
+  desk,
+  errorMessage,
+  type AgentSummary,
+  type BoardCard,
+  type BoardColumn,
+  type BoardRecord,
+  type CalendarEvent,
+  type DraftRecord,
+  type FocusLineRecord,
+  type ReaderBook,
+} from "./desk";
+import { Eagle, FactionEmblem, Spear } from "./emblems";
+import {
+  CustodesCrest,
+  FactionCorners,
+  FactionDivider,
+  FactionRoomIcon,
+  FactionSeal,
+  isCustodesSkin,
+} from "./faction/FactionSeam";
+import {
+  buildHomeDayMap,
+  formatLocalNow,
+  isEditableKeyboardEvent,
+  readCaptureDestination,
+  resolveBoardId,
+  resolveColumnId,
+  selectPriorityCards,
+  timeOfDayGreeting,
+  writeCaptureDestination,
+} from "./home/homeModel";
+import { isQuietPaint, shieldHostOptions, useLook, wornName } from "./look";
+import { deskRooms, type DeskRoom } from "./rooms";
+
+type CaptureTarget = "focus" | "board" | "hermes";
+
+const FOCUS_PREVIEW_LIMIT = 5;
+const PRIORITY_LIMIT = 5;
+const SCHEDULE_PREVIEW_LIMIT = 6;
+
+export function Home() {
+  const { paint, host } = useLook();
+  const navigate = useNavigate();
+  const { pushToast } = useDeskToast();
+  const openAgentDrawer = useOpenAgentDrawer();
+  const hasBlockingModal = useHasBlockingModal();
+
+  const [now, setNow] = useState(() => new Date());
+  const todayIso = isoDate(now);
+  const [dateStyle] = useState(() => readDateStyle());
+  const [militaryTime] = useState(() => readMilitaryTime());
+
+  const [loading, setLoading] = useState(true);
+  const [hasLoaded, setHasLoaded] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [actionError, setActionError] = useState<string | null>(null);
+
+  const [focusLines, setFocusLines] = useState<FocusLineRecord[]>([]);
+  const [pinnedCard, setPinnedCard] = useState<BoardCard | null>(null);
+  const [allActiveCards, setAllActiveCards] = useState<BoardCard[]>([]);
+  const [books, setBooks] = useState<ReaderBook[]>([]);
+  const [drafts, setDrafts] = useState<DraftRecord[]>([]);
+  const [agents, setAgents] = useState<AgentSummary[]>([]);
+  const [events, setEvents] = useState<CalendarEvent[]>([]);
+  const [dueCards, setDueCards] = useState<BoardCard[]>([]);
+
+  // Calendar mini-grid state
+  const [calendarCursor, setCalendarCursor] = useState(() => new Date());
+  const [selectedIso, setSelectedIso] = useState(() => isoDate(new Date()));
+
+  // Quick-Capture / Ask Hermes bar
+  const captureInputRef = useRef<HTMLInputElement>(null);
+  const [captureFocused, setCaptureFocused] = useState(false);
+  const [captureTarget, setCaptureTarget] = useState<CaptureTarget>("focus");
+  const [captureText, setCaptureText] = useState("");
+  const [submittingCapture, setSubmittingCapture] = useState(false);
+
+  const [boards, setBoards] = useState<BoardRecord[]>([]);
+  const [captureBoardId, setCaptureBoardId] = useState<number | null>(null);
+  const [captureColumns, setCaptureColumns] = useState<BoardColumn[]>([]);
+  const [captureColumnId, setCaptureColumnId] = useState<number | null>(null);
+  const [columnsLoading, setColumnsLoading] = useState(false);
+  const [columnsRefreshTick, setColumnsRefreshTick] = useState(0);
+  const userSwitchedBoardRef = useRef(false);
+
+  // In-flight mutation guards
+  const [busyFocusIds, setBusyFocusIds] = useState<ReadonlySet<number>>(() => new Set());
+  const [busyReminderIds, setBusyReminderIds] = useState<ReadonlySet<number>>(() => new Set());
+
+  const loadSeqRef = useRef(0);
+
+  // 60-second clock tick so greeting & today highlight stay fresh across hour/midnight boundaries
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setNow(new Date());
+    }, 60_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  const loadDashboard = useCallback(
+    async (opts?: { silent?: boolean }) => {
+      const seq = ++loadSeqRef.current;
+      const silent = opts?.silent === true;
+      if (!silent) {
+        setLoading(true);
+        setLoadError(null);
+      }
+      try {
+        const [lines, sitting, boardList, bookList, draftList, agentList, eventList, due] =
+          await Promise.all([
+            desk.listFocusLines(),
+            desk.focusSitting(),
+            desk.listBoards(),
+            desk.listBooks(),
+            desk.listDrafts(),
+            desk.listAgents(),
+            desk.listCalendarEvents(),
+            desk.dueBoardCards(formatLocalNow(new Date())),
+          ]);
+        const cardBatches = await Promise.all(boardList.map((b) => desk.listBoardCards(b.id)));
+        if (seq !== loadSeqRef.current) {
+          return;
+        }
+        const active = cardBatches.flat().filter((c) => c.archived_at === null);
+        const savedDest = readCaptureDestination();
+
+        setFocusLines(lines.filter((line) => !line.done));
+        setBoards(boardList);
+        setCaptureBoardId((current) => resolveBoardId(savedDest?.boardId ?? null, current, boardList));
+        setColumnsRefreshTick((tick) => tick + 1);
+        setAllActiveCards(active);
+        setBooks(bookList);
+        setDrafts(draftList);
+        setAgents(agentList);
+        setEvents(eventList);
+        setDueCards(due);
+        setPinnedCard(
+          sitting.pinned_card_id !== null
+            ? active.find((c) => c.id === sitting.pinned_card_id) ?? null
+            : null,
+        );
+        setHasLoaded(true);
+        setLoadError(null);
+      } catch (err: unknown) {
+        if (seq !== loadSeqRef.current) {
+          return;
+        }
+        const message = errorMessage(err);
+        if (silent) {
+          pushToast(`Refresh failed: ${message}`, "error");
+        } else {
+          setLoadError(message);
+        }
+      } finally {
+        if (seq === loadSeqRef.current && !silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [pushToast],
+  );
+
+  useEffect(() => {
+    void loadDashboard();
+  }, [loadDashboard]);
+
+  useStoreRefresh(() => {
+    void loadDashboard({ silent: true });
+  });
+
+  // Load columns whenever captureBoardId changes or dashboard refreshes
+  useEffect(() => {
+    if (captureBoardId === null) {
+      setCaptureColumns([]);
+      setCaptureColumnId(null);
+      setColumnsLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setColumnsLoading(true);
+    setCaptureColumns([]);
+    setCaptureColumnId(null);
+    desk
+      .listColumns(captureBoardId)
+      .then((cols) => {
+        if (cancelled) {
+          return;
+        }
+        const saved = readCaptureDestination();
+        const savedColForBoard = saved?.boardId === captureBoardId ? saved.columnId : null;
+        const resolvedCol = resolveColumnId(savedColForBoard, cols);
+        setCaptureColumns(cols);
+        setCaptureColumnId(resolvedCol);
+        if (userSwitchedBoardRef.current && resolvedCol !== null) {
+          writeCaptureDestination(captureBoardId, resolvedCol);
+          userSwitchedBoardRef.current = false;
+        }
+      })
+      .catch((err: unknown) => {
+        if (cancelled) {
+          return;
+        }
+        setActionError(`Could not load board columns: ${errorMessage(err)}`);
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setColumnsLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [captureBoardId, columnsRefreshTick]);
+
+  // '/' shortcut focuses Quick-Capture when not typing and no blocking modal is open
+  useEffect(() => {
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.key !== "/") {
+        return;
+      }
+      if (event.ctrlKey || event.metaKey || event.altKey) {
+        return;
+      }
+      if (hasBlockingModal() || isEditableKeyboardEvent(event)) {
+        return;
+      }
+      event.preventDefault();
+      captureInputRef.current?.focus();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [hasBlockingModal]);
+
+  // Escape blurs Quick-Capture via DismissStackProvider (priority 50 < overlays)
+  const blurCapture = useCallback(() => {
+    captureInputRef.current?.blur();
+  }, []);
+  useDismissLayer("home-capture-focus", 50, captureFocused, blurCapture);
+
+  async function submitCapture(event: FormEvent) {
+    event.preventDefault();
+    const text = captureText.trim();
+    if (text.length === 0 || submittingCapture) {
+      return;
+    }
+    setActionError(null);
+    if (captureTarget === "hermes") {
+      setCaptureText("");
+      openAgentDrawer(text);
+      return;
+    }
+    if (captureTarget === "focus") {
+      setSubmittingCapture(true);
+      try {
+        await desk.addFocusLine(text);
+        setCaptureText("");
+        pushToast("Added to Focus.", "success");
+        await loadDashboard({ silent: true });
+      } catch (err: unknown) {
+        const message = errorMessage(err);
+        setActionError(message);
+        pushToast(message, "error");
+      } finally {
+        setSubmittingCapture(false);
+      }
+      return;
+    }
+    if (columnsLoading || captureBoardId === null || captureColumnId === null) {
+      setActionError("Choose a board and column first.");
+      return;
+    }
+    setSubmittingCapture(true);
+    try {
+      await desk.addBoardCard(captureBoardId, captureColumnId, text);
+      setCaptureText("");
+      pushToast("Card added to Boards.", "success");
+      await loadDashboard({ silent: true });
+    } catch (err: unknown) {
+      const message = errorMessage(err);
+      setActionError(message);
+      pushToast(message, "error");
+    } finally {
+      setSubmittingCapture(false);
+    }
+  }
+
+  async function completeFocusLine(line: FocusLineRecord) {
+    if (busyFocusIds.has(line.id)) {
+      return;
+    }
+    setActionError(null);
+    setBusyFocusIds((prev) => {
+      const next = new Set(prev);
+      next.add(line.id);
+      return next;
+    });
+    try {
+      await desk.setFocusLineDone(line.id, true);
+      pushToast("Completed in Focus.", "success");
+      await loadDashboard({ silent: true });
+    } catch (err: unknown) {
+      const message = errorMessage(err);
+      setActionError(message);
+      pushToast(message, "error");
+    } finally {
+      setBusyFocusIds((prev) => {
+        const next = new Set(prev);
+        next.delete(line.id);
+        return next;
+      });
+    }
+  }
+
+  async function dismissReminder(card: BoardCard) {
+    if (busyReminderIds.has(card.id)) {
+      return;
+    }
+    setActionError(null);
+    setBusyReminderIds((prev) => {
+      const next = new Set(prev);
+      next.add(card.id);
+      return next;
+    });
+    try {
+      await desk.dismissBoardCardReminder(card.id);
+      pushToast("Reminder dismissed.", "success");
+      await loadDashboard({ silent: true });
+    } catch (err: unknown) {
+      const message = errorMessage(err);
+      setActionError(message);
+      pushToast(message, "error");
+    } finally {
+      setBusyReminderIds((prev) => {
+        const next = new Set(prev);
+        next.delete(card.id);
+        return next;
+      });
+    }
+  }
+
+  // Derived data
+  const openCardsCount = useMemo(
+    () => allActiveCards.filter((c) => c.completed_at === null).length,
+    [allActiveCards],
+  );
+  const allPrioritized = useMemo(
+    () => selectPriorityCards(allActiveCards, Number.POSITIVE_INFINITY),
+    [allActiveCards],
+  );
+  const priorityCards = useMemo(
+    () => allPrioritized.slice(0, PRIORITY_LIMIT),
+    [allPrioritized],
+  );
+  const totalPriorityCount = allPrioritized.length;
+
+  const dayMap = useMemo(() => buildHomeDayMap(events, allActiveCards), [events, allActiveCards]);
+  const gridDays = useMemo(() => monthGridDays(calendarCursor), [calendarCursor]);
+  const selectedDayItems = useMemo(() => dayMap.get(selectedIso) ?? [], [dayMap, selectedIso]);
+
+  const custodes = isCustodesSkin(paint);
+  const quiet = isQuietPaint(paint);
+  const activeHostOption = shieldHostOptions.find((opt) => opt.id === host) ?? shieldHostOptions[0];
+
+  const focusRoom = deskRooms.find((r) => r.id === "focus");
+  const boardsRoom = deskRooms.find((r) => r.id === "boards");
+  const calendarRoom = deskRooms.find((r) => r.id === "calendar");
+  const chatRoom = deskRooms.find((r) => r.id === "chat");
+
+  const focusLabel = focusRoom ? wornName(focusRoom.name, focusRoom.seat, paint) : "Focus";
+  const boardsLabel = boardsRoom ? wornName(boardsRoom.name, boardsRoom.seat, paint) : "Boards";
+  const calendarLabel = calendarRoom
+    ? wornName(calendarRoom.name, calendarRoom.seat, paint)
+    : "Calendar";
+  const chatLabel = chatRoom ? wornName(chatRoom.name, chatRoom.seat, paint) : "Chat";
+  const homeLabel = wornName("Home", "home", paint);
+
+  const todayLabel = now.toLocaleDateString("en-US", {
+    weekday: "long",
+    month: "long",
+    day: "numeric",
+  });
+  const monthYearLabel = calendarCursor.toLocaleDateString("en-US", {
+    month: "long",
+    year: "numeric",
+  });
+  const summaryLine = `${focusLines.length} open focus · ${dueCards.length} due reminder${dueCards.length === 1 ? "" : "s"}`;
+
+  const isCurrentMonthAndToday =
+    selectedIso === todayIso &&
+    calendarCursor.getFullYear() === now.getFullYear() &&
+    calendarCursor.getMonth() === now.getMonth();
+
+  const liveDoors: Array<{ room: DeskRoom; primary: string; secondary: string }> = [
+    {
+      room: boardsRoom,
+      primary: `${openCardsCount} open card${openCardsCount === 1 ? "" : "s"}`,
+      secondary:
+        totalPriorityCount > 0 ? `${totalPriorityCount} prioritized` : "No priorities set",
+    },
+    {
+      room: deskRooms.find((r) => r.id === "library"),
+      primary: `${books.length} book${books.length === 1 ? "" : "s"}`,
+      secondary: books[0]?.title ? books[0].title : "Shelf is empty",
+    },
+    {
+      room: deskRooms.find((r) => r.id === "writing-desk"),
+      primary: `${drafts.length} draft${drafts.length === 1 ? "" : "s"}`,
+      secondary:
+        drafts.length > 0 ? (drafts[0]?.title.trim() || "Untitled draft") : "No drafts yet",
+    },
+    {
+      room: chatRoom,
+      primary: `${agents.length} agent${agents.length === 1 ? "" : "s"}`,
+      secondary: "Direct chat & rooms",
+    },
+  ].filter(
+    (entry): entry is { room: DeskRoom; primary: string; secondary: string } =>
+      entry.room !== undefined,
+  );
+
+  const boardCaptureBlocked =
+    captureTarget === "board" &&
+    (columnsLoading || captureBoardId === null || captureColumnId === null);
+
+  function shiftMonth(delta: number) {
+    setCalendarCursor((prev) => new Date(prev.getFullYear(), prev.getMonth() + delta, 1));
+  }
+
+  function resetCalendarToday() {
+    const fresh = new Date();
+    setCalendarCursor(fresh);
+    setSelectedIso(isoDate(fresh));
+  }
+
+  function handleDayClick(dayIso: string) {
+    setSelectedIso(dayIso);
+    const parsed = parseIsoDate(dayIso);
+    if (
+      parsed &&
+      (parsed.getFullYear() !== calendarCursor.getFullYear() ||
+        parsed.getMonth() !== calendarCursor.getMonth())
+    ) {
+      setCalendarCursor(new Date(parsed.getFullYear(), parsed.getMonth(), 1));
+    }
+  }
+
+  const selectedDayHeading =
+    selectedIso === todayIso
+      ? `Today · ${formatDayInspectorHeading(selectedIso)}`
+      : formatDayInspectorHeading(selectedIso);
+
+  return (
+    <main className="mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 sm:p-6">
+      {/* Dual-Register Masthead */}
+      <header
+        className={`relative flex flex-wrap items-center justify-between gap-3 rounded-[var(--desk-radius)] border border-border bg-card px-4 py-3.5 ${custodes ? "custodes-framed" : "shadow-xs"}`}
+      >
+        <FactionCorners paint={paint} />
+        <div className="flex min-w-0 items-center gap-3">
+          {paint === "custodes" ? (
+            <CustodesCrest className="h-8 w-8 shrink-0 text-[var(--desk-gold)]" />
+          ) : !quiet ? (
+            <FactionEmblem paint={paint} className="h-6 w-6 shrink-0 text-[var(--mark)]" />
+          ) : null}
+          <div className="min-w-0">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1
+                className={`truncate text-lg font-semibold tracking-tight ${custodes ? "custodes-masthead text-xl" : ""}`}
+              >
+                {quiet ? `${timeOfDayGreeting(now.getHours())} · ${todayLabel}` : homeLabel}
+              </h1>
+              {paint === "custodes" ? (
+                <span className="inline-flex items-center rounded border border-[var(--desk-cloth-border)] bg-[var(--desk-cloth)] px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--desk-cloth-ink)]">
+                  {activeHostOption.label}
+                </span>
+              ) : null}
+            </div>
+            <p className="truncate text-xs text-muted-foreground">
+              {quiet ? summaryLine : `${todayLabel} · ${summaryLine}`}
+            </p>
+          </div>
+        </div>
+      </header>
+
+      {/* Top-level load error banner */}
+      {loadError ? (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-3 rounded-[var(--desk-radius)] border border-destructive/50 bg-destructive/10 px-4 py-3 text-sm text-destructive"
+        >
+          <span>Could not load dashboard: {loadError}</span>
+          <button
+            type="button"
+            onClick={() => void loadDashboard()}
+            className="inline-flex items-center gap-1.5 rounded border border-destructive/40 bg-background px-3 py-1 text-xs font-medium text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <RefreshCw size={12} aria-hidden="true" />
+            Retry
+          </button>
+        </div>
+      ) : null}
+
+      {/* Quick-Capture / Ask Hermes Command Bar */}
+      <form
+        onSubmit={(event) => void submitCapture(event)}
+        className={`relative flex flex-col gap-2.5 rounded-[var(--desk-radius)] border border-border bg-card p-3.5 ${custodes ? "custodes-framed" : "shadow-xs"}`}
+        aria-label="Quick capture or ask Hermes"
+      >
+        <FactionCorners paint={paint} />
+        <div className="flex flex-wrap items-center gap-2">
+          <div
+            className="inline-flex rounded border border-border bg-background p-0.5 text-xs"
+            role="group"
+            aria-label="Capture target"
+          >
+            <button
+              type="button"
+              aria-pressed={captureTarget === "focus"}
+              className={`rounded px-2.5 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${captureTarget === "focus" ? "bg-accent font-medium text-accent-foreground" : "text-muted-foreground hover:text-foreground"}`}
+              onClick={() => setCaptureTarget("focus")}
+            >
+              {focusLabel}
+            </button>
+            <button
+              type="button"
+              aria-pressed={captureTarget === "board"}
+              className={`rounded px-2.5 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${captureTarget === "board" ? "bg-accent font-medium text-accent-foreground" : "text-muted-foreground hover:text-foreground"}`}
+              onClick={() => setCaptureTarget("board")}
+            >
+              {boardsLabel}
+            </button>
+            <button
+              type="button"
+              aria-pressed={captureTarget === "hermes"}
+              className={`inline-flex items-center gap-1 rounded px-2.5 py-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${captureTarget === "hermes" ? "bg-accent font-medium text-accent-foreground" : "text-muted-foreground hover:text-foreground"}`}
+              onClick={() => setCaptureTarget("hermes")}
+            >
+              <Bot size={12} aria-hidden="true" />
+              Ask Hermes
+            </button>
+          </div>
+          <div className="relative flex min-w-48 flex-1 items-center">
+            <input
+              ref={captureInputRef}
+              value={captureText}
+              onFocus={() => setCaptureFocused(true)}
+              onBlur={() => setCaptureFocused(false)}
+              onChange={(event) => setCaptureText(event.target.value)}
+              placeholder={
+                captureTarget === "focus"
+                  ? `Capture a line for ${focusLabel}…`
+                  : captureTarget === "board"
+                    ? "New board card title…"
+                    : "Ask Hermes anything…"
+              }
+              aria-label="Quick capture input"
+              className="w-full rounded border border-border bg-background py-1.5 pl-3 pr-9 text-sm outline-none focus:border-primary focus-visible:ring-2 focus-visible:ring-ring"
+            />
+            <kbd
+              aria-hidden="true"
+              className="pointer-events-none absolute right-2 hidden rounded border border-border bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground sm:inline-block"
+            >
+              /
+            </kbd>
+          </div>
+          <button
+            type="submit"
+            disabled={captureText.trim().length === 0 || submittingCapture || boardCaptureBlocked}
+            className="inline-flex items-center gap-1.5 rounded border border-border bg-primary px-3.5 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+          >
+            {captureTarget === "hermes" ? (
+              <>
+                <Send size={13} aria-hidden="true" />
+                Ask
+              </>
+            ) : (
+              <>
+                <Plus size={13} aria-hidden="true" />
+                {submittingCapture ? "Saving…" : "Capture"}
+              </>
+            )}
+          </button>
+        </div>
+
+        {captureTarget === "board" ? (
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            <span className="text-muted-foreground">Destination:</span>
+            {boards.length === 0 ? (
+              <span className="text-muted-foreground">Create a board and column first.</span>
+            ) : (
+              <>
+                <select
+                  aria-label="Quick capture board"
+                  className="rounded border border-border bg-background px-2 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  value={captureBoardId ?? ""}
+                  onChange={(event) => {
+                    const nextBoardId = Number(event.target.value);
+                    userSwitchedBoardRef.current = true;
+                    setCaptureBoardId(nextBoardId);
+                  }}
+                >
+                  {boards.map((board) => (
+                    <option key={board.id} value={board.id}>
+                      {board.name}
+                    </option>
+                  ))}
+                </select>
+                <select
+                  aria-label="Quick capture column"
+                  disabled={columnsLoading || captureColumns.length === 0}
+                  className="rounded border border-border bg-background px-2 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                  value={captureColumnId ?? ""}
+                  onChange={(event) => {
+                    const nextColId = Number(event.target.value);
+                    setCaptureColumnId(nextColId);
+                    if (captureBoardId !== null) {
+                      writeCaptureDestination(captureBoardId, nextColId);
+                    }
+                  }}
+                >
+                  {columnsLoading ? (
+                    <option value="">Loading columns…</option>
+                  ) : captureColumns.length === 0 ? (
+                    <option value="">No columns</option>
+                  ) : (
+                    captureColumns.map((col) => (
+                      <option key={col.id} value={col.id}>
+                        {col.name}
+                      </option>
+                    ))
+                  )}
+                </select>
+                {!columnsLoading && captureColumns.length === 0 ? (
+                  <span className="text-muted-foreground">Create a board and column first.</span>
+                ) : null}
+              </>
+            )}
+          </div>
+        ) : null}
+
+        {actionError ? (
+          <div
+            role="alert"
+            className="flex items-center justify-between gap-2 rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+          >
+            <span>{actionError}</span>
+            <button
+              type="button"
+              onClick={() => setActionError(null)}
+              aria-label="Dismiss error"
+              className="rounded p-0.5 hover:bg-destructive/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            >
+              <X size={12} aria-hidden="true" />
+            </button>
+          </div>
+        ) : null}
+      </form>
+
+      {/* Initial loading skeletons */}
+      {loading && !hasLoaded ? (
+        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12" aria-label="Loading dashboard">
+          <div className="flex flex-col gap-5 lg:col-span-7">
+            <Skeleton className="h-48 w-full rounded-[var(--desk-radius)]" />
+            <Skeleton className="h-60 w-full rounded-[var(--desk-radius)]" />
+          </div>
+          <div className="flex flex-col gap-5 lg:col-span-5">
+            <Skeleton className="h-72 w-full rounded-[var(--desk-radius)]" />
+            <Skeleton className="h-28 w-full rounded-[var(--desk-radius)]" />
+          </div>
+        </div>
+      ) : hasLoaded ? (
+        <>
+          {custodes ? <FactionDivider paint={paint} /> : null}
+
+          {/* Asymmetric 2-Column Command Deck */}
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+            {/* Left Column (~60%): Focus + Priority Orders & Due Reminders */}
+            <div className="flex flex-col gap-5 lg:col-span-7">
+              {/* Focus (Vigil) Panel */}
+              <section
+                className={`plate relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
+                aria-label={`${focusLabel} panel`}
+              >
+                <FactionCorners paint={paint} />
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    {paint === "custodes" ? (
+                      <>
+                        <Spear className="emblem" />
+                        <Eagle className="emblem" />
+                      </>
+                    ) : (
+                      <FactionEmblem paint={paint} className="emblem text-[var(--mark)]" />
+                    )}
+                    <h2 className={`text-base font-semibold ${custodes ? "custodes-masthead" : ""}`}>
+                      {focusLabel}
+                    </h2>
+                    <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                      {focusLines.length}
+                    </span>
+                  </div>
+                  <Link
+                    to="/focus"
+                    className="inline-flex items-center gap-1 text-xs text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    Enter {focusLabel}
+                    <ArrowRight size={13} aria-hidden="true" />
+                  </Link>
+                </div>
+
+                {pinnedCard ? (
+                  <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-background/70 px-3 py-2 text-xs">
+                    <span className="inline-flex min-w-0 items-center gap-1.5 font-medium">
+                      <Pin size={13} className="shrink-0 text-primary" aria-hidden="true" />
+                      <span className="truncate">{pinnedCard.title}</span>
+                      <span className="shrink-0 font-normal text-muted-foreground">
+                        ({pinnedCard.board_name})
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      className="shrink-0 text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      onClick={() =>
+                        void navigate(`/boards?board=${pinnedCard.board_id}&card=${pinnedCard.id}`)
+                      }
+                    >
+                      Open card →
+                    </button>
+                  </div>
+                ) : null}
+
+                {focusLines.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    The Focus sheet is clear. Capture a line above or enter {focusLabel}.
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    <ul className="space-y-1.5 text-sm">
+                      {focusLines.slice(0, FOCUS_PREVIEW_LIMIT).map((line) => {
+                        const busy = busyFocusIds.has(line.id);
+                        return (
+                          <li key={line.id} className="flex items-center gap-2">
+                            <button
+                              type="button"
+                              disabled={busy}
+                              aria-label={`Complete focus line: ${line.text}`}
+                              onClick={() => void completeFocusLine(line)}
+                              className="group flex min-w-0 flex-1 items-center gap-2 rounded px-1.5 py-1 text-left transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
+                            >
+                              <span className="flex h-4 w-4 shrink-0 items-center justify-center rounded-full border border-border text-muted-foreground group-hover:border-primary group-hover:text-primary">
+                                {busy ? (
+                                  <Check size={10} aria-hidden="true" />
+                                ) : (
+                                  <Circle size={10} className="opacity-0 group-hover:opacity-60" aria-hidden="true" />
+                                )}
+                              </span>
+                              <span className="truncate">{line.text}</span>
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                    {focusLines.length > FOCUS_PREVIEW_LIMIT ? (
+                      <Link
+                        to="/focus"
+                        className="inline-flex items-center gap-1 pl-1.5 text-xs text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        +{focusLines.length - FOCUS_PREVIEW_LIMIT} more in {focusLabel} →
+                      </Link>
+                    ) : null}
+                  </div>
+                )}
+              </section>
+
+              {/* Priority Orders (#1-#99) & Due Reminders Panel */}
+              <section
+                className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
+                aria-label={custodes ? "Priority Orders and Due Reminders" : "Priority Queue and Due Reminders"}
+              >
+                <FactionCorners paint={paint} />
+                <div className="mb-3 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Flame
+                      size={16}
+                      strokeWidth={1.6}
+                      className={custodes ? "text-[var(--desk-gold)]" : "text-primary"}
+                      aria-hidden="true"
+                    />
+                    <h2 className={`text-base font-semibold ${custodes ? "custodes-masthead" : ""}`}>
+                      {custodes ? "Priority Orders" : "Priority Queue"}
+                    </h2>
+                    {totalPriorityCount > 0 ? (
+                      <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
+                        {totalPriorityCount}
+                      </span>
+                    ) : null}
+                  </div>
+                  <Link
+                    to="/boards"
+                    className="inline-flex items-center gap-1 text-xs text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    Open {boardsLabel}
+                    <ArrowRight size={13} aria-hidden="true" />
+                  </Link>
+                </div>
+
+                {priorityCards.length === 0 ? (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded border border-dashed border-border bg-background/40 px-3 py-3 text-xs">
+                    <span className="text-muted-foreground">No prioritized cards yet.</span>
+                    <Link
+                      to="/boards"
+                      className="font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      Assign priorities in {boardsLabel} →
+                    </Link>
+                  </div>
+                ) : (
+                  <ul className="space-y-1.5">
+                    {priorityCards.map((card) => (
+                      <li key={card.id}>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void navigate(`/boards?board=${card.board_id}&card=${card.id}`)
+                          }
+                          className="flex w-full items-center justify-between gap-2 rounded border border-transparent px-2 py-1.5 text-left text-sm transition-colors hover:border-border hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <span className="flex min-w-0 items-center gap-2">
+                            {card.priority !== null ? (
+                              <FactionSeal paint={paint} label={`#${card.priority}`} />
+                            ) : null}
+                            <span className="truncate font-medium">{card.title}</span>
+                          </span>
+                          <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+                            {card.card_date !== null ? (
+                              <span>{formatStoredDate(card.card_date, dateStyle)}</span>
+                            ) : null}
+                            <span className="rounded border border-border bg-background/80 px-1.5 py-0.5 text-[11px]">
+                              {card.board_name}
+                            </span>
+                          </span>
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+
+                {/* Due Reminders Strip */}
+                <div className="mt-4 border-t border-border pt-3">
+                  <div className="mb-2 flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                    <Bell size={12} aria-hidden="true" />
+                    <span>Due Reminders ({dueCards.length})</span>
+                  </div>
+                  {dueCards.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">No due reminders.</p>
+                  ) : (
+                    <ul className="space-y-1">
+                      {dueCards.map((card) => {
+                        const busy = busyReminderIds.has(card.id);
+                        return (
+                          <li
+                            key={card.id}
+                            className="flex items-center justify-between gap-2 rounded px-2 py-1 text-xs hover:bg-accent/40"
+                          >
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void navigate(`/boards?board=${card.board_id}&card=${card.id}`)
+                              }
+                              className="flex min-w-0 flex-1 items-center justify-between gap-2 text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                              <span className="truncate font-medium">{card.title}</span>
+                              <span className="flex shrink-0 items-center gap-1.5 text-muted-foreground">
+                                {card.card_date ? (
+                                  <span>{formatStoredDate(card.card_date, dateStyle)}</span>
+                                ) : null}
+                                {card.at_time ? (
+                                  <span>{formatStoredTime(card.at_time, militaryTime)}</span>
+                                ) : null}
+                                <span>· {card.board_name}</span>
+                              </span>
+                            </button>
+                            <button
+                              type="button"
+                              disabled={busy}
+                              aria-label={`Dismiss reminder for ${card.title}`}
+                              onClick={() => void dismissReminder(card)}
+                              className="shrink-0 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+                            >
+                              Dismiss
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+              </section>
+            </div>
+
+            {/* Right Column (~40%): Calendar Mini-Grid & Day Preview + Hermes Pulse */}
+            <div className="flex flex-col gap-5 lg:col-span-5">
+              {/* Calendar (Chronarium) Mini-Grid & Day Preview */}
+              <section
+                className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
+                aria-label={`${calendarLabel} mini-grid and schedule`}
+              >
+                <FactionCorners paint={paint} />
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <FactionRoomIcon
+                      roomId="calendar"
+                      paint={paint}
+                      fallback={CalendarDays}
+                      className={
+                        custodes ? "h-4 w-4 text-[var(--desk-gold)]" : "h-4 w-4 text-primary"
+                      }
+                    />
+                    <h2 className={`text-base font-semibold ${custodes ? "custodes-masthead" : ""}`}>
+                      {calendarLabel}
+                    </h2>
+                  </div>
+                  <Link
+                    to={`/calendar?date=${selectedIso}`}
+                    className="inline-flex items-center gap-1 text-xs text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    Open {calendarLabel}
+                    <ArrowRight size={13} aria-hidden="true" />
+                  </Link>
+                </div>
+
+                {/* Month Navigation */}
+                <div className="mb-2 flex items-center justify-between gap-2">
+                  <span className="text-xs font-semibold">{monthYearLabel}</span>
+                  <div className="flex items-center gap-1">
+                    {!isCurrentMonthAndToday ? (
+                      <button
+                        type="button"
+                        onClick={resetCalendarToday}
+                        className="rounded border border-border bg-background px-2 py-0.5 text-[11px] font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        Today
+                      </button>
+                    ) : null}
+                    <button
+                      type="button"
+                      aria-label="Previous month"
+                      onClick={() => shiftMonth(-1)}
+                      className="rounded border border-border bg-background p-1 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <ChevronLeft size={13} aria-hidden="true" />
+                    </button>
+                    <button
+                      type="button"
+                      aria-label="Next month"
+                      onClick={() => shiftMonth(1)}
+                      className="rounded border border-border bg-background p-1 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <ChevronRight size={13} aria-hidden="true" />
+                    </button>
+                  </div>
+                </div>
+
+                {/* 7-Column Compact Month Grid */}
+                <div className="grid grid-cols-7 gap-0.5 text-center">
+                  {WEEKDAYS.map((weekday) => (
+                    <div
+                      key={weekday}
+                      className="py-1 text-[10px] font-medium uppercase tracking-wider text-muted-foreground"
+                    >
+                      {weekday.slice(0, 2)}
+                    </div>
+                  ))}
+                  {gridDays.map((day) => {
+                    const dayIso = isoDate(day);
+                    const inMonth = day.getMonth() === calendarCursor.getMonth();
+                    const isToday = dayIso === todayIso;
+                    const isSelected = dayIso === selectedIso;
+                    const count = dayMap.get(dayIso)?.length ?? 0;
+                    const fullDateLabel = day.toLocaleDateString("en-US", {
+                      weekday: "long",
+                      month: "long",
+                      day: "numeric",
+                      year: "numeric",
+                    });
+                    const itemLabel =
+                      count === 0
+                        ? "no items"
+                        : `${count} item${count === 1 ? "" : "s"}`;
+
+                    return (
+                      <button
+                        key={dayIso}
+                        type="button"
+                        aria-pressed={isSelected}
+                        aria-label={`${fullDateLabel} — ${itemLabel}`}
+                        onClick={() => handleDayClick(dayIso)}
+                        onDoubleClick={() => void navigate(`/calendar?date=${dayIso}`)}
+                        className={`relative flex min-h-8 flex-col items-center justify-center rounded text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                          isSelected
+                            ? "bg-primary font-semibold text-primary-foreground"
+                            : isToday
+                              ? "border border-primary/70 bg-accent/60 font-semibold text-foreground"
+                              : inMonth
+                                ? "text-foreground hover:bg-accent/50"
+                                : "text-muted-foreground/50 hover:bg-accent/30"
+                        } ${isSelected && isToday ? "ring-1 ring-ring" : ""}`}
+                      >
+                        <span>{day.getDate()}</span>
+                        {count > 0 ? (
+                          <span
+                            aria-hidden="true"
+                            className={`mt-0.5 h-1 w-1 rounded-full ${
+                              isSelected ? "bg-primary-foreground" : "bg-primary"
+                            }`}
+                          />
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {/* Selected Day Schedule */}
+                <div className="mt-3 border-t border-border pt-3">
+                  <h3 className="mb-2 text-xs font-semibold text-muted-foreground">
+                    {selectedDayHeading}
+                  </h3>
+                  {selectedDayItems.length === 0 ? (
+                    <p className="text-xs text-muted-foreground">Nothing scheduled for this day.</p>
+                  ) : (
+                    <div className="space-y-1">
+                      <ul className="space-y-1 text-xs">
+                        {selectedDayItems.slice(0, SCHEDULE_PREVIEW_LIMIT).map((item) => {
+                          if (item.kind === "event") {
+                            return (
+                              <li key={`ev-${item.event.id}`}>
+                                <Link
+                                  to={`/calendar?date=${selectedIso}`}
+                                  className="flex items-center justify-between gap-2 rounded px-2 py-1 hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                >
+                                  <span className="flex min-w-0 items-center gap-1.5">
+                                    <span className="shrink-0 rounded border border-border bg-muted px-1 py-0.5 text-[10px] uppercase text-muted-foreground">
+                                      {item.event.kind}
+                                    </span>
+                                    <span className="truncate">{item.event.text}</span>
+                                  </span>
+                                  {item.event.at_time ? (
+                                    <span className="shrink-0 text-muted-foreground">
+                                      {formatStoredTime(item.event.at_time, militaryTime)}
+                                    </span>
+                                  ) : null}
+                                </Link>
+                              </li>
+                            );
+                          }
+                          const done = item.card.completed_at !== null;
+                          return (
+                            <li key={`card-${item.card.id}`}>
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void navigate(
+                                    `/boards?board=${item.card.board_id}&card=${item.card.id}`,
+                                  )
+                                }
+                                className="flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              >
+                                <span className="flex min-w-0 items-center gap-1.5">
+                                  {item.card.priority !== null ? (
+                                    <FactionSeal paint={paint} label={`#${item.card.priority}`} />
+                                  ) : null}
+                                  <span
+                                    className={`truncate ${done ? "text-muted-foreground line-through" : "font-medium"}`}
+                                  >
+                                    {item.card.title}
+                                  </span>
+                                </span>
+                                {item.card.at_time ? (
+                                  <span className="shrink-0 text-muted-foreground">
+                                    {formatStoredTime(item.card.at_time, militaryTime)}
+                                  </span>
+                                ) : null}
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                      {selectedDayItems.length > SCHEDULE_PREVIEW_LIMIT ? (
+                        <Link
+                          to={`/calendar?date=${selectedIso}`}
+                          className="inline-flex items-center gap-1 pl-2 text-xs text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          +{selectedDayItems.length - SCHEDULE_PREVIEW_LIMIT} more in{" "}
+                          {calendarLabel} →
+                        </Link>
+                      ) : null}
+                    </div>
+                  )}
+                </div>
+              </section>
+
+              {/* Hermes Pulse Card */}
+              <section
+                className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
+                aria-label="Hermes pulse"
+              >
+                <FactionCorners paint={paint} />
+                <div className="mb-2.5 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Bot
+                      size={16}
+                      className={custodes ? "text-[var(--desk-gold)]" : "text-primary"}
+                      aria-hidden="true"
+                    />
+                    <h2 className={`text-sm font-semibold ${custodes ? "custodes-masthead" : ""}`}>
+                      Hermes Pulse
+                    </h2>
+                  </div>
+                  <span className="text-xs text-muted-foreground">
+                    {agents.length} agent{agents.length === 1 ? "" : "s"}
+                  </span>
+                </div>
+
+                {agents.length === 0 ? (
+                  <p className="mb-3 text-xs text-muted-foreground">No agents configured.</p>
+                ) : (
+                  <div className="mb-3 flex flex-wrap items-center gap-1.5">
+                    {agents.slice(0, 3).map((agent) => (
+                      <span
+                        key={agent.id}
+                        className="rounded border border-border bg-background/80 px-2 py-0.5 text-xs font-medium"
+                      >
+                        {agent.name}
+                      </span>
+                    ))}
+                    {agents.length > 3 ? (
+                      <span className="text-xs text-muted-foreground">+{agents.length - 3}</span>
+                    ) : null}
+                  </div>
+                )}
+
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <button
+                    type="button"
+                    onClick={() => openAgentDrawer()}
+                    className="inline-flex items-center gap-1.5 rounded border border-border bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    <Bot size={13} aria-hidden="true" />
+                    Summon Drawer
+                  </button>
+                  <Link
+                    to="/chat"
+                    className="inline-flex items-center gap-1 text-xs text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  >
+                    Open {chatLabel}
+                    <ArrowRight size={13} aria-hidden="true" />
+                  </Link>
+                </div>
+              </section>
+            </div>
+          </div>
+
+          {/* Bottom Anchor: Enriched Live Room Doors */}
+          <section aria-label="Live room doors">
+            <ul className="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+              {liveDoors.map(({ room, primary, secondary }) => {
+                const Icon = room.icon;
+                return (
+                  <li key={room.id}>
+                    <Link
+                      to={room.path}
+                      className={`relative flex h-full flex-col justify-between gap-2 rounded-[var(--desk-radius)] border border-border bg-card p-4 transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${custodes ? "custodes-framed" : "shadow-xs"}`}
+                    >
+                      <FactionCorners paint={paint} />
+                      <div className="flex items-center gap-2">
+                        {Icon ? (
+                          <FactionRoomIcon
+                            roomId={room.id}
+                            paint={paint}
+                            fallback={Icon}
+                            className={
+                              custodes
+                                ? "h-[18px] w-[18px] text-[var(--desk-gold)]"
+                                : "h-[18px] w-[18px]"
+                            }
+                          />
+                        ) : null}
+                        <strong
+                          className={`text-sm font-semibold ${custodes ? "custodes-masthead" : ""}`}
+                        >
+                          {wornName(room.name, room.seat, paint)}
+                        </strong>
+                      </div>
+                      <div className="space-y-0.5">
+                        <div className="truncate text-xs font-medium text-foreground">
+                          {primary}
+                        </div>
+                        <div className="truncate text-[11px] text-muted-foreground">
+                          {secondary}
+                        </div>
+                      </div>
+                    </Link>
+                  </li>
+                );
+              })}
+            </ul>
+          </section>
+        </>
+      ) : null}
+    </main>
+  );
+}

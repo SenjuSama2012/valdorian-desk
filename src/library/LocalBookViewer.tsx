@@ -1,0 +1,1204 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  ArrowLeft,
+  BookOpen,
+  ChevronLeft,
+  ChevronRight,
+  Columns2,
+  Eye,
+  FolderSearch,
+  ListTree,
+  Minus,
+  Plus,
+  Quote,
+  Sparkles,
+  Tag,
+  X,
+} from "lucide-react";
+import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
+import { desk, deskBridge, errorMessage, type ReaderBook } from "../desk";
+import { isEditableKeyboardEvent } from "../home/homeModel";
+import { Markdown } from "../markdown";
+import { resizeCanvasToCoverDataUrl, resizeImageSourceToCoverDataUrl } from "./coverUtils";
+import { isValidHttpUrl } from "./libraryModel";
+
+const MAX_MD_RENDER_BYTES = 5 * 1024 * 1024;
+const MAX_BACK_STACK = 20;
+
+export type ReaderSelectionCapture = {
+  text: string;
+  location: string;
+};
+
+type PaperTheme = "auto" | "sepia" | "dark";
+type FontFamily = "serif" | "sans";
+
+type TocEntry = {
+  label: string;
+  href: string;
+};
+
+type PdfTextSpan = {
+  id: string;
+  str: string;
+  left: number;
+  top: number;
+  fontSize: number;
+};
+
+type LocalBookViewerProps = {
+  book: ReaderBook;
+  initialLocation: string;
+  hasCover: boolean;
+  jumpToLocation: { location: string; nonce: number } | null;
+  highlightLocations: ReadonlyArray<string>;
+  onPositionChange: (location: string, percent: number) => void;
+  onCoverExtracted: (dataUrl: string) => void;
+  onCaptureQuote: (capture: ReaderSelectionCapture) => void;
+  onCaptureTerm: (capture: ReaderSelectionCapture) => void;
+  onAskAgent: (agentName: "Raphael" | "Luminous", capture: ReaderSelectionCapture) => void;
+  onRelocate: () => void;
+};
+
+function FloatingSelectionBar({
+  selection,
+  onSaveQuote,
+  onMarkTerm,
+  onAskRaphael,
+  onAskLuminous,
+  onClear,
+}: {
+  selection: ReaderSelectionCapture;
+  onSaveQuote: () => void;
+  onMarkTerm: () => void;
+  onAskRaphael: () => void;
+  onAskLuminous: () => void;
+  onClear: () => void;
+}) {
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-primary/50 bg-card px-3 py-1.5 text-xs shadow-md">
+      <span className="max-w-xs truncate text-muted-foreground">
+        “{selection.text}”
+      </span>
+      <div className="flex flex-wrap items-center gap-1">
+        <button
+          type="button"
+          onClick={onSaveQuote}
+          className="inline-flex items-center gap-1 rounded bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground hover:opacity-90"
+        >
+          <Quote size={11} aria-hidden="true" />
+          Save Quote
+        </button>
+        <button
+          type="button"
+          onClick={onMarkTerm}
+          className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent"
+        >
+          <Tag size={11} aria-hidden="true" />
+          Mark Term
+        </button>
+        <button
+          type="button"
+          onClick={onAskRaphael}
+          className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent"
+        >
+          <Sparkles size={11} aria-hidden="true" />
+          Ask Raphael
+        </button>
+        <button
+          type="button"
+          onClick={onAskLuminous}
+          className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent"
+        >
+          <BookOpen size={11} aria-hidden="true" />
+          Ask Luminous
+        </button>
+        <button
+          type="button"
+          aria-label="Clear selection"
+          onClick={onClear}
+          className="rounded p-1 text-muted-foreground hover:bg-accent"
+        >
+          <X size={12} aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  );
+}
+
+function parsePageLocation(loc: string): number | null {
+  const m = /^page:(\d+)$/i.exec(loc.trim());
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isInteger(n) && n >= 1 ? n : null;
+}
+
+function PdfViewer({
+  bytes,
+  initialLocation,
+  hasCover,
+  jumpToLocation,
+  onPositionChange,
+  onCoverExtracted,
+  onCaptureQuote,
+  onCaptureTerm,
+  onAskAgent,
+}: {
+  bytes: Uint8Array;
+  initialLocation: string;
+  hasCover: boolean;
+  jumpToLocation: { location: string; nonce: number } | null;
+  onPositionChange: (location: string, percent: number) => void;
+  onCoverExtracted: (dataUrl: string) => void;
+  onCaptureQuote: (capture: ReaderSelectionCapture) => void;
+  onCaptureTerm: (capture: ReaderSelectionCapture) => void;
+  onAskAgent: (agentName: "Raphael" | "Luminous", capture: ReaderSelectionCapture) => void;
+}) {
+  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const docRef = useRef<PDFDocumentProxy | null>(null);
+  const renderTaskRef = useRef<RenderTask | null>(null);
+
+  const [docReady, setDocReady] = useState(0);
+  const [pageNum, setPageNum] = useState<number>(() => parsePageLocation(initialLocation) ?? 1);
+  const pageNumRef = useRef(pageNum);
+  pageNumRef.current = pageNum;
+  const [pageInput, setPageInput] = useState<string>(() => String(parsePageLocation(initialLocation) ?? 1));
+  const [pageCount, setPageCount] = useState(0);
+  const [scale, setScale] = useState<number>(1.25);
+  const [canvasSize, setCanvasSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [textSpans, setTextSpans] = useState<PdfTextSpan[]>([]);
+  const [selection, setSelection] = useState<ReaderSelectionCapture | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  // Cache PDFDocumentProxy per bytes buffer
+  useEffect(() => {
+    let cancelled = false;
+    let activeTask: { destroy: () => Promise<void>; promise: Promise<PDFDocumentProxy> } | null = null;
+    setError(null);
+
+    async function loadDoc() {
+      try {
+        const pdfjs = await import("pdfjs-dist");
+        pdfjs.GlobalWorkerOptions.workerSrc = new URL(
+          "pdfjs-dist/build/pdf.worker.min.mjs",
+          import.meta.url,
+        ).toString();
+        const task = pdfjs.getDocument({ data: bytes.slice() });
+        activeTask = task;
+        const doc = await task.promise;
+        if (cancelled) {
+          await task.destroy();
+          return;
+        }
+        docRef.current = doc;
+        setPageCount(doc.numPages);
+        setDocReady((v) => v + 1);
+      } catch (err: unknown) {
+        if (!cancelled) {
+          setError(errorMessage(err));
+        }
+      }
+    }
+
+    void loadDoc();
+    return () => {
+      cancelled = true;
+      renderTaskRef.current?.cancel();
+      renderTaskRef.current = null;
+      docRef.current = null;
+      if (activeTask) {
+        void activeTask.destroy();
+      }
+    };
+  }, [bytes]);
+
+  // Jump to requested page location
+  useEffect(() => {
+    if (!jumpToLocation) return;
+    const target = parsePageLocation(jumpToLocation.location);
+    if (target !== null) {
+      setPageNum(target);
+      setPageInput(String(target));
+    }
+  }, [jumpToLocation]);
+
+  // Render active page + React-only selectable text spans
+  useEffect(() => {
+    const doc = docRef.current;
+    if (!doc || docReady === 0) return;
+    let cancelled = false;
+
+    async function renderPage() {
+      const currentDoc = docRef.current;
+      if (!currentDoc) return;
+      renderTaskRef.current?.cancel();
+      try {
+        const safePage = Math.max(1, Math.min(pageNum, currentDoc.numPages));
+        const page = await currentDoc.getPage(safePage);
+        if (cancelled) return;
+        const viewport = page.getViewport({ scale });
+        const canvas = canvasRef.current;
+        if (!canvas || cancelled) return;
+        canvas.width = viewport.width;
+        canvas.height = viewport.height;
+        setCanvasSize({ w: viewport.width, h: viewport.height });
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return;
+
+        const task = page.render({ canvas, canvasContext: ctx, viewport });
+        renderTaskRef.current = task;
+        await task.promise;
+        if (cancelled) return;
+
+        if (!hasCover && safePage === 1) {
+          const thumb = resizeCanvasToCoverDataUrl(canvas);
+          if (thumb) {
+            onCoverExtracted(thumb);
+          }
+        }
+
+        // Build selectable text overlay via React text nodes (never innerHTML)
+        const content = await page.getTextContent();
+        if (cancelled) return;
+        const spans: PdfTextSpan[] = [];
+        let idx = 0;
+        for (const item of content.items) {
+          if ("str" in item && typeof item.str === "string" && item.str.length > 0 && "transform" in item) {
+            const tr = item.transform;
+            if (Array.isArray(tr) && tr.length >= 6) {
+              const x = typeof tr[4] === "number" ? tr[4] * viewport.scale : 0;
+              const yRaw = typeof tr[5] === "number" ? tr[5] * viewport.scale : 0;
+              const fontRaw = typeof tr[0] === "number" ? Math.abs(tr[0]) * viewport.scale : 12;
+              const fontSize = Math.max(8, Math.min(48, fontRaw));
+              const top = Math.max(0, Math.min(viewport.height - fontSize, viewport.height - yRaw - fontSize));
+              const left = Math.max(0, Math.min(viewport.width, x));
+              spans.push({ id: `${safePage}-${idx}`, str: item.str, left, top, fontSize });
+              idx += 1;
+            }
+          }
+        }
+        setTextSpans(spans);
+        const pct = currentDoc.numPages > 0 ? Math.round((safePage / currentDoc.numPages) * 100) : 0;
+        onPositionChange(`page:${safePage}`, pct);
+      } catch (err: unknown) {
+        if (!cancelled) {
+          const msg = errorMessage(err);
+          if (!msg.toLowerCase().includes("cancel")) {
+            setError(msg);
+          }
+        }
+      }
+    }
+
+    void renderPage();
+    return () => {
+      cancelled = true;
+      renderTaskRef.current?.cancel();
+    };
+  }, [docReady, pageNum, scale, onPositionChange]);
+
+  // Keyboard ArrowLeft / ArrowRight paging
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (isEditableKeyboardEvent(event)) return;
+      if (event.key === "ArrowLeft") {
+        const next = Math.max(1, pageNumRef.current - 1);
+        setPageNum(next);
+        setPageInput(String(next));
+      } else if (event.key === "ArrowRight") {
+        const next = pageCount > 0 ? Math.min(pageCount, pageNumRef.current + 1) : pageNumRef.current + 1;
+        setPageNum(next);
+        setPageInput(String(next));
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [pageCount]);
+
+  if (error) {
+    return (
+      <p className="p-4 text-xs text-destructive" role="alert">
+        Could not render PDF: {error}
+      </p>
+    );
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col gap-2">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card/60 px-3 py-1.5 text-xs">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            aria-label="Previous PDF page"
+            className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 hover:bg-accent disabled:opacity-40"
+            disabled={pageNum <= 1}
+            onClick={() => {
+              const next = Math.max(1, pageNum - 1);
+              setPageNum(next);
+              setPageInput(String(next));
+            }}
+          >
+            <ChevronLeft size={13} aria-hidden="true" />
+            Prev
+          </button>
+          <form
+            className="inline-flex items-center gap-1"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const parsed = Number(pageInput);
+              if (Number.isInteger(parsed) && parsed >= 1) {
+                const clamped = pageCount > 0 ? Math.min(pageCount, parsed) : parsed;
+                setPageNum(clamped);
+                setPageInput(String(clamped));
+              }
+            }}
+          >
+            <input
+              aria-label="Jump to page"
+              value={pageInput}
+              onChange={(e) => setPageInput(e.target.value)}
+              className="w-12 rounded border border-border bg-background px-1.5 py-0.5 text-center text-xs"
+            />
+            <span className="text-muted-foreground">/ {pageCount || "—"}</span>
+          </form>
+          <button
+            type="button"
+            aria-label="Next PDF page"
+            className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 hover:bg-accent disabled:opacity-40"
+            disabled={pageCount > 0 && pageNum >= pageCount}
+            onClick={() => {
+              const next = pageCount > 0 ? Math.min(pageCount, pageNum + 1) : pageNum + 1;
+              setPageNum(next);
+              setPageInput(String(next));
+            }}
+          >
+            Next
+            <ChevronRight size={13} aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="flex items-center gap-1">
+          <button
+            type="button"
+            aria-label="Zoom out"
+            onClick={() => setScale((s) => Math.max(0.75, Number((s - 0.15).toFixed(2))))}
+            className="rounded border border-border bg-background p-1 hover:bg-accent"
+          >
+            <Minus size={12} aria-hidden="true" />
+          </button>
+          <span className="w-11 text-center font-mono text-[11px]">{Math.round(scale * 100)}%</span>
+          <button
+            type="button"
+            aria-label="Zoom in"
+            onClick={() => setScale((s) => Math.min(2.2, Number((s + 0.15).toFixed(2))))}
+            className="rounded border border-border bg-background p-1 hover:bg-accent"
+          >
+            <Plus size={12} aria-hidden="true" />
+          </button>
+        </div>
+      </div>
+
+      {selection ? (
+        <div className="px-3">
+          <FloatingSelectionBar
+            selection={selection}
+            onSaveQuote={() => {
+              onCaptureQuote(selection);
+              setSelection(null);
+            }}
+            onMarkTerm={() => {
+              onCaptureTerm(selection);
+              setSelection(null);
+            }}
+            onAskRaphael={() => {
+              onAskAgent("Raphael", selection);
+              setSelection(null);
+            }}
+            onAskLuminous={() => {
+              onAskAgent("Luminous", selection);
+              setSelection(null);
+            }}
+            onClear={() => setSelection(null)}
+          />
+        </div>
+      ) : null}
+
+      <div
+        className="min-h-0 flex-1 overflow-auto p-4"
+        onMouseUp={() => {
+          const text = window.getSelection()?.toString().trim() ?? "";
+          if (text.length > 0) {
+            setSelection({ text, location: `page:${pageNum}` });
+          }
+        }}
+      >
+        <div
+          className="relative mx-auto overflow-hidden rounded border border-border bg-white shadow-sm"
+          style={{ width: canvasSize.w > 0 ? `${canvasSize.w}px` : "auto", height: canvasSize.h > 0 ? `${canvasSize.h}px` : "auto" }}
+        >
+          <canvas ref={canvasRef} className="block" />
+          <div className="absolute inset-0 select-text overflow-hidden">
+            {textSpans.map((span) => (
+              <span
+                key={span.id}
+                style={{
+                  position: "absolute",
+                  left: `${span.left}px`,
+                  top: `${span.top}px`,
+                  fontSize: `${span.fontSize}px`,
+                  lineHeight: 1,
+                  color: "transparent",
+                  whiteSpace: "pre",
+                }}
+              >
+                {span.str}
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function sanitizeEpubDocument(doc: Document, onExternalLink: (href: string) => void) {
+  const blockedSelectors = 'script, meta[http-equiv="refresh" i], base, iframe, object, embed, form';
+  for (const el of Array.from(doc.querySelectorAll(blockedSelectors))) {
+    el.remove();
+  }
+  for (const el of Array.from(doc.querySelectorAll("*"))) {
+    for (const attr of Array.from(el.attributes)) {
+      const lower = attr.name.toLowerCase();
+      if (lower.startsWith("on")) {
+        el.removeAttribute(attr.name);
+        continue;
+      }
+      if (lower === "href" || lower === "xlink:href" || lower === "src") {
+        const val = attr.value.trim();
+        if (/^(javascript|vbscript|data):/i.test(val)) {
+          el.removeAttribute(attr.name);
+        }
+      }
+    }
+  }
+  for (const link of Array.from(doc.querySelectorAll("a[href], area[href]"))) {
+    const href = link.getAttribute("href") ?? "";
+    if (/^[a-z][a-z0-9+.-]*:/i.test(href)) {
+      if (!isValidHttpUrl(href)) {
+        link.removeAttribute("href");
+        continue;
+      }
+      link.addEventListener("click", (event) => {
+        event.preventDefault();
+        onExternalLink(href);
+      });
+    }
+  }
+}
+
+function EpubViewer({
+  bytes,
+  initialLocation,
+  hasCover,
+  jumpToLocation,
+  highlightLocations,
+  onPositionChange,
+  onCoverExtracted,
+  onCaptureQuote,
+  onCaptureTerm,
+  onAskAgent,
+}: {
+  bytes: Uint8Array;
+  initialLocation: string;
+  hasCover: boolean;
+  jumpToLocation: { location: string; nonce: number } | null;
+  highlightLocations: ReadonlyArray<string>;
+  onPositionChange: (location: string, percent: number) => void;
+  onCoverExtracted: (dataUrl: string) => void;
+  onCaptureQuote: (capture: ReaderSelectionCapture) => void;
+  onCaptureTerm: (capture: ReaderSelectionCapture) => void;
+  onAskAgent: (agentName: "Raphael" | "Luminous", capture: ReaderSelectionCapture) => void;
+}) {
+  const hostRef = useRef<HTMLDivElement | null>(null);
+  const renditionRef = useRef<{
+    prev: () => Promise<void>;
+    next: () => Promise<void>;
+    display: (target?: string) => Promise<void>;
+    spread: (mode: string) => void;
+    themes: {
+      fontSize: (size: string) => void;
+      font: (family: string) => void;
+      override: (name: string, value: string) => void;
+    };
+  } | null>(null);
+  const lastCfiRef = useRef<string>(initialLocation);
+  const backStackRef = useRef<string[]>([]);
+
+  const [tocOpen, setTocOpen] = useState(false);
+  const [toc, setToc] = useState<TocEntry[]>([]);
+  const [fontSize, setFontSize] = useState(17);
+  const [fontFamily, setFontFamily] = useState<FontFamily>("serif");
+  const [paper, setPaper] = useState<PaperTheme>("auto");
+  const [twoPageSpread, setTwoPageSpread] = useState(false);
+  const [progressPct, setProgressPct] = useState(0);
+  const [backDepth, setBackDepth] = useState(0);
+  const [selection, setSelection] = useState<ReaderSelectionCapture | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  const openExternal = useCallback((href: string) => {
+    if (deskBridge()) {
+      void import("@tauri-apps/plugin-opener")
+        .then(({ openUrl }) => openUrl(href))
+        .catch(() => window.open(href, "_blank", "noopener,noreferrer"));
+    } else {
+      window.open(href, "_blank", "noopener,noreferrer");
+    }
+  }, []);
+
+  const pushBackStack = useCallback(() => {
+    const cur = lastCfiRef.current;
+    if (!cur) return;
+    backStackRef.current = [...backStackRef.current.slice(-(MAX_BACK_STACK - 1)), cur];
+    setBackDepth(backStackRef.current.length);
+  }, []);
+
+  const goBackStack = useCallback(() => {
+    const prev = backStackRef.current.pop();
+    setBackDepth(backStackRef.current.length);
+    if (prev && renditionRef.current) {
+      void renditionRef.current.display(prev);
+    }
+  }, []);
+
+  useEffect(() => {
+    let cancelled = false;
+    let cleanup: (() => void) | null = null;
+    setError(null);
+
+    async function load() {
+      try {
+        const mod = await import("epubjs");
+        const ePub = mod.default;
+        const container = hostRef.current;
+        if (!container || cancelled) return;
+        container.innerHTML = "";
+
+        const arrayBuf = new Uint8Array(bytes).buffer;
+        const book = ePub(arrayBuf);
+        cleanup = () => {
+          renditionRef.current = null;
+          book.destroy();
+        };
+        if (cancelled) {
+          cleanup();
+          cleanup = null;
+          return;
+        }
+        const rendition = book.renderTo(container, {
+          width: "100%",
+          height: "100%",
+          spread: twoPageSpread ? "always" : "none",
+          allowScriptedContent: false,
+        });
+
+        // Strip scripts / active tags / unsafe links inside EPUB iframe
+        rendition.hooks.content.register((contents: { document?: Document; window?: Window }) => {
+          if (contents.document) {
+            sanitizeEpubDocument(contents.document, openExternal);
+          }
+          for (const iframe of Array.from(container.querySelectorAll("iframe"))) {
+            const sb = iframe.getAttribute("sandbox");
+            if (!sb || sb.includes("allow-scripts") || sb.includes("allow-top-navigation")) {
+              iframe.setAttribute("sandbox", "allow-same-origin");
+            }
+          }
+        });
+
+        rendition.on("selected", (cfiRange: unknown, contents: unknown) => {
+          const cfi = typeof cfiRange === "string" ? cfiRange : "";
+          let text = "";
+          if (typeof contents === "object" && contents !== null && "window" in contents) {
+            const win = contents.window;
+            if (typeof win === "object" && win !== null && "getSelection" in win && typeof win.getSelection === "function") {
+              const sel = win.getSelection();
+              if (sel && typeof sel.toString === "function") {
+                text = sel.toString().trim();
+              }
+            }
+          }
+          if (text.length > 0 && cfi.length > 0) {
+            setSelection({ text, location: cfi });
+          }
+        });
+
+        rendition.on("keydown", (event: unknown) => {
+          if (typeof event !== "object" || event === null || !("key" in event)) return;
+          const key = event.key;
+          if (key === "ArrowLeft") {
+            void rendition.prev();
+          } else if (key === "ArrowRight") {
+            void rendition.next();
+          }
+        });
+
+        rendition.on("relocated", (loc: unknown) => {
+          if (typeof loc !== "object" || loc === null || !("start" in loc)) return;
+          const start = loc.start;
+          if (typeof start !== "object" || start === null) return;
+          const cfi = "cfi" in start && typeof start.cfi === "string" ? start.cfi : "";
+          let pct = 0;
+          if (cfi && book.locations.length() > 0) {
+            const rawPct = book.locations.percentageFromCfi(cfi);
+            if (typeof rawPct === "number" && Number.isFinite(rawPct)) {
+              pct = Math.round(rawPct * 100);
+            }
+          } else if ("percentage" in start && typeof start.percentage === "number" && Number.isFinite(start.percentage)) {
+            pct = Math.round(start.percentage * 100);
+          }
+          if (cfi) {
+            lastCfiRef.current = cfi;
+            setProgressPct(pct);
+            onPositionChange(cfi, pct);
+          }
+        });
+
+        renditionRef.current = {
+          prev: () => rendition.prev(),
+          next: () => rendition.next(),
+          display: (target?: string) => rendition.display(target),
+          spread: (mode: string) => rendition.spread(mode),
+          themes: rendition.themes,
+        };
+
+        await rendition.display(initialLocation.startsWith("epubcfi(") ? initialLocation : undefined);
+        if (cancelled) {
+          cleanup?.();
+          cleanup = null;
+          return;
+        }
+
+        // Load TOC & generate locations asynchronously
+        void book.loaded.navigation
+          .then((nav) => {
+            if (cancelled) return;
+            const flat: TocEntry[] = [];
+            const walk = (items: ReadonlyArray<{ label?: string; href?: string; subitems?: ReadonlyArray<{ label?: string; href?: string }> }>) => {
+              for (const item of items) {
+                if (item.label && item.href) {
+                  flat.push({ label: item.label.trim(), href: item.href });
+                }
+                if (item.subitems && item.subitems.length > 0) {
+                  walk(item.subitems);
+                }
+              }
+            };
+            walk(nav.toc);
+            setToc(flat);
+          })
+          .catch(() => undefined);
+
+        void book.locations.generate(1600).catch(() => undefined);
+
+        if (!hasCover) {
+          void book
+            .coverUrl()
+            .then((url) => (url ? resizeImageSourceToCoverDataUrl(url) : null))
+            .then((dataUrl) => {
+              if (!cancelled && dataUrl) {
+                onCoverExtracted(dataUrl);
+              }
+            })
+            .catch(() => undefined);
+        }
+      } catch (err: unknown) {
+        if (!cancelled) {
+          setError(errorMessage(err));
+        }
+      }
+    }
+
+    void load();
+    return () => {
+      cancelled = true;
+      cleanup?.();
+    };
+    // Mount per bytes buffer; typography updates run in the effect below
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bytes]);
+
+  // Live typography & spread updates without remounting EPUB
+  useEffect(() => {
+    const r = renditionRef.current;
+    if (!r) return;
+    r.themes.fontSize(`${fontSize}px`);
+    r.themes.font(fontFamily === "serif" ? "Georgia, 'Cormorant Garamond', serif" : "system-ui, sans-serif");
+    r.spread(twoPageSpread ? "always" : "none");
+    if (paper === "sepia") {
+      r.themes.override("background", "#f5ecd7");
+      r.themes.override("color", "#2b2118");
+    } else if (paper === "dark") {
+      r.themes.override("background", "#18181b");
+      r.themes.override("color", "#e4e4e7");
+    } else {
+      r.themes.override("background", "transparent");
+      r.themes.override("color", "inherit");
+    }
+  }, [fontSize, fontFamily, paper, twoPageSpread]);
+
+  // Jump to requested CFI location
+  useEffect(() => {
+    if (!jumpToLocation || !renditionRef.current) return;
+    if (jumpToLocation.location.startsWith("epubcfi(")) {
+      pushBackStack();
+      void renditionRef.current.display(jumpToLocation.location);
+    }
+  }, [jumpToLocation, pushBackStack]);
+
+  // Parent window keyboard shortcuts
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (isEditableKeyboardEvent(event)) return;
+      if (event.altKey && event.key === "ArrowLeft") {
+        event.preventDefault();
+        goBackStack();
+        return;
+      }
+      if (event.key === "ArrowLeft") {
+        void renditionRef.current?.prev();
+      } else if (event.key === "ArrowRight") {
+        void renditionRef.current?.next();
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [goBackStack]);
+
+  if (error) {
+    return (
+      <p className="p-4 text-xs text-destructive" role="alert">
+        Could not render EPUB: {error}
+      </p>
+    );
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      {/* Typography & Navigation Chrome */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card/60 px-3 py-1.5 text-xs">
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            aria-label="Toggle table of contents"
+            onClick={() => setTocOpen((v) => !v)}
+            className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 ${
+              tocOpen ? "border-primary bg-accent text-foreground" : "border-border bg-background hover:bg-accent"
+            }`}
+          >
+            <ListTree size={12} aria-hidden="true" />
+            TOC
+          </button>
+          <button
+            type="button"
+            aria-label="Previous EPUB page"
+            onClick={() => void renditionRef.current?.prev()}
+            className="rounded border border-border bg-background p-1 hover:bg-accent"
+          >
+            <ChevronLeft size={13} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            aria-label="Next EPUB page"
+            onClick={() => void renditionRef.current?.next()}
+            className="rounded border border-border bg-background p-1 hover:bg-accent"
+          >
+            <ChevronRight size={13} aria-hidden="true" />
+          </button>
+          {backDepth > 0 ? (
+            <button
+              type="button"
+              title="Back to previous spot (Alt+Left)"
+              onClick={goBackStack}
+              className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] hover:bg-accent"
+            >
+              <ArrowLeft size={11} aria-hidden="true" />
+              Back
+            </button>
+          ) : null}
+          <span className="font-mono text-[11px] text-muted-foreground">{progressPct}%</span>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            aria-label="Decrease font size"
+            onClick={() => setFontSize((s) => Math.max(14, s - 1))}
+            className="rounded border border-border bg-background px-1.5 py-0.5 hover:bg-accent"
+          >
+            A-
+          </button>
+          <span className="w-8 text-center font-mono text-[11px]">{fontSize}</span>
+          <button
+            type="button"
+            aria-label="Increase font size"
+            onClick={() => setFontSize((s) => Math.min(24, s + 1))}
+            className="rounded border border-border bg-background px-1.5 py-0.5 hover:bg-accent"
+          >
+            A+
+          </button>
+          <button
+            type="button"
+            onClick={() => setFontFamily((f) => (f === "serif" ? "sans" : "serif"))}
+            className="rounded border border-border bg-background px-2 py-0.5 text-[11px] hover:bg-accent"
+          >
+            {fontFamily === "serif" ? "Serif" : "Sans"}
+          </button>
+          {(["auto", "sepia", "dark"] as const).map((mode) => (
+            <button
+              key={mode}
+              type="button"
+              onClick={() => setPaper(mode)}
+              className={`rounded border px-1.5 py-0.5 text-[11px] capitalize ${
+                paper === mode ? "border-primary bg-accent font-medium" : "border-border bg-background hover:bg-accent"
+              }`}
+            >
+              {mode}
+            </button>
+          ))}
+          <button
+            type="button"
+            title="Toggle 2-page open-book spread"
+            aria-label="Toggle 2-page spread"
+            onClick={() => setTwoPageSpread((v) => !v)}
+            className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] ${
+              twoPageSpread ? "border-primary bg-accent font-medium" : "border-border bg-background hover:bg-accent"
+            }`}
+          >
+            <Columns2 size={11} aria-hidden="true" />
+            Spread
+          </button>
+        </div>
+      </div>
+
+      {selection ? (
+        <div className="border-b border-border bg-card/40 px-3 py-1.5">
+          <FloatingSelectionBar
+            selection={selection}
+            onSaveQuote={() => {
+              onCaptureQuote(selection);
+              setSelection(null);
+            }}
+            onMarkTerm={() => {
+              onCaptureTerm(selection);
+              setSelection(null);
+            }}
+            onAskRaphael={() => {
+              onAskAgent("Raphael", selection);
+              setSelection(null);
+            }}
+            onAskLuminous={() => {
+              onAskAgent("Luminous", selection);
+              setSelection(null);
+            }}
+            onClear={() => setSelection(null)}
+          />
+        </div>
+      ) : null}
+
+      <div className="relative flex min-h-0 flex-1 overflow-hidden">
+        {tocOpen ? (
+          <aside className="w-60 shrink-0 overflow-y-auto border-r border-border bg-card p-2 text-xs">
+            <div className="mb-1.5 flex items-center justify-between px-1 font-medium text-foreground">
+              <span>Contents</span>
+              <span className="text-[10px] text-muted-foreground">{highlightLocations.length} marks</span>
+            </div>
+            {toc.length === 0 ? (
+              <p className="px-1 text-muted-foreground">No TOC entries in this EPUB.</p>
+            ) : (
+              <div className="space-y-0.5">
+                {toc.map((entry, i) => (
+                  <button
+                    key={`${entry.href}-${i}`}
+                    type="button"
+                    onClick={() => {
+                      pushBackStack();
+                      void renditionRef.current?.display(entry.href);
+                    }}
+                    className="block w-full truncate rounded px-2 py-1 text-left hover:bg-accent"
+                  >
+                    {entry.label}
+                  </button>
+                ))}
+              </div>
+            )}
+          </aside>
+        ) : null}
+
+        <div
+          className={`min-h-0 flex-1 overflow-hidden p-4 ${
+            paper === "sepia" ? "bg-[#f5ecd7]" : paper === "dark" ? "bg-[#18181b]" : "bg-background"
+          }`}
+        >
+          <div
+            ref={hostRef}
+            className={`mx-auto h-full w-full ${twoPageSpread ? "max-w-5xl" : "max-w-[72ch]"}`}
+          />
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function MarkdownBookViewer({
+  bytes,
+  onCaptureQuote,
+  onCaptureTerm,
+  onAskAgent,
+}: {
+  bytes: Uint8Array;
+  onCaptureQuote: (capture: ReaderSelectionCapture) => void;
+  onCaptureTerm: (capture: ReaderSelectionCapture) => void;
+  onAskAgent: (agentName: "Raphael" | "Luminous", capture: ReaderSelectionCapture) => void;
+}) {
+  const [focusDim, setFocusDim] = useState(false);
+  const [tocOpen, setTocOpen] = useState(false);
+  const [selection, setSelection] = useState<ReaderSelectionCapture | null>(null);
+
+  const tooLarge = bytes.byteLength > MAX_MD_RENDER_BYTES;
+  const text = useMemo(() => {
+    if (tooLarge) return "";
+    return new TextDecoder("utf-8").decode(bytes);
+  }, [bytes, tooLarge]);
+
+  const headings = useMemo(() => {
+    const out: Array<{ line: number; level: number; text: string }> = [];
+    const lines = text.replace(/\r\n/g, "\n").split("\n");
+    for (let i = 0; i < lines.length; i += 1) {
+      const m = /^(#{1,4})\s+(.*)$/.exec(lines[i] ?? "");
+      if (m) {
+        out.push({ line: i, level: (m[1] ?? "#").length, text: (m[2] ?? "").trim() });
+      }
+    }
+    return out;
+  }, [text]);
+
+  if (tooLarge) {
+    return (
+      <div className="p-6 text-xs text-muted-foreground">
+        This Markdown file exceeds the 5 MiB interactive display cap ({Math.round(bytes.byteLength / 1024 / 1024)} MiB).
+      </div>
+    );
+  }
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col">
+      <div className="flex items-center justify-between gap-2 border-b border-border bg-card/60 px-3 py-1.5 text-xs">
+        <button
+          type="button"
+          onClick={() => setTocOpen((v) => !v)}
+          className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 hover:bg-accent"
+        >
+          <ListTree size={12} aria-hidden="true" />
+          Headings ({headings.length})
+        </button>
+        <button
+          type="button"
+          onClick={() => setFocusDim((v) => !v)}
+          className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 ${
+            focusDim ? "border-primary bg-accent font-medium" : "border-border bg-background hover:bg-accent"
+          }`}
+        >
+          <Eye size={12} aria-hidden="true" />
+          Focus Ruler
+        </button>
+      </div>
+
+      {selection ? (
+        <div className="border-b border-border bg-card/40 px-3 py-1.5">
+          <FloatingSelectionBar
+            selection={selection}
+            onSaveQuote={() => {
+              onCaptureQuote(selection);
+              setSelection(null);
+            }}
+            onMarkTerm={() => {
+              onCaptureTerm(selection);
+              setSelection(null);
+            }}
+            onAskRaphael={() => {
+              onAskAgent("Raphael", selection);
+              setSelection(null);
+            }}
+            onAskLuminous={() => {
+              onAskAgent("Luminous", selection);
+              setSelection(null);
+            }}
+            onClear={() => setSelection(null)}
+          />
+        </div>
+      ) : null}
+
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {tocOpen ? (
+          <aside className="w-56 shrink-0 overflow-y-auto border-r border-border bg-card p-2 text-xs">
+            {headings.map((h) => (
+              <button
+                key={h.line}
+                type="button"
+                style={{ paddingLeft: `${(h.level - 1) * 10 + 8}px` }}
+                onClick={() => {
+                  const el = document.getElementById(`md-heading-${h.line}`);
+                  el?.scrollIntoView({ behavior: "smooth", block: "start" });
+                }}
+                className="block w-full truncate rounded py-1 pr-2 text-left hover:bg-accent"
+              >
+                {h.text}
+              </button>
+            ))}
+          </aside>
+        ) : null}
+        <div
+          className="min-h-0 flex-1 overflow-y-auto px-6 py-5"
+          onMouseUp={() => {
+            const sel = window.getSelection()?.toString().trim() ?? "";
+            if (sel.length > 0) {
+              setSelection({ text: sel, location: "Markdown" });
+            }
+          }}
+        >
+          <div className="mx-auto max-w-[68ch]">
+            <Markdown source={text} headingIds focusDim={focusDim} />
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+export function LocalBookViewer({
+  book,
+  initialLocation,
+  hasCover,
+  jumpToLocation,
+  highlightLocations,
+  onPositionChange,
+  onCoverExtracted,
+  onCaptureQuote,
+  onCaptureTerm,
+  onAskAgent,
+  onRelocate,
+}: LocalBookViewerProps) {
+  const [bytes, setBytes] = useState<Uint8Array | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    setBytes(null);
+    setError(null);
+    if (book.source_kind !== "pdf" && book.source_kind !== "epub" && book.source_kind !== "md") {
+      return;
+    }
+    setLoading(true);
+    desk
+      .readBookFile(book.id)
+      .then((data) => {
+        if (!cancelled) {
+          setBytes(data);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setError(errorMessage(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [book.id, book.source_kind, book.source_path]);
+
+  if (book.source_kind === "manual" || book.source_kind === "url") {
+    return (
+      <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
+        <BookOpen size={24} className="opacity-40" aria-hidden="true" />
+        <p className="font-medium text-foreground">{book.title}</p>
+        <p>No local .epub, .pdf, or .md file is attached to this book.</p>
+        <p>Use Calibre-Web mode above or attach a local file to read side-by-side.</p>
+      </div>
+    );
+  }
+
+  if (loading) {
+    return (
+      <div className="flex flex-1 items-center justify-center p-6 text-xs text-muted-foreground">
+        Loading {book.source_kind.toUpperCase()}…
+      </div>
+    );
+  }
+
+  if (error) {
+    return (
+      <div className="m-4 space-y-2 rounded-md border border-destructive/40 bg-destructive/10 p-4 text-xs" role="alert">
+        <p className="text-destructive">{error}</p>
+        <button
+          type="button"
+          onClick={onRelocate}
+          className="inline-flex items-center gap-1.5 rounded border border-border bg-background px-2.5 py-1 text-xs hover:bg-accent"
+        >
+          <FolderSearch size={13} aria-hidden="true" />
+          Relocate File
+        </button>
+      </div>
+    );
+  }
+
+  if (!bytes) {
+    return null;
+  }
+
+  if (book.source_kind === "pdf") {
+    return (
+      <PdfViewer
+        bytes={bytes}
+        initialLocation={initialLocation}
+        hasCover={hasCover}
+        jumpToLocation={jumpToLocation}
+        onPositionChange={onPositionChange}
+        onCoverExtracted={onCoverExtracted}
+        onCaptureQuote={onCaptureQuote}
+        onCaptureTerm={onCaptureTerm}
+        onAskAgent={onAskAgent}
+      />
+    );
+  }
+
+  if (book.source_kind === "epub") {
+    return (
+      <EpubViewer
+        bytes={bytes}
+        initialLocation={initialLocation}
+        hasCover={hasCover}
+        jumpToLocation={jumpToLocation}
+        highlightLocations={highlightLocations}
+        onPositionChange={onPositionChange}
+        onCoverExtracted={onCoverExtracted}
+        onCaptureQuote={onCaptureQuote}
+        onCaptureTerm={onCaptureTerm}
+        onAskAgent={onAskAgent}
+      />
+    );
+  }
+
+  return (
+    <MarkdownBookViewer
+      bytes={bytes}
+      onCaptureQuote={onCaptureQuote}
+      onCaptureTerm={onCaptureTerm}
+      onAskAgent={onAskAgent}
+    />
+  );
+}

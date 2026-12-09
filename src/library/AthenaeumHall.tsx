@@ -1,0 +1,976 @@
+import { useMemo, useRef, useState } from "react";
+import {
+  BookOpen,
+  Download,
+  ExternalLink,
+  FileText,
+  FolderOpen,
+  Globe,
+  Hash,
+  ImagePlus,
+  Pencil,
+  Pin,
+  PinOff,
+  Plus,
+  Search,
+  Sparkles,
+  Trash2,
+} from "lucide-react";
+import { useNavigate } from "react-router";
+import { useDeskToast } from "@/components/ui/toast";
+import {
+  desk,
+  deskBridge,
+  errorMessage,
+  type AdlerLevel,
+  type BookAdlerState,
+  type BookGenre,
+  type LibrarySearchResult,
+  type PyramidTier,
+  type ReaderBook,
+  type ReaderHighlight,
+  type ReaderNote,
+} from "../desk";
+import { FactionCorners, isCustodesSkin } from "../faction/FactionSeam";
+import { useLook } from "../look";
+import { resizeImageSourceToCoverDataUrl } from "./coverUtils";
+import {
+  ADLER_LEVEL_OPTIONS,
+  BOOK_GENRE_OPTIONS,
+  bookStatusLabel,
+  buildSyntopicalTopicMap,
+  compileSyntopicalTopicMarkdown,
+  countFourQuestionsAnswered,
+  getBookAdler,
+  isValidHttpUrl,
+  PYRAMID_TIER_OPTIONS,
+  selectActiveDeskBooks,
+} from "./libraryModel";
+
+type ShelfFilter = "all" | "reading" | "queued" | "finished" | "reference";
+type HallTab = "shelf" | "syntopical";
+
+type AthenaeumHallProps = {
+  books: ReadonlyArray<ReaderBook>;
+  adlerByBook: Record<string, BookAdlerState>;
+  selectedBookId: number | null;
+  selectedNotes: ReadonlyArray<ReaderNote>;
+  selectedHighlights: ReadonlyArray<ReaderHighlight>;
+  search: string;
+  searchResult: LibrarySearchResult | null;
+  onSearchChange: (q: string) => void;
+  onSelectBook: (bookId: number) => void;
+  onOpenCarrel: (bookId: number) => void;
+  onOpenCalibre: () => void;
+  onImportLocalBook: () => void;
+  onAddReferenceBook: (title: string, author: string, url: string) => Promise<void>;
+  onUpdateBook: (
+    book: ReaderBook,
+    patch: { title: string; author: string; status: string; url: string },
+  ) => Promise<void>;
+  onDeleteBookRequest: (book: ReaderBook) => void;
+  onTogglePin: (bookId: number) => void;
+  onUpdateDescription: (bookId: number, description: string) => void;
+  onUpdateAdler: (bookId: number, updater: (cur: BookAdlerState) => BookAdlerState) => void;
+  onOpenExport: () => void;
+  onAskAgent: (agentName: "Raphael" | "Luminous", prompt: string) => void;
+};
+
+export function AthenaeumHall({
+  books,
+  adlerByBook,
+  selectedBookId,
+  selectedNotes,
+  selectedHighlights,
+  search,
+  searchResult,
+  onSearchChange,
+  onSelectBook,
+  onOpenCarrel,
+  onOpenCalibre,
+  onImportLocalBook,
+  onAddReferenceBook,
+  onUpdateBook,
+  onDeleteBookRequest,
+  onTogglePin,
+  onUpdateDescription,
+  onUpdateAdler,
+  onOpenExport,
+  onAskAgent,
+}: AthenaeumHallProps) {
+  const { paint } = useLook();
+  const custodes = isCustodesSkin(paint);
+  const navigate = useNavigate();
+  const { pushToast } = useDeskToast();
+
+  const [hallTab, setHallTab] = useState<HallTab>("shelf");
+  const [filter, setFilter] = useState<ShelfFilter>("all");
+  const [addOpen, setAddOpen] = useState(false);
+  const coverInputRef = useRef<HTMLInputElement | null>(null);
+  const [newTitle, setNewTitle] = useState("");
+  const [newAuthor, setNewAuthor] = useState("");
+  const [newUrl, setNewUrl] = useState("");
+
+  // Edit book inline state
+  const [editing, setEditing] = useState(false);
+  const [editTitle, setEditTitle] = useState("");
+  const [editAuthor, setEditAuthor] = useState("");
+  const [editStatus, setEditStatus] = useState("reading");
+  const [editUrl, setEditUrl] = useState("");
+
+  // Lazy-loaded Syntopical data across all shelf books
+  const [syntopicalLoading, setSyntopicalLoading] = useState(false);
+  const [allHighlights, setAllHighlights] = useState<Record<number, ReaderHighlight[]>>({});
+  const [allNotes, setAllNotes] = useState<Record<number, ReaderNote[]>>({});
+  const [selectedTopic, setSelectedTopic] = useState<string | null>(null);
+
+  const activeDeskBooks = useMemo(
+    () => selectActiveDeskBooks(books, adlerByBook, 5),
+    [books, adlerByBook],
+  );
+
+  const filteredBooks = useMemo(() => {
+    const base = searchResult ? searchResult.books : books;
+    if (filter === "all") return base;
+    return base.filter((b) => b.status === filter);
+  }, [books, searchResult, filter]);
+
+  const selectedBook = books.find((b) => b.id === selectedBookId) ?? null;
+  const selectedAdler = selectedBook ? getBookAdler(adlerByBook, selectedBook.id) : null;
+
+  const topicGroups = useMemo(
+    () => buildSyntopicalTopicMap(books, adlerByBook, allHighlights, allNotes),
+    [books, adlerByBook, allHighlights, allNotes],
+  );
+
+  async function loadSyntopicalTab() {
+    setHallTab("syntopical");
+    setSyntopicalLoading(true);
+    try {
+      const pairs = await Promise.all(
+        books.map(async (b) => {
+          const [h, n] = await Promise.all([
+            desk.listBookHighlights(b.id),
+            desk.listBookNotes(b.id),
+          ]);
+          return { id: b.id, h, n };
+        }),
+      );
+      const nextH: Record<number, ReaderHighlight[]> = {};
+      const nextN: Record<number, ReaderNote[]> = {};
+      for (const p of pairs) {
+        nextH[p.id] = p.h;
+        nextN[p.id] = p.n;
+      }
+      setAllHighlights(nextH);
+      setAllNotes(nextN);
+    } catch (err: unknown) {
+      pushToast(errorMessage(err), "error");
+    } finally {
+      setSyntopicalLoading(false);
+    }
+  }
+
+  function openExternalReference(url: string) {
+    if (!isValidHttpUrl(url)) {
+      pushToast("Only http:// and https:// reference URLs can be opened.", "error");
+      return;
+    }
+    if (deskBridge()) {
+      void import("@tauri-apps/plugin-opener")
+        .then(({ openUrl }) => openUrl(url))
+        .catch(() => window.open(url, "_blank", "noopener,noreferrer"));
+    } else {
+      window.open(url, "_blank", "noopener,noreferrer");
+    }
+  }
+
+  const activeTopicGroup =
+    topicGroups.find((g) => g.topic === selectedTopic) ?? topicGroups[0] ?? null;
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      {/* Hall Header Bar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card/70 px-4 py-2.5 text-xs">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            onClick={() => setHallTab("shelf")}
+            className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium ${
+              hallTab === "shelf"
+                ? "bg-primary text-primary-foreground"
+                : "border border-border bg-background hover:bg-accent"
+            }`}
+          >
+            <BookOpen size={13} aria-hidden="true" />
+            Bookshelf ({books.length})
+          </button>
+          <button
+            type="button"
+            onClick={() => void loadSyntopicalTab()}
+            className={`inline-flex items-center gap-1.5 rounded px-2.5 py-1 font-medium ${
+              hallTab === "syntopical"
+                ? "bg-primary text-primary-foreground"
+                : "border border-border bg-background hover:bg-accent"
+            }`}
+          >
+            <Hash size={13} aria-hidden="true" />
+            Syntopical Topics
+          </button>
+        </div>
+
+        <div className="flex flex-wrap items-center gap-1.5">
+          <div className="relative">
+            <Search
+              size={12}
+              aria-hidden="true"
+              className="pointer-events-none absolute top-1/2 left-2 -translate-y-1/2 text-muted-foreground"
+            />
+            <input
+              value={search}
+              onChange={(e) => onSearchChange(e.target.value)}
+              placeholder="Search books, notes, quotes..."
+              aria-label="Search library"
+              className="w-52 rounded border border-border bg-background py-1 pr-2 pl-7 text-xs outline-none focus:border-primary"
+            />
+          </div>
+          <button
+            type="button"
+            onClick={onImportLocalBook}
+            className="inline-flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1 font-medium hover:bg-accent"
+          >
+            <FolderOpen size={13} aria-hidden="true" />
+            Import Book
+          </button>
+          <button
+            type="button"
+            onClick={() => setAddOpen((v) => !v)}
+            className="inline-flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1 font-medium hover:bg-accent"
+          >
+            <Plus size={13} aria-hidden="true" />
+            Add Reference
+          </button>
+          <button
+            type="button"
+            onClick={onOpenCalibre}
+            className={`inline-flex items-center gap-1 rounded px-2.5 py-1 font-semibold ${
+              custodes
+                ? "border border-[var(--desk-cloth-border)] bg-[var(--desk-cloth)] text-[var(--desk-cloth-ink)]"
+                : "bg-primary text-primary-foreground hover:opacity-90"
+            }`}
+          >
+            <Globe size={13} aria-hidden="true" />
+            Open Calibre-Web
+          </button>
+        </div>
+      </div>
+
+      {/* Add Reference Inline Form */}
+      {addOpen ? (
+        <form
+          className="flex flex-wrap items-center gap-2 border-b border-border bg-accent/25 px-4 py-2 text-xs"
+          onSubmit={(e) => {
+            e.preventDefault();
+            if (!newTitle.trim()) return;
+            if (newUrl.trim() && !isValidHttpUrl(newUrl)) {
+              pushToast("Reference URL must start with http:// or https://.", "error");
+              return;
+            }
+            void onAddReferenceBook(newTitle.trim(), newAuthor.trim(), newUrl.trim()).then(() => {
+              setNewTitle("");
+              setNewAuthor("");
+              setNewUrl("");
+              setAddOpen(false);
+            });
+          }}
+        >
+          <input
+            value={newTitle}
+            onChange={(e) => setNewTitle(e.target.value)}
+            placeholder="Book or article title..."
+            className="min-w-44 flex-1 rounded border border-border bg-background px-2 py-1"
+          />
+          <input
+            value={newAuthor}
+            onChange={(e) => setNewAuthor(e.target.value)}
+            placeholder="Author..."
+            className="w-40 rounded border border-border bg-background px-2 py-1"
+          />
+          <input
+            value={newUrl}
+            onChange={(e) => setNewUrl(e.target.value)}
+            placeholder="Optional https:// reference URL..."
+            className="w-56 rounded border border-border bg-background px-2 py-1"
+          />
+          <button
+            type="submit"
+            disabled={!newTitle.trim()}
+            className="rounded bg-primary px-3 py-1 font-medium text-primary-foreground disabled:opacity-40"
+          >
+            Add
+          </button>
+        </form>
+      ) : null}
+
+      {hallTab === "syntopical" ? (
+        <div className="flex min-h-0 flex-1 overflow-hidden">
+          <aside className="w-60 shrink-0 overflow-y-auto border-r border-border bg-card/60 p-3 text-xs">
+            <p className="mb-2 font-semibold text-foreground">Topics Across Shelf</p>
+            {syntopicalLoading ? (
+              <p className="text-muted-foreground">Scanning shelf passages…</p>
+            ) : topicGroups.length === 0 ? (
+              <p className="text-muted-foreground">
+                Tag quotes or notes with <code>#topic</code> to compare authors side-by-side.
+              </p>
+            ) : (
+              <div className="space-y-1">
+                {topicGroups.map((group) => (
+                  <button
+                    key={group.topic}
+                    type="button"
+                    onClick={() => setSelectedTopic(group.topic)}
+                    className={`flex w-full items-center justify-between rounded px-2 py-1.5 text-left ${
+                      activeTopicGroup?.topic === group.topic
+                        ? "bg-primary text-primary-foreground"
+                        : "hover:bg-accent"
+                    }`}
+                  >
+                    <span className="truncate font-medium">#{group.topic}</span>
+                    <span className="text-[10px] opacity-80">
+                      {group.bookCount}b · {group.entries.length}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
+          </aside>
+          <div className="min-h-0 flex-1 overflow-y-auto p-4 text-xs">
+            {!activeTopicGroup ? (
+              <p className="text-muted-foreground">Select a topic to view author passages side-by-side.</p>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div>
+                    <h2 className="text-base font-semibold text-foreground">
+                      Syntopical Study: #{activeTopicGroup.topic}
+                    </h2>
+                    <p className="text-muted-foreground">
+                      {activeTopicGroup.bookCount} book(s) · {activeTopicGroup.entries.length} passage(s) — quote-backed, no forced verdict.
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const md = compileSyntopicalTopicMarkdown(activeTopicGroup);
+                      void desk
+                        .saveDraftMeta(
+                          null,
+                          `Syntopical: #${activeTopicGroup.topic}`,
+                          md,
+                          "Syntopical",
+                          [activeTopicGroup.topic, "syntopical"],
+                        )
+                        .then((created) => {
+                          pushToast(`Exported #${activeTopicGroup.topic} to Lyceum.`, "success");
+                          void navigate(`/lyceum?draft=${created.id}`);
+                        })
+                        .catch((err: unknown) => pushToast(errorMessage(err), "error"));
+                    }}
+                    className="inline-flex items-center gap-1.5 rounded bg-primary px-3 py-1.5 font-medium text-primary-foreground hover:opacity-90"
+                  >
+                    <FileText size={13} aria-hidden="true" />
+                    Export Syntopical Draft to Lyceum
+                  </button>
+                </div>
+
+                <div className="grid gap-3 md:grid-cols-2">
+                  {activeTopicGroup.entries.map((entry) => (
+                    <div
+                      key={`${entry.kind}-${entry.id}`}
+                      className="space-y-1.5 rounded-md border border-border bg-card p-3"
+                    >
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="font-semibold text-foreground">{entry.bookTitle}</span>
+                        <span className="text-[10px] text-muted-foreground">{entry.bookAuthor}</span>
+                      </div>
+                      <p className="whitespace-pre-wrap text-foreground">“{entry.text}”</p>
+                      {entry.synthesis ? (
+                        <p className="rounded bg-accent/30 px-2 py-1 text-[11px] text-muted-foreground">
+                          {entry.synthesis}
+                        </p>
+                      ) : null}
+                      <span className="block font-mono text-[10px] text-muted-foreground">
+                        {entry.location}
+                      </span>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        /* Main Shelf + Book Dossier */
+        <div className="flex min-h-0 flex-1 flex-col overflow-hidden lg:flex-row">
+          {/* Left / Main: On-the-Desk Active Stack + Filterable Catalog */}
+          <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-4">
+            {/* On-the-Desk Active Stack */}
+            {activeDeskBooks.length > 0 && !search.trim() ? (
+              <section className="space-y-2" aria-label="On the Desk active books">
+                <div className="flex items-center justify-between text-xs">
+                  <h2 className="font-semibold uppercase tracking-wide text-muted-foreground">
+                    On the Desk ({activeDeskBooks.length})
+                  </h2>
+                </div>
+                <div className="grid gap-2.5 sm:grid-cols-2 xl:grid-cols-3">
+                  {activeDeskBooks.map((book) => {
+                    const adler = getBookAdler(adlerByBook, book.id);
+                    const qCount = countFourQuestionsAnswered(adler.fourQuestions);
+                    const active = book.id === selectedBookId;
+                    return (
+                      <div
+                        key={book.id}
+                        onDoubleClick={() => onOpenCarrel(book.id)}
+                        className={`relative flex flex-col justify-between gap-2 rounded-lg border p-3 text-xs transition-colors ${
+                          active
+                            ? "border-primary bg-card shadow-sm"
+                            : "border-border bg-card/75 hover:border-primary/50"
+                        }`}
+                      >
+                        <FactionCorners paint={paint} />
+                        <div className="space-y-1.5">
+                          <div className="flex items-start justify-between gap-2">
+                            <button
+                              type="button"
+                              onClick={() => onSelectBook(book.id)}
+                              className="flex min-w-0 flex-1 items-start gap-2.5 text-left"
+                            >
+                              {adler.coverDataUrl ? (
+                                <img
+                                  src={adler.coverDataUrl}
+                                  alt={`${book.title} cover`}
+                                  className="h-14 w-10 shrink-0 rounded border border-border object-cover shadow-xs"
+                                />
+                              ) : (
+                                <div className="flex h-14 w-10 shrink-0 items-center justify-center rounded border border-border bg-muted/60 text-muted-foreground">
+                                  <BookOpen size={14} aria-hidden="true" />
+                                </div>
+                              )}
+                              <div className="min-w-0 flex-1">
+                                <p className="truncate font-semibold text-foreground">{book.title}</p>
+                                <p className="truncate text-[11px] text-muted-foreground">
+                                  {book.author || "Unknown author"}
+                                </p>
+                              </div>
+                            </button>
+                            <button
+                              type="button"
+                              aria-label={adler.pinned ? "Unpin from desk" : "Pin to desk"}
+                              onClick={() => onTogglePin(book.id)}
+                              className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                            >
+                              {adler.pinned ? <PinOff size={12} aria-hidden="true" /> : <Pin size={12} aria-hidden="true" />}
+                            </button>
+                          </div>
+                          <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                            <span
+                              className={`rounded px-1.5 py-0.5 font-medium capitalize ${
+                                custodes
+                                  ? "bg-[var(--desk-cloth)] text-[var(--desk-cloth-ink)]"
+                                  : "bg-primary/15 text-primary"
+                              }`}
+                            >
+                              {adler.adlerLevel}
+                            </span>
+                            <span className="rounded border border-border px-1.5 py-0.5 text-muted-foreground">
+                              4Q: {qCount}/4
+                            </span>
+                            <span className="ml-auto font-mono text-muted-foreground">
+                              {Math.round(adler.progressPercent)}%
+                            </span>
+                          </div>
+                          <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
+                            <div
+                              className="h-full bg-primary transition-all"
+                              style={{ width: `${Math.min(100, Math.round(adler.progressPercent))}%` }}
+                            />
+                          </div>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => onOpenCarrel(book.id)}
+                          className="inline-flex w-full items-center justify-center gap-1 rounded border border-border bg-background py-1 text-[11px] font-medium hover:bg-accent"
+                        >
+                          <BookOpen size={11} aria-hidden="true" />
+                          Resume in Carrel
+                        </button>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            ) : null}
+
+            {/* Shelf Filter Pills & Catalog */}
+            <section className="space-y-2.5" aria-label="Full shelf catalog">
+              <div className="flex flex-wrap items-center gap-1.5 text-xs">
+                {(
+                  [
+                    { id: "all", label: "All" },
+                    { id: "reading", label: "Reading" },
+                    { id: "queued", label: "To Read" },
+                    { id: "finished", label: "Finished" },
+                    { id: "reference", label: "Reference" },
+                  ] as const
+                ).map((pill) => (
+                  <button
+                    key={pill.id}
+                    type="button"
+                    onClick={() => setFilter(pill.id)}
+                    className={`rounded-full border px-2.5 py-0.5 text-[11px] ${
+                      filter === pill.id
+                        ? "border-primary bg-primary text-primary-foreground"
+                        : "border-border bg-background text-muted-foreground hover:bg-accent"
+                    }`}
+                  >
+                    {pill.label}
+                  </button>
+                ))}
+              </div>
+
+              {filteredBooks.length === 0 ? (
+                <div className="rounded-lg border border-dashed border-border p-8 text-center text-xs text-muted-foreground">
+                  No books match this filter yet. Import a local EPUB/PDF/Markdown book, add a reference, or open Calibre-Web.
+                </div>
+              ) : (
+                <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
+                  {filteredBooks.map((book) => {
+                    const adler = getBookAdler(adlerByBook, book.id);
+                    const active = book.id === selectedBookId;
+                    return (
+                      <button
+                        key={book.id}
+                        type="button"
+                        onClick={() => {
+                          onSelectBook(book.id);
+                          setEditing(false);
+                        }}
+                        onDoubleClick={() => onOpenCarrel(book.id)}
+                        className={`flex items-start gap-2.5 rounded-md border p-2.5 text-left text-xs transition-colors ${
+                          active
+                            ? "border-primary bg-accent/40"
+                            : "border-border bg-card/60 hover:bg-accent/25"
+                        }`}
+                      >
+                        {adler.coverDataUrl ? (
+                          <img
+                            src={adler.coverDataUrl}
+                            alt={`${book.title} cover`}
+                            className="h-14 w-10 shrink-0 rounded border border-border object-cover shadow-xs"
+                          />
+                        ) : (
+                          <div className="flex h-14 w-10 shrink-0 items-center justify-center rounded border border-border bg-muted/60 text-muted-foreground">
+                            <BookOpen size={14} aria-hidden="true" />
+                          </div>
+                        )}
+                        <div className="flex min-w-0 flex-1 flex-col gap-1">
+                          <div className="flex items-start justify-between gap-2">
+                            <span className="line-clamp-1 font-semibold text-foreground">{book.title}</span>
+                            <span className="shrink-0 rounded border border-border px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">
+                              {book.source_kind === "manual" ? "ref" : book.source_kind}
+                            </span>
+                          </div>
+                          <span className="truncate text-[11px] text-muted-foreground">
+                            {book.author || "Unknown author"}
+                          </span>
+                          <div className="mt-0.5 flex items-center justify-between text-[10px] text-muted-foreground">
+                            <span>
+                              {bookStatusLabel(book.status)} · {adler.adlerLevel}
+                            </span>
+                            <span>{book.note_count} note(s)</span>
+                          </div>
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+              )}
+            </section>
+          </div>
+
+          {/* Right Book Dossier Panel */}
+          <aside className="relative flex w-full shrink-0 flex-col border-t border-border bg-card/75 lg:w-96 lg:border-t-0 lg:border-l">
+            <FactionCorners paint={paint} />
+            {!selectedBook || !selectedAdler ? (
+              <div className="flex flex-1 items-center justify-center p-6 text-center text-xs text-muted-foreground">
+                Select a book to inspect its Adler Dossier, quotes, and notes.
+              </div>
+            ) : (
+              <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 text-xs">
+                {editing ? (
+                  <form
+                    className="space-y-2"
+                    onSubmit={(e) => {
+                      e.preventDefault();
+                      if (!editTitle.trim()) return;
+                      if (editUrl.trim() && !isValidHttpUrl(editUrl)) {
+                        pushToast("Reference URL must start with http:// or https://.", "error");
+                        return;
+                      }
+                      void onUpdateBook(selectedBook, {
+                        title: editTitle.trim(),
+                        author: editAuthor.trim(),
+                        status: editStatus,
+                        url: editUrl.trim(),
+                      }).then(() => setEditing(false));
+                    }}
+                  >
+                    <input
+                      value={editTitle}
+                      onChange={(e) => setEditTitle(e.target.value)}
+                      className="w-full rounded border border-border bg-background px-2 py-1 font-medium"
+                    />
+                    <input
+                      value={editAuthor}
+                      onChange={(e) => setEditAuthor(e.target.value)}
+                      placeholder="Author"
+                      className="w-full rounded border border-border bg-background px-2 py-1"
+                    />
+                    <select
+                      aria-label="Reading status"
+                      value={editStatus}
+                      onChange={(e) => setEditStatus(e.target.value)}
+                      className="w-full rounded border border-border bg-background px-2 py-1"
+                    >
+                      <option value="reading">Reading</option>
+                      <option value="queued">To Read</option>
+                      <option value="finished">Finished</option>
+                      <option value="reference">Reference</option>
+                    </select>
+                    <input
+                      value={editUrl}
+                      onChange={(e) => setEditUrl(e.target.value)}
+                      placeholder="Reference https:// URL"
+                      className="w-full rounded border border-border bg-background px-2 py-1"
+                    />
+                    <div className="flex justify-end gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => setEditing(false)}
+                        className="rounded border border-border px-2.5 py-1 hover:bg-accent"
+                      >
+                        Cancel
+                      </button>
+                      <button
+                        type="submit"
+                        className="rounded bg-primary px-2.5 py-1 font-medium text-primary-foreground"
+                      >
+                        Save
+                      </button>
+                    </div>
+                  </form>
+                ) : (
+                  <div className="space-y-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-start gap-3">
+                        <div className="flex shrink-0 flex-col items-center gap-1">
+                          {selectedAdler.coverDataUrl ? (
+                            <img
+                              src={selectedAdler.coverDataUrl}
+                              alt={`${selectedBook.title} cover`}
+                              className="h-20 w-14 rounded border border-border object-cover shadow-sm"
+                            />
+                          ) : (
+                            <div className="flex h-20 w-14 items-center justify-center rounded border border-dashed border-border bg-muted/50 text-muted-foreground">
+                              <BookOpen size={18} aria-hidden="true" />
+                            </div>
+                          )}
+                          <input
+                            ref={coverInputRef}
+                            type="file"
+                            accept="image/png,image/jpeg,image/webp"
+                            className="hidden"
+                            onChange={(e) => {
+                              const file = e.currentTarget.files?.[0];
+                              e.currentTarget.value = "";
+                              if (!file) return;
+                              void resizeImageSourceToCoverDataUrl(file).then((dataUrl) => {
+                                if (!dataUrl) {
+                                  pushToast("Could not process cover image.", "error");
+                                  return;
+                                }
+                                onUpdateAdler(selectedBook.id, (cur) => ({
+                                  ...cur,
+                                  coverDataUrl: dataUrl,
+                                }));
+                                pushToast("Book cover updated.", "success");
+                              });
+                            }}
+                          />
+                          <div className="flex items-center gap-1">
+                            <button
+                              type="button"
+                              title="Upload custom book cover"
+                              aria-label="Upload custom book cover"
+                              onClick={() => coverInputRef.current?.click()}
+                              className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-[10px] hover:bg-accent"
+                            >
+                              <ImagePlus size={10} aria-hidden="true" />
+                              Cover
+                            </button>
+                            {selectedAdler.coverDataUrl ? (
+                              <button
+                                type="button"
+                                title="Remove cover"
+                                aria-label="Remove book cover"
+                                onClick={() =>
+                                  onUpdateAdler(selectedBook.id, (cur) => ({
+                                    ...cur,
+                                    coverDataUrl: "",
+                                  }))
+                                }
+                                className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-destructive"
+                              >
+                                <Trash2 size={10} aria-hidden="true" />
+                              </button>
+                            ) : null}
+                          </div>
+                        </div>
+                        <div className="min-w-0">
+                          <h2 className="text-base font-semibold text-foreground">{selectedBook.title}</h2>
+                          <p className="text-muted-foreground">
+                            {selectedBook.author || "Unknown author"} · {bookStatusLabel(selectedBook.status)}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          aria-label="Edit book metadata"
+                          onClick={() => {
+                            setEditTitle(selectedBook.title);
+                            setEditAuthor(selectedBook.author);
+                            setEditStatus(selectedBook.status);
+                            setEditUrl(selectedBook.source_url);
+                            setEditing(true);
+                          }}
+                          className="rounded p-1 hover:bg-accent"
+                        >
+                          <Pencil size={13} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Delete book"
+                          onClick={() => onDeleteBookRequest(selectedBook)}
+                          className="rounded p-1 text-destructive hover:bg-destructive/10"
+                        >
+                          <Trash2 size={13} aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() => onOpenCarrel(selectedBook.id)}
+                        className="inline-flex flex-1 items-center justify-center gap-1.5 rounded bg-primary px-3 py-1.5 font-medium text-primary-foreground hover:opacity-90"
+                      >
+                        <BookOpen size={13} aria-hidden="true" />
+                        Open in Carrel
+                      </button>
+                      <button
+                        type="button"
+                        onClick={onOpenExport}
+                        className="inline-flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1.5 hover:bg-accent"
+                      >
+                        <Download size={13} aria-hidden="true" />
+                        Export
+                      </button>
+                    </div>
+
+                    <div className="flex flex-wrap gap-1.5">
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onAskAgent(
+                            "Raphael",
+                            `[Book Dossier — "${selectedBook.title}"]\nAdler Level: ${selectedAdler.adlerLevel}\nQ1: ${selectedAdler.fourQuestions.q1Whole || "(not written yet)"}\n\nPress my understanding with 3 Socratic questions without summarizing the book.`,
+                          )
+                        }
+                        className="inline-flex flex-1 items-center justify-center gap-1 rounded border border-border bg-background px-2 py-1 hover:bg-accent"
+                      >
+                        <Sparkles size={12} aria-hidden="true" />
+                        Ask Raphael
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onAskAgent(
+                            "Luminous",
+                            `[Book Dossier — "${selectedBook.title}" by ${selectedBook.author}]\nSearch my Obsidian wiki for notes or references related to this book.`,
+                          )
+                        }
+                        className="inline-flex flex-1 items-center justify-center gap-1 rounded border border-border bg-background px-2 py-1 hover:bg-accent"
+                      >
+                        <BookOpen size={12} aria-hidden="true" />
+                        Ask Luminous
+                      </button>
+                      {selectedBook.source_url ? (
+                        <button
+                          type="button"
+                          onClick={() => openExternalReference(selectedBook.source_url)}
+                          className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 hover:bg-accent"
+                        >
+                          <ExternalLink size={12} aria-hidden="true" />
+                          URL
+                        </button>
+                      ) : null}
+                    </div>
+
+                    {/* Adler Level, Genre & Pyramid Tier Selectors */}
+                    <div className="grid grid-cols-3 gap-1.5">
+                      <select
+                        aria-label="Dossier Adler level"
+                        value={selectedAdler.adlerLevel}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (v === "elementary" || v === "inspectional" || v === "analytical" || v === "syntopical") {
+                            const nextLevel: AdlerLevel = v;
+                            onUpdateAdler(selectedBook.id, (cur) => ({ ...cur, adlerLevel: nextLevel }));
+                          }
+                        }}
+                        className="rounded border border-border bg-background px-1.5 py-1 text-[11px]"
+                      >
+                        {ADLER_LEVEL_OPTIONS.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label="Dossier book genre"
+                        value={selectedAdler.genre}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (
+                            v === "general" ||
+                            v === "philosophy" ||
+                            v === "practical" ||
+                            v === "history" ||
+                            v === "science" ||
+                            v === "literature"
+                          ) {
+                            const nextGenre: BookGenre = v;
+                            onUpdateAdler(selectedBook.id, (cur) => ({ ...cur, genre: nextGenre }));
+                          }
+                        }}
+                        className="rounded border border-border bg-background px-1.5 py-1 text-[11px]"
+                      >
+                        {BOOK_GENRE_OPTIONS.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                      <select
+                        aria-label="Dossier pyramid tier"
+                        value={selectedAdler.pyramidTier}
+                        onChange={(e) => {
+                          const v = e.target.value;
+                          if (v === "skim" || v === "one-read" || v === "inexhaustible") {
+                            const nextTier: PyramidTier = v;
+                            onUpdateAdler(selectedBook.id, (cur) => ({ ...cur, pyramidTier: nextTier }));
+                          }
+                        }}
+                        className="rounded border border-border bg-background px-1.5 py-1 text-[11px]"
+                      >
+                        {PYRAMID_TIER_OPTIONS.map((opt) => (
+                          <option key={opt.id} value={opt.id}>
+                            {opt.label}
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+
+                    <label className="block space-y-1">
+                      <span className="font-medium text-muted-foreground">Book Description / Why I&apos;m Reading</span>
+                      <textarea
+                        rows={3}
+                        value={selectedAdler.description}
+                        onChange={(e) => onUpdateDescription(selectedBook.id, e.target.value)}
+                        placeholder="Brief description or your goal for reading this book..."
+                        className="w-full rounded border border-border bg-background px-2 py-1.5 text-xs outline-none focus:border-primary"
+                      />
+                    </label>
+
+                    {selectedAdler.xray.wholeSummary.trim() || selectedAdler.xray.classification.trim() ? (
+                      <div className="space-y-1 rounded border border-border bg-background/50 p-2.5">
+                        <p className="font-semibold text-foreground">Inspectional X-Ray</p>
+                        {selectedAdler.xray.classification.trim() ? (
+                          <p className="text-[11px] text-muted-foreground">
+                            Kind: {selectedAdler.xray.classification}
+                          </p>
+                        ) : null}
+                        {selectedAdler.xray.wholeSummary.trim() ? (
+                          <p className="text-foreground">{selectedAdler.xray.wholeSummary}</p>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    {selectedAdler.terms.length > 0 ? (
+                      <div className="space-y-1">
+                        <p className="font-semibold text-foreground">
+                          Key Terms ({selectedAdler.terms.length})
+                        </p>
+                        <div className="flex flex-wrap gap-1">
+                          {selectedAdler.terms.slice(0, 6).map((t) => (
+                            <span
+                              key={t.id}
+                              title={t.meaning}
+                              className="rounded border border-border bg-background px-1.5 py-0.5 text-[10px] font-medium"
+                            >
+                              {t.term}
+                            </span>
+                          ))}
+                        </div>
+                      </div>
+                    ) : null}
+
+                    <div className="grid grid-cols-3 gap-1.5 text-center">
+                      <div className="rounded border border-border bg-background/60 p-2">
+                        <p className="font-semibold text-foreground">{selectedHighlights.length}</p>
+                        <p className="text-[10px] text-muted-foreground">Quotes</p>
+                      </div>
+                      <div className="rounded border border-border bg-background/60 p-2">
+                        <p className="font-semibold text-foreground">{selectedNotes.length}</p>
+                        <p className="text-[10px] text-muted-foreground">Notes</p>
+                      </div>
+                      <div className="rounded border border-border bg-background/60 p-2">
+                        <p className="font-semibold text-foreground">
+                          {countFourQuestionsAnswered(selectedAdler.fourQuestions)}/4
+                        </p>
+                        <p className="text-[10px] text-muted-foreground">Adler 4Q</p>
+                      </div>
+                    </div>
+
+                    {selectedHighlights.length > 0 ? (
+                      <div className="space-y-1.5">
+                        <p className="font-semibold text-foreground">Recent Quotations</p>
+                        {selectedHighlights.slice(0, 4).map((h) => (
+                          <div key={h.id} className="rounded border border-border bg-background/50 p-2">
+                            <p className="line-clamp-3 text-foreground">“{h.text}”</p>
+                            <span className="font-mono text-[10px] text-muted-foreground">{h.location}</span>
+                          </div>
+                        ))}
+                      </div>
+                    ) : null}
+                  </div>
+                )}
+              </div>
+            )}
+          </aside>
+        </div>
+      )}
+    </div>
+  );
+}

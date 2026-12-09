@@ -1,0 +1,414 @@
+export type LaneId = "today" | "week" | "routines";
+
+export type BoardGroup = {
+  id: number;
+  name: string;
+  position: number;
+};
+
+export type BoardRecord = {
+  id: number;
+  name: string;
+  group_id: number;
+  position: number;
+};
+
+export type BoardColumn = {
+  id: number;
+  board_id: number;
+  name: string;
+  position: number;
+};
+
+export type CardDiabloLine = {
+  id: number;
+  card_id: number;
+  role: string;
+  content: string;
+};
+
+export type CardEventRecord = {
+  id: number;
+  field: string;
+  old_value: string | null;
+  new_value: string | null;
+  at: string;
+};
+
+export type CalendarTurn = {
+  role: string;
+  content: string;
+};
+
+export type UpdateOffer = {
+  version: string;
+  notes: string | null;
+};
+
+export type UpdateStatusInfo = {
+  version: string;
+  default_url: string;
+  appimage_path: string | null;
+  rollback_available: boolean;
+};
+
+export type DeskSettings = {
+  mcp_port: number;
+  netbird_bind_ip: string | null;
+};
+
+export type BoardCard = {
+  id: number;
+  column_id: number;
+  title: string;
+  position: number;
+  card_date: string | null;
+  at_time: string | null;
+  description: string | null;
+  card_type: "simple" | "advanced";
+  board_id: number;
+  board_name: string;
+  completed_at: string | null;
+  archived_at: string | null;
+  lane: string;
+  diablo_marked_at: string | null;
+  remind_minutes: number | null;
+  reminded_at: string | null;
+  cadence: "day" | "week" | "month" | null;
+  assignee: "default" | "frey" | "gabiru" | null;
+  priority: number | null;
+};
+
+export type CalendarEvent = {
+  id: number;
+  day: string;
+  kind: "note" | "task";
+  text: string;
+  at_time: string | null;
+};
+
+export type DraftRecord = {
+  id: number;
+  title: string;
+  body: string;
+  folder: string;
+  tags: string[];
+  updated_at: string;
+};
+
+export type FocusLineRecord = {
+  id: number;
+  text: string;
+  done: boolean;
+  position: number;
+  created_at: string;
+  updated_at: string;
+};
+
+export type FocusSitting = {
+  id: number;
+  body: string;
+  pinned_card_id: number | null;
+  updated_at: string;
+};
+
+export type ChatThread = {
+  id: number;
+  title: string;
+};
+
+export type ChatLine = {
+  id: number;
+  thread_id: number;
+  role: "user" | "assistant";
+  content: string;
+};
+
+export type ScopeType = "card" | "board" | "focus" | "draft" | "book" | "calendar" | "home";
+
+export type AgentSummary = {
+  id: number;
+  name: string;
+  role: string;
+  endpoint: string | null;
+  port: number | null;
+  model: string | null;
+  profile: string | null;
+  env_path: string | null;
+  last_active: string | null;
+  hermes_session_id: string | null;
+  prompt_tokens: number;
+  completion_tokens: number;
+};
+
+export type VerifiedHermesProfile = {
+  slug: string;
+  model: string;
+};
+
+export type HermesGatewayProbe = {
+  ok: boolean;
+  health_ok: boolean;
+  endpoint: string;
+  latency_ms: number;
+  models: string[];
+  profiles: string[];
+  verified_profiles: VerifiedHermesProfile[];
+  error: string | null;
+};
+
+export type HermesProfileProbe = {
+  ok: boolean;
+  slug: string;
+  endpoint: string;
+  model: string | null;
+  error_code: string | null;
+  error: string | null;
+};
+
+export type AgentMessage = {
+  id: number;
+  agent_id: number;
+  role: string;
+  content: string;
+  created_at: string;
+};
+
+export type RoomSummary = {
+  id: number;
+  name: string;
+  description: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type RoomSeat = {
+  room_id: number;
+  agent_id: number;
+  position: number;
+  hermes_session_id: string | null;
+  prompt_tokens: number;
+  completion_tokens: number;
+};
+
+export type RoomMessage = {
+  id: number;
+  room_id: number;
+  role: string;
+  speaker: string;
+  content: string;
+  created_at: string;
+};
+
+export type RoomSayResult = {
+  messages: RoomMessage[];
+  failed_agent_id: number | null;
+  error: string | null;
+  stopped: boolean;
+};
+
+export type ScopedThread = {
+  id: number;
+  scope_type: string;
+  scope_id: string;
+  agent_id: number;
+  hermes_session_id: string | null;
+  model: string | null;
+  prompt_tokens: number;
+  completion_tokens: number;
+  updated_at: string;
+};
+
+export type ScopedMessage = {
+  id: number;
+  thread_id: number;
+  role: string;
+  content: string;
+  created_at: string;
+};
+
+export type AgentStreamPayload = {
+  turn_id: string;
+  kind: string;
+  text: string;
+  prompt_tokens: number;
+  completion_tokens: number;
+};
+
+export type BookSourceKind = "manual" | "url" | "pdf" | "epub" | "md";
+
+export type ReaderBook = {
+  id: number;
+  title: string;
+  author: string;
+  status: string;
+  note_count: number;
+  source_kind: BookSourceKind;
+  source_path: string;
+  source_url: string;
+  updated_at: string;
+};
+
+export type LibrarySearchResult = {
+  books: ReaderBook[];
+  notes: ReaderNote[];
+  highlights: ReaderHighlight[];
+};
+
+export type ReaderNote = {
+  id: number;
+  book_id: number;
+  content: string;
+  location: string;
+};
+
+export type ReaderHighlight = {
+  id: number;
+  book_id: number;
+  text: string;
+  location: string;
+};
+
+export type MediaAction = "play-pause" | "next" | "previous";
+
+export type MediaPlayerInfo = {
+  bus_name: string;
+  name: string;
+  status: string;
+  title: string;
+  artist: string;
+};
+
+export type MediaStatusSnapshot = {
+  supported: boolean;
+  active_bus: string | null;
+  players: MediaPlayerInfo[];
+};
+
+export type MountedVault = {
+  id: string;
+  name: string;
+  root_path: string;
+  read_only: boolean;
+};
+
+export type VaultFileEntry = {
+  rel_path: string;
+  title: string;
+  folder: string;
+  mtime_ms: number;
+  size_bytes: number;
+};
+
+export type VaultNoteContent = {
+  rel_path: string;
+  title: string;
+  body: string;
+  mtime_ms: number;
+};
+
+export type VaultSearchHit = {
+  rel_path: string;
+  title: string;
+  snippet: string;
+  line: number;
+};
+
+export type ResearchBrowserMode = "embedded" | "window" | "external";
+
+export type AdlerLevel = "elementary" | "inspectional" | "analytical" | "syntopical";
+export type BookGenre = "philosophy" | "practical" | "history" | "science" | "literature" | "general";
+export type PyramidTier = "skim" | "one-read" | "inexhaustible";
+export type MarkInk = "gold" | "indigo" | "amber" | "emerald";
+export type MarkRole = "quote" | "term" | "proposition" | "argument" | "question" | "synthesis";
+export type CriticismCriterion = "uninformed" | "misinformed" | "illogical" | "incomplete";
+export type CalibreEndpointKey = "primary" | "lan";
+
+export type CalibreConfig = {
+  primaryUrl: string;
+  lanUrl: string;
+  activeEndpoint: CalibreEndpointKey;
+};
+
+export type BookXRay = {
+  classification: string;
+  wholeSummary: string;
+  skeletonOutline: string;
+};
+
+export type FourQuestionsState = {
+  q1Whole: string;
+  q2Detail: string;
+  q3Truth: string;
+  q4Significance: string;
+  understoodClaimed: boolean;
+  verdict: "" | "agree" | "disagree" | "suspend";
+  criteria: CriticismCriterion[];
+};
+
+export type BookTerm = {
+  id: string;
+  term: string;
+  meaning: string;
+  location: string;
+};
+
+export type BookArgument = {
+  id: string;
+  premise: string;
+  conclusion: string;
+  location: string;
+};
+
+export type ReturnPin = {
+  id: string;
+  label: string;
+  location: string;
+  resolved: boolean;
+  createdAt: string;
+};
+
+export type ReadingSitting = {
+  id: string;
+  date: string;
+  minutes: number;
+  recall: string;
+  adlerLevel: AdlerLevel;
+};
+
+export type MarkMeta = {
+  ink: MarkInk;
+  role: MarkRole;
+  synthesis: string;
+  topics: string[];
+};
+
+export type BookAdlerState = {
+  pinned: boolean;
+  description: string;
+  coverDataUrl: string;
+  adlerLevel: AdlerLevel;
+  genre: BookGenre;
+  pyramidTier: PyramidTier;
+  lastLocation: string;
+  progressPercent: number;
+  xray: BookXRay;
+  fourQuestions: FourQuestionsState;
+  terms: BookTerm[];
+  arguments: BookArgument[];
+  returnPins: ReturnPin[];
+  sittings: ReadingSitting[];
+  markMetas: Record<string, MarkMeta>;
+};
+
+export type LibraryAdlerSnapshot = {
+  schemaVersion: number;
+  calibre: CalibreConfig;
+  books: Record<string, BookAdlerState>;
+};
+
+export type LibraryExportResult = {
+  markdownPath: string;
+  jsonPath: string | null;
+  bytesWritten: number;
+};

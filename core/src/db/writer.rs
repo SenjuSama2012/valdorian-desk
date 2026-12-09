@@ -1,0 +1,279 @@
+use rusqlite::params;
+
+use super::*;
+
+const BOARD_LANES: &[&str] = &["today", "week", "routines"];
+
+fn parse_tags_json(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    let inner = trimmed
+        .strip_prefix('[')
+        .and_then(|s| s.strip_suffix(']'))
+        .unwrap_or("")
+        .trim();
+    if inner.is_empty() {
+        return Vec::new();
+    }
+    let mut tags = Vec::new();
+    let mut current = String::new();
+    let mut in_quotes = false;
+    let mut escaped = false;
+    for ch in inner.chars() {
+        if escaped {
+            current.push(ch);
+            escaped = false;
+            continue;
+        }
+        if in_quotes {
+            if ch == '\\' {
+                escaped = true;
+            } else if ch == '"' {
+                in_quotes = false;
+                let clean = current.trim().to_string();
+                if !clean.is_empty() {
+                    tags.push(clean);
+                }
+                current.clear();
+            } else {
+                current.push(ch);
+            }
+        } else if ch == '"' {
+            in_quotes = true;
+        }
+    }
+    tags
+}
+
+fn encode_tags(tags: &[String]) -> String {
+    let mut out = String::from("[");
+    let mut first = true;
+    for tag in tags {
+        let clean = tag.trim();
+        if clean.is_empty() {
+            continue;
+        }
+        if !first {
+            out.push(',');
+        }
+        first = false;
+        out.push('"');
+        for ch in clean.chars() {
+            match ch {
+                '\\' => out.push_str("\\\\"),
+                '"' => out.push_str("\\\""),
+                '\n' => out.push_str("\\n"),
+                '\r' => out.push_str("\\r"),
+                '\t' => out.push_str("\\t"),
+                other => out.push(other),
+            }
+        }
+        out.push('"');
+    }
+    out.push(']');
+    out
+}
+
+fn draft_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Draft> {
+    let tags_raw: String = row.get(4)?;
+    Ok(Draft {
+        id: row.get(0)?,
+        title: row.get(1)?,
+        body: row.get(2)?,
+        folder: row.get(3)?,
+        tags: parse_tags_json(&tags_raw),
+        updated_at: row.get(5)?,
+    })
+}
+
+impl Store {
+    pub fn latest_draft(&self) -> Result<Option<Draft>, String> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id, title, body, folder, tags_json, updated_at
+                 FROM drafts
+                 ORDER BY updated_at DESC, id DESC LIMIT 1",
+            )
+            .map_err(|err| err.to_string())?;
+        let mut rows = statement
+            .query_map([], draft_from_row)
+            .map_err(|err| err.to_string())?;
+        match rows.next() {
+            Some(row) => Ok(Some(row.map_err(|err| err.to_string())?)),
+            None => Ok(None),
+        }
+    }
+
+    /// List drafts newest first, optionally filtered by title, body, folder, or tags.
+    pub fn list_drafts(&self, query: Option<&str>) -> Result<Vec<Draft>, String> {
+        let needle = query.map(str::trim).filter(|q| !q.is_empty());
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id, title, body, folder, tags_json, updated_at
+                 FROM drafts
+                 ORDER BY updated_at DESC, id DESC",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = statement
+            .query_map([], draft_from_row)
+            .map_err(|err| err.to_string())?;
+        let all = rows
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())?;
+        let Some(needle) = needle else {
+            return Ok(all);
+        };
+        let lower = needle.to_lowercase();
+        Ok(all
+            .into_iter()
+            .filter(|draft| {
+                draft.title.to_lowercase().contains(&lower)
+                    || draft.body.to_lowercase().contains(&lower)
+                    || draft.folder.to_lowercase().contains(&lower)
+                    || draft
+                        .tags
+                        .iter()
+                        .any(|tag| tag.to_lowercase().contains(&lower))
+            })
+            .collect())
+    }
+
+    /// Read one draft by id.
+    pub fn get_draft(&self, id: i64) -> Result<Draft, String> {
+        self.draft(id)
+    }
+
+    pub fn save_draft(&self, id: Option<i64>, title: &str, body: &str) -> Result<Draft, String> {
+        if let Some(existing_id) = id {
+            if let Ok(existing) = self.draft(existing_id) {
+                return self.save_draft_meta(
+                    Some(existing_id),
+                    title,
+                    body,
+                    &existing.folder,
+                    &existing.tags,
+                );
+            }
+        }
+        self.save_draft_meta(id, title, body, "", &[])
+    }
+
+    /// Create or update one Lyceum draft with folder and tag metadata.
+    pub fn save_draft_meta(
+        &self,
+        id: Option<i64>,
+        title: &str,
+        body: &str,
+        folder: &str,
+        tags: &[String],
+    ) -> Result<Draft, String> {
+        let folder = folder.trim();
+        let tags_json = encode_tags(tags);
+        if let Some(id) = id {
+            if self.draft(id).is_ok() {
+                self.conn
+                    .execute(
+                        "UPDATE drafts
+                         SET title = ?1, body = ?2, folder = ?3, tags_json = ?4,
+                             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                         WHERE id = ?5",
+                        params![title, body, folder, tags_json, id],
+                    )
+                    .map_err(|err| err.to_string())?;
+                return self.draft(id);
+            }
+        }
+        self.conn
+            .execute(
+                "INSERT INTO drafts (title, body, folder, tags_json, created_at, updated_at)
+                 SELECT ?1, ?2, ?3, ?4, stamp, stamp
+                 FROM (SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS stamp)",
+                params![title, body, folder, tags_json],
+            )
+            .map_err(|err| err.to_string())?;
+        self.draft(self.conn.last_insert_rowid())
+    }
+
+    /// Delete one Lyceum draft by id.
+    pub fn delete_draft(&self, id: i64) -> Result<(), String> {
+        let changed = self
+            .conn
+            .execute("DELETE FROM drafts WHERE id = ?1", [id])
+            .map_err(|err| err.to_string())?;
+        if changed == 0 {
+            return Err(format!("No draft with id {id}"));
+        }
+        Ok(())
+    }
+
+    /// Copy the draft title onto a board column. The board is not read back.
+    pub fn push_draft_to_board(&self, id: i64, lane: &str) -> Result<(), String> {
+        let draft = self.draft(id)?;
+        let title = draft.title.trim();
+        if title.is_empty() {
+            return Err("A card needs a title.".to_string());
+        }
+        board_lane(lane)?;
+        let board = self
+            .list_boards()?
+            .into_iter()
+            .next()
+            .ok_or_else(|| "A board is missing.".to_string())?;
+        let columns = self.list_columns(board.id)?;
+        let slot = match lane {
+            "week" => 1,
+            "routines" => 2,
+            _ => 0,
+        };
+        let column = columns
+            .iter()
+            .find(|column| column.position == slot)
+            .or_else(|| columns.first())
+            .ok_or_else(|| "A column is missing.".to_string())?;
+        self.add_board_card(board.id, column.id, title)?;
+        Ok(())
+    }
+
+    /// Push a draft to a chosen board and column, optionally copying a body excerpt into the card description.
+    pub fn push_draft_to_board_column(
+        &self,
+        draft_id: i64,
+        board_id: i64,
+        column_id: i64,
+        include_body: bool,
+    ) -> Result<BoardCard, String> {
+        let draft = self.draft(draft_id)?;
+        let title = draft.title.trim();
+        if title.is_empty() {
+            return Err("A card needs a title.".to_string());
+        }
+        let card = self.add_board_card(board_id, column_id, title)?;
+        if include_body {
+            let excerpt: String = draft.body.trim().chars().take(500).collect();
+            if !excerpt.is_empty() {
+                return self.set_board_card_description(card.id, &excerpt);
+            }
+        }
+        Ok(card)
+    }
+
+    fn draft(&self, id: i64) -> Result<Draft, String> {
+        self.conn
+            .query_row(
+                "SELECT id, title, body, folder, tags_json, updated_at
+                 FROM drafts WHERE id = ?1",
+                [id],
+                draft_from_row,
+            )
+            .map_err(|_| format!("No draft with id {id}"))
+    }
+}
+
+fn board_lane(lane: &str) -> Result<(), String> {
+    if BOARD_LANES.contains(&lane) {
+        Ok(())
+    } else {
+        Err("A card sits on Today, Week, or Routines.".to_string())
+    }
+}
