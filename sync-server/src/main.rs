@@ -1,8 +1,9 @@
 use std::net::SocketAddr;
 use std::path::PathBuf;
+use std::time::Duration;
 
 use valdorian_sync::config::{DEFAULT_DATA_DIR, ServerConfig};
-use valdorian_sync::db::run_online_backup;
+use valdorian_sync::db::{now_unix, prune_expired, run_online_backup};
 use valdorian_sync::{build_router, init_app_state};
 
 #[tokio::main]
@@ -65,6 +66,21 @@ async fn main() {
             std::process::exit(1);
         }
     };
+
+    let prune_db = state.db.clone();
+    tokio::spawn(async move {
+        let mut ticker = tokio::time::interval(Duration::from_secs(3600));
+        ticker.tick().await; // skip immediate boot tick
+        loop {
+            ticker.tick().await;
+            let _ = prune_db
+                .exec(|conn| {
+                    prune_expired(conn, now_unix());
+                    Ok(())
+                })
+                .await;
+        }
+    });
 
     let app = build_router(state, true);
     let listener = match tokio::net::TcpListener::bind(bind_addr).await {

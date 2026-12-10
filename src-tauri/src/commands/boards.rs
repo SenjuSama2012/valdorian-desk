@@ -306,7 +306,9 @@ pub(crate) async fn confirm_diablo_card(
     state: tauri::State<'_, HostState>,
     hermes: tauri::State<'_, HermesState>,
     id: i64,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<Vec<focus_core::CardDiabloLine>, String> {
+    app_lock.require_unlocked()?;
     let port = hermes.maybe_port()?;
     coordinator::confirm_diablo_card(&state, port, id).await
 }
@@ -325,7 +327,9 @@ pub(crate) async fn reply_diablo_card(
     hermes: tauri::State<'_, HermesState>,
     id: i64,
     text: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<Vec<focus_core::CardDiabloLine>, String> {
+    app_lock.require_unlocked()?;
     let port = hermes.maybe_port()?;
     coordinator::reply_diablo_card(&state, port, id, text).await
 }

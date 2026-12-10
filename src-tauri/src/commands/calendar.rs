@@ -58,7 +58,9 @@ pub(crate) async fn calendar_ask_diablo(
     state: tauri::State<'_, HostState>,
     hermes: tauri::State<'_, HermesState>,
     turns: Vec<CalendarTurn>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<String, String> {
+    app_lock.require_unlocked()?;
     let port = hermes.port()?;
     let turns: Vec<(String, String)> = turns
         .into_iter()
@@ -71,7 +73,9 @@ pub(crate) async fn calendar_ask_diablo(
 pub(crate) async fn hermes_new_session(
     state: tauri::State<'_, HostState>,
     hermes: tauri::State<'_, HermesState>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<String, String> {
+    app_lock.require_unlocked()?;
     let port = hermes.port()?;
     coordinator::reset_diablo_session(&state, port).await
 }
@@ -84,7 +88,9 @@ pub(crate) async fn settle_talk_midnight(
     thread_id: i64,
     midnight_opt_in: bool,
     tz_offset_seconds: i32,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<Vec<focus_core::ScopedMessage>, String> {
+    app_lock.require_unlocked()?;
     let port = hermes.maybe_port()?;
     coordinator::settle_talk_midnight(
         &state,

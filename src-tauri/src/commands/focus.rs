@@ -86,7 +86,8 @@ pub(crate) fn import_focus_legacy(
 
 
 #[tauri::command]
-pub(crate) async fn media_status(preferred_bus: Option<String>) -> Result<media::MediaStatusSnapshot, String> {
+pub(crate) async fn media_status(preferred_bus: Option<String>, app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>) -> Result<media::MediaStatusSnapshot, String> {
+    app_lock.require_unlocked()?;
     tauri::async_runtime::spawn_blocking(move || media::media_status(preferred_bus.as_deref()))
         .await
         .map_err(|err| err.to_string())
@@ -96,7 +97,9 @@ pub(crate) async fn media_status(preferred_bus: Option<String>) -> Result<media:
 pub(crate) async fn media_control(
     bus_name: String,
     action: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<media::MediaStatusSnapshot, String> {
+    app_lock.require_unlocked()?;
     tauri::async_runtime::spawn_blocking(move || media::media_control(&bus_name, &action))
         .await
         .map_err(|err| err.to_string())?

@@ -19,7 +19,7 @@ use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use valdorian_desk::Desk;
 
 pub struct HostState {
@@ -27,6 +27,8 @@ pub struct HostState {
     room_chains: Mutex<HashSet<i64>>,
     cancels: Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
     proposals: Mutex<mcp::ProposalQueue>,
+    app_lock: Arc<auth::AppLockState>,
+    sync_write_notify: Option<Arc<tokio::sync::Notify>>,
 }
 
 pub(crate) struct RoomChainGuard<'a> {
@@ -50,7 +52,19 @@ impl HostState {
             room_chains: Mutex::new(HashSet::new()),
             cancels: Mutex::new(HashMap::new()),
             proposals: Mutex::new(mcp::ProposalQueue::new()),
+            app_lock: Arc::new(auth::AppLockState::new(false)),
+            sync_write_notify: None,
         })
+    }
+
+    pub(crate) fn with_app_lock(mut self, app_lock: Arc<auth::AppLockState>) -> Self {
+        self.app_lock = app_lock;
+        self
+    }
+
+    pub(crate) fn with_sync_notify(mut self, notify: Arc<tokio::sync::Notify>) -> Self {
+        self.sync_write_notify = Some(notify);
+        self
     }
 
     pub(crate) fn begin_room_chain(&self, room_id: i64) -> Result<RoomChainGuard<'_>, String> {
@@ -86,6 +100,18 @@ impl HostState {
     }
 
     pub fn with_store<T>(
+        &self,
+        f: impl FnOnce(&focus_core::Store) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.app_lock.require_unlocked()?;
+        let res = self.lock_store(f)??;
+        if let Some(ref notify) = self.sync_write_notify {
+            notify.notify_one();
+        }
+        Ok(res)
+    }
+
+    pub(crate) fn with_store_bypass_lock<T>(
         &self,
         f: impl FnOnce(&focus_core::Store) -> Result<T, String>,
     ) -> Result<T, String> {
@@ -150,20 +176,87 @@ pub fn run() -> Result<(), tauri::Error> {
             };
 
             let initial_locked = state
-                .with_store(|s| s.get_local_app_lock())
+                .with_store_bypass_lock(|s| s.get_local_app_lock())
                 .ok()
                 .flatten()
                 .is_some();
+            let app_lock = Arc::new(auth::AppLockState::new(initial_locked));
+            let sync_state = sync_engine::SyncEngineState::new();
+            let write_notify = sync_state.write_notifier();
+            let focus_notify = sync_state.focus_notifier();
+            let state = state
+                .with_app_lock(app_lock.clone())
+                .with_sync_notify(write_notify.clone());
             let adler_store = library_adler::LibraryAdlerStore::open(&dir, Some(&diag));
             app.manage(diag);
             app.manage(state);
-            app.manage(auth::AppLockState::new(initial_locked));
+            app.manage(app_lock);
             app.manage(auth::AuthClientState::new());
-            app.manage(sync_engine::SyncEngineState::new());
+            app.manage(sync_state);
             app.manage(HermesState(Mutex::new(hermes_port.clone())));
             app.manage(mcp::McpRuntime::new());
             app.manage(vaults::VaultRegistry::open(&dir));
             app.manage(adler_store);
+
+            // Spawn background E2EE sync loop (2s write debounce + 30s poll + window focus)
+            {
+                let sync_handle = app.handle().clone();
+                let wn = write_notify.clone();
+                let fn_ = focus_notify.clone();
+                tauri::async_runtime::spawn(async move {
+                    let mut poll_ticker = tokio::time::interval(std::time::Duration::from_secs(30));
+                    poll_ticker.tick().await;
+                    loop {
+                        let triggered_by_write = tokio::select! {
+                            _ = wn.notified() => true,
+                            _ = fn_.notified() => false,
+                            _ = poll_ticker.tick() => false,
+                        };
+                        if triggered_by_write {
+                            tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                        }
+                        let lock = sync_handle.state::<Arc<auth::AppLockState>>();
+                        if lock.is_locked() {
+                            continue;
+                        }
+                        let host = sync_handle.state::<HostState>();
+                        let auth = sync_handle.state::<auth::AuthClientState>();
+                        let sync = sync_handle.state::<sync_engine::SyncEngineState>();
+                        let acct = match host.with_store_bypass_lock(|s| s.get_sync_account_state()) {
+                            Ok(Some(a)) => a,
+                            _ => continue,
+                        };
+                        if sync.load_key_if_present(&acct.account_id).is_none() {
+                            continue;
+                        }
+                        if triggered_by_write {
+                            let pending = host
+                                .with_store_bypass_lock(|s| s.count_outbox())
+                                .unwrap_or(0);
+                            if pending == 0 {
+                                continue;
+                            }
+                        }
+                        let Ok(app_dir) = sync_handle.path().app_data_dir() else {
+                            continue;
+                        };
+                        let res = sync
+                            .run_sync_cycle(
+                                &auth,
+                                &|f| host.with_store_bypass_lock(|s| f(s)),
+                                &app_dir,
+                                false,
+                            )
+                            .await;
+                        if let Ok(changed) = res {
+                            let _ = sync_handle.emit("desk://sync-updated", ());
+                            if changed {
+                                let _ = sync_handle.emit("desk://store-changed", ());
+                            }
+                        }
+                    }
+                });
+            }
 
             // On Linux, use a native single WebviewWindow (avoiding GtkFixed multi-webview overhead
             // that degrades WebKitGTK hover/compositing latency); docked Research & Calibre browsers
@@ -216,6 +309,11 @@ pub fn run() -> Result<(), tauri::Error> {
             }
 
             Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Focused(true) = event {
+                window.state::<sync_engine::SyncEngineState>().notify_focus();
+            }
         })
         .invoke_handler(tauri::generate_handler![
             commands::system::look,
@@ -573,6 +671,20 @@ mod host_tests {
             crate::commands::system::resolve_default_update_url(Some("  https://updates.example/latest.json  ")),
             "https://updates.example/latest.json"
         );
+    }
+
+    #[test]
+    fn with_store_rejects_when_app_is_locked() {
+        let dir = unique_temp_dir("host-locked");
+        let lock = std::sync::Arc::new(crate::auth::AppLockState::new(true));
+        let host = HostState::open(&dir).expect("open host").with_app_lock(lock.clone());
+        let err = host
+            .with_store(|s| s.list_boards())
+            .expect_err("locked host must reject store access");
+        assert_eq!(err, "App is locked");
+        lock.set_locked(false);
+        assert!(host.with_store(|s| s.list_boards()).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
