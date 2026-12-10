@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { Check, CheckCircle2, Copy, Info, KeyRound, Server, ShieldCheck, Sparkles } from "lucide-react";
+import { BookOpen, Check, CheckCircle2, Copy, Info, KeyRound, Server, ShieldCheck, Sparkles } from "lucide-react";
 import { SyncAuthForm } from "../components/SyncAuthForm";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -15,6 +15,7 @@ import type { AuthStatusDto, OnboardingStateDto, RecoveryKeyDto, SyncStatusDto }
 import { sanitizeDiagnosticsText } from "../diagnosticsFormat";
 import { buildQuickConnectPrompt, formatPairingCode, saveMcpSettings } from "../mcpSettings";
 import { buildHermesApiKeyPrompt, buildSyncServerDockerSnippet } from "../settings/accountSecurityModel";
+import { SyncServerGuideModal } from "../settings/SyncServerGuideModal";
 import {
   type OnboardingStep,
   matchesSpotCheckGroup,
@@ -42,6 +43,7 @@ export function OnboardingWizard({
   const [syncStatus, setSyncStatus] = useState<SyncStatusDto | null>(null);
   const [showSyncForm, setShowSyncForm] = useState(false);
   const [showDeployHelp, setShowDeployHelp] = useState(false);
+  const [guideModalOpen, setGuideModalOpen] = useState(false);
   const [copiedDeploy, setCopiedDeploy] = useState(false);
   const [showApiKeyInfo, setShowApiKeyInfo] = useState(false);
   const [copiedApiKeyPrompt, setCopiedApiKeyPrompt] = useState(false);
@@ -339,32 +341,43 @@ export function OnboardingWizard({
                       <pre className="overflow-x-auto rounded border border-border bg-background p-2 font-mono text-[11px] text-foreground">
                         {buildSyncServerDockerSnippet()}
                       </pre>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => {
-                          void navigator.clipboard
-                            .writeText(buildSyncServerDockerSnippet())
-                            .then(() => {
-                              setCopiedDeploy(true);
-                              window.setTimeout(() => setCopiedDeploy(false), 2000);
-                            })
-                            .catch(() => undefined);
-                        }}
-                      >
-                        {copiedDeploy ? (
-                          <>
-                            <Check className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                            Copied
-                          </>
-                        ) : (
-                          <>
-                            <Copy className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                            Copy Deploy Commands
-                          </>
-                        )}
-                      </Button>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            void navigator.clipboard
+                              .writeText(buildSyncServerDockerSnippet())
+                              .then(() => {
+                                setCopiedDeploy(true);
+                                window.setTimeout(() => setCopiedDeploy(false), 2000);
+                              })
+                              .catch(() => undefined);
+                          }}
+                        >
+                          {copiedDeploy ? (
+                            <>
+                              <Check className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                              Copy Deploy Commands
+                            </>
+                          )}
+                        </Button>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="secondary"
+                          onClick={() => setGuideModalOpen(true)}
+                        >
+                          <BookOpen className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                          Advanced Setup Guide (Omarchy / Linux / Proxmox / Win / Mac)
+                        </Button>
+                      </div>
                     </div>
                   )}
 
@@ -732,6 +745,7 @@ export function OnboardingWizard({
           )}
         </main>
       </div>
+      <SyncServerGuideModal open={guideModalOpen} onClose={() => setGuideModalOpen(false)} />
     </div>
   );
 }

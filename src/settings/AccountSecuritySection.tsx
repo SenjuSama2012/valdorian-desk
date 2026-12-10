@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { Check, Copy, KeyRound, Lock, MessageSquare, RefreshCw, Server, ShieldCheck, Smartphone, UserPlus } from "lucide-react";
+import { BookOpen, Check, Copy, KeyRound, Lock, MessageSquare, RefreshCw, Server, ShieldCheck, Smartphone, UserPlus } from "lucide-react";
 import { useOpenAgentDrawer } from "../conclave/deskScope";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { SyncAuthForm } from "../components/SyncAuthForm";
+import { SyncServerGuideModal } from "./SyncServerGuideModal";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { desk } from "../desk";
@@ -32,6 +33,7 @@ export function AccountSecuritySection() {
   const openAgentDrawer = useOpenAgentDrawer();
   const [auth, setAuth] = useState<AuthStatusDto | null>(null);
   const [showDeployHelp, setShowDeployHelp] = useState(false);
+  const [guideModalOpen, setGuideModalOpen] = useState(false);
   const [copiedSnippet, setCopiedSnippet] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatusDto | null>(null);
   const [devices, setDevices] = useState<DeviceSessionDto[]>([]);
@@ -555,6 +557,15 @@ export function AccountSecuritySection() {
                               </>
                             )}
                           </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="secondary"
+                            onClick={() => setGuideModalOpen(true)}
+                          >
+                            <BookOpen className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                            Advanced Setup Guide (Omarchy / Linux / Proxmox / Win / Mac)
+                          </Button>
                         </div>
                       </div>
                     )}
@@ -798,6 +809,13 @@ export function AccountSecuritySection() {
           </section>
         </div>
       )}
+
+      {/* Full Multi-Platform Sync Server Setup Guide */}
+      <SyncServerGuideModal
+        open={guideModalOpen}
+        onClose={() => setGuideModalOpen(false)}
+        onAskHermes={(prompt) => openAgentDrawer(prompt)}
+      />
 
       {/* Confirm Sign Out */}
       {confirmSignOut ? (
