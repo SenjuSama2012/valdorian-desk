@@ -46,6 +46,7 @@ impl SyncOp {
 pub enum EntityType {
     BoardGroup,
     BoardTemplate,
+    BoardAssignee,
     Board,
     BoardColumn,
     BoardCard,
@@ -61,10 +62,11 @@ pub enum EntityType {
 }
 
 impl EntityType {
-    /// All 14 synced entities in topological parent-first order.
-    pub const ALL: [EntityType; 14] = [
+    /// All 15 synced entities in topological parent-first order.
+    pub const ALL: [EntityType; 15] = [
         Self::BoardGroup,
         Self::BoardTemplate,
+        Self::BoardAssignee,
         Self::FocusLine,
         Self::Draft,
         Self::Book,
@@ -83,6 +85,7 @@ impl EntityType {
         match self {
             Self::BoardGroup => "board_group",
             Self::BoardTemplate => "board_template",
+            Self::BoardAssignee => "board_assignee",
             Self::Board => "board",
             Self::BoardColumn => "board_column",
             Self::BoardCard => "board_card",
@@ -102,6 +105,7 @@ impl EntityType {
         match raw {
             "board_group" => Ok(Self::BoardGroup),
             "board_template" => Ok(Self::BoardTemplate),
+            "board_assignee" => Ok(Self::BoardAssignee),
             "board" => Ok(Self::Board),
             "board_column" => Ok(Self::BoardColumn),
             "board_card" => Ok(Self::BoardCard),
@@ -122,6 +126,7 @@ impl EntityType {
         match self {
             Self::BoardGroup
             | Self::BoardTemplate
+            | Self::BoardAssignee
             | Self::FocusLine
             | Self::Draft
             | Self::Book
@@ -132,6 +137,210 @@ impl EntityType {
             Self::BoardCardEvent | Self::CardDiabloLine | Self::FocusSitting => 5,
         }
     }
+}
+
+pub const MAX_CARD_ASSIGNEES: usize = 5;
+pub const MAX_BOARD_ASSIGNEES: i64 = 100;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardAssigneePayload {
+    pub slug: String,
+    pub display_name: String,
+    #[serde(default = "default_assignee_kind")]
+    pub kind: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+fn default_assignee_kind() -> String {
+    "person".to_string()
+}
+
+pub fn normalize_assignee_kind(raw: Option<&str>) -> Result<String, String> {
+    match raw.map(str::trim).filter(|s| !s.is_empty()) {
+        None | Some("person") => Ok("person".to_string()),
+        Some("role") => Ok("role".to_string()),
+        Some(_) => Err("Assignee kind must be 'person' or 'role'.".to_string()),
+    }
+}
+
+pub fn normalize_assignee_key(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.chars().any(char::is_control) {
+        return Err("Assignee key cannot be empty or contain control characters.".to_string());
+    }
+    let mut out = String::with_capacity(trimmed.len().min(64));
+    let mut prev_dash = false;
+    for ch in trimmed.chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            prev_dash = false;
+        } else if ch == '_' {
+            if !out.is_empty() {
+                out.push('_');
+                prev_dash = false;
+            }
+        } else if (ch.is_whitespace() || ch == '-' || ch.is_ascii_punctuation())
+            && !out.is_empty()
+            && !prev_dash
+        {
+            out.push('-');
+            prev_dash = true;
+        }
+    }
+    let cleaned = out.trim_matches(|c| c == '-' || c == '_');
+    if cleaned.is_empty() {
+        return Err("Assignee key must contain at least one letter or digit.".to_string());
+    }
+    if cleaned.len() > 64 {
+        return Err("Assignee key must be 64 characters or fewer.".to_string());
+    }
+    Ok(cleaned.to_string())
+}
+
+pub fn derive_assignee_slug(display_name: &str) -> Result<String, String> {
+    let trimmed = display_name.trim();
+    let count = trimmed.chars().count();
+    if count == 0 || count > 64 || trimmed.chars().any(char::is_control) {
+        return Err("Assignee display name must be 1 to 64 printable characters.".to_string());
+    }
+    if let Ok(slug) = normalize_assignee_key(trimmed) {
+        return Ok(slug);
+    }
+    let mut hasher = Sha256::new();
+    hasher.update(trimmed.as_bytes());
+    let digest = hasher.finalize();
+    let mut hex = String::with_capacity(10);
+    hex.push_str("u-");
+    for b in &digest[..4] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    Ok(hex)
+}
+
+pub fn normalize_assignees(raw: &[String]) -> Result<Vec<String>, String> {
+    let mut seen = std::collections::HashSet::with_capacity(raw.len());
+    let mut out = Vec::with_capacity(raw.len().min(MAX_CARD_ASSIGNEES));
+    for item in raw {
+        let key = normalize_assignee_key(item)?;
+        if seen.insert(key.clone()) {
+            if out.len() >= MAX_CARD_ASSIGNEES {
+                return Err("A card can have at most 5 assignees.".to_string());
+            }
+            out.push(key);
+        }
+    }
+    Ok(out)
+}
+
+pub fn normalize_agent_pulse(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(trimmed) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "idle" | "running" | "blocked" | "needs_review" | "done" => Ok(Some(lower)),
+        _ => Err("Agent pulse must be idle, running, blocked, needs_review, or done.".to_string()),
+    }
+}
+
+pub struct NormalizedMirrorFields {
+    pub external_source: Option<String>,
+    pub external_key: Option<String>,
+    pub agent_pulse: Option<String>,
+    pub pulse_note: Option<String>,
+    pub pulse_updated_at: Option<String>,
+}
+
+pub fn normalize_mirror_fields(
+    external_source: Option<&str>,
+    external_key: Option<&str>,
+    agent_pulse: Option<&str>,
+    pulse_note: Option<&str>,
+    pulse_updated_at: Option<&str>,
+) -> Result<NormalizedMirrorFields, String> {
+    let clean_source = external_source
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| -> Result<String, String> {
+            if s.len() > 40 || !s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+                return Err("external_source must be 1..=40 ASCII [a-zA-Z0-9_-] characters.".to_string());
+            }
+            Ok(s.to_string())
+        })
+        .transpose()?;
+    let clean_key = external_key
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| -> Result<String, String> {
+            if s.chars().count() > 128 || s.chars().any(char::is_control) {
+                return Err("external_key must be 1..=128 printable characters.".to_string());
+            }
+            Ok(s.to_string())
+        })
+        .transpose()?;
+    if clean_source.is_some() != clean_key.is_some() {
+        return Err("external_source and external_key must both be set or both omitted.".to_string());
+    }
+    let clean_pulse = normalize_agent_pulse(agent_pulse)?;
+    let clean_note = pulse_note
+        .map(|s| {
+            let collapsed: String = s
+                .chars()
+                .map(|c| if c == '\r' || c == '\n' { ' ' } else { c })
+                .collect();
+            collapsed.trim().to_string()
+        })
+        .filter(|s| !s.is_empty())
+        .map(|s| -> Result<String, String> {
+            if s.chars().any(char::is_control) {
+                return Err("pulse_note cannot contain control characters.".to_string());
+            }
+            if s.chars().count() > 240 {
+                return Err("pulse_note must be 240 characters or fewer.".to_string());
+            }
+            Ok(s)
+        })
+        .transpose()?;
+    let clean_updated = pulse_updated_at
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| -> Result<String, String> {
+            if s.chars().count() > 64 || s.chars().any(char::is_control) {
+                return Err("pulse_updated_at must be 1..=64 printable characters.".to_string());
+            }
+            Ok(s.to_string())
+        })
+        .transpose()?;
+    Ok(NormalizedMirrorFields {
+        external_source: clean_source,
+        external_key: clean_key,
+        agent_pulse: clean_pulse,
+        pulse_note: clean_note,
+        pulse_updated_at: clean_updated,
+    })
+}
+
+pub fn decode_assignees_column(
+    assignees_json: Option<&str>,
+    legacy_assignee: Option<&str>,
+) -> Vec<String> {
+    if let Some(raw) = assignees_json.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(parsed) = serde_json::from_str::<Vec<String>>(raw) {
+            if let Ok(clean) = normalize_assignees(&parsed) {
+                return clean;
+            }
+        }
+    }
+    if let Some(raw) = legacy_assignee.map(str::trim).filter(|s| !s.is_empty()) {
+        if let Ok(key) = normalize_assignee_key(raw) {
+            return vec![key];
+        }
+    }
+    Vec::new()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -259,15 +468,6 @@ where
     }
 }
 
-pub fn normalize_assignee(raw: Option<&str>) -> Option<String> {
-    match raw.map(str::trim) {
-        Some("default") => Some("default".to_string()),
-        Some("frey") => Some("frey".to_string()),
-        Some("gabiru") => Some("gabiru".to_string()),
-        _ => None,
-    }
-}
-
 pub fn normalize_cadence(raw: Option<&str>) -> Option<String> {
     match raw.map(str::trim) {
         Some("day") => Some("day".to_string()),
@@ -312,6 +512,18 @@ pub struct BoardCardPayload {
     pub cadence: Option<String>,
     #[serde(default)]
     pub assignee: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub assignees: Option<Vec<String>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_source: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub external_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub agent_pulse: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pulse_note: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pulse_updated_at: Option<String>,
     #[serde(default, deserialize_with = "deserialize_card_priority")]
     pub priority: Option<i64>,
     #[serde(default)]
@@ -479,6 +691,7 @@ pub struct HighlightPayload {
 pub enum SyncPayload {
     BoardGroup(BoardGroupPayload),
     BoardTemplate(BoardTemplatePayload),
+    BoardAssignee(BoardAssigneePayload),
     Board(BoardPayload),
     BoardColumn(BoardColumnPayload),
     BoardCard(BoardCardPayload),
@@ -500,6 +713,7 @@ impl SyncCodec {
         let res = match payload {
             SyncPayload::BoardGroup(p) => serde_json::to_string(p),
             SyncPayload::BoardTemplate(p) => serde_json::to_string(p),
+            SyncPayload::BoardAssignee(p) => serde_json::to_string(p),
             SyncPayload::Board(p) => serde_json::to_string(p),
             SyncPayload::BoardColumn(p) => serde_json::to_string(p),
             SyncPayload::BoardCard(p) => serde_json::to_string(p),
@@ -524,6 +738,9 @@ impl SyncCodec {
             EntityType::BoardTemplate => serde_json::from_value(value.clone())
                 .map(SyncPayload::BoardTemplate)
                 .map_err(|_| "Invalid board_template sync payload".to_string()),
+            EntityType::BoardAssignee => serde_json::from_value(value.clone())
+                .map(SyncPayload::BoardAssignee)
+                .map_err(|_| "Invalid board_assignee sync payload".to_string()),
             EntityType::Board => serde_json::from_value(value.clone())
                 .map(SyncPayload::Board)
                 .map_err(|_| "Invalid board sync payload".to_string()),
@@ -613,6 +830,25 @@ impl SyncCodec {
                 })))
             }
 
+            EntityType::BoardAssignee => conn
+                .query_row(
+                    "SELECT slug, display_name, kind, created_at, updated_at
+                     FROM board_assignees
+                     WHERE id = ?1 AND deleted_at IS NULL",
+                    params![row_id],
+                    |r| {
+                        Ok(SyncPayload::BoardAssignee(BoardAssigneePayload {
+                            slug: r.get(0)?,
+                            display_name: r.get(1)?,
+                            kind: r.get(2)?,
+                            created_at: r.get(3)?,
+                            updated_at: r.get(4)?,
+                        }))
+                    },
+                )
+                .optional()
+                .map_err(|_| "Failed to encode board_assignee row".to_string()),
+
             EntityType::Board => {
                 let row: Option<(String, i64, String, String, Option<String>, Option<String>)> = conn
                     .query_row(
@@ -681,7 +917,9 @@ impl SyncCodec {
                         "SELECT b.sync_id, c.sync_id, k.title, k.description, k.position, k.lane,
                                 k.card_date, k.at_time, k.card_type, k.completed_at, k.archived_at,
                                 k.diablo_marked_at, k.cadence, k.assignee, k.priority,
-                                k.remind_minutes, k.reminded_at, k.created_at, k.updated_at
+                                k.remind_minutes, k.reminded_at, k.created_at, k.updated_at,
+                                k.assignees_json, k.external_source, k.external_key,
+                                k.agent_pulse, k.pulse_note, k.pulse_updated_at
                          FROM board_cards k
                          JOIN boards b ON b.id = k.board_id
                          JOIN board_columns c ON c.id = k.column_id
@@ -697,6 +935,17 @@ impl SyncCodec {
                             let raw_cadence: Option<String> = r.get(12)?;
                             let raw_assignee: Option<String> = r.get(13)?;
                             let raw_priority: Option<i64> = r.get(14)?;
+                            let raw_assignees_json: Option<String> = r.get(19)?;
+                            let decoded_assignees = decode_assignees_column(
+                                raw_assignees_json.as_deref(),
+                                raw_assignee.as_deref(),
+                            );
+                            let primary_assignee = decoded_assignees.first().cloned();
+                            let assignees_opt = if decoded_assignees.is_empty() {
+                                None
+                            } else {
+                                Some(decoded_assignees)
+                            };
                             Ok((
                                 board_sid,
                                 col_sid,
@@ -714,7 +963,13 @@ impl SyncCodec {
                                     archived_at: r.get(10)?,
                                     diablo_marked_at: r.get(11)?,
                                     cadence: normalize_cadence(raw_cadence.as_deref()),
-                                    assignee: normalize_assignee(raw_assignee.as_deref()),
+                                    assignee: primary_assignee,
+                                    assignees: assignees_opt,
+                                    external_source: r.get(20)?,
+                                    external_key: r.get(21)?,
+                                    agent_pulse: r.get(22)?,
+                                    pulse_note: r.get(23)?,
+                                    pulse_updated_at: r.get(24)?,
                                     priority: raw_priority.filter(|p| (1..=99).contains(p)),
                                     remind_minutes: r.get(15)?,
                                     reminded_at: r.get(16)?,
@@ -1107,6 +1362,7 @@ pub fn select_sync_meta(
     let sql = match entity_type {
         EntityType::BoardGroup => "SELECT sync_id, sync_hlc FROM board_groups WHERE id = ?1",
         EntityType::BoardTemplate => "SELECT sync_id, sync_hlc FROM board_templates WHERE id = ?1",
+        EntityType::BoardAssignee => "SELECT sync_id, sync_hlc FROM board_assignees WHERE id = ?1",
         EntityType::Board => "SELECT sync_id, sync_hlc FROM boards WHERE id = ?1",
         EntityType::BoardColumn => "SELECT sync_id, sync_hlc FROM board_columns WHERE id = ?1",
         EntityType::BoardCard => "SELECT sync_id, sync_hlc FROM board_cards WHERE id = ?1",
@@ -1143,6 +1399,9 @@ pub fn stamp_sync_meta(
         }
         EntityType::BoardTemplate => {
             "UPDATE board_templates SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
+        }
+        EntityType::BoardAssignee => {
+            "UPDATE board_assignees SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
         }
         EntityType::Board => "UPDATE boards SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3",
         EntityType::BoardColumn => {
@@ -1192,6 +1451,9 @@ pub fn soft_delete_sync_meta(
         }
         EntityType::BoardTemplate => {
             "UPDATE board_templates SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
+        }
+        EntityType::BoardAssignee => {
+            "UPDATE board_assignees SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
         }
         EntityType::Board => {
             "UPDATE boards SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"

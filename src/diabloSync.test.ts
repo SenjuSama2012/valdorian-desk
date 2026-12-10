@@ -27,7 +27,13 @@ function card(id: number, title: string): BoardCard {
     reminded_at: null,
     cadence: null,
     assignee: null,
+    assignees: [],
     priority: null,
+    external_source: null,
+    external_key: null,
+    agent_pulse: null,
+    pulse_note: null,
+    pulse_updated_at: null,
   };
 }
 

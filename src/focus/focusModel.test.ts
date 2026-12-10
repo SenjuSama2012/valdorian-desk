@@ -59,7 +59,13 @@ function makeCard(overrides: Partial<BoardCard> = {}): BoardCard {
     reminded_at: null,
     cadence: null,
     assignee: null,
+    assignees: [],
     priority: null,
+    external_source: null,
+    external_key: null,
+    agent_pulse: null,
+    pulse_note: null,
+    pulse_updated_at: null,
     ...overrides,
   };
 }

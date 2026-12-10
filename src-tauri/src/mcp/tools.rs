@@ -92,6 +92,31 @@ fn build_catalog() -> Vec<ToolSpec> {
             &[],
         ),
         spec(
+            "list_board_templates",
+            "Lists saved custom board templates.",
+            ToolClass::Read,
+            &[],
+            &[],
+        ),
+        spec(
+            "list_assignees",
+            "Lists the unified assignee roster (registered Hermes agents plus custom people/roles).",
+            ToolClass::Read,
+            &[],
+            &[],
+        ),
+        spec(
+            "list_assigned_cards",
+            "Lists up to 200 open cards assigned to a normalized assignee slug across all boards or one board.",
+            ToolClass::Read,
+            &[
+                ("assignee", schema_str("Normalized assignee slug (e.g. rimuru, me, qa-lead).")),
+                ("board_id", schema_opt_int("Optional board id filter.")),
+                ("include_completed", schema_bool("Include completed cards (defaults false).")),
+            ],
+            &["assignee"],
+        ),
+        spec(
             "list_columns",
             "Lists one board's columns.",
             ToolClass::Read,
@@ -216,6 +241,37 @@ fn build_catalog() -> Vec<ToolSpec> {
             &["board_id", "column_id", "title"],
         ),
         spec(
+            "create_board_with_columns",
+            "Creates a board in an optional group with an ordered list of column names (empty list allowed for a blank board).",
+            ToolClass::Write,
+            &[
+                ("name", schema_str("Board name.")),
+                ("group_id", schema_opt_int("Optional group id.")),
+                (
+                    "columns",
+                    json!({"type": "array", "items": {"type": "string"}, "description": "Ordered column names."}),
+                ),
+            ],
+            &["name", "columns"],
+        ),
+        spec(
+            "add_board_card_with_details",
+            "Adds a Simple card at the top of a column with optional description, priority, and assignees.",
+            ToolClass::Write,
+            &[
+                ("board_id", schema_int("Board id.")),
+                ("column_id", schema_int("Column id.")),
+                ("title", schema_str("Card title (1..=200 chars).")),
+                ("description", schema_opt_str("Optional markdown description.")),
+                ("priority", schema_opt_int("Optional priority 1..=99.")),
+                (
+                    "assignees",
+                    json!({"type": ["array", "null"], "items": {"type": "string"}, "description": "Optional list of up to 5 assignee slugs."}),
+                ),
+            ],
+            &["board_id", "column_id", "title"],
+        ),
+        spec(
             "update_board_card",
             "Renames a card.",
             ToolClass::Write,
@@ -241,7 +297,7 @@ fn build_catalog() -> Vec<ToolSpec> {
         ),
         spec(
             "place_board_card",
-            "Moves a card and sets its assignee together. Null assignee clears it.",
+            "Moves a card and sets its primary assignee slug together. Null assignee clears it.",
             ToolClass::Write,
             &[
                 ("id", schema_int("Card id.")),
@@ -252,7 +308,7 @@ fn build_catalog() -> Vec<ToolSpec> {
                 ),
                 (
                     "assignee",
-                    schema_opt_str("default, frey, gabiru, or null."),
+                    schema_opt_str("Normalized assignee slug (agent or custom person/role), or null."),
                 ),
             ],
             &["id", "column_id"],
@@ -309,16 +365,102 @@ fn build_catalog() -> Vec<ToolSpec> {
         ),
         spec(
             "set_board_card_assignee",
-            "Sets the assignee to default, frey, gabiru, or empty.",
+            "Sets one normalized assignee slug on a card (agent or custom person/role), or clears assignees.",
             ToolClass::Write,
             &[
                 ("id", schema_int("Card id.")),
                 (
                     "assignee",
-                    schema_opt_str("default, frey, gabiru, or null."),
+                    schema_opt_str("Normalized assignee slug, or null to clear."),
                 ),
             ],
             &["id"],
+        ),
+        spec(
+            "set_board_card_assignees",
+            "Replaces a card's co-assignee list with up to 5 normalized assignee slugs.",
+            ToolClass::Write,
+            &[
+                ("id", schema_int("Card id.")),
+                (
+                    "assignees",
+                    json!({"type": "array", "items": {"type": "string"}, "description": "Up to 5 assignee slugs."}),
+                ),
+            ],
+            &["id", "assignees"],
+        ),
+        spec(
+            "add_board_card_assignee",
+            "Idempotently adds one normalized assignee slug to a card (up to 5).",
+            ToolClass::Write,
+            &[
+                ("id", schema_int("Card id.")),
+                ("assignee", schema_str("Normalized assignee slug.")),
+            ],
+            &["id", "assignee"],
+        ),
+        spec(
+            "remove_board_card_assignee",
+            "Idempotently removes one normalized assignee slug from a card.",
+            ToolClass::Write,
+            &[
+                ("id", schema_int("Card id.")),
+                ("assignee", schema_str("Normalized assignee slug.")),
+            ],
+            &["id", "assignee"],
+        ),
+        spec(
+            "upsert_mirrored_card",
+            "Idempotently creates or updates one externally mirrored card keyed by (board_id, external_source, external_key) with agent pulse telemetry.",
+            ToolClass::Write,
+            &[
+                ("board_id", schema_int("Target board id.")),
+                ("external_source", schema_str("Source identifier (e.g. hermes).")),
+                ("external_key", schema_str("Stable external task key.")),
+                ("column_name", schema_str("Target column name (case-insensitive; falls back to first column).")),
+                ("title", schema_str("Card title (1..=200 chars).")),
+                ("description", schema_opt_str("Optional markdown description (empty string clears).")),
+                (
+                    "assignees",
+                    json!({"type": ["array", "null"], "items": {"type": "string"}, "description": "Optional list of up to 5 assignee slugs."}),
+                ),
+                ("priority", schema_opt_int("Optional priority 1..=99.")),
+                ("agent_pulse", schema_opt_str("idle, running, blocked, needs_review, done, or empty string to clear.")),
+                ("pulse_note", schema_opt_str("Short 1-line status note (<= 240 chars; empty string clears).")),
+            ],
+            &["board_id", "external_source", "external_key", "column_name", "title"],
+        ),
+        spec(
+            "sync_kanban_snapshot",
+            "Reconciles up to 50 externally mirrored tasks onto a board in one atomic transaction, optionally archiving missing tasks.",
+            ToolClass::Write,
+            &[
+                ("board_id", schema_int("Target board id.")),
+                ("external_source", schema_str("Source identifier (e.g. hermes).")),
+                (
+                    "tasks",
+                    json!({
+                        "type": "array",
+                        "description": "Up to 50 external task objects.",
+                        "items": {
+                            "type": "object",
+                            "properties": {
+                                "external_key": {"type": "string"},
+                                "column_name": {"type": "string"},
+                                "title": {"type": "string"},
+                                "description": {"type": ["string", "null"]},
+                                "assignees": {"type": ["array", "null"], "items": {"type": "string"}},
+                                "priority": {"type": ["integer", "null"]},
+                                "agent_pulse": {"type": ["string", "null"]},
+                                "pulse_note": {"type": ["string", "null"]}
+                            },
+                            "required": ["external_key", "column_name", "title"]
+                        }
+                    }),
+                ),
+                ("archive_missing", schema_bool("Archive previously mirrored cards from this source absent from tasks (defaults false).")),
+            ],
+            &["board_id", "external_source", "tasks"],
         ),
         spec(
             "set_board_card_priority",
@@ -718,6 +860,16 @@ pub(crate) fn perform(store: &Store, name: &str, args: &Value) -> Result<WriteDo
     match name {
         "list_board_groups" => finish_read(&store.list_board_groups()?),
         "list_boards" => finish_read(&store.list_boards()?),
+        "list_board_templates" => finish_read(&store.list_board_templates()?),
+        "list_assignees" => finish_read(&store.list_assignee_roster()?),
+        "list_assigned_cards" => {
+            let cards = store.list_assigned_cards(
+                req_str(args, "assignee")?,
+                opt_i64(args, "board_id")?,
+                opt_bool(args, "include_completed")?.unwrap_or(false),
+            )?;
+            finish_read(&cards)
+        }
         "list_columns" => finish_read(&store.list_columns(req_i64(args, "board_id")?)?),
         "list_board_cards" => finish_read(&store.list_board_cards(req_i64(args, "board_id")?)?),
         "list_archived_board_cards" => {
@@ -745,6 +897,44 @@ pub(crate) fn perform(store: &Store, name: &str, args: &Value) -> Result<WriteDo
                 req_str(args, "title")?,
             )?;
             finish_mutation(store, name, args, "boards", "board_card", card.id, &card)
+        }
+        "create_board_with_columns" => {
+            let columns = req_str_list(args, "columns")?;
+            let board = store.create_board_with_columns(
+                req_str(args, "name")?,
+                opt_i64(args, "group_id")?,
+                &columns,
+            )?;
+            finish_mutation(store, name, args, "boards", "board", board.id, &board)
+        }
+        "add_board_card_with_details" => {
+            let board_id = req_i64(args, "board_id")?;
+            let column_id = req_i64(args, "column_id")?;
+            let assignees = opt_str_list_opt(args, "assignees")?;
+            let card = store.add_board_card_with_details(
+                board_id,
+                column_id,
+                req_str(args, "title")?,
+                opt_str(args, "description")?,
+                opt_i64(args, "priority")?,
+                assignees.as_deref(),
+            )?;
+            let summary = json!({
+                "board_id": board_id,
+                "column_id": column_id,
+                "card_id": card.id,
+                "assignee_count": card.assignees.len(),
+            })
+            .to_string();
+            finish_multi_mutation(
+                store,
+                name,
+                &summary,
+                "boards",
+                "board_card",
+                vec![card.id],
+                &card,
+            )
         }
         "update_board_card" => {
             let card = store.update_board_card(req_i64(args, "id")?, req_str(args, "title")?)?;
@@ -794,6 +984,82 @@ pub(crate) fn perform(store: &Store, name: &str, args: &Value) -> Result<WriteDo
             let card =
                 store.set_board_card_assignee(req_i64(args, "id")?, opt_str(args, "assignee")?)?;
             finish_mutation(store, name, args, "boards", "board_card", card.id, &card)
+        }
+        "set_board_card_assignees" => {
+            let assignees = req_str_list(args, "assignees")?;
+            let card = store.set_board_card_assignees(req_i64(args, "id")?, &assignees)?;
+            finish_mutation(store, name, args, "boards", "board_card", card.id, &card)
+        }
+        "add_board_card_assignee" => {
+            let card =
+                store.add_board_card_assignee(req_i64(args, "id")?, req_str(args, "assignee")?)?;
+            finish_mutation(store, name, args, "boards", "board_card", card.id, &card)
+        }
+        "remove_board_card_assignee" => {
+            let card = store
+                .remove_board_card_assignee(req_i64(args, "id")?, req_str(args, "assignee")?)?;
+            finish_mutation(store, name, args, "boards", "board_card", card.id, &card)
+        }
+        "upsert_mirrored_card" => {
+            let board_id = req_i64(args, "board_id")?;
+            let external_source = req_str(args, "external_source")?;
+            let input = parse_mirrored_task(args)?;
+            let external_key = input.external_key.clone();
+            let (card, created) = store.upsert_mirrored_card(board_id, external_source, &input)?;
+            let summary = json!({
+                "board_id": board_id,
+                "external_source": external_source,
+                "external_key": external_key,
+                "card_id": card.id,
+                "created": created,
+            })
+            .to_string();
+            finish_multi_mutation(
+                store,
+                name,
+                &summary,
+                "boards",
+                "board_card",
+                vec![card.id],
+                &json!({ "card": card, "created": created }),
+            )
+        }
+        "sync_kanban_snapshot" => {
+            let board_id = req_i64(args, "board_id")?;
+            let external_source = req_str(args, "external_source")?;
+            let archive_missing = opt_bool(args, "archive_missing")?.unwrap_or(false);
+            let raw_tasks = object(args)?
+                .get("tasks")
+                .and_then(Value::as_array)
+                .ok_or_else(|| "tasks must be an array.".to_string())?;
+            if raw_tasks.len() > 50 {
+                return Err("A kanban snapshot may contain at most 50 tasks.".to_string());
+            }
+            let mut tasks = Vec::with_capacity(raw_tasks.len());
+            for item in raw_tasks {
+                tasks.push(parse_mirrored_task(item)?);
+            }
+            let result =
+                store.sync_kanban_snapshot(board_id, external_source, &tasks, archive_missing)?;
+            let summary = json!({
+                "board_id": board_id,
+                "external_source": external_source,
+                "task_count": tasks.len(),
+                "archive_missing": archive_missing,
+                "created": result.created,
+                "updated": result.updated,
+                "archived": result.archived,
+            })
+            .to_string();
+            finish_multi_mutation(
+                store,
+                name,
+                &summary,
+                "boards",
+                "board_card",
+                result.touched_card_ids.clone(),
+                &result,
+            )
         }
         "set_board_card_priority" => {
             let card =
@@ -1041,6 +1307,31 @@ fn finish_mutation(
             action: tool.to_string(),
             ids: vec![id],
             updated_at: stamp(store, kind, id),
+        }),
+    })
+}
+
+fn finish_multi_mutation(
+    store: &Store,
+    tool: &str,
+    audit_summary_json: &str,
+    domain: &str,
+    kind: &str,
+    ids: Vec<i64>,
+    value: &impl Serialize,
+) -> Result<WriteDone, String> {
+    audit(store, tool, audit_summary_json, "ok");
+    let updated_at = ids
+        .first()
+        .map(|id| stamp(store, kind, *id))
+        .unwrap_or_default();
+    Ok(WriteDone {
+        text: to_text(value)?,
+        change: Some(StoreChange {
+            domain: domain.to_string(),
+            action: tool.to_string(),
+            ids,
+            updated_at,
         }),
     })
 }
@@ -1389,6 +1680,67 @@ fn opt_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
     }
 }
 
+fn opt_bool(args: &Value, key: &str) -> Result<Option<bool>, String> {
+    match object(args)?.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_bool()
+            .map(Some)
+            .ok_or_else(|| format!("{key} must be a boolean.")),
+    }
+}
+
+fn opt_raw_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String> {
+    match object(args)?.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(text)) => Ok(Some(text.as_str())),
+        Some(_) => Err(format!("{key} must be a string.")),
+    }
+}
+
+fn req_str_list(args: &Value, key: &str) -> Result<Vec<String>, String> {
+    match object(args)?.get(key) {
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| format!("{key} entries must be strings."))
+            })
+            .collect(),
+        _ => Err(format!("{key} must be an array of strings.")),
+    }
+}
+
+fn opt_str_list_opt(args: &Value, key: &str) -> Result<Option<Vec<String>>, String> {
+    match object(args)?.get(key) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_str()
+                    .map(str::to_string)
+                    .ok_or_else(|| format!("{key} entries must be strings."))
+            })
+            .collect::<Result<Vec<_>, _>>()
+            .map(Some),
+        Some(_) => Err(format!("{key} must be an array of strings.")),
+    }
+}
+
+fn parse_mirrored_task(value: &Value) -> Result<focus_core::MirroredCardInput, String> {
+    Ok(focus_core::MirroredCardInput {
+        external_key: req_str(value, "external_key")?.to_string(),
+        column_name: req_str(value, "column_name")?.to_string(),
+        title: req_str(value, "title")?.to_string(),
+        description: opt_raw_str(value, "description")?.map(str::to_string),
+        assignees: opt_str_list_opt(value, "assignees")?,
+        priority: opt_i64(value, "priority")?,
+        agent_pulse: opt_raw_str(value, "agent_pulse")?.map(str::to_string),
+        pulse_note: opt_raw_str(value, "pulse_note")?.map(str::to_string),
+    })
+}
+
 fn opt_str_list(args: &Value, key: &str) -> Result<Vec<String>, String> {
     match object(args)?.get(key) {
         None | Some(Value::Null) => Ok(Vec::new()),
@@ -1401,5 +1753,136 @@ fn opt_str_list(args: &Value, key: &str) -> Result<Vec<String>, String> {
             })
             .collect(),
         Some(_) => Err(format!("{key} must be an array of strings.")),
+    }
+}
+
+#[cfg(test)]
+mod phase8_tests {
+    use super::*;
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn temp_store(label: &str) -> (Store, std::path::PathBuf) {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let path = std::env::temp_dir().join(format!(
+            "valdorian-mcp-phase8-{label}-{}-{nanos}.db",
+            std::process::id()
+        ));
+        let store = Store::open(&path).expect("open store");
+        (store, path)
+    }
+
+    #[test]
+    fn phase8_mcp_assignee_mirror_and_redacted_audit_tests() {
+        let (store, path) = temp_store("dispatch");
+        store.create_board_assignee("Me", Some("person")).expect("assignee");
+        let board = store.list_boards().expect("boards").remove(0);
+        let col = store.list_columns(board.id).expect("cols").remove(0);
+
+        let roster_done = perform(&store, "list_assignees", &json!({})).expect("list_assignees");
+        assert!(roster_done.text.contains("\"slug\":\"me\""));
+
+        let added = perform(
+            &store,
+            "add_board_card_with_details",
+            &json!({
+                "board_id": board.id,
+                "column_id": col.id,
+                "title": "Secret Card Title",
+                "description": "SUPER_SECRET_PROSE_BODY",
+                "priority": 2,
+                "assignees": ["me"]
+            }),
+        )
+        .expect("add_board_card_with_details");
+        let added_json: Value = serde_json::from_str(&added.text).expect("parse card");
+        let card_id = added_json["id"].as_i64().expect("card_id");
+
+        perform(
+            &store,
+            "add_board_card_assignee",
+            &json!({"id": card_id, "assignee": "rimuru"}),
+        )
+        .expect("add assignee");
+
+        let assigned = perform(
+            &store,
+            "list_assigned_cards",
+            &json!({"assignee": "rimuru", "board_id": board.id}),
+        )
+        .expect("list_assigned_cards");
+        assert!(assigned.text.contains("Secret Card Title"));
+
+        perform(
+            &store,
+            "remove_board_card_assignee",
+            &json!({"id": card_id, "assignee": "rimuru"}),
+        )
+        .expect("remove assignee");
+
+        let upserted = perform(
+            &store,
+            "upsert_mirrored_card",
+            &json!({
+                "board_id": board.id,
+                "external_source": "hermes",
+                "external_key": "k-1",
+                "column_name": col.name,
+                "title": "Mirror Task",
+                "description": "CONFIDENTIAL_DESCRIPTION_TEXT",
+                "agent_pulse": "running",
+                "pulse_note": "PRIVATE_PULSE_NOTE"
+            }),
+        )
+        .expect("upsert_mirrored_card");
+        assert!(upserted.change.is_some());
+
+        // Empty tasks + archive_missing rejected.
+        assert!(perform(
+            &store,
+            "sync_kanban_snapshot",
+            &json!({
+                "board_id": board.id,
+                "external_source": "hermes",
+                "tasks": [],
+                "archive_missing": true
+            }),
+        )
+        .is_err());
+
+        // 51 tasks rejected.
+        let too_many: Vec<Value> = (0..51)
+            .map(|i| {
+                json!({
+                    "external_key": format!("k-{i}"),
+                    "column_name": col.name,
+                    "title": format!("T{i}")
+                })
+            })
+            .collect();
+        assert!(perform(
+            &store,
+            "sync_kanban_snapshot",
+            &json!({
+                "board_id": board.id,
+                "external_source": "hermes",
+                "tasks": too_many
+            }),
+        )
+        .is_err());
+
+        // Redacted audit log must never contain raw prose from description/title/pulse_note.
+        let audits = store
+            .append_mcp_audit("test_probe", "{}", "ok")
+            .expect("audit");
+        for entry in audits {
+            assert!(!entry.args_json.contains("SUPER_SECRET_PROSE_BODY"));
+            assert!(!entry.args_json.contains("CONFIDENTIAL_DESCRIPTION_TEXT"));
+            assert!(!entry.args_json.contains("PRIVATE_PULSE_NOTE"));
+        }
+
+        let _ = std::fs::remove_file(&path);
     }
 }

@@ -207,14 +207,14 @@ fn add_board_card_with_details_inserts_at_top_and_move_board_group_reorders() {
     let col_id = store.list_columns(board.id).expect("cols")[0].id;
 
     let first = store
-        .add_board_card_with_details(board.id, col_id, "First", Some("Desc 1"), Some(5))
+        .add_board_card_with_details(board.id, col_id, "First", Some("Desc 1"), Some(5), None)
         .expect("first card");
     assert_eq!(first.position, 0);
     assert_eq!(first.priority, Some(5));
     assert_eq!(first.description.as_deref(), Some("Desc 1"));
 
     let second = store
-        .add_board_card_with_details(board.id, col_id, "Second", None, None)
+        .add_board_card_with_details(board.id, col_id, "Second", None, None, None)
         .expect("second card");
     assert_eq!(second.position, 0);
 
@@ -226,7 +226,7 @@ fn add_board_card_with_details_inserts_at_top_and_move_board_group_reorders() {
     assert_eq!(cards[1].position, 1);
 
     assert!(store
-        .add_board_card_with_details(board.id, col_id, "Bad Prio", None, Some(100))
+        .add_board_card_with_details(board.id, col_id, "Bad Prio", None, Some(100), None)
         .is_err());
 
     // Verify sync outbox captured both group reorder and shifted card positions.

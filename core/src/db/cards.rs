@@ -2,17 +2,28 @@ fn db_card_err(_err: rusqlite::Error) -> String {
     "Board card database operation failed.".to_string()
 }
 
-use rusqlite::{params, Connection};
+use std::collections::{HashMap, HashSet};
+
+use rusqlite::{params, Connection, OptionalExtension};
 
 use super::agents::blank;
+use super::sync_codec::{
+    MAX_CARD_ASSIGNEES, decode_assignees_column, normalize_agent_pulse, normalize_assignee_key,
+    normalize_assignees, normalize_mirror_fields,
+};
 use super::*;
+
+const MAX_SNAPSHOT_TASKS: usize = 50;
+const MAX_SNAPSHOT_ARCHIVES: usize = 50;
+const MAX_PRIORITY_SHIFTS: usize = 99;
 
 macro_rules! card_sql {
     ($suffix:literal) => {
         concat!(
             "SELECT c.id, c.column_id, c.title, c.position, c.card_date, c.at_time, c.description, ",
             "c.card_type, c.board_id, b.name, c.completed_at, c.archived_at, c.lane, c.diablo_marked_at, ",
-            "c.remind_minutes, c.reminded_at, c.cadence, c.assignee, c.priority ",
+            "c.remind_minutes, c.reminded_at, c.cadence, c.assignee, c.priority, ",
+            "c.assignees_json, c.external_source, c.external_key, c.agent_pulse, c.pulse_note, c.pulse_updated_at ",
             "FROM board_cards c ",
             "JOIN boards b ON b.id = c.board_id ",
             $suffix
@@ -70,6 +81,7 @@ impl Store {
         title: &str,
         description: Option<&str>,
         priority: Option<i64>,
+        assignees: Option<&[String]>,
     ) -> Result<BoardCard, String> {
         let title = title.trim();
         let title_len = title.chars().count();
@@ -92,6 +104,13 @@ impl Store {
                 return Err("Priority must be between 1 and 99.".to_string());
             }
         }
+        let clean_assignees = match assignees {
+            Some(list) => normalize_assignees(list)?,
+            None => Vec::new(),
+        };
+        let primary_assignee = clean_assignees.first().cloned();
+        let assignees_json = encode_assignees_json(&clean_assignees)?;
+
         let column = self.column(column_id)?;
         if column.board_id != board_id {
             return Err("A card stays on its board.".to_string());
@@ -119,9 +138,25 @@ impl Store {
         )
         .map_err(db_card_err)?;
         tx.execute(
-            "INSERT INTO board_cards (lane, title, description, priority, position, board_id, column_id, card_date, card_type, created_at, updated_at)
-             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, NULL, 'simple', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-            params![column.name, title, clean_description, priority, board_id, column_id],
+            "INSERT INTO board_cards (
+                lane, title, description, priority, assignee, assignees_json,
+                position, board_id, column_id, card_date, card_type, created_at, updated_at
+             )
+             VALUES (
+                ?1, ?2, ?3, ?4, ?5, ?6,
+                0, ?7, ?8, NULL, 'simple',
+                strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             )",
+            params![
+                column.name,
+                title,
+                clean_description,
+                priority,
+                primary_assignee,
+                assignees_json,
+                board_id,
+                column_id
+            ],
         )
         .map_err(db_card_err)?;
         let id = tx.last_insert_rowid();
@@ -357,29 +392,68 @@ impl Store {
     }
 
     pub fn set_board_card_assignee(&self, id: i64, assignee: Option<&str>) -> Result<BoardCard, String> {
-        let assignee = match assignee.map(str::trim).filter(|text| !text.is_empty()) {
-            Some("default" | "frey" | "gabiru") => assignee.map(str::trim),
-            Some(_) => return Err("Assignee is default, frey, or gabiru.".to_string()),
-            None => None,
+        let list = match checked_assignee(assignee)? {
+            Some(slug) => vec![slug],
+            None => Vec::new(),
         };
+        self.set_board_card_assignees(id, &list)
+    }
+
+    pub fn set_board_card_assignees(
+        &self,
+        id: i64,
+        assignees: &[String],
+    ) -> Result<BoardCard, String> {
+        let clean = normalize_assignees(assignees)?;
         let current = self.board_card(id)?;
-        if current.assignee.as_deref() == assignee {
+        if current.assignees == clean {
             return Ok(current);
         }
+        let primary = clean.first().cloned();
+        let assignees_json = encode_assignees_json(&clean)?;
+        let old_summary = format_assignees_event(&current.assignees);
         self.commit_audited_card_update(
             id,
             "assignee",
-            current.assignee.as_deref(),
+            old_summary.as_deref(),
             |conn| {
                 conn.execute(
                     "UPDATE board_cards
-                     SET assignee = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                     WHERE id = ?2",
-                    params![assignee, id],
+                     SET assignee = ?1, assignees_json = ?2, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                     WHERE id = ?3",
+                    params![primary, assignees_json, id],
                 )
             },
-            |next| next.assignee.clone(),
+            |next| format_assignees_event(&next.assignees),
         )
+    }
+
+    pub fn add_board_card_assignee(&self, id: i64, assignee: &str) -> Result<BoardCard, String> {
+        let slug = normalize_assignee_key(assignee)?;
+        let current = self.board_card(id)?;
+        if current.assignees.iter().any(|existing| existing == &slug) {
+            return Ok(current);
+        }
+        if current.assignees.len() >= MAX_CARD_ASSIGNEES {
+            return Err("A card can have at most 5 assignees.".to_string());
+        }
+        let mut next = current.assignees;
+        next.push(slug);
+        self.set_board_card_assignees(id, &next)
+    }
+
+    pub fn remove_board_card_assignee(&self, id: i64, assignee: &str) -> Result<BoardCard, String> {
+        let slug = normalize_assignee_key(assignee)?;
+        let current = self.board_card(id)?;
+        if !current.assignees.iter().any(|existing| existing == &slug) {
+            return Ok(current);
+        }
+        let next: Vec<String> = current
+            .assignees
+            .into_iter()
+            .filter(|existing| existing != &slug)
+            .collect();
+        self.set_board_card_assignees(id, &next)
     }
 
     /// Sets a card's priority to 1 through 99, or clears it.
@@ -427,7 +501,7 @@ impl Store {
             let _ = self.conn.execute("RELEASE place_board_card", []);
             return Err(err);
         }
-        match self.set_board_card_assignee(id, assignee) {
+        match self.set_board_card_assignee(id, assignee.as_deref()) {
             Ok(card) => {
                 self.conn
                     .execute("RELEASE place_board_card", [])
@@ -440,6 +514,775 @@ impl Store {
                 Err(err)
             }
         }
+    }
+
+    /// Atomically move a card, update its multi-assignee list, apply a priority patch,
+    /// and apply any neighbor priority shifts in a single SQLite transaction.
+    pub fn place_board_card_with_assignees(
+        &self,
+        id: i64,
+        column_id: i64,
+        index: Option<i64>,
+        assignees: &[String],
+        priority: PriorityPatch,
+        shifted_priorities: &[PriorityShift],
+    ) -> Result<BoardCard, String> {
+        let current = self.board_card(id)?;
+        if current.archived_at.is_some() {
+            return Err("Archived cards cannot be placed.".to_string());
+        }
+        if index.is_some_and(|slot| slot < 0) {
+            return Err("Card index cannot be negative.".to_string());
+        }
+        let column = self.column(column_id)?;
+        if column.board_id != current.board_id {
+            return Err("A card stays on its board.".to_string());
+        }
+        let clean_assignees = normalize_assignees(assignees)?;
+        let next_priority = match priority {
+            PriorityPatch::Keep => current.priority,
+            PriorityPatch::Clear => None,
+            PriorityPatch::Set { value } => {
+                if !(1..=99).contains(&value) {
+                    return Err("Priority must be between 1 and 99.".to_string());
+                }
+                Some(value)
+            }
+        };
+        if shifted_priorities.len() > MAX_PRIORITY_SHIFTS {
+            return Err("Too many shifted priorities in one placement.".to_string());
+        }
+        let mut validated_shifts: Vec<(i64, Option<i64>, i64)> =
+            Vec::with_capacity(shifted_priorities.len());
+        let mut seen_shift_ids = HashSet::new();
+        for shift in shifted_priorities {
+            if !(1..=99).contains(&shift.priority) {
+                return Err("Shifted priority must be between 1 and 99.".to_string());
+            }
+            if shift.id == id || !seen_shift_ids.insert(shift.id) {
+                continue;
+            }
+            let target = self.board_card(shift.id)?;
+            if target.board_id != current.board_id || target.archived_at.is_some() {
+                return Err("Shifted priority card must be active on the same board.".to_string());
+            }
+            validated_shifts.push((shift.id, target.priority, shift.priority));
+        }
+
+        let primary_assignee = clean_assignees.first().cloned();
+        let assignees_json = encode_assignees_json(&clean_assignees)?;
+        let old_assignee_summary = format_assignees_event(&current.assignees);
+        let new_assignee_summary = format_assignees_event(&clean_assignees);
+
+        self.conn
+            .execute("SAVEPOINT place_card_multi", [])
+            .map_err(db_card_err)?;
+
+        let result: Result<Vec<i64>, String> = (|| {
+            let mut touched_ids = vec![id];
+            if current.column_id != column_id || index.is_some() {
+                let rows = self.column_card_rows(column_id)?;
+                let mut placed = Vec::new();
+                let mut seen_open = 0_i64;
+                let mut inserted = false;
+                for (card_id, archived) in rows {
+                    if card_id == id {
+                        continue;
+                    }
+                    if let Some(slot) = index {
+                        if !inserted && !archived && seen_open == slot {
+                            placed.push(id);
+                            inserted = true;
+                        }
+                    }
+                    if !archived {
+                        seen_open += 1;
+                    }
+                    placed.push(card_id);
+                }
+                if index.is_none() || !inserted {
+                    placed.push(id);
+                }
+                for (position, card_id) in placed.iter().enumerate() {
+                    let position = i64::try_from(position)
+                        .map_err(|_| "A column holds too many cards.".to_string())?;
+                    if *card_id == id {
+                        self.conn
+                            .execute(
+                                "UPDATE board_cards
+                                 SET column_id = ?1, lane = ?2, position = ?3,
+                                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                                 WHERE id = ?4",
+                                params![column_id, column.name, position, id],
+                            )
+                            .map_err(db_card_err)?;
+                    } else {
+                        self.conn
+                            .execute(
+                                "UPDATE board_cards SET position = ?1 WHERE id = ?2",
+                                params![position, card_id],
+                            )
+                            .map_err(db_card_err)?;
+                        touched_ids.push(*card_id);
+                    }
+                }
+                if current.column_id != column_id {
+                    self.record(id, "column", Some(&current.lane), Some(&column.name))?;
+                }
+            }
+
+            if current.assignees != clean_assignees {
+                self.conn
+                    .execute(
+                        "UPDATE board_cards
+                         SET assignee = ?1, assignees_json = ?2,
+                             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                         WHERE id = ?3",
+                        params![primary_assignee, assignees_json, id],
+                    )
+                    .map_err(db_card_err)?;
+                self.record(
+                    id,
+                    "assignee",
+                    old_assignee_summary.as_deref(),
+                    new_assignee_summary.as_deref(),
+                )?;
+            }
+
+            if current.priority != next_priority {
+                self.conn
+                    .execute(
+                        "UPDATE board_cards
+                         SET priority = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                         WHERE id = ?2",
+                        params![next_priority, id],
+                    )
+                    .map_err(db_card_err)?;
+                let old_p = current.priority.map(|v| v.to_string());
+                let new_p = next_priority.map(|v| v.to_string());
+                self.record(id, "priority", old_p.as_deref(), new_p.as_deref())?;
+            }
+
+            for (shift_id, old_p, new_p) in &validated_shifts {
+                if *old_p == Some(*new_p) {
+                    continue;
+                }
+                self.conn
+                    .execute(
+                        "UPDATE board_cards
+                         SET priority = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                         WHERE id = ?2",
+                        params![new_p, shift_id],
+                    )
+                    .map_err(db_card_err)?;
+                let old_str = old_p.map(|v| v.to_string());
+                let new_str = new_p.to_string();
+                self.record(*shift_id, "priority", old_str.as_deref(), Some(&new_str))?;
+                touched_ids.push(*shift_id);
+            }
+
+            Ok(touched_ids)
+        })();
+
+        match result {
+            Ok(touched_ids) => {
+                self.conn
+                    .execute("RELEASE place_card_multi", [])
+                    .map_err(db_card_err)?;
+                let mut enqueued = HashSet::new();
+                for card_id in touched_ids {
+                    if enqueued.insert(card_id) {
+                        self.maybe_enqueue_sync_upsert("board_card", card_id);
+                    }
+                }
+                self.board_card(id)
+            }
+            Err(err) => {
+                let _ = self.conn.execute("ROLLBACK TO place_card_multi", []);
+                let _ = self.conn.execute("RELEASE place_card_multi", []);
+                Err(err)
+            }
+        }
+    }
+
+    /// List open (non-archived, non-deleted) cards assigned to a normalized assignee slug.
+    pub fn list_assigned_cards(
+        &self,
+        assignee: &str,
+        board_id: Option<i64>,
+        include_completed: bool,
+    ) -> Result<Vec<BoardCard>, String> {
+        let slug = normalize_assignee_key(assignee)?;
+        if let Some(bid) = board_id {
+            let _ = self.board(bid)?;
+        }
+        let sql = match (board_id.is_some(), include_completed) {
+            (false, false) => card_sql!(
+                "WHERE c.archived_at IS NULL AND c.deleted_at IS NULL AND b.deleted_at IS NULL
+                   AND c.completed_at IS NULL
+                   AND (
+                       (c.assignees_json IS NOT NULL AND json_valid(c.assignees_json)
+                        AND EXISTS (SELECT 1 FROM json_each(c.assignees_json) WHERE LOWER(value) = ?1))
+                       OR (c.assignees_json IS NULL AND LOWER(COALESCE(c.assignee, '')) = ?1)
+                   )
+                 ORDER BY COALESCE(c.priority, 999), c.updated_at DESC, c.id ASC
+                 LIMIT 200"
+            ),
+            (false, true) => card_sql!(
+                "WHERE c.archived_at IS NULL AND c.deleted_at IS NULL AND b.deleted_at IS NULL
+                   AND (
+                       (c.assignees_json IS NOT NULL AND json_valid(c.assignees_json)
+                        AND EXISTS (SELECT 1 FROM json_each(c.assignees_json) WHERE LOWER(value) = ?1))
+                       OR (c.assignees_json IS NULL AND LOWER(COALESCE(c.assignee, '')) = ?1)
+                   )
+                 ORDER BY COALESCE(c.priority, 999), c.updated_at DESC, c.id ASC
+                 LIMIT 200"
+            ),
+            (true, false) => card_sql!(
+                "WHERE c.board_id = ?2 AND c.archived_at IS NULL AND c.deleted_at IS NULL AND b.deleted_at IS NULL
+                   AND c.completed_at IS NULL
+                   AND (
+                       (c.assignees_json IS NOT NULL AND json_valid(c.assignees_json)
+                        AND EXISTS (SELECT 1 FROM json_each(c.assignees_json) WHERE LOWER(value) = ?1))
+                       OR (c.assignees_json IS NULL AND LOWER(COALESCE(c.assignee, '')) = ?1)
+                   )
+                 ORDER BY COALESCE(c.priority, 999), c.updated_at DESC, c.id ASC
+                 LIMIT 200"
+            ),
+            (true, true) => card_sql!(
+                "WHERE c.board_id = ?2 AND c.archived_at IS NULL AND c.deleted_at IS NULL AND b.deleted_at IS NULL
+                   AND (
+                       (c.assignees_json IS NOT NULL AND json_valid(c.assignees_json)
+                        AND EXISTS (SELECT 1 FROM json_each(c.assignees_json) WHERE LOWER(value) = ?1))
+                       OR (c.assignees_json IS NULL AND LOWER(COALESCE(c.assignee, '')) = ?1)
+                   )
+                 ORDER BY COALESCE(c.priority, 999), c.updated_at DESC, c.id ASC
+                 LIMIT 200"
+            ),
+        };
+        let mut statement = self.conn.prepare(sql).map_err(db_card_err)?;
+        let rows = if let Some(bid) = board_id {
+            statement
+                .query_map(params![slug, bid], map_card)
+                .map_err(db_card_err)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db_card_err)?
+        } else {
+            statement
+                .query_map(params![slug], map_card)
+                .map_err(db_card_err)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db_card_err)?
+        };
+        Ok(rows)
+    }
+
+    /// Idempotently create or update one externally mirrored task card on `board_id`.
+    pub fn upsert_mirrored_card(
+        &self,
+        board_id: i64,
+        external_source: &str,
+        input: &MirroredCardInput,
+    ) -> Result<(BoardCard, bool), String> {
+        let _board = self.board(board_id)?;
+        let columns = self.list_columns(board_id)?;
+        if columns.is_empty() {
+            return Err("Board has no columns.".to_string());
+        }
+        let validated = validate_mirrored_input(external_source, input)?;
+        let target_col = resolve_target_column(&columns, &validated.column_name);
+
+        let tx = self.conn.unchecked_transaction().map_err(db_card_err)?;
+        let existing: Option<(i64, i64, Option<String>)> = tx
+            .query_row(
+                "SELECT id, column_id, archived_at
+                 FROM board_cards
+                 WHERE board_id = ?1 AND external_source = ?2 AND external_key = ?3 AND deleted_at IS NULL
+                 ORDER BY id ASC
+                 LIMIT 1",
+                params![board_id, validated.external_source, validated.external_key],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .optional()
+            .map_err(db_card_err)?;
+
+        let mut shifted_ids: Vec<i64> = Vec::new();
+        let (card_id, created) = if let Some((id, existing_col_id, archived_at)) = existing {
+            let needs_reposition = existing_col_id != target_col.id || archived_at.is_some();
+            if needs_reposition {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT id FROM board_cards
+                         WHERE column_id = ?1 AND id != ?2 AND archived_at IS NULL AND deleted_at IS NULL
+                         ORDER BY position, id",
+                    )
+                    .map_err(db_card_err)?;
+                shifted_ids = stmt
+                    .query_map(params![target_col.id, id], |r| r.get(0))
+                    .map_err(db_card_err)?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(db_card_err)?;
+                tx.execute(
+                    "UPDATE board_cards
+                     SET position = position + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                     WHERE column_id = ?1 AND id != ?2 AND archived_at IS NULL AND deleted_at IS NULL",
+                    params![target_col.id, id],
+                )
+                .map_err(db_card_err)?;
+            }
+
+            let cur_row: (
+                Option<String>,
+                Option<i64>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                Option<String>,
+                i64,
+            ) = tx
+                .query_row(
+                    "SELECT description, priority, assignee, assignees_json, agent_pulse, pulse_note, position
+                     FROM board_cards
+                     WHERE id = ?1",
+                    [id],
+                    |r| {
+                        Ok((
+                            r.get(0)?,
+                            r.get(1)?,
+                            r.get(2)?,
+                            r.get(3)?,
+                            r.get(4)?,
+                            r.get(5)?,
+                            r.get(6)?,
+                        ))
+                    },
+                )
+                .map_err(db_card_err)?;
+
+            let next_desc = match validated.description {
+                FieldPatch::Keep => cur_row.0,
+                FieldPatch::Clear => None,
+                FieldPatch::Set(v) => Some(v),
+            };
+            let next_priority = match validated.priority {
+                Some(p) => Some(p),
+                None => cur_row.1,
+            };
+            let (next_assignee, next_assignees_json) = match validated.assignees {
+                Some(list) => (list.first().cloned(), encode_assignees_json(&list)?),
+                None => (cur_row.2, cur_row.3),
+            };
+            let next_pulse = match validated.agent_pulse {
+                FieldPatch::Keep => cur_row.4,
+                FieldPatch::Clear => None,
+                FieldPatch::Set(v) => Some(v),
+            };
+            let next_pulse_note = match validated.pulse_note {
+                FieldPatch::Keep => cur_row.5,
+                FieldPatch::Clear => None,
+                FieldPatch::Set(v) => Some(v),
+            };
+            let next_position = if needs_reposition { 0 } else { cur_row.6 };
+
+            tx.execute(
+                "UPDATE board_cards
+                 SET column_id = ?1, lane = ?2, position = ?3, archived_at = NULL,
+                     title = ?4, description = ?5, priority = ?6,
+                     assignee = ?7, assignees_json = ?8,
+                     agent_pulse = ?9, pulse_note = ?10,
+                     pulse_updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                 WHERE id = ?11",
+                params![
+                    target_col.id,
+                    target_col.name,
+                    next_position,
+                    validated.title,
+                    next_desc,
+                    next_priority,
+                    next_assignee,
+                    next_assignees_json,
+                    next_pulse,
+                    next_pulse_note,
+                    id
+                ],
+            )
+            .map_err(db_card_err)?;
+            (id, false)
+        } else {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id FROM board_cards
+                     WHERE column_id = ?1 AND archived_at IS NULL AND deleted_at IS NULL
+                     ORDER BY position, id",
+                )
+                .map_err(db_card_err)?;
+            shifted_ids = stmt
+                .query_map([target_col.id], |r| r.get(0))
+                .map_err(db_card_err)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db_card_err)?;
+            tx.execute(
+                "UPDATE board_cards
+                 SET position = position + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                 WHERE column_id = ?1 AND archived_at IS NULL AND deleted_at IS NULL",
+                [target_col.id],
+            )
+            .map_err(db_card_err)?;
+
+            let desc = match validated.description {
+                FieldPatch::Set(v) => Some(v),
+                _ => None,
+            };
+            let (primary_assignee, assignees_json) = match validated.assignees {
+                Some(list) => (list.first().cloned(), encode_assignees_json(&list)?),
+                None => (None, None),
+            };
+            let pulse = match validated.agent_pulse {
+                FieldPatch::Set(v) => Some(v),
+                _ => None,
+            };
+            let pulse_note = match validated.pulse_note {
+                FieldPatch::Set(v) => Some(v),
+                _ => None,
+            };
+
+            tx.execute(
+                "INSERT INTO board_cards (
+                    lane, title, description, priority, assignee, assignees_json,
+                    position, board_id, column_id, card_date, card_type,
+                    external_source, external_key, agent_pulse, pulse_note, pulse_updated_at,
+                    created_at, updated_at
+                 ) VALUES (
+                    ?1, ?2, ?3, ?4, ?5, ?6,
+                    0, ?7, ?8, NULL, 'simple',
+                    ?9, ?10, ?11, ?12, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                    strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                 )",
+                params![
+                    target_col.name,
+                    validated.title,
+                    desc,
+                    validated.priority,
+                    primary_assignee,
+                    assignees_json,
+                    board_id,
+                    target_col.id,
+                    validated.external_source,
+                    validated.external_key,
+                    pulse,
+                    pulse_note
+                ],
+            )
+            .map_err(db_card_err)?;
+            (tx.last_insert_rowid(), true)
+        };
+
+        tx.commit().map_err(db_card_err)?;
+        self.maybe_enqueue_sync_upsert("board_card", card_id);
+        for sid in shifted_ids {
+            self.maybe_enqueue_sync_upsert("board_card", sid);
+        }
+        Ok((self.board_card(card_id)?, created))
+    }
+
+    /// Reconcile a batch of up to 50 external tasks onto `board_id` in one atomic transaction
+    /// with O(N+M) per-column position shifting.
+    pub fn sync_kanban_snapshot(
+        &self,
+        board_id: i64,
+        external_source: &str,
+        tasks: &[MirroredCardInput],
+        archive_missing: bool,
+    ) -> Result<SnapshotSyncResult, String> {
+        let _board = self.board(board_id)?;
+        let columns = self.list_columns(board_id)?;
+        if columns.is_empty() {
+            return Err("Board has no columns.".to_string());
+        }
+        if tasks.len() > MAX_SNAPSHOT_TASKS {
+            return Err("A kanban snapshot may contain at most 50 tasks.".to_string());
+        }
+        if tasks.is_empty() && archive_missing {
+            return Err(
+                "Refusing to archive all mirrored cards with an empty task list.".to_string(),
+            );
+        }
+        let clean_source = normalize_mirror_fields(Some(external_source), Some("k"), None, None, None)?
+            .external_source
+            .ok_or_else(|| "external_source is required.".to_string())?;
+
+        let mut validated_tasks = Vec::with_capacity(tasks.len());
+        let mut seen_keys = HashSet::new();
+        for task in tasks {
+            let v = validate_mirrored_input(&clean_source, task)?;
+            if !seen_keys.insert(v.external_key.clone()) {
+                return Err(format!("Duplicate external_key '{}' in snapshot.", v.external_key));
+            }
+            let target_col = resolve_target_column(&columns, &v.column_name);
+            validated_tasks.push((v, target_col.id, target_col.name.clone()));
+        }
+
+        let tx = self.conn.unchecked_transaction().map_err(db_card_err)?;
+
+        // Map existing mirrored cards on this board for this source.
+        struct ExistingMirror {
+            id: i64,
+            column_id: i64,
+            archived_at: Option<String>,
+            position: i64,
+            description: Option<String>,
+            priority: Option<i64>,
+            assignee: Option<String>,
+            assignees_json: Option<String>,
+            agent_pulse: Option<String>,
+            pulse_note: Option<String>,
+        }
+        let mut existing_by_key: HashMap<String, ExistingMirror> = HashMap::new();
+        {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id, external_key, column_id, archived_at, position,
+                            description, priority, assignee, assignees_json, agent_pulse, pulse_note
+                     FROM board_cards
+                     WHERE board_id = ?1 AND external_source = ?2 AND external_key IS NOT NULL AND deleted_at IS NULL
+                     ORDER BY id ASC",
+                )
+                .map_err(db_card_err)?;
+            let rows = stmt
+                .query_map(params![board_id, clean_source], |r| {
+                    Ok((
+                        r.get::<_, String>(1)?,
+                        ExistingMirror {
+                            id: r.get(0)?,
+                            column_id: r.get(2)?,
+                            archived_at: r.get(3)?,
+                            position: r.get(4)?,
+                            description: r.get(5)?,
+                            priority: r.get(6)?,
+                            assignee: r.get(7)?,
+                            assignees_json: r.get(8)?,
+                            agent_pulse: r.get(9)?,
+                            pulse_note: r.get(10)?,
+                        },
+                    ))
+                })
+                .map_err(db_card_err)?;
+            for item in rows {
+                let (key, row) = item.map_err(db_card_err)?;
+                existing_by_key.entry(key).or_insert(row);
+            }
+        }
+
+        // Count K = inserted + moved_into_column + restored_into_column per target column.
+        let mut col_shifts: HashMap<i64, i64> = HashMap::new();
+        let mut moving_ids: HashSet<i64> = HashSet::new();
+        for (v, target_col_id, _) in &validated_tasks {
+            match existing_by_key.get(&v.external_key) {
+                Some(ex) if ex.column_id == *target_col_id && ex.archived_at.is_none() => {}
+                Some(ex) => {
+                    *col_shifts.entry(*target_col_id).or_insert(0) += 1;
+                    moving_ids.insert(ex.id);
+                }
+                None => {
+                    *col_shifts.entry(*target_col_id).or_insert(0) += 1;
+                }
+            }
+        }
+
+        // Shift existing unaffected open cards once per affected column (+K).
+        let mut shifted_ids: Vec<i64> = Vec::new();
+        for (&col_id, &shift_k) in &col_shifts {
+            if shift_k <= 0 {
+                continue;
+            }
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id FROM board_cards
+                     WHERE column_id = ?1 AND archived_at IS NULL AND deleted_at IS NULL
+                     ORDER BY position, id",
+                )
+                .map_err(db_card_err)?;
+            let ids: Vec<i64> = stmt
+                .query_map([col_id], |r| r.get(0))
+                .map_err(db_card_err)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db_card_err)?;
+            for cid in ids {
+                if moving_ids.contains(&cid) {
+                    continue;
+                }
+                tx.execute(
+                    "UPDATE board_cards
+                     SET position = position + ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                     WHERE id = ?2",
+                    params![shift_k, cid],
+                )
+                .map_err(db_card_err)?;
+                shifted_ids.push(cid);
+            }
+        }
+
+        let mut next_slot_by_col: HashMap<i64, i64> = HashMap::new();
+        let mut created = 0usize;
+        let mut updated = 0usize;
+        let mut touched_card_ids: Vec<i64> = Vec::new();
+
+        for (v, target_col_id, target_col_name) in validated_tasks {
+            if let Some(ex) = existing_by_key.get(&v.external_key) {
+                let needs_reposition = ex.column_id != target_col_id || ex.archived_at.is_some();
+                let next_pos = if needs_reposition {
+                    let slot = next_slot_by_col.entry(target_col_id).or_insert(0);
+                    let pos = *slot;
+                    *slot += 1;
+                    pos
+                } else {
+                    ex.position
+                };
+                let next_desc = match v.description {
+                    FieldPatch::Keep => ex.description.clone(),
+                    FieldPatch::Clear => None,
+                    FieldPatch::Set(val) => Some(val),
+                };
+                let next_priority = v.priority.or(ex.priority);
+                let (next_assignee, next_assignees_json) = match v.assignees {
+                    Some(list) => (list.first().cloned(), encode_assignees_json(&list)?),
+                    None => (ex.assignee.clone(), ex.assignees_json.clone()),
+                };
+                let next_pulse = match v.agent_pulse {
+                    FieldPatch::Keep => ex.agent_pulse.clone(),
+                    FieldPatch::Clear => None,
+                    FieldPatch::Set(val) => Some(val),
+                };
+                let next_pulse_note = match v.pulse_note {
+                    FieldPatch::Keep => ex.pulse_note.clone(),
+                    FieldPatch::Clear => None,
+                    FieldPatch::Set(val) => Some(val),
+                };
+
+                tx.execute(
+                    "UPDATE board_cards
+                     SET column_id = ?1, lane = ?2, position = ?3, archived_at = NULL,
+                         title = ?4, description = ?5, priority = ?6,
+                         assignee = ?7, assignees_json = ?8,
+                         agent_pulse = ?9, pulse_note = ?10,
+                         pulse_updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                     WHERE id = ?11",
+                    params![
+                        target_col_id,
+                        target_col_name,
+                        next_pos,
+                        v.title,
+                        next_desc,
+                        next_priority,
+                        next_assignee,
+                        next_assignees_json,
+                        next_pulse,
+                        next_pulse_note,
+                        ex.id
+                    ],
+                )
+                .map_err(db_card_err)?;
+                updated += 1;
+                touched_card_ids.push(ex.id);
+            } else {
+                let slot = next_slot_by_col.entry(target_col_id).or_insert(0);
+                let pos = *slot;
+                *slot += 1;
+                let desc = match v.description {
+                    FieldPatch::Set(val) => Some(val),
+                    _ => None,
+                };
+                let (primary_assignee, assignees_json) = match v.assignees {
+                    Some(list) => (list.first().cloned(), encode_assignees_json(&list)?),
+                    None => (None, None),
+                };
+                let pulse = match v.agent_pulse {
+                    FieldPatch::Set(val) => Some(val),
+                    _ => None,
+                };
+                let pulse_note = match v.pulse_note {
+                    FieldPatch::Set(val) => Some(val),
+                    _ => None,
+                };
+
+                tx.execute(
+                    "INSERT INTO board_cards (
+                        lane, title, description, priority, assignee, assignees_json,
+                        position, board_id, column_id, card_date, card_type,
+                        external_source, external_key, agent_pulse, pulse_note, pulse_updated_at,
+                        created_at, updated_at
+                     ) VALUES (
+                        ?1, ?2, ?3, ?4, ?5, ?6,
+                        ?7, ?8, ?9, NULL, 'simple',
+                        ?10, ?11, ?12, ?13, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                        strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                     )",
+                    params![
+                        target_col_name,
+                        v.title,
+                        desc,
+                        v.priority,
+                        primary_assignee,
+                        assignees_json,
+                        pos,
+                        board_id,
+                        target_col_id,
+                        clean_source,
+                        v.external_key,
+                        pulse,
+                        pulse_note
+                    ],
+                )
+                .map_err(db_card_err)?;
+                created += 1;
+                touched_card_ids.push(tx.last_insert_rowid());
+            }
+        }
+
+        let mut archived = 0usize;
+        if archive_missing {
+            let to_archive: Vec<i64> = existing_by_key
+                .iter()
+                .filter(|(k, ex)| ex.archived_at.is_none() && !seen_keys.contains(*k))
+                .map(|(_, ex)| ex.id)
+                .collect();
+            if to_archive.len() > MAX_SNAPSHOT_ARCHIVES {
+                return Err(
+                    "Refusing to archive more than 50 mirrored cards in one snapshot.".to_string(),
+                );
+            }
+            for archive_id in to_archive {
+                tx.execute(
+                    "UPDATE board_cards
+                     SET archived_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                     WHERE id = ?1",
+                    [archive_id],
+                )
+                .map_err(db_card_err)?;
+                archived += 1;
+                touched_card_ids.push(archive_id);
+            }
+        }
+
+        tx.commit().map_err(db_card_err)?;
+
+        let mut enqueued = HashSet::new();
+        for cid in touched_card_ids.iter().chain(shifted_ids.iter()) {
+            if enqueued.insert(*cid) {
+                self.maybe_enqueue_sync_upsert("board_card", *cid);
+            }
+        }
+
+        Ok(SnapshotSyncResult {
+            created,
+            updated,
+            archived,
+            board_id,
+            touched_card_ids,
+        })
     }
 
     pub fn set_board_card_completed(&self, id: i64, completed: bool) -> Result<BoardCard, String> {
@@ -1010,12 +1853,141 @@ fn add_days(mut year: i64, mut month: i64, mut day: i64, mut count: i64) -> (i64
     (year, month, day)
 }
 
-fn checked_assignee(assignee: Option<&str>) -> Result<Option<&str>, String> {
+fn checked_assignee(assignee: Option<&str>) -> Result<Option<String>, String> {
     match assignee.map(str::trim).filter(|text| !text.is_empty()) {
-        Some(value @ ("default" | "frey" | "gabiru")) => Ok(Some(value)),
-        Some(_) => Err("Assignee is default, frey, or gabiru.".to_string()),
+        Some(value) => Ok(Some(normalize_assignee_key(value)?)),
         None => Ok(None),
     }
+}
+
+fn encode_assignees_json(list: &[String]) -> Result<Option<String>, String> {
+    if list.is_empty() {
+        Ok(None)
+    } else {
+        serde_json::to_string(list)
+            .map(Some)
+            .map_err(|_| "Failed to encode assignees.".to_string())
+    }
+}
+
+fn format_assignees_event(list: &[String]) -> Option<String> {
+    if list.is_empty() {
+        return None;
+    }
+    let mut sorted = list.to_vec();
+    sorted.sort();
+    Some(sorted.join(", "))
+}
+
+enum FieldPatch {
+    Keep,
+    Clear,
+    Set(String),
+}
+
+struct ValidatedMirroredInput {
+    external_source: String,
+    external_key: String,
+    column_name: String,
+    title: String,
+    description: FieldPatch,
+    assignees: Option<Vec<String>>,
+    priority: Option<i64>,
+    agent_pulse: FieldPatch,
+    pulse_note: FieldPatch,
+}
+
+fn validate_mirrored_input(
+    external_source: &str,
+    input: &MirroredCardInput,
+) -> Result<ValidatedMirroredInput, String> {
+    let col_name = input.column_name.trim();
+    if col_name.chars().count() > 60 || col_name.chars().any(|c| c.is_control()) {
+        return Err("Column name must be 60 characters or fewer.".to_string());
+    }
+    let title = input.title.trim();
+    let title_len = title.chars().count();
+    if title_len == 0 || title_len > 200 {
+        return Err("Card title must be 1 to 200 characters.".to_string());
+    }
+    let description = match input.description.as_deref() {
+        None => FieldPatch::Keep,
+        Some(raw) => {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                FieldPatch::Clear
+            } else if trimmed.chars().count() > 10_000 {
+                return Err("Card description must be 10,000 characters or fewer.".to_string());
+            } else {
+                FieldPatch::Set(trimmed.to_string())
+            }
+        }
+    };
+    if let Some(p) = input.priority {
+        if !(1..=99).contains(&p) {
+            return Err("Priority must be between 1 and 99.".to_string());
+        }
+    }
+    let assignees = match input.assignees.as_deref() {
+        Some(list) => Some(normalize_assignees(list)?),
+        None => None,
+    };
+    let agent_pulse = match input.agent_pulse.as_deref() {
+        None => FieldPatch::Keep,
+        Some(raw) if raw.trim().is_empty() => FieldPatch::Clear,
+        Some(raw) => match normalize_agent_pulse(Some(raw))? {
+            Some(valid) => FieldPatch::Set(valid),
+            None => FieldPatch::Clear,
+        },
+    };
+    let pulse_note_raw = match input.pulse_note.as_deref() {
+        None => None,
+        Some(raw) if raw.trim().is_empty() => None,
+        Some(raw) => Some(raw),
+    };
+    let mirror = normalize_mirror_fields(
+        Some(external_source),
+        Some(input.external_key.as_str()),
+        match &agent_pulse {
+            FieldPatch::Set(v) => Some(v.as_str()),
+            _ => None,
+        },
+        pulse_note_raw,
+        None,
+    )?;
+    let pulse_note = match input.pulse_note.as_deref() {
+        None => FieldPatch::Keep,
+        Some(raw) if raw.trim().is_empty() => FieldPatch::Clear,
+        Some(_) => match mirror.pulse_note {
+            Some(clean) => FieldPatch::Set(clean),
+            None => FieldPatch::Clear,
+        },
+    };
+    let clean_source = mirror
+        .external_source
+        .ok_or_else(|| "external_source is required.".to_string())?;
+    let clean_key = mirror
+        .external_key
+        .ok_or_else(|| "external_key is required.".to_string())?;
+
+    Ok(ValidatedMirroredInput {
+        external_source: clean_source,
+        external_key: clean_key,
+        column_name: col_name.to_string(),
+        title: title.to_string(),
+        description,
+        assignees,
+        priority: input.priority,
+        agent_pulse,
+        pulse_note,
+    })
+}
+
+fn resolve_target_column<'a>(columns: &'a [BoardColumn], column_name: &str) -> &'a BoardColumn {
+    columns
+        .iter()
+        .find(|col| col.name.trim().eq_ignore_ascii_case(column_name))
+        .unwrap_or(&columns[0])
 }
 
 fn advance_date(day: &str, cadence: &str) -> Result<String, String> {
@@ -1042,6 +2014,10 @@ fn advance_date(day: &str, cadence: &str) -> Result<String, String> {
 }
 
 fn map_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<BoardCard> {
+    let assignee: Option<String> = row.get(17)?;
+    let assignees_json: Option<String> = row.get(19)?;
+    let assignees = decode_assignees_column(assignees_json.as_deref(), assignee.as_deref());
+    let primary_assignee = assignees.first().cloned().or(assignee);
     Ok(BoardCard {
         id: row.get(0)?,
         column_id: row.get(1)?,
@@ -1060,8 +2036,14 @@ fn map_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<BoardCard> {
         remind_minutes: row.get(14)?,
         reminded_at: row.get(15)?,
         cadence: row.get(16)?,
-        assignee: row.get(17)?,
+        assignee: primary_assignee,
+        assignees,
         priority: row.get(18)?,
+        external_source: row.get(20)?,
+        external_key: row.get(21)?,
+        agent_pulse: row.get(22)?,
+        pulse_note: row.get(23)?,
+        pulse_updated_at: row.get(24)?,
     })
 }
 

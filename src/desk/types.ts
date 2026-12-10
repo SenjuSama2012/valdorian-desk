@@ -65,6 +65,35 @@ export type DeskSettings = {
   netbird_bind_ip: string | null;
 };
 
+export type AgentPulse = "idle" | "running" | "blocked" | "needs_review" | "done";
+
+export type BoardAssignee = {
+  id: number;
+  slug: string;
+  display_name: string;
+  kind: "person" | "role";
+  created_at: string;
+  updated_at: string;
+};
+
+export type AssigneeOption = {
+  slug: string;
+  display_name: string;
+  kind: "agent" | "person" | "role";
+  agent_id: number | null;
+  custom_id: number | null;
+};
+
+export type PriorityPatch =
+  | { mode: "keep" }
+  | { mode: "clear" }
+  | { mode: "set"; value: number };
+
+export type PriorityShift = {
+  id: number;
+  priority: number;
+};
+
 export type BoardCard = {
   id: number;
   column_id: number;
@@ -83,8 +112,14 @@ export type BoardCard = {
   remind_minutes: number | null;
   reminded_at: string | null;
   cadence: "day" | "week" | "month" | null;
-  assignee: "default" | "frey" | "gabiru" | null;
+  assignee: string | null;
+  assignees: string[];
   priority: number | null;
+  external_source: string | null;
+  external_key: string | null;
+  agent_pulse: AgentPulse | null;
+  pulse_note: string | null;
+  pulse_updated_at: string | null;
 };
 
 export type CalendarEvent = {

@@ -467,7 +467,7 @@ async fn sync_key_check_push_pull_quota_and_online_backup() {
     assert_eq!(st, StatusCode::OK);
     assert_eq!(p2["account_bytes"].as_u64(), Some(bytes_after_first));
 
-    // Phase 7: board_template entity_type accepted by ALLOWED_ENTITY_TYPES
+    // Phase 7 & 8: board_template + board_assignee entity_types accepted by ALLOWED_ENTITY_TYPES
     let (st, _) = send_json(
         &app,
         Method::POST,
@@ -475,15 +475,26 @@ async fn sync_key_check_push_pull_quota_and_online_backup() {
         Some(&token),
         None,
         Some(json!({
-            "deltas": [{
-                "delta_id": Uuid::new_v4().to_string(),
-                "entity_type": "board_template",
-                "entity_sync_id": Uuid::new_v4().to_string(),
-                "op": "upsert",
-                "hlc": "1765320000000:000002:dev1",
-                "nonce_b64": nonce_b64,
-                "ciphertext_b64": B64.encode(vec![9u8; 64])
-            }]
+            "deltas": [
+                {
+                    "delta_id": Uuid::new_v4().to_string(),
+                    "entity_type": "board_template",
+                    "entity_sync_id": Uuid::new_v4().to_string(),
+                    "op": "upsert",
+                    "hlc": "1765320000000:000002:dev1",
+                    "nonce_b64": nonce_b64,
+                    "ciphertext_b64": B64.encode(vec![9u8; 64])
+                },
+                {
+                    "delta_id": Uuid::new_v4().to_string(),
+                    "entity_type": "board_assignee",
+                    "entity_sync_id": Uuid::new_v4().to_string(),
+                    "op": "upsert",
+                    "hlc": "1765320000000:000003:dev1",
+                    "nonce_b64": nonce_b64,
+                    "ciphertext_b64": B64.encode(vec![8u8; 64])
+                }
+            ]
         })),
     )
     .await;
@@ -533,12 +544,13 @@ async fn sync_key_check_push_pull_quota_and_online_backup() {
     .await;
     assert_eq!(st, StatusCode::BAD_REQUEST);
 
-    // Pull with exclude_self=false returns both deltas (board_card + board_template); exclude_self=true still advances next_cursor
+    // Pull with exclude_self=false returns all 3 deltas (board_card + board_template + board_assignee); exclude_self=true still advances next_cursor
     let (st, pull1) = send_json(&app, Method::GET, "/v1/sync/pull?cursor=0&limit=10", Some(&token), None, None).await;
     assert_eq!(st, StatusCode::OK);
     let pulled = pull1["deltas"].as_array().expect("arr");
-    assert_eq!(pulled.len(), 2);
+    assert_eq!(pulled.len(), 3);
     assert!(pulled.iter().any(|d| d["entity_type"].as_str() == Some("board_template")));
+    assert!(pulled.iter().any(|d| d["entity_type"].as_str() == Some("board_assignee")));
     let seq = pull1["next_cursor"].as_i64().expect("seq");
     assert!(seq >= 1);
 

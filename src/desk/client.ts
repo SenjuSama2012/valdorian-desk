@@ -8,6 +8,8 @@ import type {
   AgentStreamPayload,
   AgentSummary,
   ApprovalDecisionResult,
+  AssigneeOption,
+  BoardAssignee,
   BoardCard,
   BoardColumn,
   BoardGroup,
@@ -57,6 +59,8 @@ import type {
   InviteDto,
   LoginOutcomeDto,
   OnboardingStateDto,
+  PriorityPatch,
+  PriorityShift,
   RecoveryKeyDto,
   SyncStatusDto,
   TotpConfirmDto,
@@ -74,6 +78,13 @@ export interface DeskClient {
   listBoardTemplates(): Promise<BoardTemplate[]>;
   createBoardTemplate(name: string, columns: string[]): Promise<BoardTemplate>;
   deleteBoardTemplate(id: number): Promise<BoardTemplate[]>;
+  listBoardAssignees(): Promise<BoardAssignee[]>;
+  listAssigneeRoster(): Promise<AssigneeOption[]>;
+  createBoardAssignee(
+    displayName: string,
+    kind?: "person" | "role",
+  ): Promise<BoardAssignee>;
+  deleteBoardAssignee(id: number): Promise<BoardAssignee[]>;
   listBoards(): Promise<BoardRecord[]>;
   createBoard(name: string, groupId?: number): Promise<BoardRecord>;
   createBoardWithColumns(
@@ -103,6 +114,7 @@ export interface DeskClient {
     title: string,
     description: string | null,
     priority: number | null,
+    assignees?: string[] | null,
   ): Promise<BoardCard[]>;
   updateBoardCard(id: number, title: string): Promise<BoardCard[]>;
   placeBoardCard(
@@ -110,6 +122,22 @@ export interface DeskClient {
     columnId: number,
     index: number | null,
     assignee: BoardCard["assignee"],
+  ): Promise<BoardCard[]>;
+  setBoardCardAssignees(id: number, assignees: string[]): Promise<BoardCard[]>;
+  addBoardCardAssignee(id: number, assignee: string): Promise<BoardCard[]>;
+  removeBoardCardAssignee(id: number, assignee: string): Promise<BoardCard[]>;
+  placeBoardCardWithAssignees(
+    id: number,
+    columnId: number,
+    index: number | null,
+    assignees: string[],
+    priority: PriorityPatch,
+    shiftedPriorities: PriorityShift[],
+  ): Promise<BoardCard[]>;
+  listAssignedCards(
+    assignee: string,
+    boardId?: number | null,
+    includeCompleted?: boolean,
   ): Promise<BoardCard[]>;
   deleteBoardCard(id: number): Promise<BoardCard[]>;
   setBoardCardDate(id: number, day: string | null): Promise<BoardCard[]>;
