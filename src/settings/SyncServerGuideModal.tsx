@@ -530,7 +530,10 @@ export function SyncServerGuideModal({
                     <strong className="text-foreground">No router ports or domain needed:</strong> All traffic stays encrypted inside your WireGuard mesh tunnel.
                   </li>
                   <li>
-                    Bind <CodeChip>valdorian-sync</CodeChip> to your server&apos;s mesh IP (<CodeChip>&lt;mesh-ip&gt;:8742</CodeChip>) and set <CodeChip>VALDORIAN_TRUST_PROXY=false</CodeChip>.
+                    <strong className="text-foreground">Docker (<CodeChip>compose.yml</CodeChip>):</strong> Change <CodeChip>ports:</CodeChip> from <CodeChip>127.0.0.1:8742:8742</CodeChip> to <CodeChip>&lt;mesh-ip&gt;:8742:8742</CodeChip> and set <CodeChip>VALDORIAN_TRUST_PROXY: &quot;false&quot;</CodeChip>. (Never bind <CodeChip>0.0.0.0</CodeChip>.)
+                  </li>
+                  <li>
+                    <strong className="text-foreground">Systemd:</strong> Set <CodeChip>VALDORIAN_BIND_ADDR=&lt;mesh-ip&gt;:8742</CodeChip> and <CodeChip>VALDORIAN_TRUST_PROXY=false</CodeChip>.
                   </li>
                   <li>
                     In Valdorian Desk, paste <CodeChip>http://&lt;mesh-ip&gt;:8742</CodeChip> and check <em>&ldquo;Allow plain http:// for this local, LAN, or Tailscale/NetBird mesh host&rdquo;</em>.
