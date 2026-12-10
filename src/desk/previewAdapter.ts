@@ -1485,10 +1485,13 @@ export function createPreviewDeskClient(): DeskClient {
         throw new Error("Say something.");
       }
       const targetKey = `agent:${agentId}`;
+      let seq = 0;
       const emit = (payload: Parameters<typeof onEvent>[0]) => {
-        onEvent(payload);
+        seq += 1;
+        const stamped = payload.seq === undefined ? { ...payload, seq } : payload;
+        onEvent(stamped);
         if (typeof window !== "undefined") {
-          window.dispatchEvent(new CustomEvent("desk:preview-agent-stream", { detail: payload }));
+          window.dispatchEvent(new CustomEvent("desk:preview-agent-stream", { detail: stamped }));
         }
       };
       try {
@@ -1677,10 +1680,13 @@ export function createPreviewDeskClient(): DeskClient {
         throw new Error(`No room with id ${input.roomId}`);
       }
       const targetKey = `room:${input.roomId}`;
+      let seq = 0;
       const emit = (payload: Parameters<typeof input.onEvent>[0]) => {
-        input.onEvent(payload);
+        seq += 1;
+        const stamped = payload.seq === undefined ? { ...payload, seq } : payload;
+        input.onEvent(stamped);
         if (typeof window !== "undefined") {
-          window.dispatchEvent(new CustomEvent("desk:preview-agent-stream", { detail: payload }));
+          window.dispatchEvent(new CustomEvent("desk:preview-agent-stream", { detail: stamped }));
         }
       };
       roomLocks.add(input.roomId);
@@ -1890,10 +1896,13 @@ export function createPreviewDeskClient(): DeskClient {
         throw new Error("Say something.");
       }
       const targetKey = `drawer:${threadId}`;
+      let seq = 0;
       const emit = (payload: Parameters<typeof onEvent>[0]) => {
-        onEvent(payload);
+        seq += 1;
+        const stamped = payload.seq === undefined ? { ...payload, seq } : payload;
+        onEvent(stamped);
         if (typeof window !== "undefined") {
-          window.dispatchEvent(new CustomEvent("desk:preview-agent-stream", { detail: payload }));
+          window.dispatchEvent(new CustomEvent("desk:preview-agent-stream", { detail: stamped }));
         }
       };
       try {

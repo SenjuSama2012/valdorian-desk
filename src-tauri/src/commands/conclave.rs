@@ -519,6 +519,7 @@ fn stream_publisher(
     registry: Arc<crate::turn_registry::ActiveRunRegistry>,
     app_lock: Arc<crate::auth::AppLockState>,
 ) -> Arc<dyn Fn(hermes::StreamEvent) + Send + Sync> {
+    let seq = std::sync::atomic::AtomicU64::new(1);
     Arc::new(move |event| {
         // Terminal Done/Error events are emitted exclusively by `emit_terminal_event`
         // strictly AFTER `ActiveTurnGuard` (and `RoomChainGuard`) drop.
@@ -529,7 +530,8 @@ fn stream_publisher(
         if app_lock.is_locked() {
             return;
         }
-        let payload = hermes::AgentStreamPayload::from_event(&turn_id, &target_key, &event);
+        let mut payload = hermes::AgentStreamPayload::from_event(&turn_id, &target_key, &event);
+        payload.seq = Some(seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
         let _ = on_event.send(payload.clone());
         let _ = app.emit("desk://agent-stream", payload);
     })

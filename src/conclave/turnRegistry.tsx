@@ -111,10 +111,6 @@ function makeTurnId(prefix: string): string {
   return `${prefix}-${Date.now()}-${Math.floor(Math.random() * 1_000_000)}`;
 }
 
-const NOOP_EVENT = (): void => {
-  // TurnRegistryProvider is the sole consumer of desk://agent-stream to prevent double-delivery.
-};
-
 function isAgentStreamPayload(value: unknown): value is AgentStreamPayload {
   if (typeof value !== "object" || value === null) {
     return false;
@@ -165,6 +161,11 @@ export function TurnRegistryProvider({
 
   const templatesRef = useRef<Map<string, DispatchTemplate>>(new Map());
   const approvalToastIdsRef = useRef<Map<string, string>>(new Map());
+  const lastSeqByTurnRef = useRef<Map<string, number>>(new Map());
+  const handleStreamPayloadRef = useRef<(payload: AgentStreamPayload) => void>(() => undefined);
+  const onChannelEvent = useCallback((payload: AgentStreamPayload) => {
+    handleStreamPayloadRef.current(payload);
+  }, []);
 
   const dismissApprovalToast = useCallback(
     (targetKey: string) => {
@@ -249,7 +250,7 @@ export function TurnRegistryProvider({
           args.threadId,
           args.content,
           turnId,
-          NOOP_EVENT,
+          onChannelEvent,
           args.midnight,
           { skipUserAppend: args.skipUserAppend },
         );
@@ -267,7 +268,7 @@ export function TurnRegistryProvider({
         return null;
       }
     },
-    [dismissApprovalToast],
+    [dismissApprovalToast, onChannelEvent],
   );
 
   const dispatchAgentChat = useCallback(
@@ -295,9 +296,15 @@ export function TurnRegistryProvider({
         startedAt: Date.now(),
       });
       try {
-        const lines = await desk.streamAgentChat(args.agentId, args.content, turnId, NOOP_EVENT, {
-          skipUserAppend: args.skipUserAppend,
-        });
+        const lines = await desk.streamAgentChat(
+          args.agentId,
+          args.content,
+          turnId,
+          onChannelEvent,
+          {
+            skipUserAppend: args.skipUserAppend,
+          },
+        );
         dismissApprovalToast(targetKey);
         dispatch({ type: "FINISH_TURN", targetKey, turnId });
         return lines;
@@ -312,7 +319,7 @@ export function TurnRegistryProvider({
         return null;
       }
     },
-    [dismissApprovalToast],
+    [dismissApprovalToast, onChannelEvent],
   );
 
   const dispatchRoomSay = useCallback(
@@ -348,7 +355,7 @@ export function TurnRegistryProvider({
           agentIds: args.agentIds,
           fromAgentId: args.fromAgentId,
           turnId,
-          onEvent: NOOP_EVENT,
+          onEvent: onChannelEvent,
           skipUserAppend: args.skipUserAppend,
         });
         dismissApprovalToast(targetKey);
@@ -365,7 +372,7 @@ export function TurnRegistryProvider({
         return null;
       }
     },
-    [dismissApprovalToast],
+    [dismissApprovalToast, onChannelEvent],
   );
 
   const dispatchNextQueued = useCallback(
@@ -418,6 +425,16 @@ export function TurnRegistryProvider({
 
   const handleStreamPayload = useCallback(
     (payload: AgentStreamPayload) => {
+      if (typeof payload.seq === "number" && Number.isFinite(payload.seq)) {
+        const prev = lastSeqByTurnRef.current.get(payload.turn_id) ?? 0;
+        if (payload.seq <= prev) {
+          return;
+        }
+        lastSeqByTurnRef.current.set(payload.turn_id, payload.seq);
+      }
+      if (payload.kind === "done" || payload.kind === "error") {
+        lastSeqByTurnRef.current.delete(payload.turn_id);
+      }
       const targetKey =
         payload.target_key && payload.target_key.trim().length > 0
           ? payload.target_key
@@ -483,7 +500,6 @@ export function TurnRegistryProvider({
     [dismissApprovalToast, dispatchNextQueued, focusTarget, pushToast],
   );
 
-  const handleStreamPayloadRef = useRef(handleStreamPayload);
   handleStreamPayloadRef.current = handleStreamPayload;
 
   // Re-hydrate any still-running turns or pending Approval Cards on mount / after App Lock unlock.
@@ -527,7 +543,13 @@ export function TurnRegistryProvider({
             unlistenTauri = unlisten;
           }
         })
-        .catch(() => undefined);
+        .catch((err: unknown) => {
+          void desk.logFrontendError(
+            "ERROR",
+            "turn_registry",
+            `desk://agent-stream listener failed: ${errorMessage(err)}`,
+          );
+        });
     }
 
     const onPreviewEvent = (event: Event) => {

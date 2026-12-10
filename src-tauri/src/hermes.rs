@@ -322,6 +322,8 @@ pub(crate) struct AgentStreamPayload {
     pub turn_id: String,
     pub target_key: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub seq: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub agent_name: Option<String>,
     pub kind: String,
     pub text: String,
@@ -358,6 +360,7 @@ impl AgentStreamPayload {
         Self {
             turn_id: turn_id.to_string(),
             target_key: target_key.to_string(),
+            seq: None,
             agent_name: event.agent_name.clone(),
             kind: kind.to_string(),
             text: event.text.clone(),

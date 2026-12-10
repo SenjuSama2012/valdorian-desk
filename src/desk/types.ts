@@ -287,6 +287,7 @@ export type ScopedMessage = {
 export type AgentStreamPayload = {
   turn_id: string;
   target_key?: string;
+  seq?: number;
   agent_name?: string | null;
   kind: string;
   text: string;
