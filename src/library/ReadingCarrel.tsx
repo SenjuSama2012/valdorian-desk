@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   ArrowLeft,
   BookOpen,
@@ -9,10 +9,10 @@ import {
   Settings,
   X,
 } from "lucide-react";
+import { useEmbeddedWebview } from "@/components/EmbeddedWebviewDock";
 import { useDeskToast } from "@/components/ui/toast";
+import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import {
-  useDesk,
-  errorMessage,
   type BoardRecord,
   type BookAdlerState,
   type CalibreConfig,
@@ -22,7 +22,6 @@ import {
   type ReaderBook,
   type ReaderHighlight,
   type ReaderNote,
-  type ResearchBrowserMode,
 } from "../desk";
 import { AdlerStudyRail } from "./AdlerStudyRail";
 import { LocalBookViewer, type ReaderSelectionCapture } from "./LocalBookViewer";
@@ -85,8 +84,8 @@ export function ReadingCarrel({
   onRelocateBook,
   onAskAgent,
 }: ReadingCarrelProps) {
-  const desk = useDesk();
   const { pushToast } = useDeskToast();
+  const instanceId = useId();
 
   const [isCompact, setIsCompact] = useState<boolean>(() =>
     typeof window !== "undefined" ? window.innerWidth < 1024 : false,
@@ -97,7 +96,6 @@ export function ReadingCarrel({
 
   // Calibre-Web webview state
   const calibreDockRef = useRef<HTMLDivElement | null>(null);
-  const [calibreMode, setCalibreMode] = useState<ResearchBrowserMode | null>(null);
   const [calibreSettingsOpen, setCalibreSettingsOpen] = useState(false);
   const [cfgPrimary, setCfgPrimary] = useState(calibreConfig.primaryUrl);
   const [cfgLan, setCfgLan] = useState(calibreConfig.lanUrl);
@@ -113,110 +111,35 @@ export function ReadingCarrel({
     return () => window.removeEventListener("resize", onResize);
   }, []);
 
+  const closeCalibreSettings = useCallback(() => setCalibreSettingsOpen(false), []);
+  const closeCompactRail = useCallback(() => setScholarly(false), []);
+
+  useDismissLayer(
+    `${instanceId}-calibre-settings`,
+    DISMISS_PRIORITY.contextMenu,
+    calibreSettingsOpen,
+    closeCalibreSettings,
+    { occludesWebview: true },
+  );
+  useDismissLayer(
+    `${instanceId}-compact-study-rail`,
+    DISMISS_PRIORITY.agentDrawer,
+    isCompact && scholarly && activeBook !== null && adler !== null,
+    closeCompactRail,
+    { occludesWebview: true },
+  );
+
   const activeCalibreUrl =
     calibreConfig.activeEndpoint === "lan" && calibreConfig.lanUrl.trim()
       ? calibreConfig.lanUrl.trim()
       : calibreConfig.primaryUrl.trim() || calibreConfig.lanUrl.trim();
 
-  const checkAnyOverlay = useCallback(() => {
-    return Boolean(
-      document.querySelector(
-        '[role="dialog"], aside[aria-label="Agent Drawer"], [data-calibre-overlay="true"]',
-      ),
-    );
-  }, []);
-
-  const openCalibreWebview = useCallback(
-    (url: string, forceWindow = false, isCancelled?: () => boolean) => {
-      const rafId = window.requestAnimationFrame(() => {
-        if (isCancelled?.()) return;
-        const rect = calibreDockRef.current?.getBoundingClientRect();
-        const x = rect ? rect.left : 280;
-        const y = rect ? rect.top : 110;
-        const w = rect && rect.width > 50 ? rect.width : 820;
-        const h = rect && rect.height > 50 ? rect.height : 640;
-        void desk
-          .calibreBrowserOpen(url, x, y, w, h, forceWindow)
-          .then((mode) => {
-            if (isCancelled?.()) {
-              void desk.calibreBrowserClose().catch(() => undefined);
-              return;
-            }
-            setCalibreMode(mode);
-            if (mode === "embedded" && checkAnyOverlay()) {
-              void desk.calibreBrowserSetVisible(false).catch(() => undefined);
-            }
-          })
-          .catch((err: unknown) => {
-            if (!isCancelled?.()) {
-              pushToast(errorMessage(err), "error");
-            }
-          });
-      });
-      return () => window.cancelAnimationFrame(rafId);
-    },
-    [checkAnyOverlay, pushToast],
-  );
-
-  // Open or close Calibre-Web native webview when sourceMode changes
-  useEffect(() => {
-    if (sourceMode === "calibre" && activeCalibreUrl) {
-      let cancelled = false;
-      const cancelRaf = openCalibreWebview(activeCalibreUrl, false, () => cancelled);
-      return () => {
-        cancelled = true;
-        cancelRaf();
-        void desk.calibreBrowserClose().catch(() => undefined);
-      };
-    }
-    setCalibreMode(null);
-    void desk.calibreBrowserClose().catch(() => undefined);
-    return undefined;
-  }, [sourceMode, activeCalibreUrl, openCalibreWebview]);
-
-  // Keep embedded Calibre-Web bounds synced & auto-hidden whenever any DOM overlay opens
-  useEffect(() => {
-    if (sourceMode !== "calibre" || calibreMode !== "embedded") {
-      return;
-    }
-    let lastVisible: boolean | null = null;
-    const syncBounds = () => {
-      const rect = calibreDockRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      void desk
-        .calibreBrowserBounds(rect.left, rect.top, rect.width, rect.height)
-        .catch(() => undefined);
-    };
-    const syncVisibility = () => {
-      const nextVisible = !checkAnyOverlay();
-      if (nextVisible === lastVisible) return;
-      lastVisible = nextVisible;
-      void desk.calibreBrowserSetVisible(nextVisible).catch(() => undefined);
-    };
-    syncBounds();
-    syncVisibility();
-    const settleTimer = window.setTimeout(syncBounds, 220);
-
-    const ro = new ResizeObserver(syncBounds);
-    if (calibreDockRef.current) {
-      ro.observe(calibreDockRef.current);
-    }
-    const mo = new MutationObserver(syncVisibility);
-    mo.observe(document.body, {
-      childList: true,
-      subtree: true,
-      attributes: true,
-      attributeFilter: ["role", "aria-label", "data-calibre-overlay"],
-    });
-    window.addEventListener("resize", syncBounds);
-
-    return () => {
-      window.clearTimeout(settleTimer);
-      ro.disconnect();
-      mo.disconnect();
-      window.removeEventListener("resize", syncBounds);
-    };
-  }, [sourceMode, calibreMode, scholarly, calibreSettingsOpen, checkAnyOverlay]);
+  const { mode: calibreMode, openNow: openCalibreNow } = useEmbeddedWebview({
+    slot: "calibre",
+    url: activeCalibreUrl,
+    active: sourceMode === "calibre" && activeCalibreUrl.length > 0,
+    dockRef: calibreDockRef,
+  });
 
   const handleCaptureQuote = useCallback((capture: ReaderSelectionCapture) => {
     setScholarly(true);
@@ -337,7 +260,7 @@ export function ReadingCarrel({
                 type="button"
                 title="Open Calibre-Web in companion window"
                 onClick={() => {
-                  if (activeCalibreUrl) openCalibreWebview(activeCalibreUrl, true);
+                  if (activeCalibreUrl) void openCalibreNow(activeCalibreUrl, true);
                 }}
                 className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent"
               >

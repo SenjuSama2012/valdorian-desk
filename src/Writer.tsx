@@ -46,6 +46,7 @@ import {
 } from "lucide-react";
 import { useSearchParams } from "react-router";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useEmbeddedWebview } from "@/components/EmbeddedWebviewDock";
 import { useDeskToast } from "@/components/ui/toast";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import { isoDate } from "./calendar/calendarModel";
@@ -64,7 +65,6 @@ import {
   type BoardRecord,
   type DraftRecord,
   type MountedVault,
-  type ResearchBrowserMode,
   type VaultFileEntry,
   type VaultSearchHit,
 } from "./desk";
@@ -276,7 +276,6 @@ export function Writer() {
   const [researchOpen, setResearchOpen] = useState(false);
   const [researchUrl, setResearchUrl] = useState("https://en.wikipedia.org");
   const [researchInput, setResearchInput] = useState("https://en.wikipedia.org");
-  const [researchMode, setResearchMode] = useState<ResearchBrowserMode | null>(null);
   const researchDockRef = useRef<HTMLDivElement>(null);
 
   // Editor refs per paneId
@@ -671,9 +670,25 @@ export function Writer() {
             .catch(() => undefined);
         }
       }
-      void desk.researchBrowserClose().catch(() => undefined);
     };
   }, []);
+
+  const handleResearchUrlChange = useCallback((next: string) => {
+    setResearchUrl(next);
+    setResearchInput(next);
+  }, []);
+
+  const {
+    mode: researchMode,
+    openNow: openResearchWebview,
+    closeNow: closeResearchWebview,
+  } = useEmbeddedWebview({
+    slot: "research",
+    url: researchUrl,
+    active: researchOpen,
+    dockRef: researchDockRef,
+    onUrlChange: handleResearchUrlChange,
+  });
 
   // Open Research Browser helper
   const openResearchUrl = useCallback(
@@ -689,77 +704,10 @@ export function Writer() {
       setResearchUrl(safeUrl);
       setResearchInput(safeUrl);
       setResearchOpen(true);
-      window.requestAnimationFrame(() => {
-        const rect = researchDockRef.current?.getBoundingClientRect();
-        const x = rect ? rect.left : 600;
-        const y = rect ? rect.top : 100;
-        const w = rect && rect.width > 50 ? rect.width : 480;
-        const h = rect && rect.height > 50 ? rect.height : 600;
-        void desk
-          .researchBrowserOpen(url, x, y, w, h)
-          .then((mode) => {
-            setResearchMode(mode);
-            if (mode === "embedded") {
-              const hasOverlay = Boolean(
-                document.querySelector('[role="dialog"], aside[aria-label="Agent Drawer"]'),
-              );
-              if (hasOverlay) {
-                void desk.researchBrowserSetVisible(false).catch(() => undefined);
-              }
-            }
-          })
-          .catch((err: unknown) => pushToast(errorMessage(err), "error"));
-      });
+      await openResearchWebview(safeUrl);
     },
-    [pushToast],
+    [desk, openResearchWebview],
   );
-
-  // Sync embedded Research Browser bounds & auto-hide during any DOM modal or AgentDrawer
-  useEffect(() => {
-    if (!researchOpen || researchMode !== "embedded") {
-      return;
-    }
-    const syncBounds = () => {
-      const rect = researchDockRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      void desk
-        .researchBrowserBounds(rect.left, rect.top, rect.width, rect.height)
-        .catch(() => undefined);
-    };
-    const checkOverlay = () => {
-      const hasOverlay =
-        document.querySelector('[role="dialog"], aside[aria-label="Agent Drawer"]') !== null;
-      void desk.researchBrowserSetVisible(!hasOverlay).catch(() => undefined);
-    };
-
-    syncBounds();
-    checkOverlay();
-    const ro = new ResizeObserver(syncBounds);
-    if (researchDockRef.current) {
-      ro.observe(researchDockRef.current);
-    }
-    const mo = new MutationObserver(checkOverlay);
-    mo.observe(document.body, { childList: true, subtree: true });
-    window.addEventListener("resize", syncBounds);
-
-    return () => {
-      ro.disconnect();
-      mo.disconnect();
-      window.removeEventListener("resize", syncBounds);
-    };
-  }, [researchOpen, researchMode, leftOpen, rightOpen, panes.length]);
-
-  // Listen for live Research Browser URL updates from Rust
-  useEffect(() => {
-    if (!desk.isDesktop) return;
-    return desk.subscribe("research-url", (payload) => {
-      const next = payload.url;
-      if (typeof next === "string" && next.length > 0) {
-        setResearchUrl(next);
-        setResearchInput(next);
-      }
-    });
-  }, [desk]);
 
   // Listen for AgentDrawer co-authoring actions (Insert / Replace / Open Tab / Open Research)
   useEffect(() => {
@@ -1442,8 +1390,7 @@ export function Writer() {
             onClick={() => {
               if (researchOpen) {
                 setResearchOpen(false);
-                setResearchMode(null);
-                void desk.researchBrowserClose().catch(() => undefined);
+                void closeResearchWebview();
               } else {
                 void openResearchUrl(researchUrl);
               }
@@ -2395,8 +2342,7 @@ export function Writer() {
                   aria-label="Close Research Browser"
                   onClick={() => {
                     setResearchOpen(false);
-                    setResearchMode(null);
-                    void desk.researchBrowserClose().catch(() => undefined);
+                    void closeResearchWebview();
                   }}
                   className="rounded p-1 hover:bg-accent"
                 >

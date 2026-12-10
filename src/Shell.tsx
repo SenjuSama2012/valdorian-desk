@@ -1,9 +1,9 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
-import { Bot, Lock, Palette, PanelLeft, PanelLeftClose, Settings } from "lucide-react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { Bot, Lock, Palette, Settings } from "lucide-react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { DeskStatusBar } from "@/components/DeskStatusBar";
 import { ModeToggle } from "@/components/mode-toggle";
-import { RoomErrorBoundary } from "@/components/RoomErrorBoundary";
+import { ErrorBoundary, RoomErrorBoundary } from "@/components/RoomErrorBoundary";
 import { useDesk } from "@/desk";
 import { AmbientAudioProvider } from "@/focus/ambientAudio";
 import { MediaStatusProvider } from "@/focus/mediaStatus";
@@ -34,10 +34,8 @@ import {
   useDismissLayer,
   useGlobalShortcuts,
 } from "@/hooks/use-global-shortcuts";
-import { AgentDrawer } from "./AgentDrawer";
 import { DeskScopeProvider } from "./conclave/deskScope";
 import { TurnRegistryProvider, useTurnAlerts } from "./conclave/turnRegistry";
-import { BoardPane } from "./BoardPane";
 import { FactionEmblem } from "./emblems";
 import {
   CustodesCrest,
@@ -49,37 +47,11 @@ import { LookProvider, useLook, wornName } from "./look";
 import { deskRooms, roomByPath } from "./rooms";
 import "./shell.css";
 
-const mainRoomOrder = ["home", "focus", "boards", "calendar", "library", "writing-desk", "chat"] as const;
+const AgentDrawer = lazy(() =>
+  import("./AgentDrawer").then((m) => ({ default: m.AgentDrawer })),
+);
 
-function RoomPane({ pathname }: { pathname: string }) {
-  const [open, setOpen] = useState(true);
-  if (pathname !== "/boards") {
-    return null;
-  }
-  const toggle = (
-    <button
-      type="button"
-      className="inline-flex h-7 w-7 items-center justify-center rounded-[calc(var(--desk-radius)*0.6)] text-muted-foreground hover:bg-accent hover:text-foreground"
-      aria-expanded={open}
-      aria-label={open ? "Collapse board list" : "Expand board list"}
-      onClick={() => setOpen((current) => !current)}
-    >
-      {open ? <PanelLeftClose size={16} strokeWidth={1.5} /> : <PanelLeft size={16} strokeWidth={1.5} />}
-    </button>
-  );
-  return (
-    <aside
-      className={
-        open
-          ? "flex w-56 shrink-0 flex-col border-r border-border bg-card/70"
-          : "flex w-10 shrink-0 flex-col items-center border-r border-border bg-card/70 py-2"
-      }
-      aria-label="Boards"
-    >
-      {open ? <BoardPane corner={toggle} /> : toggle}
-    </aside>
-  );
-}
+const mainRoomOrder = ["home", "focus", "boards", "calendar", "library", "writing-desk", "chat"] as const;
 
 type ShellProps = {
   localLockEnabled?: boolean;
@@ -181,9 +153,24 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
     .map((id) => deskRooms.find((room) => room.id === id))
     .filter((room) => room !== undefined);
 
-  const closeAgentDrawer = useCallback(() => setAgentDrawerOpen(false), []);
+  const closeAgentDrawer = useCallback(() => {
+    setAgentDrawerOpen(false);
+    setDrawerPrompt(null);
+    setDrawerPreferredAgent(null);
+  }, []);
+  const toggleAgentDrawer = useCallback(() => {
+    setAgentDrawerOpen((open) => {
+      if (open) {
+        setDrawerPrompt(null);
+        setDrawerPreferredAgent(null);
+      }
+      return !open;
+    });
+  }, []);
   const handleOpenDrawer = useCallback(() => setAgentDrawerOpen(true), []);
-  useDismissLayer("agent-drawer", DISMISS_PRIORITY.agentDrawer, agentDrawerOpen, closeAgentDrawer);
+  useDismissLayer("agent-drawer", DISMISS_PRIORITY.agentDrawer, agentDrawerOpen, closeAgentDrawer, {
+    occludesWebview: true,
+  });
 
   const shortcutHandlers = useMemo(
     () => ({
@@ -191,9 +178,9 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
         void navigate(path);
       },
       onToggleSidebar: toggleSidebar,
-      onToggleAgentDrawer: () => setAgentDrawerOpen((open) => !open),
+      onToggleAgentDrawer: toggleAgentDrawer,
     }),
-    [navigate, toggleSidebar],
+    [navigate, toggleSidebar, toggleAgentDrawer],
   );
   useGlobalShortcuts(shortcutHandlers);
 
@@ -296,7 +283,6 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
       </Sidebar>
       <SidebarInset className="shell-inset">
         <div className="shell-body">
-          <RoomPane pathname={location.pathname} />
           <div className="shell-main">
             <header className="shell-head justify-between">
               {isCustodesSkin(paint) ? (
@@ -315,7 +301,7 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
               <div className="flex items-center gap-1">
                 <AgentsHeaderButton
                   agentDrawerOpen={agentDrawerOpen}
-                  onToggle={() => setAgentDrawerOpen((open) => !open)}
+                  onToggle={toggleAgentDrawer}
                 />
               </div>
             </header>
@@ -326,15 +312,33 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
                 </RoomErrorBoundary>
               </div>
               {agentDrawerOpen ? (
-                <AgentDrawer
-                  roomTitle={title}
-                  pathname={location.pathname}
-                  initialPrompt={drawerPrompt}
-                  preferredAgentName={drawerPreferredAgent}
-                  onConsumePrompt={() => setDrawerPrompt(null)}
-                  onConsumePreferredAgent={() => setDrawerPreferredAgent(null)}
-                  onClose={closeAgentDrawer}
-                />
+                <ErrorBoundary
+                  host={host}
+                  resetKey="agent-drawer"
+                  variant="panel"
+                  title="Agent Drawer hit an error"
+                >
+                  <Suspense
+                    fallback={
+                      <aside
+                        aria-label="Loading Agent Drawer"
+                        className="flex w-[410px] max-w-[92vw] shrink-0 items-center justify-center border-l border-border bg-card text-xs text-muted-foreground"
+                      >
+                        Loading Agent Drawer…
+                      </aside>
+                    }
+                  >
+                    <AgentDrawer
+                      roomTitle={title}
+                      pathname={location.pathname}
+                      initialPrompt={drawerPrompt}
+                      preferredAgentName={drawerPreferredAgent}
+                      onConsumePrompt={() => setDrawerPrompt(null)}
+                      onConsumePreferredAgent={() => setDrawerPreferredAgent(null)}
+                      onClose={closeAgentDrawer}
+                    />
+                  </Suspense>
+                </ErrorBoundary>
               ) : null}
             </div>
           </div>

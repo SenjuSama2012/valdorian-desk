@@ -12,6 +12,8 @@ import {
   ChevronRight,
   Columns3,
   Loader2,
+  PanelLeft,
+  PanelLeftClose,
   Pencil,
   Plus,
   Repeat,
@@ -24,10 +26,11 @@ import {
 import { DISMISS_PRIORITY, useDismissLayer, useHasBlockingModal } from "@/hooks/use-global-shortcuts";
 import { isEditableKeyboardEvent } from "@/home/homeModel";
 import { BoardPalette, ShortcutOverlay, cardTemplates, type PaletteEntry } from "../BoardKeys";
+import { BoardPane } from "../BoardPane";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { FactionCorners, isCustodesSkin } from "../faction/FactionSeam";
 import { useLook } from "../look";
-import { useOpenAgentDrawer, usePublishScope, useStoreRefresh } from "../conclave/deskScope";
+import { useOpenAgentDrawer, usePublishScope } from "../conclave/deskScope";
 import {
   formatStoredDate,
   formatStoredTime,
@@ -40,27 +43,24 @@ import {
   errorMessage,
   type BoardCard,
   type BoardColumn,
-  type BoardRecord,
   type CardDiabloLine,
   type CardEventRecord,
 } from "../desk";
 import { readDiabloDatePrompt } from "../diabloSync";
 import {
   adjacentColumnCardId,
-  boardQuery,
   cadenceLabel,
   cardMatches,
-  cardQuery,
   historyLine,
   parseDateFilterMode,
   pickCardAfterRemoval,
-  readBoardLink,
   sortBoardCards,
   type BoardDateFilterMode,
   type BoardSort,
   type BoardSortDir,
 } from "./boardModel";
 import { CardDate, CardTime, PriorityEntry } from "./CardPickers";
+import { useBoardsWorkspace } from "./useBoardsWorkspace";
 
 type BoardView = "active" | "completed" | "archive";
 
@@ -94,17 +94,48 @@ export function BoardsRoom() {
   const navigate = useNavigate();
   const openAgentDrawer = useOpenAgentDrawer();
 
-  const [boardId, setBoardId] = useState<number | null>(null);
-  const [boardList, setBoardList] = useState<BoardRecord[]>([]);
-  const [columns, setColumns] = useState<BoardColumn[]>([]);
-  const [cards, setCards] = useState<BoardCard[] | null>(null);
-  const [archived, setArchived] = useState<BoardCard[]>([]);
-  const [due, setDue] = useState<BoardCard[]>([]);
-  const [error, setError] = useState<string | null>(null);
+  const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() =>
+    typeof window !== "undefined" ? window.innerWidth <= 640 : false,
+  );
+  const [desktopPaneOpen, setDesktopPaneOpen] = useState(true);
+  const [compactPaneOpen, setCompactPaneOpen] = useState(false);
+  const compactPaneTriggerRef = useRef<HTMLButtonElement | null>(null);
 
+  useEffect(() => {
+    const onResize = () => {
+      const compact = window.innerWidth <= 640;
+      setIsCompactViewport(compact);
+      if (!compact) {
+        setCompactPaneOpen(false);
+      }
+    };
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const closeCompactPane = useCallback(() => {
+    setCompactPaneOpen(false);
+    window.setTimeout(() => {
+      compactPaneTriggerRef.current?.focus();
+    }, 0);
+  }, []);
+
+  useDismissLayer(
+    "boards-compact-pane",
+    DISMISS_PRIORITY.agentDrawer,
+    isCompactViewport && compactPaneOpen,
+    closeCompactPane,
+    { occludesWebview: true },
+  );
+
+  const [due, setDue] = useState<BoardCard[]>([]);
   const [view, setView] = useState<BoardView>(() =>
     new URLSearchParams(location.search).get("archive") === "1" ? "archive" : "active",
   );
+  useEffect(() => {
+    const urlArchive = new URLSearchParams(location.search).get("archive") === "1";
+    setView(urlArchive ? "archive" : "active");
+  }, [location.search]);
   const [titleQuery, setTitleQuery] = useState("");
   const [sortAxis, setSortAxis] = useState<BoardSort>("priority");
   const [sortDirection, setSortDirection] = useState<BoardSortDir>("asc");
@@ -139,6 +170,41 @@ export function BoardsRoom() {
   const [panelId, setPanelId] = useState<number | null>(null);
   const panelIdRef = useRef<number | null>(panelId);
   panelIdRef.current = panelId;
+
+  // Archive bulk selection
+  const [archiveChecked, setArchiveChecked] = useState<number[]>([]);
+
+  // Overlays & dialogs
+  const [cursorId, setCursorId] = useState<number | null>(null);
+
+  const {
+    groups: boardGroups,
+    boards: boardList,
+    boardId,
+    columns,
+    cards,
+    archived,
+    loading: workspaceLoading,
+    error,
+    setColumns,
+    setCards,
+    setArchived,
+    setError,
+    refreshWorkspace,
+  } = useBoardsWorkspace({
+    search: location.search,
+    locationState: location.state,
+    onBoardSwitched: () => {
+      setPanelId(null);
+      setArchiveChecked([]);
+      setDiabloThreads({});
+    },
+    onDeepLinkCard: (deepCardId) => {
+      setPanelId(deepCardId);
+      setCursorId(deepCardId);
+    },
+  });
+
   const boardIdRef = useRef<number | null>(boardId);
   boardIdRef.current = boardId;
   const hasBlockingModal = useHasBlockingModal();
@@ -151,11 +217,6 @@ export function BoardsRoom() {
   const [dispatchedIds, setDispatchedIds] = useState<Record<number, boolean>>({});
   const [diabloBusy, setDiabloBusy] = useState<number | null>(null);
 
-  // Archive bulk selection
-  const [archiveChecked, setArchiveChecked] = useState<number[]>([]);
-
-  // Overlays & dialogs
-  const [cursorId, setCursorId] = useState<number | null>(null);
   const [paletteOpen, setPaletteOpen] = useState(false);
   const [paletteQuery, setPaletteQuery] = useState("");
   const [paletteIndex, setPaletteIndex] = useState(0);
@@ -169,7 +230,6 @@ export function BoardsRoom() {
     | null
   >(null);
 
-  const loadSeq = useRef(0);
   const boardNow = useRef<number | null>(null);
   const filterRef = useRef<HTMLInputElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
@@ -244,85 +304,6 @@ export function BoardsRoom() {
           dirty: panelDirty,
         },
   );
-
-  const loadBoard = useCallback(async (id: number, ticket: number) => {
-    const [nextColumns, nextCards, nextArchived] = await Promise.all([
-      desk.listColumns(id),
-      desk.listBoardCards(id),
-      desk.listArchivedBoardCards(id),
-    ]);
-    if (ticket !== loadSeq.current) {
-      return;
-    }
-    setColumns(nextColumns);
-    setCards(nextCards);
-    setArchived(nextArchived);
-    setDiabloThreads({});
-  }, []);
-
-  useStoreRefresh(() => {
-    if (boardId === null) {
-      return;
-    }
-    loadSeq.current += 1;
-    void loadBoard(boardId, loadSeq.current).catch((err: unknown) => setError(errorMessage(err)));
-  });
-
-  // Load board list & resolve URL query (?board=X&card=Y&archive=1) or location.state
-  useEffect(() => {
-    let cancelled = false;
-    const stateLink = readBoardLink(location.state);
-    const urlBoard = boardQuery(location.search);
-    const urlCard = cardQuery(location.search);
-    const urlArchive = new URLSearchParams(location.search).get("archive") === "1";
-
-    setView(urlArchive ? "archive" : "active");
-
-    desk
-      .listBoards()
-      .then(async (boards) => {
-        if (cancelled) {
-          return;
-        }
-        setBoardList(boards);
-        const requested = stateLink?.boardId ?? urlBoard;
-        const chosen =
-          (requested !== null ? boards.find((item) => item.id === requested) : undefined) ??
-          boards[0];
-        if (!chosen) {
-          setBoardId(null);
-          setColumns([]);
-          setCards([]);
-          setArchived([]);
-          return;
-        }
-        const switched = chosen.id !== boardNow.current;
-        setBoardId(chosen.id);
-        if (switched) {
-          setPanelId(null);
-          setArchiveChecked([]);
-        }
-        loadSeq.current += 1;
-        await loadBoard(chosen.id, loadSeq.current);
-        if (cancelled) {
-          return;
-        }
-        const deepCardId = stateLink?.cardId ?? urlCard;
-        if (deepCardId !== null) {
-          setPanelId(deepCardId);
-          setCursorId(deepCardId);
-        }
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          setError(errorMessage(err));
-        }
-      });
-
-    return () => {
-      cancelled = true;
-    };
-  }, [location.search, location.state, loadBoard]);
 
   // Due reminders for current board
   useEffect(() => {
@@ -938,10 +919,98 @@ export function BoardsRoom() {
   })();
   const openColumnIndex = openCard !== null ? openColumnCardIds.indexOf(openCard.id) : -1;
 
+  const desktopPaneToggle = (
+    <button
+      type="button"
+      className="inline-flex h-7 w-7 items-center justify-center rounded-[calc(var(--desk-radius)*0.6)] text-muted-foreground hover:bg-accent hover:text-foreground"
+      aria-expanded={desktopPaneOpen}
+      aria-label={desktopPaneOpen ? "Collapse board list" : "Expand board list"}
+      onClick={() => setDesktopPaneOpen((current) => !current)}
+    >
+      {desktopPaneOpen ? (
+        <PanelLeftClose size={16} strokeWidth={1.5} aria-hidden="true" />
+      ) : (
+        <PanelLeft size={16} strokeWidth={1.5} aria-hidden="true" />
+      )}
+    </button>
+  );
+
   return (
+    <div className="relative flex h-full min-h-0 flex-1 overflow-hidden">
+      {/* Desktop Boards Rail */}
+      {!isCompactViewport ? (
+        <aside
+          className={
+            desktopPaneOpen
+              ? "flex w-56 shrink-0 flex-col border-r border-border bg-card/70"
+              : "flex w-10 shrink-0 flex-col items-center border-r border-border bg-card/70 py-2"
+          }
+          aria-label="Boards"
+        >
+          {desktopPaneOpen ? (
+            <BoardPane
+              corner={desktopPaneToggle}
+              groups={boardGroups}
+              boards={boardList}
+              onMutated={() => refreshWorkspace()}
+            />
+          ) : (
+            desktopPaneToggle
+          )}
+        </aside>
+      ) : null}
+
+      {/* Compact (<= 640px) Boards Drawer */}
+      {isCompactViewport && compactPaneOpen ? (
+        <>
+          <div
+            className="fixed inset-0 z-30 bg-background/50 backdrop-blur-[1px]"
+            aria-hidden="true"
+            onClick={closeCompactPane}
+          />
+          <aside
+            role="dialog"
+            aria-modal="true"
+            aria-label="Boards"
+            className="fixed inset-y-0 left-0 z-40 flex w-64 max-w-[85vw] flex-col border-r border-border bg-card shadow-xl"
+          >
+            <BoardPane
+              groups={boardGroups}
+              boards={boardList}
+              onMutated={() => refreshWorkspace()}
+              onBoardSelected={closeCompactPane}
+              corner={
+                <button
+                  type="button"
+                  aria-label="Close board list"
+                  onClick={closeCompactPane}
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-[calc(var(--desk-radius)*0.6)] text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  <X size={15} strokeWidth={1.5} aria-hidden="true" />
+                </button>
+              }
+            />
+          </aside>
+        </>
+      ) : null}
+
     <main className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       {/* Unified Board Toolbar */}
       <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card/60 px-4 py-2 text-xs">
+        <div className="flex items-center gap-2">
+          {isCompactViewport ? (
+            <button
+              ref={compactPaneTriggerRef}
+              type="button"
+              aria-expanded={compactPaneOpen}
+              aria-label="Open board list"
+              onClick={() => setCompactPaneOpen(true)}
+              className="inline-flex h-7 items-center gap-1 rounded-[calc(var(--desk-radius)*0.6)] border border-border bg-background px-2 text-xs text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <PanelLeft size={14} strokeWidth={1.5} aria-hidden="true" />
+              <span>Boards</span>
+            </button>
+          ) : null}
         <div
           className="inline-flex rounded-[calc(var(--desk-radius)*0.6)] border border-border bg-background p-0.5"
           role="tablist"
@@ -987,6 +1056,7 @@ export function BoardsRoom() {
             <Archive size={12} strokeWidth={1.5} aria-hidden="true" />
             Archive ({archived.length})
           </button>
+        </div>
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
@@ -1126,10 +1196,18 @@ export function BoardsRoom() {
 
       {/* Main Content Stage */}
       <div className="min-h-0 flex-1 overflow-auto">
-        {cards === null && error === null ? (
+        {(workspaceLoading || cards === null) && error === null ? (
           <div className="flex h-48 items-center justify-center gap-2 text-sm text-muted-foreground">
             <Loader2 size={16} className="animate-spin" aria-hidden="true" />
             Opening board…
+          </div>
+        ) : boardId === null ? (
+          <div className="flex h-64 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
+            <Columns3 size={24} className="opacity-40" aria-hidden="true" />
+            <p className="font-medium text-foreground">No boards yet</p>
+            <p className="max-w-xs">
+              Create a board in the Boards list to start organizing columns and cards.
+            </p>
           </div>
         ) : view === "archive" ? (
           <section className="mx-auto max-w-3xl space-y-3 p-4" aria-label="Archive">
@@ -2275,5 +2353,6 @@ export function BoardsRoom() {
         />
       ) : null}
     </main>
+    </div>
   );
 }

@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { X } from "lucide-react";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import { Markdown } from "../markdown";
@@ -15,6 +16,7 @@ export function ProseCompareModal({
   keepLabel = "Keep Mine",
   onApply,
   onKeep,
+  onDismiss,
 }: {
   heading: string;
   subtitle: string;
@@ -28,8 +30,12 @@ export function ProseCompareModal({
   keepLabel?: string;
   onApply: () => void;
   onKeep: () => void;
+  /** Optional cancel handler for Esc / X close without writing to disk. Falls back to `onKeep`. */
+  onDismiss?: () => void;
 }) {
-  useDismissLayer("lyceum-prose-compare", DISMISS_PRIORITY.blockingModal, true, onKeep);
+  const modalId = useId();
+  const handleDismiss = onDismiss ?? onKeep;
+  useDismissLayer(`lyceum-prose-compare-${modalId}`, DISMISS_PRIORITY.blockingModal, true, handleDismiss);
 
   return (
     <div
@@ -47,7 +53,7 @@ export function ProseCompareModal({
           <button
             type="button"
             aria-label="Close comparison"
-            onClick={onKeep}
+            onClick={handleDismiss}
             className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
             <X size={15} aria-hidden="true" />

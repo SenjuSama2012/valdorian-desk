@@ -56,6 +56,7 @@ export function BoardPalette({
       <div
         className="palette"
         role="dialog"
+        aria-modal="true"
         aria-label="Command palette"
         onClick={(event) => event.stopPropagation()}
       >
@@ -95,6 +96,7 @@ export function ShortcutOverlay({ onClose }: { onClose: () => void }) {
       <div
         className="palette shortcut-sheet"
         role="dialog"
+        aria-modal="true"
         aria-label="Keyboard shortcuts"
         onClick={(event) => event.stopPropagation()}
       >

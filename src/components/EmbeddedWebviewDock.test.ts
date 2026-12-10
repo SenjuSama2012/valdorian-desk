@@ -1,0 +1,181 @@
+import { describe, expect, test } from "bun:test";
+import { lockDeskNow } from "@/App";
+import { createPreviewDeskClient } from "@/desk/previewAdapter";
+import {
+  countWebviewOcclusions,
+  DISMISS_PRIORITY,
+  pickHighestDismiss,
+  type DismissEntry,
+} from "@/hooks/use-global-shortcuts";
+import { createWebviewController, sanitizeWebviewError } from "./EmbeddedWebviewDock";
+
+describe("DismissStack occlusion & LIFO tie-breaking", () => {
+  test("counts blockingModal and explicit occludesWebview layers, ignoring activeTurnStop and searchBar", () => {
+    const entries: DismissEntry[] = [
+      { id: "mcp", priority: DISMISS_PRIORITY.blockingModal, dismiss: () => undefined },
+      {
+        id: "agent-drawer",
+        priority: DISMISS_PRIORITY.agentDrawer,
+        dismiss: () => undefined,
+        occludesWebview: true,
+      },
+      {
+        id: "calibre-settings",
+        priority: DISMISS_PRIORITY.contextMenu,
+        dismiss: () => undefined,
+        occludesWebview: true,
+      },
+      { id: "active-stop", priority: DISMISS_PRIORITY.activeTurnStop, dismiss: () => undefined },
+      { id: "search-bar", priority: DISMISS_PRIORITY.searchBar, dismiss: () => undefined },
+    ];
+    expect(countWebviewOcclusions(entries)).toBe(3);
+
+    expect(
+      countWebviewOcclusions([
+        { id: "active-stop", priority: DISMISS_PRIORITY.activeTurnStop, dismiss: () => undefined },
+        { id: "search-bar", priority: DISMISS_PRIORITY.searchBar, dismiss: () => undefined },
+      ]),
+    ).toBe(0);
+  });
+
+  test("pickHighestDismiss breaks equal-priority ties in LIFO order", () => {
+    const picked = pickHighestDismiss([
+      { id: "older", priority: DISMISS_PRIORITY.agentDrawer, dismiss: () => undefined },
+      { id: "newer", priority: DISMISS_PRIORITY.agentDrawer, dismiss: () => undefined },
+    ]);
+    expect(picked?.id).toBe("newer");
+  });
+});
+
+describe("createWebviewController", () => {
+  test("rejects unsafe URLs before calling host open", async () => {
+    const host = createPreviewDeskClient();
+    let opened = 0;
+    host.researchBrowserOpen = async () => {
+      opened += 1;
+      return "embedded";
+    };
+    const errors: string[] = [];
+    const ctrl = createWebviewController({
+      host,
+      slot: "research",
+      getRect: () => ({ x: 0, y: 0, width: 400, height: 500 }),
+      getOcclusionCount: () => 0,
+      onModeChange: () => undefined,
+      onError: (msg) => errors.push(msg),
+    });
+
+    await ctrl.open("javascript:alert(1)");
+    await ctrl.open("file:///etc/passwd");
+    expect(opened).toBe(0);
+    expect(errors.length).toBe(2);
+  });
+
+  test("closes webview if disposed while open() is in flight", async () => {
+    const host = createPreviewDeskClient();
+    let resolveOpen: ((mode: "embedded") => void) | null = null;
+    let closeCalls = 0;
+    host.researchBrowserOpen = () =>
+      new Promise((resolve) => {
+        resolveOpen = resolve;
+      });
+    host.researchBrowserClose = async () => {
+      closeCalls += 1;
+    };
+
+    const ctrl = createWebviewController({
+      host,
+      slot: "research",
+      getRect: () => ({ x: 0, y: 0, width: 400, height: 500 }),
+      getOcclusionCount: () => 0,
+      onModeChange: () => undefined,
+      onError: () => undefined,
+    });
+
+    const openPromise = ctrl.open("https://example.com");
+    ctrl.dispose(); // triggers immediate close
+    expect(closeCalls).toBe(1);
+
+    resolveOpen?.("embedded");
+    await openPromise;
+    // In-flight resolution sees !mounted and calls close again to clean up the spawned window
+    expect(closeCalls).toBe(2);
+  });
+
+  test("deduplicates setVisible calls and responds to occlusion count changes", async () => {
+    const host = createPreviewDeskClient();
+    const visibleCalls: boolean[] = [];
+    host.calibreBrowserOpen = async () => "embedded";
+    host.calibreBrowserSetVisible = async (visible) => {
+      visibleCalls.push(visible);
+    };
+
+    let occlusions = 0;
+    const ctrl = createWebviewController({
+      host,
+      slot: "calibre",
+      getRect: () => ({ x: 0, y: 0, width: 800, height: 600 }),
+      getOcclusionCount: () => occlusions,
+      onModeChange: () => undefined,
+      onError: () => undefined,
+    });
+
+    await ctrl.open("https://books.example.com");
+    expect(visibleCalls).toEqual([true]);
+
+    // Same occlusion count -> deduplicated (no IPC spam)
+    ctrl.reconcileVisibility(false);
+    expect(visibleCalls).toEqual([true]);
+
+    // Overlay opens -> hides webview once
+    occlusions = 1;
+    ctrl.reconcileVisibility(false);
+    ctrl.reconcileVisibility(false);
+    expect(visibleCalls).toEqual([true, false]);
+
+    // Overlay closes -> restores webview once
+    occlusions = 0;
+    ctrl.reconcileVisibility(false);
+    expect(visibleCalls).toEqual([true, false, true]);
+  });
+
+  test("strips URL userinfo and query parameters from webview error messages", () => {
+    const sanitized = sanitizeWebviewError(
+      "Failed to load https://alice:secret@books.example.com/read?token=abc123#page2",
+    );
+    expect(sanitized).not.toContain("secret");
+    expect(sanitized).not.toContain("token=abc123");
+    expect(sanitized).toContain("https://books.example.com/read");
+  });
+});
+
+describe("lockDeskNow", () => {
+  test("closes both native webviews BEFORE invoking localLockLockNow and guards re-entrancy", async () => {
+    const host = createPreviewDeskClient();
+    const order: string[] = [];
+    let releaseClose: (() => void) | null = null;
+
+    host.researchBrowserClose = () =>
+      new Promise<void>((resolve) => {
+        order.push("research-close");
+        releaseClose = resolve;
+      });
+    host.calibreBrowserClose = async () => {
+      order.push("calibre-close");
+    };
+    host.localLockLockNow = async () => {
+      order.push("lock-now");
+    };
+
+    const p1 = lockDeskNow(host);
+    const p2 = lockDeskNow(host); // re-entrant call shares in-flight promise
+    expect(p1).toBe(p2);
+
+    releaseClose?.();
+    await p1;
+
+    expect(order.indexOf("research-close")).toBeLessThan(order.indexOf("lock-now"));
+    expect(order.indexOf("calibre-close")).toBeLessThan(order.indexOf("lock-now"));
+    expect(order.filter((item) => item === "lock-now").length).toBe(1);
+  });
+});
