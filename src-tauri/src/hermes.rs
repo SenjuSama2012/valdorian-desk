@@ -57,16 +57,223 @@ pub(crate) trait HermesPort: Send + Sync + 'static {
         session_id: Option<&str>,
         on_event: Arc<dyn Fn(StreamEvent) + Send + Sync>,
         cancel: TurnCancel,
+        turn_ctx: Option<StreamTurnContext>,
     ) -> Result<TurnText, String>;
+    fn respond_approval(
+        &self,
+        _endpoint: &str,
+        _profile: Option<&str>,
+        _env_path: Option<&str>,
+        _run_id: &str,
+        _choice: &str,
+    ) -> Result<ApprovalDecisionResult, String> {
+        Err("Approval response is not supported by this Hermes port.".to_string())
+    }
+    fn stop_run(
+        &self,
+        _endpoint: &str,
+        _profile: Option<&str>,
+        _env_path: Option<&str>,
+        _run_id: &str,
+    ) {
+    }
 }
 
-/// One piece of an OpenAI-style chat stream.
+/// Optional Turn Engine context linking an active SSE stream to `ActiveRunRegistry`.
+#[derive(Clone)]
+pub(crate) struct StreamTurnContext {
+    pub turn_id: String,
+    pub registry: Arc<crate::turn_registry::ActiveRunRegistry>,
+    pub approval_wakeup: Arc<tokio::sync::Notify>,
+}
+
+/// Typed approval request pushed from a Hermes `event: approval.request` SSE frame.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ApprovalRequestPayload {
+    pub approval_id: String,
+    pub run_id: String,
+    pub agent_name: String,
+    pub host_label: String,
+    pub tool: String,
+    pub risk: String,
+    pub command: String,
+    pub description: String,
+    pub choices: Vec<String>,
+    pub expires_at_ms: i64,
+}
+
+/// Result returned to the glass after posting an approval decision to Hermes.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub(crate) struct ApprovalDecisionResult {
+    pub status: String,
+    pub choice: String,
+    pub message: Option<String>,
+}
+
+/// Snapshot returned by `list_active_turns` to re-hydrate the frontend Turn Engine after reload/unlock.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub(crate) struct ActiveTurnSnapshot {
+    pub turn_id: String,
+    pub target_key: String,
+    pub agent_id: i64,
+    pub agent_name: String,
+    pub started_at_ms: i64,
+    pub content: String,
+    pub reasoning: String,
+    pub tool_calls: Vec<focus_core::PersistedToolCall>,
+    pub pending_approval: Option<ApprovalRequestPayload>,
+}
+
+/// One piece of an OpenAI-style / Hermes chat stream.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct StreamEvent {
     pub kind: StreamKind,
     pub text: String,
     pub prompt_tokens: i64,
     pub completion_tokens: i64,
+    pub agent_name: Option<String>,
+    pub tool_call: Option<focus_core::PersistedToolCall>,
+    pub approval: Option<ApprovalRequestPayload>,
+    pub approval_id: Option<String>,
+    pub approval_choice: Option<String>,
+    pub stopped: Option<bool>,
+}
+
+impl StreamEvent {
+    pub(crate) fn simple(kind: StreamKind, text: String) -> Self {
+        Self {
+            kind,
+            text,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            agent_name: None,
+            tool_call: None,
+            approval: None,
+            approval_id: None,
+            approval_choice: None,
+            stopped: None,
+        }
+    }
+
+    pub(crate) fn usage(prompt_tokens: i64, completion_tokens: i64) -> Self {
+        Self {
+            kind: StreamKind::Usage,
+            text: String::new(),
+            prompt_tokens,
+            completion_tokens,
+            agent_name: None,
+            tool_call: None,
+            approval: None,
+            approval_id: None,
+            approval_choice: None,
+            stopped: None,
+        }
+    }
+
+    pub(crate) fn tool_event(kind: StreamKind, call: focus_core::PersistedToolCall) -> Self {
+        Self {
+            kind,
+            text: call.name.clone(),
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            agent_name: None,
+            tool_call: Some(call),
+            approval: None,
+            approval_id: None,
+            approval_choice: None,
+            stopped: None,
+        }
+    }
+
+    pub(crate) fn approval_request(payload: ApprovalRequestPayload) -> Self {
+        Self {
+            kind: StreamKind::ApprovalRequest,
+            text: String::new(),
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            agent_name: Some(payload.agent_name.clone()),
+            tool_call: None,
+            approval: Some(payload),
+            approval_id: None,
+            approval_choice: None,
+            stopped: None,
+        }
+    }
+
+    pub(crate) fn approval_resolved(approval_id: String, choice: String) -> Self {
+        Self {
+            kind: StreamKind::ApprovalResolved,
+            text: String::new(),
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            agent_name: None,
+            tool_call: None,
+            approval: None,
+            approval_id: Some(approval_id),
+            approval_choice: Some(choice),
+            stopped: None,
+        }
+    }
+
+    pub(crate) fn speaker_start(agent_name: String) -> Self {
+        Self {
+            kind: StreamKind::SpeakerStart,
+            text: String::new(),
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            agent_name: Some(agent_name),
+            tool_call: None,
+            approval: None,
+            approval_id: None,
+            approval_choice: None,
+            stopped: None,
+        }
+    }
+
+    pub(crate) fn step_done(agent_name: String) -> Self {
+        Self {
+            kind: StreamKind::StepDone,
+            text: String::new(),
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            agent_name: Some(agent_name),
+            tool_call: None,
+            approval: None,
+            approval_id: None,
+            approval_choice: None,
+            stopped: None,
+        }
+    }
+
+    pub(crate) fn done(stopped: bool) -> Self {
+        Self {
+            kind: StreamKind::Done,
+            text: String::new(),
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            agent_name: None,
+            tool_call: None,
+            approval: None,
+            approval_id: None,
+            approval_choice: None,
+            stopped: Some(stopped),
+        }
+    }
+
+    pub(crate) fn error(message: String) -> Self {
+        Self {
+            kind: StreamKind::Error,
+            text: message,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            agent_name: None,
+            tool_call: None,
+            approval: None,
+            approval_id: None,
+            approval_choice: None,
+            stopped: None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -74,7 +281,15 @@ pub(crate) enum StreamKind {
     Delta,
     Reasoning,
     Tool,
+    ToolProgress,
+    Status,
     Usage,
+    ApprovalRequest,
+    ApprovalResolved,
+    SpeakerStart,
+    StepDone,
+    Done,
+    Error,
 }
 
 /// Stop signal for one streamed turn. Sending `true` aborts the in-flight read.
@@ -88,12 +303,15 @@ pub(crate) fn turn_stopped(cancel: &TurnCancel) -> bool {
     *cancel.borrow()
 }
 
-/// The assistant text collected from one streamed turn.
-#[derive(Clone, Debug, PartialEq, Eq)]
+/// The assistant output & Turn Record metadata collected from one streamed turn.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub(crate) struct TurnText {
     pub content: String,
+    pub reasoning: Option<String>,
+    pub tool_calls: Vec<focus_core::PersistedToolCall>,
     pub prompt_tokens: i64,
     pub completion_tokens: i64,
+    pub elapsed_ms: i64,
     pub stopped: bool,
 }
 
@@ -101,26 +319,54 @@ pub(crate) struct TurnText {
 #[derive(Clone, Debug, serde::Serialize)]
 pub(crate) struct AgentStreamPayload {
     pub turn_id: String,
+    pub target_key: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub agent_name: Option<String>,
     pub kind: String,
     pub text: String,
     pub prompt_tokens: i64,
     pub completion_tokens: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub tool_call: Option<focus_core::PersistedToolCall>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval: Option<ApprovalRequestPayload>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub approval_choice: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub stopped: Option<bool>,
 }
 
 impl AgentStreamPayload {
-    pub(crate) fn from_event(turn_id: &str, event: &StreamEvent) -> Self {
+    pub(crate) fn from_event(turn_id: &str, target_key: &str, event: &StreamEvent) -> Self {
         let kind = match event.kind {
             StreamKind::Delta => "delta",
             StreamKind::Reasoning => "reasoning",
             StreamKind::Tool => "tool",
+            StreamKind::ToolProgress => "tool_progress",
+            StreamKind::Status => "status",
             StreamKind::Usage => "usage",
+            StreamKind::ApprovalRequest => "approval_request",
+            StreamKind::ApprovalResolved => "approval_resolved",
+            StreamKind::SpeakerStart => "speaker_start",
+            StreamKind::StepDone => "step_done",
+            StreamKind::Done => "done",
+            StreamKind::Error => "error",
         };
         Self {
             turn_id: turn_id.to_string(),
+            target_key: target_key.to_string(),
+            agent_name: event.agent_name.clone(),
             kind: kind.to_string(),
             text: event.text.clone(),
             prompt_tokens: event.prompt_tokens,
             completion_tokens: event.completion_tokens,
+            tool_call: event.tool_call.clone(),
+            approval: event.approval.clone(),
+            approval_id: event.approval_id.clone(),
+            approval_choice: event.approval_choice.clone(),
+            stopped: event.stopped,
         }
     }
 }
@@ -229,15 +475,19 @@ pub struct HermesClient {
 
 impl HermesClient {
     pub fn new(config: HermesConfig) -> Result<Self, String> {
+        let resolver = Arc::new(crate::net_guard::HermesDnsResolver);
         let http = Client::builder()
             .timeout(std::time::Duration::from_secs(120))
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(Arc::clone(&resolver))
             .build()
             .map_err(|e| e.to_string())?;
         let stream_http = reqwest::Client::builder()
-            .connect_timeout(std::time::Duration::from_secs(15))
-            .read_timeout(std::time::Duration::from_secs(60))
+            .connect_timeout(std::time::Duration::from_secs(10))
+            .no_proxy()
             .redirect(reqwest::redirect::Policy::none())
+            .dns_resolver(resolver)
             .build()
             .map_err(|err| err.to_string())?;
         Ok(Self {
@@ -388,8 +638,12 @@ impl HermesClient {
             .map_err(|err| err.to_string())?;
         if !response.status().is_success() {
             let status = response.status();
-            let text = response.text().unwrap_or_default();
-            return Err(format!("POST {url} failed: HTTP {status} {text}"));
+            let text = read_capped_body(response, MAX_ERROR_BODY_BYTES);
+            return Err(format_redacted_http_error(
+                &format!("POST {url} failed"),
+                status,
+                &text,
+            ));
         }
         let completion: ChatCompletion = response.json().map_err(|err| err.to_string())?;
         completion
@@ -426,21 +680,33 @@ impl HermesClient {
     }
 
     fn bearer_for(&self, agent: &AgentSummary) -> Result<String, String> {
+        self.bearer_for_parts(
+            agent.endpoint.as_deref().unwrap_or(""),
+            agent.profile.as_deref(),
+            agent.env_path.as_deref(),
+        )
+    }
+
+    fn bearer_for_parts(
+        &self,
+        endpoint: &str,
+        profile: Option<&str>,
+        env_path: Option<&str>,
+    ) -> Result<String, String> {
         let root = self
             .config
             .env_path
             .parent()
             .filter(|parent| !parent.as_os_str().is_empty())
             .unwrap_or_else(|| Path::new(""));
-        if let Some(path) = agent.env_path.as_deref().filter(|path| !path.is_empty()) {
+        if let Some(path) = env_path.filter(|path| !path.is_empty()) {
             let resolved = self.resolve_env_path(path)?;
             return read_env_value(&resolved, "API_SERVER_KEY").ok_or_else(|| {
                 format!("No API_SERVER_KEY in {}", redact_env_path(root, &resolved))
             });
         }
-        let endpoint = agent.endpoint.as_deref().unwrap_or("");
         if is_local_machine_url(endpoint) || same_origin(endpoint, &self.config.mainrig_base) {
-            if let Some(profile) = agent.profile.as_deref().filter(|p| !p.is_empty()) {
+            if let Some(profile) = profile.filter(|p| !p.is_empty()) {
                 if let Some(token) = self.profile_token(profile) {
                     return Ok(token);
                 }
@@ -468,6 +734,84 @@ impl HermesClient {
         Err("No API_SERVER_KEY configured for this remote gateway. Set an API key on the gateway card.".to_string())
     }
 
+    /// Answer an in-flight Hermes `approval.request` (`choice` must be `"once"` or `"deny"`).
+    pub(crate) fn respond_approval(
+        &self,
+        endpoint: &str,
+        profile: Option<&str>,
+        env_path: Option<&str>,
+        run_id: &str,
+        choice: &str,
+    ) -> Result<ApprovalDecisionResult, String> {
+        if choice != "once" && choice != "deny" {
+            return Err("Invalid approval decision".to_string());
+        }
+        let clean_run_id = validate_run_id(run_id)?;
+        let v1_base = validate_agent_endpoint(endpoint)?;
+        let token = self.bearer_for_parts(&v1_base, profile, env_path)?;
+        let url = format!("{}/runs/{clean_run_id}/approval", v1_base.trim_end_matches('/'));
+        let response = self
+            .http
+            .post(&url)
+            .timeout(std::time::Duration::from_secs(15))
+            .bearer_auth(&token)
+            .json(&json!({ "choice": choice }))
+            .send()
+            .map_err(|err| redact_and_cap_error(&err.to_string()))?;
+        let status = response.status();
+        let body = read_capped_body(response, MAX_ERROR_BODY_BYTES);
+        if status.is_success() {
+            return Ok(ApprovalDecisionResult {
+                status: "applied".to_string(),
+                choice: choice.to_string(),
+                message: None,
+            });
+        }
+        if status.as_u16() == 404 || status.as_u16() == 409 {
+            return Ok(ApprovalDecisionResult {
+                status: "expired".to_string(),
+                choice: "expired".to_string(),
+                message: Some(
+                    "Approval already expired or resolved on the Hermes gateway.".to_string(),
+                ),
+            });
+        }
+        Err(format_redacted_http_error(
+            "Hermes approval request failed",
+            status,
+            &body,
+        ))
+    }
+
+    /// Best-effort graceful server-side stop for an active Hermes run.
+    pub(crate) fn stop_run(
+        &self,
+        endpoint: &str,
+        profile: Option<&str>,
+        env_path: Option<&str>,
+        run_id: &str,
+    ) {
+        let Ok(clean_run_id) = validate_run_id(run_id) else {
+            return;
+        };
+        let Ok(v1_base) = validate_agent_endpoint(endpoint) else {
+            return;
+        };
+        let Ok(token) = self.bearer_for_parts(&v1_base, profile, env_path) else {
+            return;
+        };
+        let url = format!("{}/runs/{clean_run_id}/stop", v1_base.trim_end_matches('/'));
+        if let Ok(resp) = self
+            .http
+            .post(&url)
+            .timeout(std::time::Duration::from_secs(3))
+            .bearer_auth(&token)
+            .send()
+        {
+            let _ = read_capped_body(resp, MAX_ERROR_BODY_BYTES);
+        }
+    }
+
     /// Stream one chat completion. A non-event-stream body is read as a single JSON completion.
     pub(crate) async fn stream_chat(
         &self,
@@ -476,13 +820,14 @@ impl HermesClient {
         session_id: Option<&str>,
         on_event: &(dyn Fn(StreamEvent) + Send + Sync),
         cancel: &mut TurnCancel,
+        turn_ctx: Option<StreamTurnContext>,
     ) -> Result<TurnText, String> {
+        let started = std::time::Instant::now();
         if turn_stopped(cancel) {
             return Ok(TurnText {
-                content: String::new(),
-                prompt_tokens: 0,
-                completion_tokens: 0,
                 stopped: true,
+                elapsed_ms: elapsed_ms_since(started),
+                ..TurnText::default()
             });
         }
         let endpoint = agent
@@ -523,18 +868,23 @@ impl HermesClient {
                 }
             } => {
                 return Ok(TurnText {
-                    content: String::new(),
-                    prompt_tokens: 0,
-                    completion_tokens: 0,
                     stopped: true,
+                    elapsed_ms: elapsed_ms_since(started),
+                    ..TurnText::default()
                 });
             }
-            sent = request.send() => sent.map_err(|err| err.to_string())?,
+            sent = request.send() => sent.map_err(|err| redact_and_cap_error(&err.to_string()))?,
         };
         if !response.status().is_success() {
             let status = response.status();
-            let text = response.text().await.unwrap_or_default();
-            return Err(format!("POST {url} failed: HTTP {status} {text}"));
+            let text = read_capped_body_async(response, MAX_ERROR_BODY_BYTES)
+                .await
+                .unwrap_or_default();
+            return Err(format_redacted_http_error(
+                &format!("POST {url} failed"),
+                status,
+                &text,
+            ));
         }
         let is_sse = response
             .headers()
@@ -542,71 +892,104 @@ impl HermesClient {
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| value.to_ascii_lowercase().contains("text/event-stream"));
         if !is_sse {
-            let text = response.text().await.map_err(|err| err.to_string())?;
-            return finish_json(&text, on_event);
+            let text = read_capped_body_async(response, MAX_CONTENT_BYTES).await?;
+            let mut turn = finish_json(&text, on_event)?;
+            turn.elapsed_ms = elapsed_ms_since(started);
+            return Ok(turn);
         }
+
         let mut response = response;
-        let mut buffer = String::new();
-        let mut content = String::new();
-        let mut prompt_tokens = 0_i64;
-        let mut completion_tokens = 0_i64;
+        let mut raw_buf: Vec<u8> = Vec::new();
+        let mut acc = StreamAccumulator::new(agent.name.clone(), endpoint.clone(), turn_ctx.clone());
+        let fallback_wakeup = Arc::new(tokio::sync::Notify::new());
+        let approval_wakeup = turn_ctx
+            .as_ref()
+            .map(|ctx| Arc::clone(&ctx.approval_wakeup))
+            .unwrap_or(fallback_wakeup);
+        let mut idle_deadline =
+            tokio::time::Instant::now() + std::time::Duration::from_secs(STREAM_IDLE_TIMEOUT_SECS);
+
         loop {
             if turn_stopped(cancel) {
-                return Ok(TurnText {
-                    content,
-                    prompt_tokens,
-                    completion_tokens,
-                    stopped: true,
-                });
+                return Ok(acc.finish(true, elapsed_ms_since(started)));
             }
+            let pending_deadline_ms = turn_ctx
+                .as_ref()
+                .and_then(|ctx| ctx.registry.pending_approval_deadline(&ctx.turn_id));
+            let wait_until = if let Some((_, expires_at_ms, in_flight)) = pending_deadline_ms {
+                if in_flight {
+                    idle_deadline
+                } else {
+                    let remaining_ms = expires_at_ms
+                        .saturating_sub(crate::turn_registry::now_unix_ms())
+                        .clamp(10, MAX_APPROVAL_WAIT_SECS * 1000);
+                    tokio::time::Instant::now()
+                        + std::time::Duration::from_millis(remaining_ms as u64)
+                }
+            } else {
+                idle_deadline
+            };
+
             let chunk = tokio::select! {
                 biased;
                 changed = cancel.changed() => {
                     let _ = changed;
-                    return Ok(TurnText {
-                        content,
-                        prompt_tokens,
-                        completion_tokens,
-                        stopped: true,
-                    });
+                    return Ok(acc.finish(true, elapsed_ms_since(started)));
                 }
-                chunk = response.chunk() => chunk.map_err(|err| err.to_string())?,
+                () = approval_wakeup.notified() => {
+                    idle_deadline = tokio::time::Instant::now()
+                        + std::time::Duration::from_secs(STREAM_IDLE_TIMEOUT_SECS);
+                    continue;
+                }
+                () = tokio::time::sleep_until(wait_until) => {
+                    if let Some((_, _, in_flight)) = pending_deadline_ms {
+                        if in_flight {
+                            idle_deadline = tokio::time::Instant::now()
+                                + std::time::Duration::from_secs(STREAM_IDLE_TIMEOUT_SECS);
+                            continue;
+                        }
+                        if let Some(ref ctx) = turn_ctx {
+                            if let Some((_, expired_id)) = ctx.registry.expire_pending_approval_if_due(
+                                &ctx.turn_id,
+                                crate::turn_registry::now_unix_ms(),
+                            ) {
+                                on_event(StreamEvent::approval_resolved(
+                                    expired_id,
+                                    "expired".to_string(),
+                                ));
+                                idle_deadline = tokio::time::Instant::now()
+                                    + std::time::Duration::from_secs(STREAM_IDLE_TIMEOUT_SECS);
+                                continue;
+                            }
+                        }
+                        // Wall-clock lag or concurrent resolution — re-evaluate cleanly without killing the stream.
+                        continue;
+                    }
+                    return Err("Hermes stream timed out waiting for output.".to_string());
+                }
+                chunk = response.chunk() => chunk.map_err(|err| redact_and_cap_error(&err.to_string()))?,
             };
+            idle_deadline =
+                tokio::time::Instant::now() + std::time::Duration::from_secs(STREAM_IDLE_TIMEOUT_SECS);
+
             let Some(chunk) = chunk else {
-                if !buffer.is_empty() {
-                    buffer.push_str("\n\n");
-                    let _ = drain_sse(
-                        &mut buffer,
-                        &mut content,
-                        &mut prompt_tokens,
-                        &mut completion_tokens,
-                        on_event,
-                    );
+                if !raw_buf.is_empty() {
+                    raw_buf.extend_from_slice(b"\n\n");
+                    let _ = drain_sse_bytes(&mut raw_buf, &mut acc, on_event)?;
                 }
-                return Ok(TurnText {
-                    content,
-                    prompt_tokens,
-                    completion_tokens,
-                    stopped: false,
-                });
+                return Ok(acc.finish(false, elapsed_ms_since(started)));
             };
-            buffer.push_str(&String::from_utf8_lossy(&chunk).replace("\r\n", "\n"));
-            if !drain_sse(
-                &mut buffer,
-                &mut content,
-                &mut prompt_tokens,
-                &mut completion_tokens,
-                on_event,
-            ) {
+            if raw_buf.len().saturating_add(chunk.len()) > MAX_SSE_BUFFER_BYTES {
+                let msg = "Hermes SSE frame exceeded 256 KiB limit.".to_string();
+                on_event(StreamEvent::error(msg.clone()));
+                return Err(msg);
+            }
+            raw_buf.extend_from_slice(&chunk);
+            if !drain_sse_bytes(&mut raw_buf, &mut acc, on_event)? {
                 break;
             }
         }
-        Ok(TurnText {
-            content,
-            prompt_tokens,
-            completion_tokens,
-            stopped: turn_stopped(cancel),
-        })
+        Ok(acc.finish(turn_stopped(cancel), elapsed_ms_since(started)))
     }
 
     /// Non-streaming chat completion; `profile` is a Hermes profile slug or desk agent name.
@@ -636,8 +1019,12 @@ impl HermesClient {
 
         if !response.status().is_success() {
             let status = response.status();
-            let text = response.text().unwrap_or_default();
-            return Err(format!("POST {url} failed: HTTP {status} {text}"));
+            let text = read_capped_body(response, MAX_ERROR_BODY_BYTES);
+            return Err(format_redacted_http_error(
+                &format!("POST {url} failed"),
+                status,
+                &text,
+            ));
         }
 
         let completion: ChatCompletion = response.json().map_err(|e| e.to_string())?;
@@ -735,48 +1122,339 @@ fn read_env_value(path: &Path, key: &str) -> Option<String> {
     None
 }
 
+const STREAM_IDLE_TIMEOUT_SECS: u64 = 90;
+const MAX_APPROVAL_WAIT_SECS: i64 = 900;
+const DEFAULT_APPROVAL_TIMEOUT_SECS: i64 = 300;
+const MAX_SSE_BUFFER_BYTES: usize = 256 * 1024;
+const MAX_CONTENT_BYTES: usize = 2 * 1024 * 1024;
+const MAX_REASONING_BYTES: usize = 256 * 1024;
+const MAX_APPROVAL_COMMAND_BYTES: usize = 64 * 1024;
+const MAX_TOOL_CALLS: usize = 64;
+const MAX_TOOL_SUMMARY_BYTES: usize = 4 * 1024;
+const MAX_ERROR_BODY_BYTES: usize = 16 * 1024;
+const MAX_ERROR_STRING_CHARS: usize = 512;
+
+fn elapsed_ms_since(started: std::time::Instant) -> i64 {
+    i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX)
+}
+
+fn truncate_utf8_bytes(input: &str, max_bytes: usize) -> &str {
+    if input.len() <= max_bytes {
+        return input;
+    }
+    let mut end = max_bytes;
+    while end > 0 && !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    &input[..end]
+}
+
+fn redact_and_cap_error(raw: &str) -> String {
+    let scrubbed = crate::diagnostics::redact_secrets(raw);
+    scrubbed
+        .trim()
+        .replace('\r', "")
+        .chars()
+        .take(MAX_ERROR_STRING_CHARS)
+        .collect()
+}
+
+fn format_redacted_http_error(
+    prefix: &str,
+    status: reqwest::StatusCode,
+    body: &str,
+) -> String {
+    let combined = if body.trim().is_empty() {
+        format!("{prefix}: HTTP {status}")
+    } else {
+        format!("{prefix}: HTTP {status} {}", body.trim())
+    };
+    redact_and_cap_error(&combined)
+}
+
+async fn read_capped_body_async(
+    mut response: reqwest::Response,
+    max_bytes: usize,
+) -> Result<String, String> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|err| redact_and_cap_error(&err.to_string()))?
+    {
+        let remaining = max_bytes.saturating_sub(buf.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = chunk.len().min(remaining);
+        buf.extend_from_slice(&chunk[..take]);
+        if buf.len() >= max_bytes {
+            break;
+        }
+    }
+    Ok(String::from_utf8_lossy(&buf).into_owned())
+}
+
+/// Strictly validate a Hermes `run_id` (`1..=128`, starts with `[A-Za-z0-9_-]`,
+/// contains only `[A-Za-z0-9._-]`, and forbids `..` path traversal).
+pub(crate) fn validate_run_id(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() || trimmed.len() > 128 {
+        return Err("Invalid Hermes run_id length.".to_string());
+    }
+    if trimmed.contains("..") {
+        return Err("Invalid Hermes run_id.".to_string());
+    }
+    let mut chars = trimmed.chars();
+    let first_ok = chars
+        .next()
+        .is_some_and(|ch| ch.is_ascii_alphanumeric() || ch == '_' || ch == '-');
+    let rest_ok = chars
+        .all(|ch| ch.is_ascii_alphanumeric() || ch == '.' || ch == '_' || ch == '-');
+    if !first_ok || !rest_ok {
+        return Err("Invalid Hermes run_id characters.".to_string());
+    }
+    Ok(trimmed.to_string())
+}
+
+/// Generate a 128-bit CSPRNG approval identifier (32 lowercase hex chars).
+pub(crate) fn generate_approval_id() -> Result<String, String> {
+    let mut bytes = [0u8; 16];
+    getrandom::fill(&mut bytes).map_err(|_| "CSPRNG failure generating approval_id".to_string())?;
+    let mut hex = String::with_capacity(32);
+    for b in bytes {
+        use std::fmt::Write;
+        let _ = write!(&mut hex, "{b:02x}");
+    }
+    Ok(hex)
+}
+
+/// Strip ANSI CSI/OSC escape sequences, control characters (except `\n` and `\t`),
+/// bidi override/isolate controls, invisible zero-width separators, and Unicode Tags.
+pub(crate) fn sanitize_approval_text(raw: &str) -> String {
+    let chars: Vec<char> = raw.chars().collect();
+    let mut out = String::with_capacity(raw.len());
+    let mut i = 0;
+    while i < chars.len() {
+        let ch = chars[i];
+        // Strip ANSI escape sequences: CSI (`ESC [ ... @-~`) and OSC (`ESC ] ... BEL|ST`)
+        if ch == '\x1b' {
+            if i + 1 < chars.len() && chars[i + 1] == '[' {
+                i += 2;
+                while i < chars.len() {
+                    let c = chars[i];
+                    i += 1;
+                    if ('@'..='~').contains(&c) {
+                        break;
+                    }
+                }
+                continue;
+            }
+            if i + 1 < chars.len() && chars[i + 1] == ']' {
+                i += 2;
+                while i < chars.len() {
+                    if chars[i] == '\x07' {
+                        i += 1;
+                        break;
+                    }
+                    if chars[i] == '\x1b' && i + 1 < chars.len() && chars[i + 1] == '\\' {
+                        i += 2;
+                        break;
+                    }
+                    i += 1;
+                }
+                continue;
+            }
+            i += 1;
+            continue;
+        }
+        let code = ch as u32;
+        let blocked_invisible = matches!(
+            code,
+            0x00AD
+                | 0x061C
+                | 0x200B..=0x200F
+                | 0x2028..=0x202E
+                | 0x2060
+                | 0x2066..=0x2069
+                | 0xFEFF
+                | 0xE0000..=0xE007F
+        );
+        if blocked_invisible {
+            i += 1;
+            continue;
+        }
+        if ch.is_control() && ch != '\n' && ch != '\t' {
+            i += 1;
+            continue;
+        }
+        out.push(ch);
+        i += 1;
+    }
+    out
+}
+
+fn derive_host_label(endpoint: &str) -> String {
+    let Ok(parsed) = url::Url::parse(endpoint) else {
+        return "local".to_string();
+    };
+    let host = parsed.host_str().unwrap_or("local");
+    match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    }
+}
+
+struct StreamAccumulator {
+    agent_name: String,
+    endpoint: String,
+    turn_ctx: Option<StreamTurnContext>,
+    bound_run_id: Option<String>,
+    content: String,
+    content_capped: bool,
+    reasoning: String,
+    reasoning_capped: bool,
+    tool_calls: Vec<focus_core::PersistedToolCall>,
+    prompt_tokens: i64,
+    completion_tokens: i64,
+}
+
+impl StreamAccumulator {
+    fn new(agent_name: String, endpoint: String, turn_ctx: Option<StreamTurnContext>) -> Self {
+        Self {
+            agent_name,
+            endpoint,
+            turn_ctx,
+            bound_run_id: None,
+            content: String::new(),
+            content_capped: false,
+            reasoning: String::new(),
+            reasoning_capped: false,
+            tool_calls: Vec::new(),
+            prompt_tokens: 0,
+            completion_tokens: 0,
+        }
+    }
+
+    fn bind_run_id(&mut self, raw_id: &str) -> Result<String, String> {
+        let valid = validate_run_id(raw_id)?;
+        if let Some(ref ctx) = self.turn_ctx {
+            ctx.registry.bind_run_id(&ctx.turn_id, &valid)?;
+        }
+        match &self.bound_run_id {
+            None => {
+                self.bound_run_id = Some(valid.clone());
+                Ok(valid)
+            }
+            Some(existing) if existing == &valid => Ok(existing.clone()),
+            Some(_) => Err("Run ID mismatch for active turn.".to_string()),
+        }
+    }
+
+    fn current_run_id(&self) -> Option<String> {
+        self.bound_run_id.clone().or_else(|| {
+            self.turn_ctx
+                .as_ref()
+                .and_then(|ctx| ctx.registry.current_run_id(&ctx.turn_id))
+        })
+    }
+
+    fn upsert_tool_call(&mut self, call: focus_core::PersistedToolCall) -> bool {
+        if let Some(existing) = self.tool_calls.iter_mut().find(|c| c.id == call.id) {
+            *existing = call;
+            return true;
+        }
+        if self.tool_calls.len() >= MAX_TOOL_CALLS {
+            return false;
+        }
+        self.tool_calls.push(call);
+        true
+    }
+
+    fn finish(mut self, stopped: bool, elapsed_ms: i64) -> TurnText {
+        let final_status = if stopped { "error" } else { "ok" };
+        for call in &mut self.tool_calls {
+            if call.status == "running" {
+                call.status = final_status.to_string();
+            }
+            if let Some(ref summary) = call.summary {
+                let scrubbed = crate::diagnostics::redact_secrets(summary);
+                call.summary = Some(truncate_utf8_bytes(&scrubbed, MAX_TOOL_SUMMARY_BYTES).to_string());
+            }
+        }
+        let reasoning = if self.reasoning.trim().is_empty() {
+            None
+        } else {
+            let scrubbed = crate::diagnostics::redact_secrets(&self.reasoning);
+            Some(truncate_utf8_bytes(&scrubbed, MAX_REASONING_BYTES).to_string())
+        };
+        TurnText {
+            content: self.content,
+            reasoning,
+            tool_calls: self.tool_calls,
+            prompt_tokens: self.prompt_tokens,
+            completion_tokens: self.completion_tokens,
+            elapsed_ms,
+            stopped,
+        }
+    }
+}
+
 fn finish_json(
     text: &str,
     on_event: &(dyn Fn(StreamEvent) + Send + Sync),
 ) -> Result<TurnText, String> {
-    let value: serde_json::Value =
-        serde_json::from_str(text).map_err(|err| format!("Hermes returned JSON that could not be read: {err}"))?;
-    let mut content = String::new();
-    let mut prompt_tokens = 0;
-    let mut completion_tokens = 0;
-    apply_completion(
-        &value,
-        &mut content,
-        &mut prompt_tokens,
-        &mut completion_tokens,
-        on_event,
-    );
-    if content.is_empty() {
+    let value: serde_json::Value = serde_json::from_str(text)
+        .map_err(|err| format!("Hermes returned JSON that could not be read: {err}"))?;
+    let mut acc = StreamAccumulator::new(String::new(), String::new(), None);
+    apply_completion(&value, &mut acc, on_event);
+    if acc.content.is_empty() && acc.reasoning.is_empty() && acc.tool_calls.is_empty() {
         return Err("Hermes returned no assistant content".to_string());
     }
-    Ok(TurnText {
-        content,
-        prompt_tokens,
-        completion_tokens,
-        stopped: false,
-    })
+    Ok(acc.finish(false, 0))
 }
 
-/// Returns false when the stream sends `[DONE]`.
-fn drain_sse(
-    buffer: &mut String,
-    content: &mut String,
-    prompt_tokens: &mut i64,
-    completion_tokens: &mut i64,
+fn find_sse_frame_delimiter(bytes: &[u8]) -> Option<(usize, usize)> {
+    let mut i = 0;
+    while i + 1 < bytes.len() {
+        if bytes[i] == b'\n' && bytes[i + 1] == b'\n' {
+            return Some((i, 2));
+        }
+        if i + 3 < bytes.len()
+            && bytes[i] == b'\r'
+            && bytes[i + 1] == b'\n'
+            && bytes[i + 2] == b'\r'
+            && bytes[i + 3] == b'\n'
+        {
+            return Some((i, 4));
+        }
+        i += 1;
+    }
+    None
+}
+
+/// Returns `Ok(false)` when the stream sends `[DONE]`.
+fn drain_sse_bytes(
+    raw_buf: &mut Vec<u8>,
+    acc: &mut StreamAccumulator,
     on_event: &(dyn Fn(StreamEvent) + Send + Sync),
-) -> bool {
-    while let Some(index) = buffer.find("\n\n") {
-        let block = buffer[..index].to_string();
-        buffer.drain(..index + 2);
+) -> Result<bool, String> {
+    while let Some((index, delim_len)) = find_sse_frame_delimiter(raw_buf) {
+        let frame_bytes: Vec<u8> = raw_buf.drain(..index + delim_len).take(index).collect();
+        let frame_str = match std::str::from_utf8(&frame_bytes) {
+            Ok(s) => s.replace("\r\n", "\n"),
+            Err(_) => String::from_utf8_lossy(&frame_bytes).replace("\r\n", "\n"),
+        };
+        let mut event_name: Option<String> = None;
         let mut data = String::new();
-        for line in block.lines() {
+        for line in frame_str.lines() {
             let line = line.trim_end_matches('\r');
-            if let Some(rest) = line.strip_prefix("data:") {
+            if let Some(rest) = line.strip_prefix("event:") {
+                let name = rest.trim();
+                if !name.is_empty() {
+                    event_name = Some(name.to_string());
+                }
+            } else if let Some(rest) = line.strip_prefix("data:") {
                 if !data.is_empty() {
                     data.push('\n');
                 }
@@ -784,7 +1462,7 @@ fn drain_sse(
             }
         }
         if data.trim() == "[DONE]" {
-            return false;
+            return Ok(false);
         }
         if data.is_empty() {
             continue;
@@ -792,31 +1470,42 @@ fn drain_sse(
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&data) else {
             continue;
         };
-        apply_completion(&value, content, prompt_tokens, completion_tokens, on_event);
+        match event_name.as_deref() {
+            Some("approval.request") => {
+                apply_approval_request(&value, acc, on_event)?;
+            }
+            Some("hermes.tool.progress") => {
+                apply_tool_progress(&value, acc, on_event);
+            }
+            Some("hermes.status") => {
+                apply_status(&value, on_event);
+            }
+            _ => {
+                apply_completion(&value, acc, on_event);
+            }
+        }
     }
-    true
+    Ok(true)
 }
 
 fn apply_completion(
     value: &serde_json::Value,
-    content: &mut String,
-    prompt_tokens: &mut i64,
-    completion_tokens: &mut i64,
+    acc: &mut StreamAccumulator,
     on_event: &(dyn Fn(StreamEvent) + Send + Sync),
 ) {
+    if let Some(raw_id) = value.get("id").and_then(|v| v.as_str()) {
+        if acc.bound_run_id.is_none() {
+            let _ = acc.bind_run_id(raw_id);
+        }
+    }
     if let Some(usage) = value.get("usage") {
         if let Some(prompt) = json_i64(usage.get("prompt_tokens")) {
-            *prompt_tokens = prompt;
+            acc.prompt_tokens = prompt;
         }
         if let Some(completion) = json_i64(usage.get("completion_tokens")) {
-            *completion_tokens = completion;
+            acc.completion_tokens = completion;
         }
-        on_event(StreamEvent {
-            kind: StreamKind::Usage,
-            text: String::new(),
-            prompt_tokens: *prompt_tokens,
-            completion_tokens: *completion_tokens,
-        });
+        on_event(StreamEvent::usage(acc.prompt_tokens, acc.completion_tokens));
     }
     let Some(choice) = value.get("choices").and_then(|choices| choices.get(0)) else {
         return;
@@ -831,28 +1520,51 @@ fn apply_completion(
         .and_then(|item| item.as_str())
         .filter(|text| !text.is_empty())
     {
-        on_event(StreamEvent {
-            kind: StreamKind::Reasoning,
-            text: reasoning.to_string(),
-            prompt_tokens: 0,
-            completion_tokens: 0,
-        });
+        if !acc.reasoning_capped {
+            let remaining = MAX_REASONING_BYTES.saturating_sub(acc.reasoning.len());
+            if remaining == 0 {
+                acc.reasoning_capped = true;
+            } else {
+                let slice = truncate_utf8_bytes(reasoning, remaining);
+                if slice.len() < reasoning.len() {
+                    acc.reasoning_capped = true;
+                }
+                if !slice.is_empty() {
+                    acc.reasoning.push_str(slice);
+                    on_event(StreamEvent::simple(
+                        StreamKind::Reasoning,
+                        slice.to_string(),
+                    ));
+                }
+            }
+        }
     }
     if let Some(text) = delta.get("content").and_then(|item| item.as_str()) {
-        if !text.is_empty() {
-            content.push_str(text);
-            on_event(StreamEvent {
-                kind: StreamKind::Delta,
-                text: text.to_string(),
-                prompt_tokens: 0,
-                completion_tokens: 0,
-            });
+        if !text.is_empty() && !acc.content_capped {
+            let remaining = MAX_CONTENT_BYTES.saturating_sub(acc.content.len());
+            if remaining == 0 {
+                acc.content_capped = true;
+            } else {
+                let slice = truncate_utf8_bytes(text, remaining);
+                if slice.len() < text.len() {
+                    acc.content_capped = true;
+                }
+                if !slice.is_empty() {
+                    acc.content.push_str(slice);
+                    on_event(StreamEvent::simple(StreamKind::Delta, slice.to_string()));
+                }
+                if acc.content_capped {
+                    let notice = "\n\n[Output truncated at 2 MiB limit]";
+                    acc.content.push_str(notice);
+                    on_event(StreamEvent::simple(StreamKind::Delta, notice.to_string()));
+                }
+            }
         }
     }
     let Some(calls) = delta.get("tool_calls").and_then(|item| item.as_array()) else {
         return;
     };
-    for call in calls {
+    for (idx, call) in calls.iter().enumerate() {
         let Some(name) = call
             .get("function")
             .and_then(|function| function.get("name"))
@@ -861,13 +1573,201 @@ fn apply_completion(
         else {
             continue;
         };
-        on_event(StreamEvent {
-            kind: StreamKind::Tool,
-            text: name.to_string(),
-            prompt_tokens: 0,
-            completion_tokens: 0,
-        });
+        let call_id = call
+            .get("id")
+            .and_then(|id| id.as_str())
+            .filter(|id| !id.trim().is_empty())
+            .map(str::to_string)
+            .unwrap_or_else(|| format!("tool:{name}:{idx}"));
+        let persisted = focus_core::PersistedToolCall {
+            id: call_id,
+            name: sanitize_approval_text(name),
+            status: "running".to_string(),
+            summary: None,
+            duration_ms: None,
+        };
+        if acc.upsert_tool_call(persisted.clone()) {
+            on_event(StreamEvent::tool_event(StreamKind::Tool, persisted));
+        }
     }
+}
+
+fn apply_tool_progress(
+    value: &serde_json::Value,
+    acc: &mut StreamAccumulator,
+    on_event: &(dyn Fn(StreamEvent) + Send + Sync),
+) {
+    let name = value
+        .get("tool")
+        .or_else(|| value.get("name"))
+        .and_then(|v| v.as_str())
+        .map(sanitize_approval_text)
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "tool".to_string());
+    let raw_phase = value
+        .get("status")
+        .or_else(|| value.get("phase"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("running")
+        .to_ascii_lowercase();
+    let status = match raw_phase.as_str() {
+        "error" | "failed" | "fail" => "error",
+        "done" | "complete" | "completed" | "ok" | "success" | "finished" => "ok",
+        _ => "running",
+    }
+    .to_string();
+    let call_id = value
+        .get("call_id")
+        .or_else(|| value.get("id"))
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .unwrap_or_else(|| format!("tool:{name}:{}", acc.tool_calls.len()));
+    let summary_raw = value
+        .get("summary")
+        .or_else(|| value.get("output"))
+        .or_else(|| value.get("args"))
+        .and_then(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .or_else(|| serde_json::to_string(v).ok())
+        });
+    let summary = summary_raw.map(|raw| {
+        let clean = crate::diagnostics::redact_secrets(&sanitize_approval_text(&raw));
+        truncate_utf8_bytes(&clean, MAX_TOOL_SUMMARY_BYTES).to_string()
+    });
+    let duration_ms = json_i64(value.get("duration_ms")).filter(|d| *d >= 0);
+    let call = focus_core::PersistedToolCall {
+        id: call_id,
+        name,
+        status,
+        summary,
+        duration_ms,
+    };
+    if acc.upsert_tool_call(call.clone()) {
+        on_event(StreamEvent::tool_event(StreamKind::ToolProgress, call));
+    }
+}
+
+fn apply_status(
+    value: &serde_json::Value,
+    on_event: &(dyn Fn(StreamEvent) + Send + Sync),
+) {
+    let text = value
+        .get("message")
+        .or_else(|| value.get("status"))
+        .or_else(|| value.get("phase"))
+        .and_then(|v| v.as_str())
+        .map(|s| redact_and_cap_error(&sanitize_approval_text(s)))
+        .unwrap_or_default();
+    if !text.is_empty() {
+        on_event(StreamEvent::simple(StreamKind::Status, text));
+    }
+}
+
+fn apply_approval_request(
+    value: &serde_json::Value,
+    acc: &mut StreamAccumulator,
+    on_event: &(dyn Fn(StreamEvent) + Send + Sync),
+) -> Result<(), String> {
+    let candidate_run_id = value
+        .get("run_id")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| acc.current_run_id());
+    let Some(raw_run_id) = candidate_run_id else {
+        let msg = "Hermes approval request omitted run_id; refusing to render approval.".to_string();
+        on_event(StreamEvent::error(msg.clone()));
+        return Err(msg);
+    };
+    let run_id = match acc.bind_run_id(&raw_run_id) {
+        Ok(id) => id,
+        Err(err) => {
+            on_event(StreamEvent::error(err.clone()));
+            return Err(err);
+        }
+    };
+
+    let raw_command = value
+        .get("command")
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    if raw_command.len() > MAX_APPROVAL_COMMAND_BYTES {
+        let msg = "Approval command exceeds 64 KiB safety cap. Inspect and respond on Hermes Desktop instead.".to_string();
+        on_event(StreamEvent::error(msg.clone()));
+        return Err(msg);
+    }
+
+    let approval_id = generate_approval_id()?;
+    let timeout_secs = json_i64(value.get("timeout_secs"))
+        .unwrap_or(DEFAULT_APPROVAL_TIMEOUT_SECS)
+        .clamp(1, MAX_APPROVAL_WAIT_SECS);
+    let expires_at_ms =
+        crate::turn_registry::now_unix_ms().saturating_add(timeout_secs.saturating_mul(1000));
+
+    let choices: Vec<String> = match value.get("choices").and_then(|v| v.as_array()) {
+        None => vec!["once".to_string(), "deny".to_string()],
+        Some(arr) => {
+            let mut filtered: Vec<String> = arr
+                .iter()
+                .filter_map(|v| v.as_str())
+                .filter(|c| *c == "once" || *c == "deny")
+                .map(str::to_string)
+                .collect();
+            if !filtered.iter().any(|c| c == "deny") {
+                filtered.push("deny".to_string());
+            }
+            filtered
+        }
+    };
+
+    let (agent_name, endpoint) = acc
+        .turn_ctx
+        .as_ref()
+        .and_then(|ctx| ctx.registry.agent_context(&ctx.turn_id))
+        .unwrap_or_else(|| (acc.agent_name.clone(), acc.endpoint.clone()));
+
+    let payload = ApprovalRequestPayload {
+        approval_id,
+        run_id: run_id.clone(),
+        agent_name: sanitize_approval_text(&agent_name),
+        host_label: sanitize_approval_text(&derive_host_label(&endpoint)),
+        tool: sanitize_approval_text(
+            value
+                .get("tool")
+                .and_then(|v| v.as_str())
+                .unwrap_or("terminal"),
+        ),
+        risk: sanitize_approval_text(
+            value
+                .get("risk")
+                .and_then(|v| v.as_str())
+                .unwrap_or("medium"),
+        ),
+        command: sanitize_approval_text(raw_command),
+        description: sanitize_approval_text(
+            value
+                .get("description")
+                .and_then(|v| v.as_str())
+                .unwrap_or(""),
+        ),
+        choices,
+        expires_at_ms,
+    };
+
+    if let Some(ref ctx) = acc.turn_ctx {
+        if let Err(err) =
+            ctx.registry
+                .register_pending_approval(&ctx.turn_id, &run_id, payload.clone(), expires_at_ms)
+        {
+            on_event(StreamEvent::error(err.clone()));
+            return Err(err);
+        }
+    }
+    on_event(StreamEvent::approval_request(payload));
+    Ok(())
 }
 
 fn json_i64(value: Option<&serde_json::Value>) -> Option<i64> {
@@ -1211,6 +2111,7 @@ mod tests {
                 sink.lock().expect("events").push(event);
             }),
             idle_cancel().1,
+            None,
         )
         .expect("stream");
         assert_eq!(outcome.content, "Hello");
@@ -1245,6 +2146,7 @@ mod tests {
             None,
             Arc::new(|_| {}),
             idle_cancel().1,
+            None,
         )
         .expect("json");
         assert_eq!(outcome.content, "Plain answer");
@@ -1270,6 +2172,7 @@ mod tests {
                 }
             }),
             cancel,
+            None,
         )
         .expect("cancel");
         assert!(outcome.stopped);
@@ -1389,7 +2292,7 @@ mod tests {
                 }
             });
             Self {
-                endpoint: format!("http://{addr}/:8642/v1"),
+                endpoint: format!("http://{addr}/v1"),
                 seen_session,
                 shutdown,
                 thread: Some(thread),
@@ -1549,6 +2452,7 @@ impl HermesPort for HermesClient {
         session_id: Option<&str>,
         on_event: Arc<dyn Fn(StreamEvent) + Send + Sync>,
         mut cancel: TurnCancel,
+        turn_ctx: Option<StreamTurnContext>,
     ) -> Result<TurnText, String> {
         let agent = agent.clone();
         let turns = turns.to_vec();
@@ -1563,6 +2467,7 @@ impl HermesPort for HermesClient {
                     session_owned.as_deref(),
                     on_event.as_ref(),
                     &mut cancel,
+                    turn_ctx,
                 )
                 .await;
             let _ = tx.send(result);
@@ -1571,6 +2476,27 @@ impl HermesPort for HermesClient {
             Ok(result) => result,
             Err(_) => Err("Hermes stream ended before a result.".to_string()),
         }
+    }
+
+    fn respond_approval(
+        &self,
+        endpoint: &str,
+        profile: Option<&str>,
+        env_path: Option<&str>,
+        run_id: &str,
+        choice: &str,
+    ) -> Result<ApprovalDecisionResult, String> {
+        HermesClient::respond_approval(self, endpoint, profile, env_path, run_id, choice)
+    }
+
+    fn stop_run(
+        &self,
+        endpoint: &str,
+        profile: Option<&str>,
+        env_path: Option<&str>,
+        run_id: &str,
+    ) {
+        HermesClient::stop_run(self, endpoint, profile, env_path, run_id);
     }
 
     fn discover_missing_models(&self, missing: &[AgentSummary]) -> Vec<(i64, String)> {
@@ -1672,21 +2598,20 @@ pub(crate) fn validate_profile_slug(raw: &str) -> Result<String, String> {
     Ok(trimmed.to_string())
 }
 
-/// Reject unspecified, link-local, multicast, broadcast, and IPv4-mapped IPv6 hosts.
+/// Reject trailing-dot domains and all always-blocked IP ranges via `net_guard::is_always_blocked_ip`.
 fn validate_allowed_host_ip(host: &url::Host<&str>) -> Result<(), String> {
     match host {
         url::Host::Domain(domain) => {
-            if domain.trim_end_matches('.').is_empty() {
+            if domain.ends_with('.') {
+                return Err("Trailing-dot hostnames are not allowed.".to_string());
+            }
+            if domain.trim().is_empty() {
                 return Err("URL must include a valid host.".to_string());
             }
             Ok(())
         }
         url::Host::Ipv4(ip) => {
-            if ip.is_unspecified()
-                || ip.is_link_local()
-                || ip.is_multicast()
-                || ip.is_broadcast()
-            {
+            if crate::net_guard::is_always_blocked_ip(std::net::IpAddr::V4(*ip)) {
                 return Err(
                     "Unspecified, link-local, multicast, and broadcast IPv4 addresses are not allowed."
                         .to_string(),
@@ -1695,10 +2620,7 @@ fn validate_allowed_host_ip(host: &url::Host<&str>) -> Result<(), String> {
             Ok(())
         }
         url::Host::Ipv6(ip) => {
-            let is_link_local = (ip.segments()[0] & 0xffc0) == 0xfe80;
-            if ip.is_unspecified()
-                || is_link_local
-                || ip.is_multicast()
+            if crate::net_guard::is_always_blocked_ip(std::net::IpAddr::V6(*ip))
                 || ip.to_ipv4_mapped().is_some()
             {
                 return Err(
@@ -1709,6 +2631,28 @@ fn validate_allowed_host_ip(host: &url::Host<&str>) -> Result<(), String> {
             Ok(())
         }
     }
+}
+
+fn validate_agent_endpoint_path(raw_path: &str) -> Result<String, String> {
+    let lower = raw_path.to_ascii_lowercase();
+    if raw_path.contains("..")
+        || lower.contains("%2e")
+        || lower.contains("%2f")
+        || lower.contains("%5c")
+    {
+        return Err("Endpoint path contains forbidden traversal segments.".to_string());
+    }
+    let clean = raw_path.trim_end_matches('/');
+    if clean == "/v1" {
+        return Ok("/v1".to_string());
+    }
+    if let Some(rest) = clean.strip_prefix("/p/") {
+        if let Some(slug) = rest.strip_suffix("/v1") {
+            let valid_slug = validate_profile_slug(slug)?;
+            return Ok(format!("/p/{valid_slug}/v1"));
+        }
+    }
+    Err("Endpoint path must be /v1 or /p/<slug>/v1.".to_string())
 }
 
 fn probe_origin(parsed: &url::Url) -> Result<String, String> {
@@ -1748,9 +2692,13 @@ fn discover_local_profiles(models_url: &str) -> Vec<String> {
     names
 }
 
-/// Strictly validate an agent's Hermes endpoint URL (http/https, no userinfo, explicit port 8642).
+/// Strictly validate an agent's Hermes endpoint URL (http/https, no userinfo/query/fragment,
+/// explicit port 8642, normalized `/v1` or `/p/<slug>/v1` path).
 pub(crate) fn validate_agent_endpoint_strict(raw: &str) -> Result<String, String> {
     let trimmed = raw.trim();
+    if trimmed.contains("..") {
+        return Err("Endpoint path contains forbidden traversal segments.".to_string());
+    }
     let parsed = url::Url::parse(trimmed)
         .map_err(|_| "Endpoint must be a valid http:// or https:// URL on port 8642.".to_string())?;
     if parsed.scheme() != "http" && parsed.scheme() != "https" {
@@ -1759,6 +2707,9 @@ pub(crate) fn validate_agent_endpoint_strict(raw: &str) -> Result<String, String
     if !parsed.username().is_empty() || parsed.password().is_some() {
         return Err("Endpoint must not include credentials.".to_string());
     }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("Endpoint must not include query parameters or fragments.".to_string());
+    }
     if parsed.port() != Some(8642) {
         return Err("Endpoint must include port 8642.".to_string());
     }
@@ -1766,19 +2717,36 @@ pub(crate) fn validate_agent_endpoint_strict(raw: &str) -> Result<String, String
         .host()
         .ok_or_else(|| "Endpoint must include a valid host.".to_string())?;
     validate_allowed_host_ip(&host)?;
-    Ok(trimmed.to_string())
+    let norm_path = validate_agent_endpoint_path(parsed.path())?;
+    let host_str = parsed
+        .host_str()
+        .ok_or_else(|| "Endpoint must include a valid host.".to_string())?;
+    Ok(format!("{}://{host_str}:8642{norm_path}", parsed.scheme()))
 }
 
 fn validate_agent_endpoint(raw: &str) -> Result<String, String> {
     #[cfg(test)]
     {
-        if let Ok(parsed) = url::Url::parse(raw.trim()) {
-            if (parsed.scheme() == "http" || parsed.scheme() == "https")
-                && parsed.username().is_empty()
-                && parsed.password().is_none()
-                && parsed.host_str() == Some("127.0.0.1")
-            {
-                return Ok(raw.trim().to_string());
+        let trimmed = raw.trim();
+        if !trimmed.contains("..") {
+            if let Ok(parsed) = url::Url::parse(trimmed) {
+                if (parsed.scheme() == "http" || parsed.scheme() == "https")
+                    && parsed.username().is_empty()
+                    && parsed.password().is_none()
+                    && parsed.query().is_none()
+                    && parsed.fragment().is_none()
+                    && parsed.host_str() == Some("127.0.0.1")
+                {
+                    if let Some(port) = parsed.port() {
+                        let path = parsed.path().trim_end_matches('/');
+                        if path.is_empty() {
+                            return Ok(format!("{}://127.0.0.1:{port}", parsed.scheme()));
+                        }
+                        if let Ok(norm_path) = validate_agent_endpoint_path(parsed.path()) {
+                            return Ok(format!("{}://127.0.0.1:{port}{norm_path}", parsed.scheme()));
+                        }
+                    }
+                }
             }
         }
     }
@@ -2045,7 +3013,9 @@ pub fn probe_gateway(endpoint: &str, env_path: Option<&str>) -> Result<HermesGat
 
     let client = Client::builder()
         .timeout(std::time::Duration::from_secs(4))
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(Arc::new(crate::net_guard::HermesDnsResolver))
         .build()
         .map_err(|err| err.to_string())?;
 
@@ -2179,7 +3149,9 @@ fn execute_profile_probe(
 ) -> Result<HermesProfileProbe, String> {
     let client = Client::builder()
         .timeout(std::time::Duration::from_secs(4))
+        .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
+        .dns_resolver(Arc::new(crate::net_guard::HermesDnsResolver))
         .build()
         .map_err(|err| err.to_string())?;
 
@@ -2513,5 +3485,235 @@ mod probe_security_tests {
         .expect("401");
         assert!(!unauth_res.ok);
         assert_eq!(unauth_res.error_code.as_deref(), Some("unauthorized"));
+    }
+
+    #[test]
+    fn phase5_sse_split_utf8_crlf_tool_progress_and_approval_fail_closed() {
+        use super::{StreamEvent, StreamKind};
+        use std::sync::Arc;
+
+        let registry = crate::turn_registry::ActiveRunRegistry::new();
+        let (_guard, _cancel, wakeup) = registry
+            .begin_turn(
+                "turn-sse-1",
+                "drawer:1",
+                1,
+                "Rimuru".to_string(),
+                "http://127.0.0.1:8642/v1".to_string(),
+                None,
+                None,
+            )
+            .expect("begin turn");
+        let ctx = super::StreamTurnContext {
+            turn_id: "turn-sse-1".to_string(),
+            registry: Arc::clone(&registry),
+            approval_wakeup: wakeup,
+        };
+        let mut acc = super::StreamAccumulator::new(
+            "Rimuru".to_string(),
+            "http://127.0.0.1:8642/v1".to_string(),
+            Some(ctx),
+        );
+        let events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&events);
+        let on_event = move |ev: StreamEvent| {
+            sink.lock().expect("sink").push(ev);
+        };
+
+        // Feed UTF-8 multi-byte "⚡" and CRLF frame split across chunks.
+        let frame1 = "data: {\"id\":\"chatcmpl-abc123\",\"choices\":[{\"delta\":{\"reasoning_content\":\"Plan ⚡\",\"content\":\"Hi\"}}]}\r\n\r\n\
+            event: hermes.tool.progress\r\n\
+            data: {\"call_id\":\"c1\",\"tool\":\"terminal\",\"phase\":\"done\",\"summary\":\"Authorization: Bearer tok_secret\",\"duration_ms\":42}\r\n\r\n\
+            event: approval.request\r\n\
+            data: {\"run_id\":\"chatcmpl-abc123\",\"tool\":\"terminal\",\"risk\":\"high\",\"command\":\"rm \\u001b[31m-rf\\u001b[0m \u{202e}foo\",\"description\":\"Test\",\"choices\":[\"always\",\"once\"]}\r\n\r\n";
+        let bytes = frame1.as_bytes();
+        let mut buf = Vec::new();
+        // Split deliberately mid-UTF-8 and mid-CRLF.
+        for chunk in bytes.chunks(5) {
+            buf.extend_from_slice(chunk);
+            assert!(super::drain_sse_bytes(&mut buf, &mut acc, &on_event).expect("drain"));
+        }
+
+        let collected = events.lock().expect("events").clone();
+        assert!(collected
+            .iter()
+            .any(|e| e.kind == StreamKind::Reasoning && e.text == "Plan ⚡"));
+        let tp = collected
+            .iter()
+            .find(|e| e.kind == StreamKind::ToolProgress)
+            .expect("tool_progress");
+        let tool = tp.tool_call.as_ref().expect("tool_call");
+        assert_eq!(tool.status, "ok");
+        assert!(!tool.summary.as_deref().unwrap_or("").contains("tok_secret"));
+
+        let appr = collected
+            .iter()
+            .find(|e| e.kind == StreamKind::ApprovalRequest)
+            .and_then(|e| e.approval.clone())
+            .expect("approval_request");
+        assert_eq!(appr.run_id, "chatcmpl-abc123");
+        assert_eq!(appr.approval_id.len(), 32);
+        assert_eq!(appr.choices, vec!["once".to_string(), "deny".to_string()]);
+        assert_eq!(appr.command, "rm -rf foo"); // ANSI & bidi stripped
+
+        // Nested approval while pending must fail closed.
+        let nested = b"event: approval.request\ndata: {\"run_id\":\"chatcmpl-abc123\",\"command\":\"ls\"}\n\n";
+        buf.extend_from_slice(nested);
+        assert!(super::drain_sse_bytes(&mut buf, &mut acc, &on_event).is_err());
+
+        // Oversized > 64 KiB command must fail closed.
+        let mut acc2 = super::StreamAccumulator::new(
+            "Rimuru".to_string(),
+            "http://127.0.0.1:8642/v1".to_string(),
+            None,
+        );
+        let huge_cmd = "a".repeat(65 * 1024);
+        let huge_frame = format!(
+            "event: approval.request\ndata: {{\"run_id\":\"chatcmpl-big\",\"command\":\"{huge_cmd}\"}}\n\n"
+        );
+        let mut buf2 = huge_frame.into_bytes();
+        assert!(super::drain_sse_bytes(&mut buf2, &mut acc2, &on_event).is_err());
+    }
+
+    #[test]
+    fn phase5_endpoint_ssrf_run_id_and_approval_registry_security() {
+        // SSRF literal 0.0.0.0/8, trailing dot, query, fragment, and invalid v1_base paths rejected.
+        assert!(super::validate_agent_endpoint_strict("http://0.1.2.3:8642/v1").is_err());
+        assert!(super::validate_agent_endpoint_strict("http://localhost.:8642/v1").is_err());
+        assert!(super::validate_agent_endpoint_strict("http://127.0.0.1:8642/v1?x=1").is_err());
+        assert!(super::validate_agent_endpoint_strict("http://127.0.0.1:8642/v1#frag").is_err());
+        assert!(super::validate_agent_endpoint_strict("http://127.0.0.1:8642/foo/../v1").is_err());
+        assert!(super::validate_agent_endpoint_strict("http://127.0.0.1:8642/other").is_err());
+        assert_eq!(
+            super::validate_agent_endpoint_strict("http://127.0.0.1:8642/p/rimuru/v1/").expect("ok"),
+            "http://127.0.0.1:8642/p/rimuru/v1"
+        );
+
+        // run_id traversal & bad chars rejected.
+        assert!(super::validate_run_id("../etc").is_err());
+        assert!(super::validate_run_id(".hidden").is_err());
+        assert!(super::validate_run_id("run/123").is_err());
+        assert!(super::validate_run_id("chatcmpl-abc_123.0").is_ok());
+
+        // Approval registry: in_flight prevents double submit, retry on 5xx resets in_flight,
+        // and finish(clear=true) prevents replay.
+        let registry = crate::turn_registry::ActiveRunRegistry::new();
+        let (_guard, _cancel, _wakeup) = registry
+            .begin_turn(
+                "turn-sec-1",
+                "agent:7",
+                7,
+                "Diablo".to_string(),
+                "http://127.0.0.1:8642/v1".to_string(),
+                None,
+                None,
+            )
+            .expect("begin");
+        // Duplicate turn_id or same target_key rejected.
+        assert!(registry
+            .begin_turn("turn-sec-1", "agent:8", 8, "X".into(), "".into(), None, None)
+            .is_err());
+        assert!(registry
+            .begin_turn("turn-sec-2", "agent:7", 7, "X".into(), "".into(), None, None)
+            .is_err());
+
+        let now = crate::turn_registry::now_unix_ms();
+        let payload = super::ApprovalRequestPayload {
+            approval_id: "0123456789abcdef0123456789abcdef".to_string(),
+            run_id: "chatcmpl-sec".to_string(),
+            agent_name: "Diablo".to_string(),
+            host_label: "127.0.0.1:8642".to_string(),
+            tool: "terminal".to_string(),
+            risk: "high".to_string(),
+            command: "echo hi".to_string(),
+            description: "Run echo".to_string(),
+            choices: vec!["once".to_string(), "deny".to_string()],
+            expires_at_ms: now + 60_000,
+        };
+        registry
+            .register_pending_approval("turn-sec-1", "chatcmpl-sec", payload, now + 60_000)
+            .expect("register");
+
+        // Snapshot includes pending approval for post-unlock re-hydration.
+        let snaps = registry.list_snapshots();
+        assert_eq!(snaps.len(), 1);
+        assert!(snaps[0].pending_approval.is_some());
+
+        // First begin succeeds; concurrent second begin rejected while in_flight.
+        assert!(matches!(
+            registry
+                .begin_approval_response("turn-sec-1", "chatcmpl-sec", "0123456789abcdef0123456789abcdef", now)
+                .expect("first"),
+            crate::turn_registry::ApprovalResponseStart::Ready { .. }
+        ));
+        assert!(registry
+            .begin_approval_response("turn-sec-1", "chatcmpl-sec", "0123456789abcdef0123456789abcdef", now)
+            .is_err());
+
+        // Simulated 5xx resets in_flight so retry works.
+        registry.finish_approval_response("turn-sec-1", "0123456789abcdef0123456789abcdef", false);
+        assert!(matches!(
+            registry
+                .begin_approval_response("turn-sec-1", "chatcmpl-sec", "0123456789abcdef0123456789abcdef", now)
+                .expect("retry"),
+            crate::turn_registry::ApprovalResponseStart::Ready { .. }
+        ));
+
+        // Finalize clears pending_approval so replay fails.
+        registry.finish_approval_response("turn-sec-1", "0123456789abcdef0123456789abcdef", true);
+        assert!(registry
+            .begin_approval_response("turn-sec-1", "chatcmpl-sec", "0123456789abcdef0123456789abcdef", now)
+            .is_err());
+    }
+
+    #[test]
+    fn phase5_respond_approval_handles_200_and_409_against_mock_server() {
+        use super::{HermesClient, HermesConfig};
+        use std::path::PathBuf;
+
+        let spawn_approval = |status_line: &'static str, body: &'static str| -> String {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+            let addr = listener.local_addr().expect("addr");
+            std::thread::spawn(move || {
+                if let Ok((mut stream, _)) = listener.accept() {
+                    let mut req_buf = [0u8; 4096];
+                    let _ = std::io::Read::read(&mut stream, &mut req_buf);
+                    let resp = format!(
+                        "HTTP/1.1 {status_line}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = std::io::Write::write_all(&mut stream, resp.as_bytes());
+                }
+            });
+            format!("http://127.0.0.1:{}/v1", addr.port())
+        };
+
+        let ok_ep = spawn_approval("200 OK", r#"{"ok":true}"#);
+        let client = HermesClient::new(HermesConfig {
+            mainrig_base: ok_ep.trim_end_matches("/v1").to_string(),
+            akane_base: String::new(),
+            optiplex_base: String::new(),
+            bearer_token: "test-token".to_string(),
+            env_path: PathBuf::from("/tmp/nonexistent/.env"),
+            optiplex_token: None,
+            optiplex_env_path: PathBuf::from("/tmp/nonexistent/optiplex.env"),
+        })
+        .expect("client");
+
+        assert!(client
+            .respond_approval(&ok_ep, None, None, "chatcmpl-1", "always")
+            .is_err());
+        let ok = client
+            .respond_approval(&ok_ep, None, None, "chatcmpl-1", "once")
+            .expect("200");
+        assert_eq!(ok.status, "applied");
+        assert_eq!(ok.choice, "once");
+
+        let conflict_ep = spawn_approval("409 Conflict", r#"{"error":"already resolved"}"#);
+        let expired = client
+            .respond_approval(&conflict_ep, None, None, "chatcmpl-1", "deny")
+            .expect("409");
+        assert_eq!(expired.status, "expired");
+        assert_eq!(expired.choice, "expired");
     }
 }

@@ -779,6 +779,32 @@ impl McpState {
             return self.approve_diablo(proposal, port).await;
         }
         let outcome = self.with_store(|store| apply_delete(store, &proposal))?;
+        if outcome.is_ok() {
+            if let Some(app) = self.desk.app_handle() {
+                if let Some(host) = app.try_state::<crate::HostState>() {
+                    let targets = match proposal.tool.as_str() {
+                        "delete_agent" => host.active_runs().cancel_runs_for_agent(proposal.target_id),
+                        "delete_room" => host
+                            .active_runs()
+                            .cancel_runs_for_target(&format!("room:{}", proposal.target_id)),
+                        _ => Vec::new(),
+                    };
+                    if let Some(ref port) = port {
+                        for target in targets {
+                            let port_clone = Arc::clone(port);
+                            tauri::async_runtime::spawn_blocking(move || {
+                                port_clone.stop_run(
+                                    &target.endpoint,
+                                    target.profile.as_deref(),
+                                    target.env_path.as_deref(),
+                                    &target.run_id,
+                                );
+                            });
+                        }
+                    }
+                }
+            }
+        }
         self.settle(&proposal, outcome)
     }
 

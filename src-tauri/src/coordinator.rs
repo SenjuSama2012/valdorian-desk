@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
-use crate::hermes::{HermesAgentListing, HermesPort, StreamEvent, TurnText};
+use crate::hermes::{HermesAgentListing, HermesPort, StreamEvent, StreamTurnContext, TurnText};
 use crate::HostState;
 
 /// One Conclave turn after the chain stops, fails, or finishes.
@@ -178,6 +178,45 @@ pub(crate) async fn reply_diablo_card(
     })
 }
 
+fn build_outgoing_turns(
+    raw: Vec<(String, String)>,
+    skip_user_append: bool,
+) -> Result<Vec<(String, String)>, String> {
+    let mut filtered: Vec<(String, String)> = raw
+        .into_iter()
+        .filter(|(role, content)| !(role == "assistant" && content.trim().is_empty()))
+        .collect();
+    if skip_user_append {
+        let last_user_idx = filtered
+            .iter()
+            .rposition(|(role, _)| role == "user")
+            .ok_or_else(|| "Nothing to retry.".to_string())?;
+        filtered.truncate(last_user_idx + 1);
+    }
+    Ok(filtered)
+}
+
+fn turn_has_persistable_output(turn: &TurnText) -> bool {
+    !turn.content.trim().is_empty()
+        || turn
+            .reasoning
+            .as_deref()
+            .is_some_and(|r| !r.trim().is_empty())
+        || !turn.tool_calls.is_empty()
+}
+
+fn turn_to_metadata(turn: &TurnText) -> focus_core::TurnMetadata {
+    focus_core::TurnMetadata {
+        reasoning: turn.reasoning.clone(),
+        tool_calls: turn.tool_calls.clone(),
+        prompt_tokens: (turn.prompt_tokens > 0).then_some(turn.prompt_tokens),
+        completion_tokens: (turn.completion_tokens > 0).then_some(turn.completion_tokens),
+        elapsed_ms: (turn.elapsed_ms >= 0).then_some(turn.elapsed_ms),
+        stopped: turn.stopped,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn room_say(
     state: &HostState,
     port: Arc<dyn HermesPort>,
@@ -185,12 +224,15 @@ pub(crate) async fn room_say(
     content: String,
     agent_ids: Option<Vec<i64>>,
     from_agent_id: Option<i64>,
+    skip_user_append: bool,
     on_event: Arc<dyn Fn(StreamEvent) + Send + Sync>,
     cancel: crate::hermes::TurnCancel,
+    turn_ctx: Option<StreamTurnContext>,
 ) -> Result<RoomSayOutcome, String> {
     let _chain = state.begin_room_chain(room_id)?;
-    let seated = state.with_store(|store| {
-        if from_agent_id.is_none() {
+    let (seated, retry_exclude_range) = state.with_store(|store| {
+        let mut exclude_range: Option<(i64, i64)> = None;
+        if from_agent_id.is_none() && !skip_user_append {
             let text = content.trim();
             if text.is_empty() {
                 return Err("Say something.".to_string());
@@ -198,6 +240,17 @@ pub(crate) async fn room_say(
             store.append_room_message(room_id, "user", "You", text)?;
         } else {
             store.room(room_id)?;
+            if skip_user_append && from_agent_id.is_none() {
+                let history = store.room_thread(room_id)?;
+                let last_user_id = history
+                    .iter()
+                    .rev()
+                    .find(|m| m.role == "user")
+                    .map(|m| m.id)
+                    .ok_or_else(|| "Nothing to retry.".to_string())?;
+                let cutoff_id = history.last().map(|m| m.id).unwrap_or(last_user_id);
+                exclude_range = Some((last_user_id, cutoff_id));
+            }
         }
         let mut ordered = seated_agents(store, room_id)?;
         if let Some(only) = &agent_ids {
@@ -215,28 +268,47 @@ pub(crate) async fn room_say(
                 .ok_or_else(|| "That agent is not in this turn.".to_string())?;
             ordered = ordered.split_off(index);
         }
-        Ok(ordered)
+        Ok((ordered, exclude_range))
     })?;
     let mut failed: Option<(i64, String)> = None;
     let mut stopped = false;
     for (seat, agent) in seated {
-        if crate::hermes::turn_stopped(&cancel) {
+        if crate::hermes::turn_stopped(&cancel) || state.is_locked() {
             stopped = true;
             break;
         }
         let turns = state.with_store(|store| {
-            Ok(store
+            let raw = store
                 .room_thread(room_id)?
                 .into_iter()
+                .filter(|message| match retry_exclude_range {
+                    Some((last_user_id, cutoff_id)) => {
+                        !(message.id > last_user_id && message.id <= cutoff_id)
+                    }
+                    None => true,
+                })
                 .map(|message| (message.role, message.content))
-                .collect::<Vec<_>>())
+                .collect::<Vec<_>>();
+            build_outgoing_turns(raw, false)
         })?;
         let session = seat.hermes_session_id.clone();
         let agent_id = agent.id;
         let agent_name = agent.name.clone();
+        if let Some(ref ctx) = turn_ctx {
+            ctx.registry.rebind_agent(
+                &ctx.turn_id,
+                agent_id,
+                agent_name.clone(),
+                agent.endpoint.clone().unwrap_or_default(),
+                agent.profile.clone(),
+                agent.env_path.clone(),
+            );
+        }
+        on_event(StreamEvent::speaker_start(agent_name.clone()));
         let port_for_call = Arc::clone(&port);
         let on_event_for_call = Arc::clone(&on_event);
         let cancel_for_call = cancel.clone();
+        let ctx_for_call = turn_ctx.clone();
         let outcome = tauri::async_runtime::spawn_blocking(move || {
             port_for_call.stream_turn(
                 &agent,
@@ -244,14 +316,18 @@ pub(crate) async fn room_say(
                 session.as_deref(),
                 on_event_for_call,
                 cancel_for_call,
+                ctx_for_call,
             )
         })
         .await
         .map_err(|err| err.to_string())?;
         match outcome {
             Ok(turn) => match persist_room_turn(state, room_id, agent_id, &agent_name, turn)? {
-                SavedTurn::Continue => {}
+                SavedTurn::Continue => {
+                    on_event(StreamEvent::step_done(agent_name.clone()));
+                }
                 SavedTurn::Stopped => {
+                    on_event(StreamEvent::step_done(agent_name.clone()));
                     stopped = true;
                     break;
                 }
@@ -269,6 +345,7 @@ pub(crate) async fn room_say(
             }
         }
     }
+    state.require_unlocked()?;
     let messages = state.with_store(|store| store.room_thread(room_id))?;
     Ok(RoomSayOutcome {
         messages,
@@ -292,16 +369,22 @@ fn persist_room_turn(
     turn: TurnText,
 ) -> Result<SavedTurn, String> {
     let stopped = turn.stopped;
-    let text = if stopped {
-        stopped_suffix(&turn.content)
-    } else {
-        turn.content
-    };
-    if text.trim().is_empty() {
-        return Ok(SavedTurn::Empty);
+    if !turn_has_persistable_output(&turn) {
+        return Ok(if stopped {
+            SavedTurn::Stopped
+        } else {
+            SavedTurn::Empty
+        });
     }
-    state.with_store(|store| {
-        store.append_room_message(room_id, "assistant", agent_name, &text)?;
+    let meta = turn_to_metadata(&turn);
+    state.with_store_bypass_lock(|store| {
+        store.append_room_message_with_meta(
+            room_id,
+            "assistant",
+            agent_name,
+            &turn.content,
+            &meta,
+        )?;
         if turn.prompt_tokens != 0 || turn.completion_tokens != 0 {
             store.add_room_agent_tokens(
                 room_id,
@@ -316,15 +399,6 @@ fn persist_room_turn(
         Ok(SavedTurn::Stopped)
     } else {
         Ok(SavedTurn::Continue)
-    }
-}
-
-fn stopped_suffix(content: &str) -> String {
-    let trimmed = content.trim_end();
-    if trimmed.is_empty() {
-        "[stopped]".to_string()
-    } else {
-        format!("{trimmed} [stopped]")
     }
 }
 
@@ -414,53 +488,63 @@ pub(crate) struct TalkMidnight {
     pub offset_east_seconds: i32,
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn stream_scoped_turn(
     state: &HostState,
     port: Option<Arc<dyn HermesPort>>,
     thread_id: i64,
     content: String,
+    skip_user_append: bool,
     on_event: Arc<dyn Fn(StreamEvent) + Send + Sync>,
     cancel: crate::hermes::TurnCancel,
     midnight: TalkMidnight,
-) -> Result<Vec<focus_core::ScopedMessage>, String> {
+    turn_ctx: Option<StreamTurnContext>,
+) -> Result<(Vec<focus_core::ScopedMessage>, bool), String> {
     let text = content.trim();
-    if text.is_empty() {
+    if !skip_user_append && text.is_empty() {
         return Err("Say something.".to_string());
     }
     settle_talk_midnight(state, port.clone(), thread_id, midnight).await?;
     let port = port.ok_or_else(|| NOT_CONFIGURED.to_string())?;
     let prepared = state.with_store(|store| {
         let thread = store.scoped_thread(thread_id)?;
-        store.append_scoped_message(thread_id, "user", text)?;
+        if !skip_user_append {
+            store.append_scoped_message(thread_id, "user", text)?;
+        }
         let agent = store
             .list_agents()?
             .into_iter()
             .find(|agent| agent.id == thread.agent_id)
             .ok_or_else(|| format!("No agent with id {}", thread.agent_id))?;
-        let turns = store
+        let raw = store
             .scoped_messages(thread_id)?
             .into_iter()
             .filter(|message| message.role != "system")
             .map(|message| (message.role, message.content))
             .collect::<Vec<_>>();
+        let turns = build_outgoing_turns(raw, skip_user_append)?;
         Ok((agent, thread.hermes_session_id, turns))
     })?;
     let (agent, session, turns) = prepared;
-    let turn = run_stream(port, agent, turns, session, on_event, cancel).await?;
-    let assistant = if turn.stopped {
-        stopped_suffix(&turn.content)
-    } else if turn.content.trim().is_empty() {
-        return Err("Hermes returned no assistant content".to_string());
-    } else {
-        turn.content
-    };
-    state.with_store(|store| {
-        store.append_scoped_message(thread_id, "assistant", &assistant)?;
-        if turn.prompt_tokens != 0 || turn.completion_tokens != 0 {
-            store.add_scoped_tokens(thread_id, turn.prompt_tokens, turn.completion_tokens)?;
+    let turn = run_stream(port, agent, turns, session, on_event, cancel, turn_ctx).await?;
+    let stopped = turn.stopped;
+    if !turn_has_persistable_output(&turn) {
+        if !stopped {
+            return Err("Hermes returned no assistant content".to_string());
         }
-        store.scoped_messages(thread_id)
-    })
+    } else {
+        let meta = turn_to_metadata(&turn);
+        state.with_store_bypass_lock(|store| {
+            store.append_scoped_message_with_meta(thread_id, "assistant", &turn.content, &meta)?;
+            if turn.prompt_tokens != 0 || turn.completion_tokens != 0 {
+                store.add_scoped_tokens(thread_id, turn.prompt_tokens, turn.completion_tokens)?;
+            }
+            Ok(())
+        })?;
+    }
+    state.require_unlocked()?;
+    let messages = state.with_store(|store| store.scoped_messages(thread_id))?;
+    Ok((messages, stopped))
 }
 
 /// On Calendar open, insert at most one local-day divider and rotate when Hermes is up.
@@ -482,16 +566,19 @@ pub(crate) async fn settle_talk_midnight(
     state.with_store(|store| store.scoped_messages(thread_id))
 }
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn stream_agent_chat(
     state: &HostState,
     port: Arc<dyn HermesPort>,
     agent_id: i64,
     content: String,
+    skip_user_append: bool,
     on_event: Arc<dyn Fn(StreamEvent) + Send + Sync>,
     cancel: crate::hermes::TurnCancel,
-) -> Result<Vec<focus_core::AgentMessage>, String> {
+    turn_ctx: Option<StreamTurnContext>,
+) -> Result<(Vec<focus_core::AgentMessage>, bool), String> {
     let text = content.trim();
-    if text.is_empty() {
+    if !skip_user_append && text.is_empty() {
         return Err("Say something.".to_string());
     }
     let prepared = state.with_store(|store| {
@@ -500,31 +587,38 @@ pub(crate) async fn stream_agent_chat(
             .into_iter()
             .find(|agent| agent.id == agent_id)
             .ok_or_else(|| format!("No agent with id {agent_id}"))?;
-        store.append_agent_message(agent_id, "user", text)?;
-        let turns = store
+        if !skip_user_append {
+            store.append_agent_message(agent_id, "user", text)?;
+        }
+        let raw = store
             .agent_thread(agent_id)?
             .into_iter()
             .map(|message| (message.role, message.content))
             .collect::<Vec<_>>();
+        let turns = build_outgoing_turns(raw, skip_user_append)?;
         Ok((agent, turns))
     })?;
     let (agent, turns) = prepared;
     let session = agent.hermes_session_id.clone();
-    let turn = run_stream(port, agent, turns, session, on_event, cancel).await?;
-    let assistant = if turn.stopped {
-        stopped_suffix(&turn.content)
-    } else if turn.content.trim().is_empty() {
-        return Err("Hermes returned no assistant content".to_string());
-    } else {
-        turn.content
-    };
-    state.with_store(|store| {
-        store.append_agent_message(agent_id, "assistant", &assistant)?;
-        if turn.prompt_tokens != 0 || turn.completion_tokens != 0 {
-            store.add_agent_tokens(agent_id, turn.prompt_tokens, turn.completion_tokens)?;
+    let turn = run_stream(port, agent, turns, session, on_event, cancel, turn_ctx).await?;
+    let stopped = turn.stopped;
+    if !turn_has_persistable_output(&turn) {
+        if !stopped {
+            return Err("Hermes returned no assistant content".to_string());
         }
-        store.agent_thread(agent_id)
-    })
+    } else {
+        let meta = turn_to_metadata(&turn);
+        state.with_store_bypass_lock(|store| {
+            store.append_agent_message_with_meta(agent_id, "assistant", &turn.content, &meta)?;
+            if turn.prompt_tokens != 0 || turn.completion_tokens != 0 {
+                store.add_agent_tokens(agent_id, turn.prompt_tokens, turn.completion_tokens)?;
+            }
+            Ok(())
+        })?;
+    }
+    state.require_unlocked()?;
+    let messages = state.with_store(|store| store.agent_thread(agent_id))?;
+    Ok((messages, stopped))
 }
 
 async fn run_stream(
@@ -534,9 +628,17 @@ async fn run_stream(
     session: Option<String>,
     on_event: Arc<dyn Fn(StreamEvent) + Send + Sync>,
     cancel: crate::hermes::TurnCancel,
+    turn_ctx: Option<StreamTurnContext>,
 ) -> Result<TurnText, String> {
     tauri::async_runtime::spawn_blocking(move || {
-        port.stream_turn(&agent, &turns, session.as_deref(), on_event, cancel)
+        port.stream_turn(
+            &agent,
+            &turns,
+            session.as_deref(),
+            on_event,
+            cancel,
+            turn_ctx,
+        )
     })
     .await
     .map_err(|err| err.to_string())?
@@ -704,6 +806,7 @@ async fn rotate_scoped_session(
             Some(session_for_call.as_str()),
             Arc::new(|_| {}),
             cancel,
+            None,
         )
     })
     .await;
@@ -920,14 +1023,13 @@ mod tests {
             session_id: Option<&str>,
             on_event: Arc<dyn Fn(StreamEvent) + Send + Sync>,
             cancel: crate::hermes::TurnCancel,
+            _turn_ctx: Option<StreamTurnContext>,
         ) -> Result<TurnText, String> {
             self.wait_if_gated();
             if crate::hermes::turn_stopped(&cancel) {
                 return Ok(TurnText {
-                    content: String::new(),
-                    prompt_tokens: 0,
-                    completion_tokens: 0,
                     stopped: true,
+                    ..TurnText::default()
                 });
             }
             self.stream_calls.lock().expect("stream").push(StreamCall {
@@ -935,17 +1037,10 @@ mod tests {
                 turns: turns.to_vec(),
             });
             let text = self.chat_with_agent(agent, turns)?;
-            on_event(StreamEvent {
-                kind: StreamKind::Delta,
-                text: text.clone(),
-                prompt_tokens: 0,
-                completion_tokens: 0,
-            });
+            on_event(StreamEvent::simple(StreamKind::Delta, text.clone()));
             Ok(TurnText {
                 content: text,
-                prompt_tokens: 0,
-                completion_tokens: 0,
-                stopped: false,
+                ..TurnText::default()
             })
         }
     }
@@ -1137,8 +1232,10 @@ mod tests {
                     "Status?".to_string(),
                     None,
                     None,
+                    false,
                     Arc::new(|_| {}),
                     crate::hermes::idle_cancel().1,
+                    None,
                 )
                 .await
             });
@@ -1150,8 +1247,10 @@ mod tests {
                 "Again".to_string(),
                 None,
                 None,
+                false,
                 Arc::new(|_| {}),
                 crate::hermes::idle_cancel().1,
+                None,
             )
             .await
             .expect_err("locked");
@@ -1182,8 +1281,10 @@ mod tests {
             content.to_string(),
             None,
             None,
+            false,
             Arc::new(|_| {}),
             crate::hermes::idle_cancel().1,
+            None,
         ))
     }
 
@@ -1591,14 +1692,16 @@ mod tests {
         let (thread_id, anchor) = earlier_line(&state, "calendar", "global");
         let adapter = Arc::new(InMemoryHermesAdapter::default());
         let (_sender, cancel) = crate::hermes::idle_cancel();
-        let messages = tauri::async_runtime::block_on(stream_scoped_turn(
+        let (messages, _stopped) = tauri::async_runtime::block_on(stream_scoped_turn(
             &state,
             Some(adapter.clone()),
             thread_id,
             "Hello today".to_string(),
+            false,
             Arc::new(|_| {}),
             cancel,
             next_local_day(anchor, true),
+            None,
         ))
         .expect("send");
         let roles: Vec<_> = messages.iter().map(|message| message.role.as_str()).collect();
@@ -1626,9 +1729,11 @@ mod tests {
             None,
             thread_id,
             "Still here".to_string(),
+            false,
             Arc::new(|_| {}),
             cancel,
             next_local_day(anchor, true),
+            None,
         ))
         .expect_err("offline");
         assert_eq!(err, NOT_CONFIGURED);
@@ -1645,13 +1750,128 @@ mod tests {
             None,
             thread_off,
             "No divider".to_string(),
+            false,
             Arc::new(|_| {}),
             cancel_off,
             next_local_day(anchor_off, false),
+            None,
         ))
         .expect_err("opt out");
         assert_eq!(off, NOT_CONFIGURED);
         assert_eq!(scoped_lines(&state, thread_off).len(), 1);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn phase5_retry_strips_trailing_assistant_and_filters_empty_stopped_rows() {
+        let turns = build_outgoing_turns(
+            vec![
+                ("user".to_string(), "First question".to_string()),
+                ("assistant".to_string(), "".to_string()), // stopped thinking-only row
+                ("assistant".to_string(), "First answer".to_string()),
+                ("user".to_string(), "Second question".to_string()),
+                ("assistant".to_string(), "Bad answer".to_string()),
+            ],
+            true,
+        )
+        .expect("retry turns");
+        assert_eq!(
+            turns,
+            vec![
+                ("user".to_string(), "First question".to_string()),
+                ("assistant".to_string(), "First answer".to_string()),
+                ("user".to_string(), "Second question".to_string()),
+            ]
+        );
+        assert!(build_outgoing_turns(vec![], true).is_err());
+    }
+
+    #[test]
+    fn phase5_room_say_rebinds_active_run_and_emits_speaker_events() {
+        let (dir, state) = temp_state("phase5-room-rebind");
+        let (room_id, a1_id, a2_id) = state
+            .with_store(|store| {
+                let a1 = store.insert_agent(
+                    "Zero-Two",
+                    "lead",
+                    Some("http://127.0.0.1:8642/v1"),
+                    Some(8642),
+                    None,
+                    None,
+                    None,
+                )?;
+                let a2 = store.insert_agent(
+                    "Rimuru",
+                    "ops",
+                    Some("http://127.0.0.1:8642/p/rimuru/v1"),
+                    Some(8642),
+                    None,
+                    Some("rimuru"),
+                    None,
+                )?;
+                let room = store.create_room("War Room", "Two seats")?;
+                store.add_room_agent(room.id, a1.id)?;
+                store.add_room_agent(room.id, a2.id)?;
+                Ok((room.id, a1.id, a2.id))
+            })
+            .expect("seed room");
+        assert_ne!(a1_id, a2_id);
+
+        let adapter = Arc::new(InMemoryHermesAdapter::default());
+        let registry = state.active_runs();
+        let (_guard, cancel, wakeup) = registry
+            .begin_turn(
+                "turn-room-1",
+                &format!("room:{room_id}"),
+                0,
+                String::new(),
+                String::new(),
+                None,
+                None,
+            )
+            .expect("begin turn");
+        let seen_events = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen_events);
+        let outcome = tauri::async_runtime::block_on(room_say(
+            &state,
+            share_port(&adapter),
+            room_id,
+            "Deploy check".to_string(),
+            None,
+            None,
+            false,
+            Arc::new(move |ev| {
+                sink.lock().expect("sink").push((ev.kind, ev.agent_name));
+            }),
+            cancel,
+            Some(StreamTurnContext {
+                turn_id: "turn-room-1".to_string(),
+                registry: Arc::clone(&registry),
+                approval_wakeup: wakeup,
+            }),
+        ))
+        .expect("room_say");
+        assert!(outcome.error.is_none());
+        assert_eq!(outcome.messages.len(), 3);
+        let evs = seen_events.lock().expect("evs");
+        assert!(evs
+            .iter()
+            .any(|(k, n)| *k == StreamKind::SpeakerStart && n.as_deref() == Some("Zero-Two")));
+        assert!(evs
+            .iter()
+            .any(|(k, n)| *k == StreamKind::StepDone && n.as_deref() == Some("Zero-Two")));
+        assert!(evs
+            .iter()
+            .any(|(k, n)| *k == StreamKind::SpeakerStart && n.as_deref() == Some("Rimuru")));
+        assert!(evs
+            .iter()
+            .any(|(k, n)| *k == StreamKind::StepDone && n.as_deref() == Some("Rimuru")));
+        // Final bound agent context should reflect the second speaker.
+        let (final_agent, final_ep) = registry
+            .agent_context("turn-room-1")
+            .expect("active meta");
+        assert_eq!(final_agent, "Rimuru");
+        assert_eq!(final_ep, "http://127.0.0.1:8642/p/rimuru/v1");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

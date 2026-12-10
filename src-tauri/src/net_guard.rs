@@ -173,6 +173,41 @@ impl Resolve for GuardedResolver {
     }
 }
 
+/// Custom `reqwest::dns::Resolve` for Hermes clients that rejects always-blocked IPs
+/// (`0.0.0.0/8`, `::`, `169.254.0.0/16`, `fe80::/10`, multicast, broadcast, IPv4-mapped equivalents)
+/// while permitting loopback, LAN, and Tailscale/NetBird mesh hosts.
+pub(crate) struct HermesDnsResolver;
+
+impl Resolve for HermesDnsResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
+                .collect();
+            let mut valid = Vec::new();
+            for addr in addrs {
+                if is_always_blocked_ip(addr.ip()) {
+                    return Err(Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        "Blocked target IP address",
+                    )) as Box<dyn std::error::Error + Send + Sync>);
+                }
+                valid.push(addr);
+            }
+            if valid.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "No allowed IP addresses resolved",
+                )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let iter: Addrs = Box::new(valid.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
 /// Builds a hardened `reqwest::Client` with `redirect::Policy::none()`, `.no_proxy()`,
 /// 15s timeout, and DNS-rebinding IP validation.
 pub fn build_guarded_client(server_url: &str, allow_local_http: bool) -> Result<reqwest::Client, String> {

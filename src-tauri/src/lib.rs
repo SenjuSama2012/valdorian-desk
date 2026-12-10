@@ -13,9 +13,10 @@ mod net_guard;
 mod research_browser;
 mod sync_crypto;
 mod sync_engine;
+mod turn_registry;
 mod vaults;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -25,7 +26,7 @@ use valdorian_desk::Desk;
 pub struct HostState {
     store: Mutex<focus_core::Store>,
     room_chains: Mutex<HashSet<i64>>,
-    cancels: Mutex<HashMap<String, tokio::sync::watch::Sender<bool>>>,
+    active_runs: Arc<turn_registry::ActiveRunRegistry>,
     proposals: Mutex<mcp::ProposalQueue>,
     app_lock: Arc<auth::AppLockState>,
     sync_write_notify: Option<Arc<tokio::sync::Notify>>,
@@ -50,7 +51,7 @@ impl HostState {
         Ok(Self {
             store: Mutex::new(store),
             room_chains: Mutex::new(HashSet::new()),
-            cancels: Mutex::new(HashMap::new()),
+            active_runs: turn_registry::ActiveRunRegistry::new(),
             proposals: Mutex::new(mcp::ProposalQueue::new()),
             app_lock: Arc::new(auth::AppLockState::new(false)),
             sync_write_notify: None,
@@ -78,25 +79,16 @@ impl HostState {
         })
     }
 
-    pub(crate) fn register_cancel(&self, turn_id: &str) -> Result<hermes::TurnCancel, String> {
-        let (sender, receiver) = hermes::idle_cancel();
-        let mut cancels = self.cancels.lock().map_err(|err| err.to_string())?;
-        cancels.insert(turn_id.to_string(), sender);
-        Ok(receiver)
+    pub(crate) fn active_runs(&self) -> Arc<turn_registry::ActiveRunRegistry> {
+        Arc::clone(&self.active_runs)
     }
 
-    pub(crate) fn cancel_turn(&self, turn_id: &str) -> Result<(), String> {
-        let cancels = self.cancels.lock().map_err(|err| err.to_string())?;
-        if let Some(sender) = cancels.get(turn_id) {
-            let _ = sender.send(true);
-        }
-        Ok(())
+    pub(crate) fn is_locked(&self) -> bool {
+        self.app_lock.is_locked()
     }
 
-    pub(crate) fn clear_cancel(&self, turn_id: &str) {
-        if let Ok(mut cancels) = self.cancels.lock() {
-            cancels.remove(turn_id);
-        }
+    pub(crate) fn require_unlocked(&self) -> Result<(), String> {
+        self.app_lock.require_unlocked()
     }
 
     pub fn with_store<T>(
@@ -411,6 +403,11 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::calendar::settle_talk_midnight,
             commands::conclave::stream_agent_chat,
             commands::conclave::cancel_agent_turn,
+            commands::conclave::hermes_respond_approval,
+            commands::conclave::list_active_turns,
+            commands::conclave::clear_scoped_messages,
+            commands::conclave::clear_agent_messages,
+            commands::conclave::clear_room_messages,
             commands::conclave::rename_room,
             commands::conclave::delete_room,
             commands::conclave::set_room_agent_session,
