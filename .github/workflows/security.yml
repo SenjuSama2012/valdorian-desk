@@ -75,9 +75,13 @@ jobs:
           workspaces: |
             core -> target
             src-tauri -> target
+            sync-server -> target
 
       - name: Test focus-core
         run: cargo test --manifest-path core/Cargo.toml
+
+      - name: Test valdorian-sync
+        run: cargo test --manifest-path sync-server/Cargo.toml
 
       - name: Test valdorian-desk-host
         run: |

@@ -1,0 +1,31 @@
+services:
+  valdorian-sync:
+    build:
+      context: ..
+      dockerfile: deploy/Dockerfile
+    restart: unless-stopped
+    read_only: true
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    pids_limit: 128
+    mem_limit: 256m
+    tmpfs:
+      - /tmp:size=16m,noexec,nosuid,nodev
+    ports:
+      # Fails closed to host loopback; put Caddy/Nginx or Tailscale/NetBird in front.
+      - "127.0.0.1:8742:8742"
+    environment:
+      VALDORIAN_BIND_ADDR: "0.0.0.0:8742"
+      VALDORIAN_DATA_DIR: "/data"
+      VALDORIAN_ALLOW_OPEN_SIGNUP: "false"
+      VALDORIAN_TRUST_PROXY: "true"
+      # Optional: set 64-char hex keys via env or let valdorian-sync create 0o600 files in /data
+      # VALDORIAN_BOOTSTRAP_TOKEN: ""
+      # VALDORIAN_TOTP_ENCRYPTION_KEY: ""
+    volumes:
+      - valdorian_sync_data:/data
+
+volumes:
+  valdorian_sync_data:

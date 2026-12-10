@@ -1,0 +1,10 @@
+# Example Caddy reverse-proxy config for valdorian-sync
+# Replace sync.example.invalid with your own domain.
+# Set VALDORIAN_TRUST_PROXY=true on valdorian-sync when proxying over loopback.
+
+sync.example.invalid {
+    request_body {
+        max_size 5MB
+    }
+    reverse_proxy 127.0.0.1:8742
+}
