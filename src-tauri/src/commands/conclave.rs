@@ -185,12 +185,8 @@ pub(crate) fn delete_agent(
     hermes: tauri::State<'_, HermesState>,
     id: i64,
 ) -> Result<(), String> {
-    let result = state.with_store(|store| store.delete_agent(id));
-    if result.is_ok() {
-        let targets = state.active_runs().cancel_runs_for_agent(id);
-        spawn_best_effort_stops(&hermes, targets);
-    }
-    result
+    let gateway = hermes.maybe_port()?;
+    state.delete_agent(id, gateway)
 }
 
 #[tauri::command]
@@ -707,14 +703,8 @@ pub(crate) fn delete_room(
     hermes: tauri::State<'_, HermesState>,
     room_id: i64,
 ) -> Result<(), String> {
-    let result = state.with_store(|store| store.delete_room(room_id));
-    if result.is_ok() {
-        let targets = state
-            .active_runs()
-            .cancel_runs_for_target(&format!("room:{room_id}"));
-        spawn_best_effort_stops(&hermes, targets);
-    }
-    result
+    let gateway = hermes.maybe_port()?;
+    state.delete_room(room_id, gateway)
 }
 
 #[tauri::command]

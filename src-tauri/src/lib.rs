@@ -5,6 +5,7 @@ mod coordinator;
 mod diagnostics;
 mod docked_webview;
 mod hermes;
+mod host_ops;
 mod library_adler;
 mod library_files;
 mod mcp;
@@ -22,13 +23,16 @@ use std::sync::{Arc, Mutex};
 use tauri::{Emitter, Manager};
 use valdorian_desk::Desk;
 
-pub struct HostState {
+struct HostStateInner {
     store: Mutex<focus_core::Store>,
     active_runs: Arc<turn_engine::ActiveRunRegistry>,
-    proposals: Mutex<mcp::ProposalQueue>,
     app_lock: Arc<auth::AppLockState>,
     sync_write_notify: Option<Arc<tokio::sync::Notify>>,
+    adler: Option<Arc<library_adler::LibraryAdlerStore>>,
 }
+
+#[derive(Clone)]
+pub struct HostState(Arc<HostStateInner>);
 
 impl HostState {
     pub fn open(dir: &Path) -> Result<Self, String> {
@@ -37,46 +41,83 @@ impl HostState {
     }
 
     pub(crate) fn new(store: focus_core::Store) -> Self {
-        Self {
+        Self(Arc::new(HostStateInner {
             store: Mutex::new(store),
             active_runs: turn_engine::ActiveRunRegistry::new(),
-            proposals: Mutex::new(mcp::ProposalQueue::new()),
             app_lock: Arc::new(auth::AppLockState::new(false)),
             sync_write_notify: None,
-        }
+            adler: None,
+        }))
     }
 
-    pub(crate) fn with_app_lock(mut self, app_lock: Arc<auth::AppLockState>) -> Self {
-        self.app_lock = app_lock;
-        self
+    pub(crate) fn with_app_lock(self, app_lock: Arc<auth::AppLockState>) -> Self {
+        let mut inner = match Arc::try_unwrap(self.0) {
+            Ok(inner) => inner,
+            Err(_) => unreachable!("with_app_lock must be called before cloning HostState"),
+        };
+        inner.app_lock = app_lock;
+        Self(Arc::new(inner))
     }
 
-    pub(crate) fn with_sync_notify(mut self, notify: Arc<tokio::sync::Notify>) -> Self {
-        self.sync_write_notify = Some(notify);
-        self
+    pub(crate) fn with_sync_notify(self, notify: Arc<tokio::sync::Notify>) -> Self {
+        let mut inner = match Arc::try_unwrap(self.0) {
+            Ok(inner) => inner,
+            Err(_) => unreachable!("with_sync_notify must be called before cloning HostState"),
+        };
+        inner.sync_write_notify = Some(notify);
+        Self(Arc::new(inner))
+    }
+
+    pub(crate) fn with_adler(self, adler: Arc<library_adler::LibraryAdlerStore>) -> Self {
+        let mut inner = match Arc::try_unwrap(self.0) {
+            Ok(inner) => inner,
+            Err(_) => unreachable!("with_adler must be called before cloning HostState"),
+        };
+        inner.adler = Some(adler);
+        Self(Arc::new(inner))
     }
 
     pub(crate) fn active_runs(&self) -> Arc<turn_engine::ActiveRunRegistry> {
-        Arc::clone(&self.active_runs)
+        Arc::clone(&self.0.active_runs)
+    }
+
+    pub(crate) fn adler(&self) -> Option<Arc<library_adler::LibraryAdlerStore>> {
+        self.0.adler.as_ref().map(Arc::clone)
+    }
+
+    pub(crate) fn notify_sync_write(&self) {
+        if let Some(ref notify) = self.0.sync_write_notify {
+            notify.notify_one();
+        }
     }
 
     pub(crate) fn is_locked(&self) -> bool {
-        self.app_lock.is_locked()
+        self.0.app_lock.is_locked()
+    }
+
+    pub(crate) fn set_locked(&self, locked: bool) {
+        self.0.app_lock.set_locked(locked);
+    }
+
+    pub(crate) async fn try_unlock(
+        &self,
+        passphrase: String,
+        stored_hash: String,
+    ) -> auth::UnlockOutcomeDto {
+        self.0.app_lock.try_unlock(passphrase, stored_hash).await
     }
 
     pub(crate) fn require_unlocked(&self) -> Result<(), String> {
-        self.app_lock.require_unlocked()
+        self.0.app_lock.require_unlocked()
     }
 
     pub fn with_store<T>(
         &self,
         f: impl FnOnce(&focus_core::Store) -> Result<T, String>,
     ) -> Result<T, String> {
-        self.app_lock.require_unlocked()?;
+        self.0.app_lock.require_unlocked()?;
         let res = self.lock_store(f)??;
-        if let Some(ref notify) = self.sync_write_notify {
-            notify.notify_one();
-        }
+        self.notify_sync_write();
         Ok(res)
     }
 
@@ -91,12 +132,8 @@ impl HostState {
         &self,
         f: impl FnOnce(&focus_core::Store) -> T,
     ) -> Result<T, String> {
-        let store = self.store.lock().map_err(|err| err.to_string())?;
+        let store = self.0.store.lock().map_err(|err| err.to_string())?;
         Ok(f(&store))
-    }
-
-    pub(crate) fn proposals(&self) -> &Mutex<mcp::ProposalQueue> {
-        &self.proposals
     }
 }
 
@@ -153,16 +190,23 @@ pub fn run() -> Result<(), tauri::Error> {
             let sync_state = sync_engine::SyncEngineState::new();
             let write_notify = sync_state.write_notifier();
             let focus_notify = sync_state.focus_notifier();
+            let adler_store = Arc::new(library_adler::LibraryAdlerStore::open(&dir, Some(&diag)));
             let state = state
                 .with_app_lock(app_lock.clone())
-                .with_sync_notify(write_notify.clone());
-            let adler_store = library_adler::LibraryAdlerStore::open(&dir, Some(&diag));
+                .with_sync_notify(write_notify.clone())
+                .with_adler(Arc::clone(&adler_store));
+            let proposal_engine = mcp::ProposalEngine::new(
+                state.clone(),
+                Arc::new(mcp::TauriDeskEvents(app.handle().clone())) as Arc<dyn mcp::DeskEvents>,
+                Arc::new(std::time::SystemTime::now),
+            );
             app.manage(diag);
             app.manage(state);
             app.manage(app_lock);
             app.manage(auth::AuthClientState::new());
             app.manage(sync_state);
             app.manage(HermesState(Mutex::new(hermes_port.clone())));
+            app.manage(proposal_engine);
             app.manage(mcp::McpRuntime::new());
             app.manage(vaults::VaultRegistry::open(&dir));
             app.manage(adler_store);

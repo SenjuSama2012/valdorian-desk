@@ -117,12 +117,9 @@ pub(crate) fn update_book(
 #[tauri::command]
 pub(crate) fn delete_book(
     state: tauri::State<'_, HostState>,
-    adler: tauri::State<'_, library_adler::LibraryAdlerStore>,
     id: i64,
 ) -> Result<(), String> {
-    state.with_store(|store| store.delete_book(id))?;
-    let _ = adler.delete_book(id);
-    Ok(())
+    state.delete_book(id)
 }
 
 #[tauri::command]
@@ -146,12 +143,9 @@ pub(crate) fn update_book_note(
 #[tauri::command]
 pub(crate) fn delete_book_note(
     state: tauri::State<'_, HostState>,
-    adler: tauri::State<'_, library_adler::LibraryAdlerStore>,
     id: i64,
 ) -> Result<(), String> {
-    state.with_store(|store| store.delete_book_note(id))?;
-    let _ = adler.prune_mark_meta(&format!("note:{id}"));
-    Ok(())
+    state.delete_book_note(id)
 }
 
 #[tauri::command]
@@ -167,17 +161,14 @@ pub(crate) fn update_book_highlight(
 #[tauri::command]
 pub(crate) fn delete_book_highlight(
     state: tauri::State<'_, HostState>,
-    adler: tauri::State<'_, library_adler::LibraryAdlerStore>,
     id: i64,
 ) -> Result<(), String> {
-    state.with_store(|store| store.delete_book_highlight(id))?;
-    let _ = adler.prune_mark_meta(&format!("highlight:{id}"));
-    Ok(())
+    state.delete_book_highlight(id)
 }
 
 #[tauri::command]
 pub(crate) fn library_adler_load(
-    adler: tauri::State<'_, library_adler::LibraryAdlerStore>,
+    adler: tauri::State<'_, std::sync::Arc<library_adler::LibraryAdlerStore>>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<library_adler::LibraryAdlerSnapshot, String> {
     app_lock.require_unlocked()?;
@@ -187,7 +178,7 @@ pub(crate) fn library_adler_load(
 #[tauri::command]
 pub(crate) fn library_adler_save_book(
     state: tauri::State<'_, HostState>,
-    adler: tauri::State<'_, library_adler::LibraryAdlerStore>,
+    adler: tauri::State<'_, std::sync::Arc<library_adler::LibraryAdlerStore>>,
     book_id: i64,
     book_state: library_adler::BookAdlerState,
 ) -> Result<library_adler::BookAdlerState, String> {
@@ -200,7 +191,7 @@ pub(crate) fn library_adler_save_book(
 
 #[tauri::command]
 pub(crate) fn library_adler_delete_book(
-    adler: tauri::State<'_, library_adler::LibraryAdlerStore>,
+    adler: tauri::State<'_, std::sync::Arc<library_adler::LibraryAdlerStore>>,
     book_id: i64,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<(), String> {
@@ -210,7 +201,7 @@ pub(crate) fn library_adler_delete_book(
 
 #[tauri::command]
 pub(crate) fn library_calibre_save_config(
-    adler: tauri::State<'_, library_adler::LibraryAdlerStore>,
+    adler: tauri::State<'_, std::sync::Arc<library_adler::LibraryAdlerStore>>,
     primary_url: String,
     lan_url: String,
     active_endpoint: String,
@@ -222,7 +213,7 @@ pub(crate) fn library_calibre_save_config(
 
 #[tauri::command]
 pub(crate) fn library_export_dossier_file(
-    adler: tauri::State<'_, library_adler::LibraryAdlerStore>,
+    adler: tauri::State<'_, std::sync::Arc<library_adler::LibraryAdlerStore>>,
     registry: tauri::State<'_, vaults::VaultRegistry>,
     dir_path: String,
     file_stem: String,
@@ -246,7 +237,7 @@ pub(crate) fn library_export_dossier_file(
 #[tauri::command]
 pub(crate) fn calibre_browser_open(
     app: tauri::AppHandle,
-    adler: tauri::State<'_, library_adler::LibraryAdlerStore>,
+    adler: tauri::State<'_, std::sync::Arc<library_adler::LibraryAdlerStore>>,
     url: String,
     x: f64,
     y: f64,
