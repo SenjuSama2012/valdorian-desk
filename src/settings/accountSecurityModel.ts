@@ -74,10 +74,17 @@ export function buildSyncServerDockerSnippet(): string {
 
 export function buildSyncServerHermesPrompt(): string {
   return [
-    "Deploy the standalone `valdorian-sync` server on this homelab host so my Valdorian Desk devices can sync end-to-end encrypted data:",
+    "Deploy the standalone `valdorian-sync` server on this host so my Valdorian Desk devices can sync end-to-end encrypted data:",
     "1. Use `sync-server/deploy/compose.yml` (Docker) or `sync-server/deploy/valdorian-sync.service` (systemd on Linux/Proxmox LXC) from the Valdorian Desk repository.",
     "2. Generate a strong random `JWT_SECRET` (64 hex chars) and one-time `BOOTSTRAP_TOKEN` (48 hex chars) inside a `chmod 600` env file (do NOT print `JWT_SECRET` in chat).",
     "3. Start the service on port 8787 (behind HTTPS/Caddy or over our private mesh VPN) and confirm `GET /health` returns 200.",
-    "4. Reply with the exact Sync Server URL I should paste into Valdorian Desk (e.g. `https://sync.example.invalid` or our private mesh `http://<mesh-ip>:8787`) and tell me how to retrieve the one-time `BOOTSTRAP_TOKEN` safely to register the first owner account.",
+    "4. Reply with ONLY: (a) a fenced ```text code block containing the exact Sync Server URL by itself so I can one-click copy it, (b) a one-line reminder telling me to paste that URL into Valdorian Desk -> Settings -> Account & Security -> Sync Server URL, and (c) how to safely read the one-time `BOOTSTRAP_TOKEN` for registering the owner account.",
+  ].join("\n");
+}
+
+export function buildHermesApiKeyPrompt(): string {
+  return [
+    "I am connecting Valdorian Desk to your Hermes gateway API (port 8642).",
+    "Tell me the exact gateway URL (e.g. `http://<host>:8642`) in a fenced ```text code block, and tell me the one-line command to read my `API_SERVER_KEY` from `~/.hermes/.env` on your host without printing the key in chat.",
   ].join("\n");
 }

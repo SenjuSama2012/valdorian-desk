@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { desk } from "../desk";
 import type { AuthStatusDto } from "../desk/types";
 import { sanitizeDiagnosticsText } from "../diagnosticsFormat";
@@ -30,15 +30,6 @@ export function SyncAuthForm({
   const [mfaCode, setMfaCode] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-
-  // Scrub secret inputs on unmount
-  useEffect(() => {
-    return () => {
-      setPassword("");
-      setRegToken("");
-      setMfaCode("");
-    };
-  }, []);
 
   const showHttpConfirm = isLocalHttpCandidate(serverUrl);
 
@@ -97,7 +88,7 @@ export function SyncAuthForm({
     <form onSubmit={handleSubmit} className="space-y-3">
       {!mfaChallengeId ? (
         <>
-          <div className="flex gap-2">
+          <div className="flex justify-center gap-2">
             <Button
               type="button"
               variant={mode === "signin" ? "default" : "outline"}
@@ -121,6 +112,43 @@ export function SyncAuthForm({
               Create Sync Account
             </Button>
           </div>
+
+          {mode === "register" && (
+            <div className="space-y-1.5 rounded-lg border border-border bg-muted/30 p-3">
+              <div className="flex flex-wrap items-center gap-3 text-xs text-muted-foreground">
+                <label className="flex items-center gap-1.5 font-medium text-foreground">
+                  <input
+                    type="radio"
+                    name="reg-token-kind"
+                    checked={tokenKind === "invite"}
+                    onChange={() => setTokenKind("invite")}
+                  />
+                  Invite Code
+                </label>
+                <label className="flex items-center gap-1.5 font-medium text-foreground">
+                  <input
+                    type="radio"
+                    name="reg-token-kind"
+                    checked={tokenKind === "bootstrap"}
+                    onChange={() => setTokenKind("bootstrap")}
+                  />
+                  First-Owner Bootstrap Token
+                </label>
+              </div>
+              <Input
+                type="password"
+                value={regToken}
+                onChange={(e) => setRegToken(e.target.value)}
+                placeholder={
+                  tokenKind === "bootstrap"
+                    ? "One-time bootstrap token from your Sync Server"
+                    : "Invite code (leave blank if open signup)"
+                }
+                autoComplete="off"
+                spellCheck={false}
+              />
+            </div>
+          )}
 
           <div className="space-y-1">
             <label className="text-xs font-medium text-muted-foreground" htmlFor="sync-server-url">
@@ -196,43 +224,6 @@ export function SyncAuthForm({
               required
             />
           </div>
-
-          {mode === "register" && (
-            <div className="space-y-1.5">
-              <div className="flex items-center gap-3 text-xs text-muted-foreground">
-                <label className="flex items-center gap-1">
-                  <input
-                    type="radio"
-                    name="reg-token-kind"
-                    checked={tokenKind === "invite"}
-                    onChange={() => setTokenKind("invite")}
-                  />
-                  Invite Code
-                </label>
-                <label className="flex items-center gap-1">
-                  <input
-                    type="radio"
-                    name="reg-token-kind"
-                    checked={tokenKind === "bootstrap"}
-                    onChange={() => setTokenKind("bootstrap")}
-                  />
-                  First-Owner Bootstrap Token
-                </label>
-              </div>
-              <Input
-                type="password"
-                value={regToken}
-                onChange={(e) => setRegToken(e.target.value)}
-                placeholder={
-                  tokenKind === "bootstrap"
-                    ? "64-char hex from bootstrap.token"
-                    : "Invite code (leave blank if open signup)"
-                }
-                autoComplete="off"
-                spellCheck={false}
-              />
-            </div>
-          )}
         </>
       ) : (
         <div className="space-y-2">
@@ -269,15 +260,17 @@ export function SyncAuthForm({
         </p>
       )}
 
-      <Button type="submit" disabled={busy}>
-        {busy
-          ? "Working…"
-          : mfaChallengeId
-            ? "Verify 2FA Code"
-            : mode === "register"
-              ? "Create Sync Account"
-              : "Sign In"}
-      </Button>
+      <div className="flex justify-center pt-1">
+        <Button type="submit" disabled={busy}>
+          {busy
+            ? "Working…"
+            : mfaChallengeId
+              ? "Verify 2FA Code"
+              : mode === "register"
+                ? "Create Sync Account"
+                : "Sign In"}
+        </Button>
+      </div>
     </form>
   );
 }

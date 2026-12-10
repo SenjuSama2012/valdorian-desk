@@ -66,6 +66,7 @@ export function AccountSecuritySection() {
 
   // Local App Lock forms
   const [lockMode, setLockMode] = useState<"idle" | "enable" | "change" | "disable">("idle");
+  const [lockNotice, setLockNotice] = useState<string | null>(null);
   const [lockPass1, setLockPass1] = useState("");
   const [lockPass2, setLockPass2] = useState("");
   const [lockTimeout, setLockTimeout] = useState(900);
@@ -301,13 +302,13 @@ export function AccountSecuritySection() {
     try {
       if (lockMode === "enable") {
         await desk.localLockEnable(lockPass1, lockTimeout);
-        setNotice("Local App Lock enabled.");
+        setLockNotice("Local App Lock enabled. You can lock anytime from the bottom-left sidebar.");
       } else if (lockMode === "change") {
         await desk.localLockChangePassphrase(lockPass1, lockPass2);
-        setNotice("Local App Lock passphrase updated.");
+        setLockNotice("Local App Lock passphrase updated.");
       } else if (lockMode === "disable") {
         await desk.localLockDisable(lockPass1);
-        setNotice("Local App Lock disabled.");
+        setLockNotice("Local App Lock disabled.");
       }
       setLockMode("idle");
       setLockPass1("");
@@ -523,10 +524,15 @@ export function AccountSecuritySection() {
                       </Button>
                     </div>
                     {showDeployHelp && (
-                      <div className="space-y-2 border-t border-border pt-2.5 text-[11px] text-muted-foreground">
+                      <div className="space-y-2.5 border-t border-border pt-2.5 text-[11px] text-muted-foreground">
                         <p>
-                          A <strong className="text-foreground">Sync Server</strong> (<code>valdorian-sync</code>) is a lightweight companion service you host once on your homelab (Proxmox, Linux server, or VPS). Paste its URL below once it is running.
+                          A <strong className="text-foreground">Sync Server</strong> (<code>valdorian-sync</code>) is a lightweight companion service you host on your own computer, home server, or cloud VPS.
                         </p>
+                        <ol className="list-decimal space-y-1 pl-4">
+                          <li>Open a terminal on the computer or server where you want to host sync.</li>
+                          <li>Copy and run the commands below to start <code>valdorian-sync</code> (or use <code>sync-server/deploy/valdorian-sync.service</code> for systemd / Proxmox LXC).</li>
+                          <li>Once it is running, paste that server&apos;s address into the <strong className="text-foreground">Sync Server URL</strong> field below.</li>
+                        </ol>
                         <pre className="overflow-x-auto rounded border border-border bg-background p-2 font-mono text-[11px] text-foreground">
                           {buildSyncServerDockerSnippet()}
                         </pre>
@@ -549,9 +555,6 @@ export function AccountSecuritySection() {
                               </>
                             )}
                           </Button>
-                          <span>
-                            Prefer systemd / Proxmox LXC? See <code>sync-server/deploy/valdorian-sync.service</code>.
-                          </span>
                         </div>
                       </div>
                     )}
@@ -638,6 +641,12 @@ export function AccountSecuritySection() {
                 Choose a memorable password or PIN-phrase to lock Valdorian Desk on this computer when you step away. Stored locally only — no generator needed, and completely separate from your Sync Recovery Key.
               </p>
 
+              {lockNotice && (
+                <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-foreground">
+                  {lockNotice}
+                </div>
+              )}
+
               <div className="flex flex-wrap items-center gap-2">
                 <label className="text-xs text-muted-foreground" htmlFor="lock-idle-select">
                   Idle timeout:
@@ -691,7 +700,7 @@ export function AccountSecuritySection() {
                     onChange={(e) => setLockPass1(e.target.value)}
                     placeholder={
                       lockMode === "enable"
-                        ? "New passphrase (min 8 chars)"
+                        ? "Choose a memorable password or PIN-phrase (min 8 chars)"
                         : "Current passphrase"
                     }
                     autoComplete="off"
@@ -703,7 +712,7 @@ export function AccountSecuritySection() {
                       type="password"
                       value={lockPass2}
                       onChange={(e) => setLockPass2(e.target.value)}
-                      placeholder="New passphrase (min 8 chars)"
+                      placeholder="New memorable password or PIN-phrase (min 8 chars)"
                       autoComplete="off"
                       spellCheck={false}
                       required

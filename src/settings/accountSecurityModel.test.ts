@@ -1,6 +1,7 @@
 import { describe, expect, test } from "bun:test";
 import type { SyncStatusDto } from "../desk/types";
 import {
+  buildHermesApiKeyPrompt,
   buildSyncServerDockerSnippet,
   buildSyncServerHermesPrompt,
   formatBytes,
@@ -129,5 +130,10 @@ describe("accountSecurityModel", () => {
     const prompt = buildSyncServerHermesPrompt();
     expect(prompt).toContain("valdorian-sync");
     expect(prompt).toContain("do NOT print `JWT_SECRET` in chat");
+    expect(prompt).toContain("fenced ```text code block");
+
+    const apiKeyPrompt = buildHermesApiKeyPrompt();
+    expect(apiKeyPrompt).toContain("API_SERVER_KEY");
+    expect(apiKeyPrompt).toContain("without printing the key in chat");
   });
 });
