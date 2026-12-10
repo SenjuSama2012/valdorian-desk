@@ -8,6 +8,14 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::Store;
+use super::sync_codec::{
+    BoardCardEventPayload, BoardCardPayload, BoardColumnPayload, BoardGroupPayload, BoardPayload,
+    BookPayload, CANONICAL_FOCUS_SITTING_SYNC_ID, CalendarEventPayload, CardDiabloLinePayload,
+    DraftPayload, EntityType, FocusLinePayload, FocusSittingPayload, HighlightPayload, NotePayload,
+    SyncCodec, SyncOp, SyncPayload, derive_conflict_sync_id, is_valid_source_url,
+    normalize_assignee, normalize_cadence, normalize_card_type, normalize_focus_sitting_sync_id,
+    select_sync_meta, soft_delete_sync_meta, stamp_sync_meta,
+};
 
 pub const SYNCED_TABLES: &[&str] = &[
     "board_groups",
@@ -26,6 +34,7 @@ pub const SYNCED_TABLES: &[&str] = &[
 ];
 
 pub const MAX_DEFERRED_DELTAS: i64 = 500;
+const MAX_DEFERRED_DRAIN_PASSES: usize = 5;
 const HLC_MAX_FUTURE_DRIFT_MS: u64 = 300_000; // 5 minutes
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -74,6 +83,22 @@ fn now_wall_ms() -> u64 {
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_millis() as u64)
         .unwrap_or(0)
+}
+
+fn utc_now_rfc3339(conn: &Connection) -> String {
+    conn.query_row(
+        "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')",
+        [],
+        |r| r.get::<_, String>(0),
+    )
+    .unwrap_or_else(|_| "1970-01-01T00:00:00.000Z".to_string())
+}
+
+fn non_empty_ts(candidate: Option<&str>, fallback: &str) -> String {
+    match candidate.map(str::trim) {
+        Some(s) if !s.is_empty() => s.to_string(),
+        _ => fallback.to_string(),
+    }
 }
 
 /// Generates a strictly monotonic HLC `format!("{wall_ms:013}:{counter:06}:{device_id}")`.
@@ -132,20 +157,39 @@ fn sanitize_device_name(raw: &str) -> String {
     }
 }
 
-fn is_valid_source_url(url: &str) -> bool {
-    let t = url.trim();
-    t.is_empty() || t.starts_with("http://") || t.starts_with("https://")
+pub fn topo_tier_for_entity(entity_type: &str) -> i64 {
+    EntityType::from_str(entity_type)
+        .map(EntityType::topo_tier)
+        .unwrap_or(5)
 }
 
-pub fn topo_tier_for_entity(entity_type: &str) -> i64 {
-    match entity_type {
-        "board_group" | "focus_line" | "draft" | "book" | "calendar_event" => 1,
-        "board" | "note" => 2,
-        "board_column" | "highlight" => 3,
-        "board_card" => 4,
-        "board_card_event" | "card_diablo_line" | "focus_sitting" => 5,
-        _ => 5,
-    }
+fn insert_outbox_conn(
+    conn: &Connection,
+    entity_type: EntityType,
+    entity_sync_id: &str,
+    op: SyncOp,
+    hlc: &str,
+    base_hlc: Option<&str>,
+    payload_json: Option<&str>,
+) -> Result<(), String> {
+    let delta_id = Uuid::new_v4().to_string();
+    let tier = entity_type.topo_tier();
+    conn.execute(
+        "INSERT INTO sync_outbox (delta_id, topo_tier, entity_type, entity_sync_id, op, hlc, base_hlc, payload_json, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+        params![
+            delta_id,
+            tier,
+            entity_type.as_str(),
+            entity_sync_id,
+            op.as_str(),
+            hlc,
+            base_hlc,
+            payload_json
+        ],
+    )
+    .map_err(|_| "Failed to enqueue sync delta".to_string())?;
+    Ok(())
 }
 
 impl Store {
@@ -252,10 +296,11 @@ impl Store {
         last_synced_at: &str,
         last_hlc: &str,
     ) -> Result<(), String> {
+        // Insert `initial_backfill = 0` on first row creation; only `backfill_sync_ids` sets it to 1.
         self.conn
             .execute(
                 "INSERT INTO sync_cursor_state (id, last_pulled_seq, last_synced_at, initial_backfill, last_hlc)
-                 VALUES (1, ?1, ?2, 1, ?3)
+                 VALUES (1, ?1, ?2, 0, ?3)
                  ON CONFLICT(id) DO UPDATE SET
                     last_pulled_seq = excluded.last_pulled_seq,
                     last_synced_at = excluded.last_synced_at,
@@ -297,12 +342,16 @@ impl Store {
             .map_err(|_| "Failed to prepare outbox query".to_string())?;
         let rows = stmt
             .query_map(params![cap], |row| {
+                let raw_op: String = row.get(4)?;
+                let normalized_op = SyncOp::from_legacy_str(&raw_op)
+                    .map(|op| op.as_str().to_string())
+                    .unwrap_or(raw_op);
                 Ok(OutboxDelta {
                     delta_id: row.get(0)?,
                     topo_tier: row.get(1)?,
                     entity_type: row.get(2)?,
                     entity_sync_id: row.get(3)?,
-                    op: row.get(4)?,
+                    op: normalized_op,
                     hlc: row.get(5)?,
                     base_hlc: row.get(6)?,
                     payload_json: row.get(7)?,
@@ -327,500 +376,381 @@ impl Store {
     }
 
     /// Assigns deterministic `sync_id`s to seeded defaults & `focus_sittings`, UUIDs to user rows,
-    /// enqueues rows into `sync_outbox` (skipping unmodified seeded defaults when `enqueue_seeded == false`),
-    /// and sets `initial_backfill = 1`.
+    /// enqueues all 13 synced tables into `sync_outbox` via `SyncCodec::encode_row` inside a single
+    /// SQLite transaction, and flips `initial_backfill = 1`.
     pub fn backfill_sync_ids(&self, device_id: &str, enqueue_seeded: bool) -> Result<usize, String> {
         let mut cursor = self.get_sync_cursor()?;
         let mut enqueued = 0usize;
 
-        // 1. board_groups
-        {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT id, name, position, sync_id FROM board_groups WHERE deleted_at IS NULL")
-                .map_err(|_| "backfill board_groups".to_string())?;
-            let rows: Vec<(i64, String, i64, Option<String>)> = stmt
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
-                .map_err(|_| "query".to_string())?
-                .filter_map(Result::ok)
-                .collect();
-            drop(stmt);
-            for (id, name, position, existing_sid) in rows {
-                let is_seed = id == 1 && name == "General";
-                let sid = existing_sid.unwrap_or_else(|| {
-                    if is_seed {
-                        "seed:board-group:general".to_string()
-                    } else {
-                        Uuid::new_v4().to_string()
-                    }
-                });
-                let hlc = next_hlc(&cursor.last_hlc, device_id);
-                cursor.last_hlc = hlc.clone();
-                self.conn
-                    .execute(
-                        "UPDATE board_groups SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3",
-                        params![sid, hlc, id],
-                    )
-                    .map_err(|_| "update".to_string())?;
-                if enqueue_seeded || !is_seed {
-                    let payload = serde_json::json!({ "name": name, "position": position }).to_string();
-                    self.insert_outbox("board_group", &sid, "upsert", &hlc, None, Some(&payload))?;
-                    enqueued += 1;
-                }
-            }
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|_| "Failed to begin backfill transaction".to_string())?;
+
+        for entity_type in EntityType::ALL {
+            enqueued += Self::backfill_entity_tx(
+                &tx,
+                entity_type,
+                device_id,
+                enqueue_seeded,
+                &mut cursor.last_hlc,
+            )?;
         }
 
-        // 2. boards
-        {
-            let mut stmt = self
-                .conn
-                .prepare(
-                    "SELECT b.id, b.name, b.position, b.sync_id, bg.sync_id
-                     FROM boards b
-                     LEFT JOIN board_groups bg ON bg.id = b.group_id
-                     WHERE b.deleted_at IS NULL",
-                )
-                .map_err(|_| "backfill boards".to_string())?;
-            let rows: Vec<(i64, String, i64, Option<String>, Option<String>)> = stmt
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
-                .map_err(|_| "query".to_string())?
-                .filter_map(Result::ok)
-                .collect();
-            drop(stmt);
-            for (id, name, position, existing_sid, group_sid) in rows {
-                let is_seed = id == 1 && name == "Board";
-                let sid = existing_sid.unwrap_or_else(|| {
-                    if is_seed {
-                        "seed:board:default".to_string()
-                    } else {
-                        Uuid::new_v4().to_string()
-                    }
-                });
-                let hlc = next_hlc(&cursor.last_hlc, device_id);
-                cursor.last_hlc = hlc.clone();
-                self.conn
-                    .execute(
-                        "UPDATE boards SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3",
-                        params![sid, hlc, id],
-                    )
-                    .map_err(|_| "update".to_string())?;
-                if enqueue_seeded || !is_seed {
-                    let payload = serde_json::json!({
-                        "name": name,
-                        "position": position,
-                        "group_sync_id": group_sid.unwrap_or_else(|| "seed:board-group:general".to_string()),
-                    })
-                    .to_string();
-                    self.insert_outbox("board", &sid, "upsert", &hlc, None, Some(&payload))?;
-                    enqueued += 1;
-                }
-            }
-        }
+        tx.execute(
+            "INSERT INTO sync_cursor_state (id, last_pulled_seq, last_synced_at, initial_backfill, last_hlc)
+             VALUES (1, ?1, ?2, 1, ?3)
+             ON CONFLICT(id) DO UPDATE SET initial_backfill = 1, last_hlc = excluded.last_hlc",
+            params![cursor.last_pulled_seq, cursor.last_synced_at, cursor.last_hlc],
+        )
+        .map_err(|_| "Failed to mark initial_backfill".to_string())?;
 
-        // 3. board_columns (scope seed:col:<slug> strictly to seed:board:default)
-        {
-            let mut stmt = self
-                .conn
-                .prepare(
-                    "SELECT c.id, c.name, c.position, c.sync_id, b.sync_id
-                     FROM board_columns c
-                     JOIN boards b ON b.id = c.board_id
-                     WHERE c.deleted_at IS NULL",
-                )
-                .map_err(|_| "backfill board_columns".to_string())?;
-            let rows: Vec<(i64, String, i64, Option<String>, String)> = stmt
-                .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)))
-                .map_err(|_| "query".to_string())?
-                .filter_map(Result::ok)
-                .collect();
-            drop(stmt);
-            for (id, name, position, existing_sid, board_sid) in rows {
-                let seed_slug = if board_sid == "seed:board:default" {
-                    match name.as_str() {
-                        "Today" => Some("today"),
-                        "Week" => Some("week"),
-                        "Routines" => Some("routines"),
-                        _ => None,
-                    }
-                } else {
-                    None
-                };
-                let sid = existing_sid.unwrap_or_else(|| match seed_slug {
-                    Some(slug) => format!("seed:col:{slug}"),
-                    None => Uuid::new_v4().to_string(),
-                });
-                let hlc = next_hlc(&cursor.last_hlc, device_id);
-                cursor.last_hlc = hlc.clone();
-                self.conn
-                    .execute(
-                        "UPDATE board_columns SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3",
-                        params![sid, hlc, id],
-                    )
-                    .map_err(|_| "update".to_string())?;
-                if enqueue_seeded || seed_slug.is_none() {
-                    let payload = serde_json::json!({
-                        "name": name,
-                        "position": position,
-                        "board_sync_id": board_sid,
-                    })
-                    .to_string();
-                    self.insert_outbox("board_column", &sid, "upsert", &hlc, None, Some(&payload))?;
-                    enqueued += 1;
-                }
-            }
-        }
-
-        // 4. board_cards (exact schema.rs column names; excludes diablo_synced_at)
-        {
-            let mut stmt = self
-                .conn
-                .prepare(
-                    "SELECT bc.id, bc.title, bc.description, bc.position, bc.card_date, bc.at_time,
-                            bc.card_type, bc.priority, bc.completed_at, bc.archived_at,
-                            bc.diablo_marked_at, bc.cadence, bc.assignee, bc.lane,
-                            bc.remind_minutes, bc.reminded_at, bc.created_at, bc.updated_at,
-                            bc.sync_id, c.sync_id, b.sync_id
-                     FROM board_cards bc
-                     JOIN board_columns c ON c.id = bc.column_id
-                     JOIN boards b ON b.id = bc.board_id
-                     WHERE bc.deleted_at IS NULL",
-                )
-                .map_err(|_| "backfill board_cards".to_string())?;
-            let rows: Vec<(i64, Option<String>, Value)> = stmt
-                .query_map([], |r| {
-                    let id: i64 = r.get(0)?;
-                    let sid: Option<String> = r.get(18)?;
-                    let val = serde_json::json!({
-                        "title": r.get::<_, String>(1)?,
-                        "description": r.get::<_, String>(2)?,
-                        "position": r.get::<_, i64>(3)?,
-                        "card_date": r.get::<_, Option<String>>(4)?,
-                        "at_time": r.get::<_, Option<String>>(5)?,
-                        "card_type": r.get::<_, String>(6)?,
-                        "priority": r.get::<_, String>(7)?,
-                        "completed_at": r.get::<_, Option<String>>(8)?,
-                        "archived_at": r.get::<_, Option<String>>(9)?,
-                        "diablo_marked_at": r.get::<_, Option<String>>(10)?,
-                        "cadence": r.get::<_, Option<String>>(11)?,
-                        "assignee": r.get::<_, String>(12)?,
-                        "lane": r.get::<_, String>(13)?,
-                        "remind_minutes": r.get::<_, Option<i64>>(14)?,
-                        "reminded_at": r.get::<_, Option<String>>(15)?,
-                        "created_at": r.get::<_, String>(16)?,
-                        "updated_at": r.get::<_, String>(17)?,
-                        "column_sync_id": r.get::<_, String>(19)?,
-                        "board_sync_id": r.get::<_, String>(20)?,
-                    });
-                    Ok((id, sid, val))
-                })
-                .map_err(|_| "query".to_string())?
-                .filter_map(Result::ok)
-                .collect();
-            drop(stmt);
-            for (id, existing_sid, payload) in rows {
-                let sid = existing_sid.unwrap_or_else(|| Uuid::new_v4().to_string());
-                let hlc = next_hlc(&cursor.last_hlc, device_id);
-                cursor.last_hlc = hlc.clone();
-                self.conn
-                    .execute(
-                        "UPDATE board_cards SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3",
-                        params![sid, hlc, id],
-                    )
-                    .map_err(|_| "update".to_string())?;
-                self.insert_outbox("board_card", &sid, "upsert", &hlc, None, Some(&payload.to_string()))?;
-                enqueued += 1;
-            }
-        }
-
-        // 5. drafts
-        {
-            let mut stmt = self
-                .conn
-                .prepare(
-                    "SELECT id, title, body, tags_json, created_at, updated_at, sync_id
-                     FROM drafts WHERE deleted_at IS NULL",
-                )
-                .map_err(|_| "backfill drafts".to_string())?;
-            let rows: Vec<(i64, Option<String>, Value)> = stmt
-                .query_map([], |r| {
-                    let id: i64 = r.get(0)?;
-                    let sid: Option<String> = r.get(6)?;
-                    let val = serde_json::json!({
-                        "title": r.get::<_, String>(1)?,
-                        "body": r.get::<_, String>(2)?,
-                        "tags_json": r.get::<_, String>(3)?,
-                        "created_at": r.get::<_, String>(4)?,
-                        "updated_at": r.get::<_, String>(5)?,
-                    });
-                    Ok((id, sid, val))
-                })
-                .map_err(|_| "query".to_string())?
-                .filter_map(Result::ok)
-                .collect();
-            drop(stmt);
-            for (id, existing_sid, payload) in rows {
-                let sid = existing_sid.unwrap_or_else(|| Uuid::new_v4().to_string());
-                let hlc = next_hlc(&cursor.last_hlc, device_id);
-                cursor.last_hlc = hlc.clone();
-                self.conn
-                    .execute(
-                        "UPDATE drafts SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3",
-                        params![sid, hlc, id],
-                    )
-                    .map_err(|_| "update".to_string())?;
-                self.insert_outbox("draft", &sid, "upsert", &hlc, None, Some(&payload.to_string()))?;
-                enqueued += 1;
-            }
-        }
-
-        // 6. books (strictly excludes source_path!)
-        {
-            let mut stmt = self
-                .conn
-                .prepare(
-                    "SELECT id, title, author, status, source_kind, source_url, updated_at, sync_id
-                     FROM books WHERE deleted_at IS NULL",
-                )
-                .map_err(|_| "backfill books".to_string())?;
-            let rows: Vec<(i64, String, Option<String>, Value)> = stmt
-                .query_map([], |r| {
-                    let id: i64 = r.get(0)?;
-                    let title: String = r.get(1)?;
-                    let sid: Option<String> = r.get(7)?;
-                    let val = serde_json::json!({
-                        "title": title,
-                        "author": r.get::<_, String>(2)?,
-                        "status": r.get::<_, String>(3)?,
-                        "source_kind": r.get::<_, String>(4)?,
-                        "source_url": r.get::<_, String>(5)?,
-                        "updated_at": r.get::<_, String>(6)?,
-                    });
-                    Ok((id, title, sid, val))
-                })
-                .map_err(|_| "query".to_string())?
-                .filter_map(Result::ok)
-                .collect();
-            drop(stmt);
-            for (id, title, existing_sid, payload) in rows {
-                let is_seed = title == "How to Read a Book";
-                let sid = existing_sid.unwrap_or_else(|| {
-                    if is_seed {
-                        "seed:book:how-to-read".to_string()
-                    } else {
-                        Uuid::new_v4().to_string()
-                    }
-                });
-                let hlc = next_hlc(&cursor.last_hlc, device_id);
-                cursor.last_hlc = hlc.clone();
-                self.conn
-                    .execute(
-                        "UPDATE books SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3",
-                        params![sid, hlc, id],
-                    )
-                    .map_err(|_| "update".to_string())?;
-                if enqueue_seeded || !is_seed {
-                    self.insert_outbox("book", &sid, "upsert", &hlc, None, Some(&payload.to_string()))?;
-                    enqueued += 1;
-                }
-            }
-        }
-
-        // 7. notes (deterministic seed:note:how-to-read-1 for seeded sample note)
-        {
-            let mut stmt = self
-                .conn
-                .prepare(
-                    "SELECT n.id, n.content, n.location, n.created_at, n.updated_at, n.sync_id, b.sync_id
-                     FROM notes n
-                     JOIN books b ON b.id = n.book_id
-                     WHERE n.deleted_at IS NULL",
-                )
-                .map_err(|_| "backfill notes".to_string())?;
-            let rows: Vec<(i64, String, Option<String>, String, Value)> = stmt
-                .query_map([], |r| {
-                    let id: i64 = r.get(0)?;
-                    let content: String = r.get(1)?;
-                    let sid: Option<String> = r.get(5)?;
-                    let book_sid: String = r.get(6)?;
-                    let val = serde_json::json!({
-                        "book_sync_id": book_sid,
-                        "content": content,
-                        "location": r.get::<_, String>(2)?,
-                        "created_at": r.get::<_, String>(3)?,
-                        "updated_at": r.get::<_, String>(4)?,
-                    });
-                    Ok((id, content, sid, book_sid, val))
-                })
-                .map_err(|_| "query".to_string())?
-                .filter_map(Result::ok)
-                .collect();
-            drop(stmt);
-            for (id, content, existing_sid, book_sid, payload) in rows {
-                let is_seed = book_sid == "seed:book:how-to-read"
-                    && content.starts_with("Inspectional. The four levels");
-                let sid = existing_sid.unwrap_or_else(|| {
-                    if is_seed {
-                        "seed:note:how-to-read-1".to_string()
-                    } else {
-                        Uuid::new_v4().to_string()
-                    }
-                });
-                let hlc = next_hlc(&cursor.last_hlc, device_id);
-                cursor.last_hlc = hlc.clone();
-                self.conn
-                    .execute(
-                        "UPDATE notes SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3",
-                        params![sid, hlc, id],
-                    )
-                    .map_err(|_| "update".to_string())?;
-                if enqueue_seeded || !is_seed {
-                    self.insert_outbox("note", &sid, "upsert", &hlc, None, Some(&payload.to_string()))?;
-                    enqueued += 1;
-                }
-            }
-        }
-
-        // 8. focus_sittings singleton (deterministic sync_id = "singleton:focus-sitting:1")
-        {
-            let row: Option<(String, Option<String>, String)> = self
-                .conn
-                .query_row(
-                    "SELECT fs.body, bc.sync_id, fs.updated_at
-                     FROM focus_sittings fs
-                     LEFT JOIN board_cards bc ON bc.id = fs.pinned_card_id
-                     WHERE fs.id = 1",
-                    [],
-                    |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                )
-                .optional()
-                .map_err(|_| "focus_sittings".to_string())?;
-            if let Some((body, pinned_sid, updated_at)) = row {
-                let sid = "singleton:focus-sitting:1";
-                let hlc = next_hlc(&cursor.last_hlc, device_id);
-                cursor.last_hlc = hlc.clone();
-                self.conn
-                    .execute(
-                        "UPDATE focus_sittings SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = 1",
-                        params![sid, hlc],
-                    )
-                    .map_err(|_| "update".to_string())?;
-                if enqueue_seeded || !body.is_empty() || pinned_sid.is_some() {
-                    let payload = serde_json::json!({
-                        "body": body,
-                        "pinned_card_sync_id": pinned_sid,
-                        "updated_at": updated_at,
-                    })
-                    .to_string();
-                    self.insert_outbox("focus_sitting", sid, "upsert", &hlc, None, Some(&payload))?;
-                    enqueued += 1;
-                }
-            }
-        }
-
-        // 9. focus_lines & calendar_events
-        {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT id, text, done, position, created_at, sync_id FROM focus_lines WHERE deleted_at IS NULL")
-                .map_err(|_| "focus_lines".to_string())?;
-            let rows: Vec<(i64, Option<String>, Value)> = stmt
-                .query_map([], |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(5)?,
-                        serde_json::json!({
-                            "text": r.get::<_, String>(1)?,
-                            "done": r.get::<_, i64>(2)? != 0,
-                            "position": r.get::<_, i64>(3)?,
-                            "created_at": r.get::<_, String>(4)?,
-                        }),
-                    ))
-                })
-                .map_err(|_| "q".to_string())?
-                .filter_map(Result::ok)
-                .collect();
-            drop(stmt);
-            for (id, existing_sid, payload) in rows {
-                let sid = existing_sid.unwrap_or_else(|| Uuid::new_v4().to_string());
-                let hlc = next_hlc(&cursor.last_hlc, device_id);
-                cursor.last_hlc = hlc.clone();
-                let _ = self.conn.execute(
-                    "UPDATE focus_lines SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3",
-                    params![sid, hlc, id],
-                );
-                self.insert_outbox("focus_line", &sid, "upsert", &hlc, None, Some(&payload.to_string()))?;
-                enqueued += 1;
-            }
-        }
-        {
-            let mut stmt = self
-                .conn
-                .prepare("SELECT id, day, kind, text, at_time, created_at, updated_at, sync_id FROM calendar_events WHERE deleted_at IS NULL")
-                .map_err(|_| "calendar_events".to_string())?;
-            let rows: Vec<(i64, Option<String>, Value)> = stmt
-                .query_map([], |r| {
-                    Ok((
-                        r.get(0)?,
-                        r.get(7)?,
-                        serde_json::json!({
-                            "day": r.get::<_, String>(1)?,
-                            "kind": r.get::<_, String>(2)?,
-                            "text": r.get::<_, String>(3)?,
-                            "at_time": r.get::<_, Option<String>>(4)?,
-                            "created_at": r.get::<_, String>(5)?,
-                            "updated_at": r.get::<_, String>(6)?,
-                        }),
-                    ))
-                })
-                .map_err(|_| "q".to_string())?
-                .filter_map(Result::ok)
-                .collect();
-            drop(stmt);
-            for (id, existing_sid, payload) in rows {
-                let sid = existing_sid.unwrap_or_else(|| Uuid::new_v4().to_string());
-                let hlc = next_hlc(&cursor.last_hlc, device_id);
-                cursor.last_hlc = hlc.clone();
-                let _ = self.conn.execute(
-                    "UPDATE calendar_events SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3",
-                    params![sid, hlc, id],
-                );
-                self.insert_outbox("calendar_event", &sid, "upsert", &hlc, None, Some(&payload.to_string()))?;
-                enqueued += 1;
-            }
-        }
-
-        // Mark initial_backfill = 1
-        self.conn
-            .execute(
-                "INSERT INTO sync_cursor_state (id, last_pulled_seq, last_synced_at, initial_backfill, last_hlc)
-                 VALUES (1, ?1, ?2, 1, ?3)
-                 ON CONFLICT(id) DO UPDATE SET initial_backfill = 1, last_hlc = excluded.last_hlc",
-                params![cursor.last_pulled_seq, cursor.last_synced_at, cursor.last_hlc],
-            )
-            .map_err(|_| "Failed to mark initial_backfill".to_string())?;
-
+        tx.commit()
+            .map_err(|_| "Failed to commit backfill transaction".to_string())?;
         Ok(enqueued)
     }
 
-    fn insert_outbox(
-        &self,
-        entity_type: &str,
-        entity_sync_id: &str,
-        op: &str,
-        hlc: &str,
-        base_hlc: Option<&str>,
-        payload_json: Option<&str>,
-    ) -> Result<(), String> {
-        let delta_id = Uuid::new_v4().to_string();
-        let tier = topo_tier_for_entity(entity_type);
-        self.conn
-            .execute(
-                "INSERT INTO sync_outbox (delta_id, topo_tier, entity_type, entity_sync_id, op, hlc, base_hlc, payload_json, created_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-                params![delta_id, tier, entity_type, entity_sync_id, op, hlc, base_hlc, payload_json],
-            )
-            .map_err(|_| "Failed to enqueue sync delta".to_string())?;
-        Ok(())
+    fn backfill_entity_tx(
+        tx: &Connection,
+        entity_type: EntityType,
+        device_id: &str,
+        enqueue_seeded: bool,
+        last_hlc: &mut String,
+    ) -> Result<usize, String> {
+        let mut enqueued = 0usize;
+
+        match entity_type {
+            EntityType::BoardGroup => {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT id, name, sync_id FROM board_groups WHERE deleted_at IS NULL ORDER BY id ASC",
+                    )
+                    .map_err(|_| "Failed to query board_groups for backfill".to_string())?;
+                let rows: Vec<(i64, String, Option<String>)> = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .map_err(|_| "Failed to scan board_groups for backfill".to_string())?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| "Failed to decode board_groups for backfill".to_string())?;
+                drop(stmt);
+                for (id, name, existing_sid) in rows {
+                    let is_seed = id == 1 && name == "General";
+                    let sid = match existing_sid {
+                        Some(s) => s,
+                        None if is_seed => {
+                            let taken: Option<i64> = tx
+                                .query_row(
+                                    "SELECT id FROM board_groups WHERE sync_id = 'seed:board-group:general'",
+                                    [],
+                                    |r| r.get(0),
+                                )
+                                .optional()
+                                .map_err(|_| "Failed to check seed board_group sync_id".to_string())?;
+                            if taken.is_some() {
+                                Uuid::new_v4().to_string()
+                            } else {
+                                "seed:board-group:general".to_string()
+                            }
+                        }
+                        None => Uuid::new_v4().to_string(),
+                    };
+                    let hlc = next_hlc(last_hlc, device_id);
+                    *last_hlc = hlc.clone();
+                    tx.execute(
+                        "UPDATE board_groups SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3",
+                        params![sid, hlc, id],
+                    )
+                    .map_err(|_| "Failed to stamp board_group sync_id".to_string())?;
+                    if enqueue_seeded || !is_seed {
+                        if let Some(payload) = SyncCodec::encode_row(tx, EntityType::BoardGroup, id)? {
+                            let json = SyncCodec::to_json_string(&payload)?;
+                            insert_outbox_conn(tx, EntityType::BoardGroup, &sid, SyncOp::Upsert, &hlc, None, Some(&json))?;
+                            enqueued += 1;
+                        }
+                    }
+                }
+            }
+
+            EntityType::Board => {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT b.id, b.name, b.sync_id
+                         FROM boards b
+                         LEFT JOIN board_groups bg ON bg.id = b.group_id
+                         WHERE b.deleted_at IS NULL AND (bg.id IS NULL OR bg.deleted_at IS NULL)
+                         ORDER BY b.id ASC",
+                    )
+                    .map_err(|_| "Failed to query boards for backfill".to_string())?;
+                let rows: Vec<(i64, String, Option<String>)> = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))
+                    .map_err(|_| "Failed to scan boards for backfill".to_string())?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| "Failed to decode boards for backfill".to_string())?;
+                drop(stmt);
+                for (id, name, existing_sid) in rows {
+                    let is_seed = id == 1 && name == "Board";
+                    let sid = match existing_sid {
+                        Some(s) => s,
+                        None if is_seed => {
+                            let taken: Option<i64> = tx
+                                .query_row(
+                                    "SELECT id FROM boards WHERE sync_id = 'seed:board:default'",
+                                    [],
+                                    |r| r.get(0),
+                                )
+                                .optional()
+                                .map_err(|_| "Failed to check seed board sync_id".to_string())?;
+                            if taken.is_some() {
+                                Uuid::new_v4().to_string()
+                            } else {
+                                "seed:board:default".to_string()
+                            }
+                        }
+                        None => Uuid::new_v4().to_string(),
+                    };
+                    let hlc = next_hlc(last_hlc, device_id);
+                    *last_hlc = hlc.clone();
+                    tx.execute(
+                        "UPDATE boards SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3",
+                        params![sid, hlc, id],
+                    )
+                    .map_err(|_| "Failed to stamp board sync_id".to_string())?;
+                    if enqueue_seeded || !is_seed {
+                        if let Some(payload) = SyncCodec::encode_row(tx, EntityType::Board, id)? {
+                            let json = SyncCodec::to_json_string(&payload)?;
+                            insert_outbox_conn(tx, EntityType::Board, &sid, SyncOp::Upsert, &hlc, None, Some(&json))?;
+                            enqueued += 1;
+                        }
+                    }
+                }
+            }
+
+            EntityType::BoardColumn => {
+                let mut stmt = tx
+                    .prepare(
+                        "SELECT c.id, c.name, c.sync_id, b.sync_id
+                         FROM board_columns c
+                         JOIN boards b ON b.id = c.board_id
+                         WHERE c.deleted_at IS NULL AND b.deleted_at IS NULL
+                         ORDER BY c.id ASC",
+                    )
+                    .map_err(|_| "Failed to query board_columns for backfill".to_string())?;
+                let rows: Vec<(i64, String, Option<String>, Option<String>)> = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)))
+                    .map_err(|_| "Failed to scan board_columns for backfill".to_string())?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| "Failed to decode board_columns for backfill".to_string())?;
+                drop(stmt);
+                for (id, name, existing_sid, board_sid_opt) in rows {
+                    let Some(board_sid) = board_sid_opt else {
+                        continue;
+                    };
+                    let seed_slug = if board_sid == "seed:board:default" {
+                        match name.as_str() {
+                            "Today" => Some("today"),
+                            "Week" => Some("week"),
+                            "Routines" => Some("routines"),
+                            _ => None,
+                        }
+                    } else {
+                        None
+                    };
+                    let sid = match existing_sid {
+                        Some(s) => s,
+                        None => match seed_slug {
+                            Some(slug) => {
+                                let candidate = format!("seed:col:{slug}");
+                                let taken: Option<i64> = tx
+                                    .query_row(
+                                        "SELECT id FROM board_columns WHERE sync_id = ?1",
+                                        params![candidate],
+                                        |r| r.get(0),
+                                    )
+                                    .optional()
+                                    .map_err(|_| "Failed to check seed board_column sync_id".to_string())?;
+                                if taken.is_some() {
+                                    Uuid::new_v4().to_string()
+                                } else {
+                                    candidate
+                                }
+                            }
+                            None => Uuid::new_v4().to_string(),
+                        },
+                    };
+                    let hlc = next_hlc(last_hlc, device_id);
+                    *last_hlc = hlc.clone();
+                    tx.execute(
+                        "UPDATE board_columns SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3",
+                        params![sid, hlc, id],
+                    )
+                    .map_err(|_| "Failed to stamp board_column sync_id".to_string())?;
+                    if enqueue_seeded || seed_slug.is_none() {
+                        if let Some(payload) = SyncCodec::encode_row(tx, EntityType::BoardColumn, id)? {
+                            let json = SyncCodec::to_json_string(&payload)?;
+                            insert_outbox_conn(tx, EntityType::BoardColumn, &sid, SyncOp::Upsert, &hlc, None, Some(&json))?;
+                            enqueued += 1;
+                        }
+                    }
+                }
+            }
+
+            EntityType::FocusSitting => {
+                let exists: Option<i64> = tx
+                    .query_row(
+                        "SELECT id FROM focus_sittings WHERE id = 1 AND deleted_at IS NULL",
+                        [],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|_| "Failed to query focus_sittings for backfill".to_string())?;
+                if let Some(id) = exists {
+                    let hlc = next_hlc(last_hlc, device_id);
+                    *last_hlc = hlc.clone();
+                    tx.execute(
+                        "UPDATE focus_sittings SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3",
+                        params![CANONICAL_FOCUS_SITTING_SYNC_ID, hlc, id],
+                    )
+                    .map_err(|_| "Failed to stamp focus_sitting sync_id".to_string())?;
+                    if let Some(payload) = SyncCodec::encode_row(tx, EntityType::FocusSitting, id)? {
+                        let json = SyncCodec::to_json_string(&payload)?;
+                        insert_outbox_conn(
+                            tx,
+                            EntityType::FocusSitting,
+                            CANONICAL_FOCUS_SITTING_SYNC_ID,
+                            SyncOp::Upsert,
+                            &hlc,
+                            None,
+                            Some(&json),
+                        )?;
+                        enqueued += 1;
+                    }
+                }
+            }
+
+            _ => {
+                let select_sql = match entity_type {
+                    EntityType::BoardCard => {
+                        "SELECT k.id, k.sync_id
+                         FROM board_cards k
+                         JOIN boards b ON b.id = k.board_id
+                         JOIN board_columns c ON c.id = k.column_id
+                         WHERE k.deleted_at IS NULL AND b.deleted_at IS NULL AND c.deleted_at IS NULL
+                         ORDER BY k.id ASC"
+                    }
+                    EntityType::BoardCardEvent => {
+                        "SELECT e.id, e.sync_id
+                         FROM board_card_events e
+                         JOIN board_cards k ON k.id = e.card_id
+                         JOIN boards b ON b.id = k.board_id
+                         WHERE e.deleted_at IS NULL AND k.deleted_at IS NULL AND b.deleted_at IS NULL
+                         ORDER BY e.id ASC"
+                    }
+                    EntityType::CardDiabloLine => {
+                        "SELECT l.id, l.sync_id
+                         FROM card_diablo_lines l
+                         JOIN board_cards k ON k.id = l.card_id
+                         JOIN boards b ON b.id = k.board_id
+                         WHERE l.deleted_at IS NULL AND k.deleted_at IS NULL AND b.deleted_at IS NULL
+                         ORDER BY l.id ASC"
+                    }
+                    EntityType::CalendarEvent => {
+                        "SELECT id, sync_id FROM calendar_events WHERE deleted_at IS NULL ORDER BY id ASC"
+                    }
+                    EntityType::FocusLine => {
+                        "SELECT id, sync_id FROM focus_lines WHERE deleted_at IS NULL ORDER BY id ASC"
+                    }
+                    EntityType::Draft => {
+                        "SELECT id, sync_id FROM drafts WHERE deleted_at IS NULL ORDER BY id ASC"
+                    }
+                    EntityType::Book => {
+                        "SELECT id, sync_id FROM books WHERE deleted_at IS NULL ORDER BY id ASC"
+                    }
+                    EntityType::Note => {
+                        "SELECT n.id, n.sync_id
+                         FROM notes n
+                         JOIN books b ON b.id = n.book_id
+                         WHERE n.deleted_at IS NULL AND b.deleted_at IS NULL
+                         ORDER BY n.id ASC"
+                    }
+                    EntityType::Highlight => {
+                        "SELECT h.id, h.sync_id
+                         FROM highlights h
+                         JOIN books b ON b.id = h.book_id
+                         WHERE h.deleted_at IS NULL AND b.deleted_at IS NULL
+                         ORDER BY h.id ASC"
+                    }
+                    EntityType::BoardGroup
+                    | EntityType::Board
+                    | EntityType::BoardColumn
+                    | EntityType::FocusSitting => unreachable!(),
+                };
+                let update_sql = match entity_type {
+                    EntityType::BoardCard => {
+                        "UPDATE board_cards SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
+                    }
+                    EntityType::BoardCardEvent => {
+                        "UPDATE board_card_events SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
+                    }
+                    EntityType::CardDiabloLine => {
+                        "UPDATE card_diablo_lines SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
+                    }
+                    EntityType::CalendarEvent => {
+                        "UPDATE calendar_events SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
+                    }
+                    EntityType::FocusLine => {
+                        "UPDATE focus_lines SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
+                    }
+                    EntityType::Draft => {
+                        "UPDATE drafts SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
+                    }
+                    EntityType::Book => {
+                        "UPDATE books SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
+                    }
+                    EntityType::Note => {
+                        "UPDATE notes SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
+                    }
+                    EntityType::Highlight => {
+                        "UPDATE highlights SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
+                    }
+                    EntityType::BoardGroup
+                    | EntityType::Board
+                    | EntityType::BoardColumn
+                    | EntityType::FocusSitting => unreachable!(),
+                };
+
+                let mut stmt = tx
+                    .prepare(select_sql)
+                    .map_err(|_| "Failed to query rows for backfill".to_string())?;
+                let rows: Vec<(i64, Option<String>)> = stmt
+                    .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                    .map_err(|_| "Failed to scan rows for backfill".to_string())?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|_| "Failed to decode rows for backfill".to_string())?;
+                drop(stmt);
+
+                for (id, existing_sid) in rows {
+                    let sid = existing_sid.unwrap_or_else(|| Uuid::new_v4().to_string());
+                    let hlc = next_hlc(last_hlc, device_id);
+                    *last_hlc = hlc.clone();
+                    tx.execute(update_sql, params![sid, hlc, id])
+                        .map_err(|_| "Failed to stamp row sync_id".to_string())?;
+                    if let Some(payload) = SyncCodec::encode_row(tx, entity_type, id)? {
+                        let json = SyncCodec::to_json_string(&payload)?;
+                        insert_outbox_conn(
+                            tx,
+                            entity_type,
+                            &sid,
+                            SyncOp::Upsert,
+                            &hlc,
+                            None,
+                            Some(&json),
+                        )?;
+                        enqueued += 1;
+                    }
+                }
+            }
+        }
+
+        Ok(enqueued)
     }
 
     /// Applies one authenticated, decrypted remote delta via static Rust `match` dispatch (zero dynamic SQL).
@@ -835,6 +765,9 @@ impl Store {
 
     fn defer_delta(&self, delta: &DecryptedRemoteDelta) -> Result<(), String> {
         let payload_str = delta.payload.as_ref().map(|v| v.to_string());
+        let normalized_op = SyncOp::from_legacy_str(&delta.op)
+            .map(SyncOp::as_str)
+            .unwrap_or(delta.op.as_str());
         self.conn
             .execute(
                 "INSERT OR REPLACE INTO sync_deferred (delta_id, entity_type, entity_sync_id, op, hlc, base_hlc, device_name, payload_json, deferred_at)
@@ -843,7 +776,7 @@ impl Store {
                     delta.delta_id,
                     delta.entity_type,
                     delta.entity_sync_id,
-                    delta.op,
+                    normalized_op,
                     delta.hlc,
                     delta.base_hlc,
                     delta.device_name,
@@ -859,42 +792,70 @@ impl Store {
     }
 
     fn drain_deferred_deltas(&self) -> Result<(), String> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT delta_id, entity_type, entity_sync_id, op, hlc, base_hlc, device_name, payload_json
-                 FROM sync_deferred ORDER BY deferred_at ASC LIMIT 100",
-            )
-            .map_err(|_| "Failed to read deferred deltas".to_string())?;
-        let items: Vec<DecryptedRemoteDelta> = stmt
-            .query_map([], |r| {
-                let payload_str: Option<String> = r.get(7)?;
-                let payload = payload_str.and_then(|s| serde_json::from_str(&s).ok());
-                Ok(DecryptedRemoteDelta {
-                    delta_id: r.get(0)?,
-                    entity_type: r.get(1)?,
-                    entity_sync_id: r.get(2)?,
-                    op: r.get(3)?,
-                    hlc: r.get(4)?,
-                    base_hlc: r.get(5)?,
-                    device_name: r.get(6)?,
-                    payload,
+        for _pass in 0..MAX_DEFERRED_DRAIN_PASSES {
+            let mut stmt = self
+                .conn
+                .prepare(
+                    "SELECT delta_id, entity_type, entity_sync_id, op, hlc, base_hlc, device_name, payload_json, deferred_at
+                     FROM sync_deferred
+                     ORDER BY deferred_at ASC
+                     LIMIT ?1",
+                )
+                .map_err(|_| "Failed to read deferred deltas".to_string())?;
+            let mut items: Vec<(String, DecryptedRemoteDelta)> = stmt
+                .query_map(params![MAX_DEFERRED_DELTAS], |r| {
+                    let payload_str: Option<String> = r.get(7)?;
+                    let payload = payload_str.and_then(|s| serde_json::from_str(&s).ok());
+                    let raw_op: String = r.get(3)?;
+                    let normalized_op = SyncOp::from_legacy_str(&raw_op)
+                        .map(|o| o.as_str().to_string())
+                        .unwrap_or(raw_op);
+                    let deferred_at: String = r.get(8)?;
+                    Ok((
+                        deferred_at,
+                        DecryptedRemoteDelta {
+                            delta_id: r.get(0)?,
+                            entity_type: r.get(1)?,
+                            entity_sync_id: r.get(2)?,
+                            op: normalized_op,
+                            hlc: r.get(4)?,
+                            base_hlc: r.get(5)?,
+                            device_name: r.get(6)?,
+                            payload,
+                        },
+                    ))
                 })
-            })
-            .map_err(|_| "query deferred".to_string())?
-            .filter_map(Result::ok)
-            .collect();
-        drop(stmt);
+                .map_err(|_| "Failed to scan deferred deltas".to_string())?
+                .filter_map(Result::ok)
+                .collect();
+            drop(stmt);
 
-        for item in items {
-            let eff = clamp_remote_hlc(&item.hlc);
-            if let Ok(outcome) = self.apply_single_delta(&item, &eff) {
-                if outcome != ApplyOutcome::DeferredMissingParent {
-                    let _ = self.conn.execute(
-                        "DELETE FROM sync_deferred WHERE delta_id = ?1",
-                        params![item.delta_id],
-                    );
+            if items.is_empty() {
+                break;
+            }
+
+            // Sort in topological parent-first order, preserving deferred_at order within the same tier.
+            items.sort_by(|(ts_a, a), (ts_b, b)| {
+                topo_tier_for_entity(&a.entity_type)
+                    .cmp(&topo_tier_for_entity(&b.entity_type))
+                    .then_with(|| ts_a.cmp(ts_b))
+            });
+
+            let mut progressed = false;
+            for (_ts, item) in items {
+                let eff = clamp_remote_hlc(&item.hlc);
+                if let Ok(outcome) = self.apply_single_delta(&item, &eff) {
+                    if outcome != ApplyOutcome::DeferredMissingParent {
+                        let _ = self.conn.execute(
+                            "DELETE FROM sync_deferred WHERE delta_id = ?1",
+                            params![item.delta_id],
+                        );
+                        progressed = true;
+                    }
                 }
+            }
+            if !progressed {
+                break;
             }
         }
         Ok(())
@@ -905,25 +866,121 @@ impl Store {
         delta: &DecryptedRemoteDelta,
         eff_hlc: &str,
     ) -> Result<ApplyOutcome, String> {
-        match delta.entity_type.as_str() {
-            "board_group" => self.apply_board_group(delta, eff_hlc),
-            "board" => self.apply_board(delta, eff_hlc),
-            "board_column" => self.apply_board_column(delta, eff_hlc),
-            "board_card" => self.apply_board_card(delta, eff_hlc),
-            "board_card_event" => self.apply_board_card_event(delta),
-            "card_diablo_line" => self.apply_card_diablo_line(delta, eff_hlc),
-            "calendar_event" => self.apply_calendar_event(delta, eff_hlc),
-            "focus_sitting" => self.apply_focus_sitting(delta, eff_hlc),
-            "focus_line" => self.apply_focus_line(delta, eff_hlc),
-            "draft" => self.apply_draft(delta, eff_hlc),
-            "book" => self.apply_book(delta, eff_hlc),
-            "note" => self.apply_note(delta, eff_hlc),
-            "highlight" => self.apply_highlight(delta, eff_hlc),
-            _ => Err("Unknown sync entity_type".to_string()),
+        let entity_type = EntityType::from_str(&delta.entity_type)?;
+        let op = SyncOp::from_legacy_str(&delta.op)?;
+
+        let payload = if op == SyncOp::Upsert {
+            let val = delta
+                .payload
+                .as_ref()
+                .ok_or_else(|| "Missing payload".to_string())?;
+            Some(SyncCodec::decode_payload(entity_type, val)?)
+        } else {
+            None
+        };
+
+        match (entity_type, payload) {
+            (EntityType::BoardGroup, p) => {
+                let typed = match p {
+                    Some(SyncPayload::BoardGroup(v)) => Some(v),
+                    _ => None,
+                };
+                self.apply_board_group(delta, op, typed.as_ref(), eff_hlc)
+            }
+            (EntityType::Board, p) => {
+                let typed = match p {
+                    Some(SyncPayload::Board(v)) => Some(v),
+                    _ => None,
+                };
+                self.apply_board(delta, op, typed.as_ref(), eff_hlc)
+            }
+            (EntityType::BoardColumn, p) => {
+                let typed = match p {
+                    Some(SyncPayload::BoardColumn(v)) => Some(v),
+                    _ => None,
+                };
+                self.apply_board_column(delta, op, typed.as_ref(), eff_hlc)
+            }
+            (EntityType::BoardCard, p) => {
+                let typed = match p {
+                    Some(SyncPayload::BoardCard(v)) => Some(v),
+                    _ => None,
+                };
+                self.apply_board_card(delta, op, typed.as_ref(), eff_hlc)
+            }
+            (EntityType::BoardCardEvent, p) => {
+                let typed = match p {
+                    Some(SyncPayload::BoardCardEvent(v)) => Some(v),
+                    _ => None,
+                };
+                self.apply_board_card_event(delta, op, typed.as_ref(), eff_hlc)
+            }
+            (EntityType::CardDiabloLine, p) => {
+                let typed = match p {
+                    Some(SyncPayload::CardDiabloLine(v)) => Some(v),
+                    _ => None,
+                };
+                self.apply_card_diablo_line(delta, op, typed.as_ref(), eff_hlc)
+            }
+            (EntityType::CalendarEvent, p) => {
+                let typed = match p {
+                    Some(SyncPayload::CalendarEvent(v)) => Some(v),
+                    _ => None,
+                };
+                self.apply_calendar_event(delta, op, typed.as_ref(), eff_hlc)
+            }
+            (EntityType::FocusSitting, p) => {
+                let typed = match p {
+                    Some(SyncPayload::FocusSitting(v)) => Some(v),
+                    _ => None,
+                };
+                self.apply_focus_sitting(delta, op, typed.as_ref(), eff_hlc)
+            }
+            (EntityType::FocusLine, p) => {
+                let typed = match p {
+                    Some(SyncPayload::FocusLine(v)) => Some(v),
+                    _ => None,
+                };
+                self.apply_focus_line(delta, op, typed.as_ref(), eff_hlc)
+            }
+            (EntityType::Draft, p) => {
+                let typed = match p {
+                    Some(SyncPayload::Draft(v)) => Some(v),
+                    _ => None,
+                };
+                self.apply_draft(delta, op, typed.as_ref(), eff_hlc)
+            }
+            (EntityType::Book, p) => {
+                let typed = match p {
+                    Some(SyncPayload::Book(v)) => Some(v),
+                    _ => None,
+                };
+                self.apply_book(delta, op, typed.as_ref(), eff_hlc)
+            }
+            (EntityType::Note, p) => {
+                let typed = match p {
+                    Some(SyncPayload::Note(v)) => Some(v),
+                    _ => None,
+                };
+                self.apply_note(delta, op, typed.as_ref(), eff_hlc)
+            }
+            (EntityType::Highlight, p) => {
+                let typed = match p {
+                    Some(SyncPayload::Highlight(v)) => Some(v),
+                    _ => None,
+                };
+                self.apply_highlight(delta, op, typed.as_ref(), eff_hlc)
+            }
         }
     }
 
-    fn apply_board_group(&self, d: &DecryptedRemoteDelta, hlc: &str) -> Result<ApplyOutcome, String> {
+    fn apply_board_group(
+        &self,
+        d: &DecryptedRemoteDelta,
+        op: SyncOp,
+        payload: Option<&BoardGroupPayload>,
+        hlc: &str,
+    ) -> Result<ApplyOutcome, String> {
         let local: Option<(i64, Option<String>)> = self
             .conn
             .query_row(
@@ -932,45 +989,53 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
-            .map_err(|_| "db".to_string())?;
+            .map_err(|_| "Failed to look up board_group".to_string())?;
         if let Some((_, Some(ref lhlc))) = local {
             if hlc <= lhlc.as_str() {
                 return Ok(ApplyOutcome::IgnoredOlder);
             }
         }
-        if d.op == "tombstone" {
+        if op == SyncOp::Tombstone {
             if let Some((id, _)) = local {
                 self.conn
                     .execute(
                         "UPDATE board_groups SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE id = ?2",
                         params![hlc, id],
                     )
-                    .map_err(|_| "tombstone".to_string())?;
+                    .map_err(|_| "Failed to tombstone board_group".to_string())?;
             }
             return Ok(ApplyOutcome::Applied);
         }
-        let p = d.payload.as_ref().ok_or_else(|| "Missing payload".to_string())?;
-        let name = p.get("name").and_then(Value::as_str).unwrap_or("Group");
-        let position = p.get("position").and_then(Value::as_i64).unwrap_or(0);
+        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
+        let now = utc_now_rfc3339(&self.conn);
+        let created_at = non_empty_ts(p.created_at.as_deref(), &now);
+        let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
         if let Some((id, _)) = local {
             self.conn
                 .execute(
-                    "UPDATE board_groups SET name = ?1, position = ?2, sync_hlc = ?3, deleted_at = NULL WHERE id = ?4",
-                    params![name, position, hlc, id],
+                    "UPDATE board_groups SET name = ?1, position = ?2, updated_at = ?3, sync_hlc = ?4, deleted_at = NULL WHERE id = ?5",
+                    params![p.name, p.position, updated_at, hlc, id],
                 )
-                .map_err(|_| "update".to_string())?;
+                .map_err(|_| "Failed to update board_group".to_string())?;
         } else {
             self.conn
                 .execute(
-                    "INSERT INTO board_groups (name, position, sync_id, sync_hlc) VALUES (?1, ?2, ?3, ?4)",
-                    params![name, position, d.entity_sync_id, hlc],
+                    "INSERT INTO board_groups (name, position, created_at, updated_at, sync_id, sync_hlc)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![p.name, p.position, created_at, updated_at, d.entity_sync_id, hlc],
                 )
-                .map_err(|_| "insert".to_string())?;
+                .map_err(|_| "Failed to insert board_group".to_string())?;
         }
         Ok(ApplyOutcome::Applied)
     }
 
-    fn apply_board(&self, d: &DecryptedRemoteDelta, hlc: &str) -> Result<ApplyOutcome, String> {
+    fn apply_board(
+        &self,
+        d: &DecryptedRemoteDelta,
+        op: SyncOp,
+        payload: Option<&BoardPayload>,
+        hlc: &str,
+    ) -> Result<ApplyOutcome, String> {
         let local: Option<(i64, Option<String>)> = self
             .conn
             .query_row(
@@ -979,27 +1044,29 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
-            .map_err(|_| "db".to_string())?;
+            .map_err(|_| "Failed to look up board".to_string())?;
         if let Some((_, Some(ref lhlc))) = local {
             if hlc <= lhlc.as_str() {
                 return Ok(ApplyOutcome::IgnoredOlder);
             }
         }
-        if d.op == "tombstone" {
+        if op == SyncOp::Tombstone {
             if let Some((id, _)) = local {
                 self.conn
                     .execute(
                         "UPDATE boards SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE id = ?2",
                         params![hlc, id],
                     )
-                    .map_err(|_| "tombstone".to_string())?;
+                    .map_err(|_| "Failed to tombstone board".to_string())?;
             }
             return Ok(ApplyOutcome::Applied);
         }
-        let p = d.payload.as_ref().ok_or_else(|| "Missing payload".to_string())?;
-        let name = p.get("name").and_then(Value::as_str).unwrap_or("Board");
-        let position = p.get("position").and_then(Value::as_i64).unwrap_or(0);
-        let group_sid = p.get("group_sync_id").and_then(Value::as_str).unwrap_or("seed:board-group:general");
+        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
+        let group_sid = p
+            .group_sync_id
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or("seed:board-group:general");
         let group_id: Option<i64> = self
             .conn
             .query_row(
@@ -1008,30 +1075,40 @@ impl Store {
                 |r| r.get(0),
             )
             .optional()
-            .map_err(|_| "db".to_string())?;
+            .map_err(|_| "Failed to look up parent board_group".to_string())?;
         let Some(gid) = group_id else {
             self.defer_delta(d)?;
             return Ok(ApplyOutcome::DeferredMissingParent);
         };
+        let now = utc_now_rfc3339(&self.conn);
+        let created_at = non_empty_ts(p.created_at.as_deref(), &now);
+        let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
         if let Some((id, _)) = local {
             self.conn
                 .execute(
-                    "UPDATE boards SET name = ?1, position = ?2, group_id = ?3, sync_hlc = ?4, deleted_at = NULL WHERE id = ?5",
-                    params![name, position, gid, hlc, id],
+                    "UPDATE boards SET name = ?1, position = ?2, group_id = ?3, updated_at = ?4, sync_hlc = ?5, deleted_at = NULL WHERE id = ?6",
+                    params![p.name, p.position, gid, updated_at, hlc, id],
                 )
-                .map_err(|_| "update".to_string())?;
+                .map_err(|_| "Failed to update board".to_string())?;
         } else {
             self.conn
                 .execute(
-                    "INSERT INTO boards (name, position, group_id, sync_id, sync_hlc) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![name, position, gid, d.entity_sync_id, hlc],
+                    "INSERT INTO boards (name, position, group_id, created_at, updated_at, sync_id, sync_hlc)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![p.name, p.position, gid, created_at, updated_at, d.entity_sync_id, hlc],
                 )
-                .map_err(|_| "insert".to_string())?;
+                .map_err(|_| "Failed to insert board".to_string())?;
         }
         Ok(ApplyOutcome::Applied)
     }
 
-    fn apply_board_column(&self, d: &DecryptedRemoteDelta, hlc: &str) -> Result<ApplyOutcome, String> {
+    fn apply_board_column(
+        &self,
+        d: &DecryptedRemoteDelta,
+        op: SyncOp,
+        payload: Option<&BoardColumnPayload>,
+        hlc: &str,
+    ) -> Result<ApplyOutcome, String> {
         let local: Option<(i64, Option<String>)> = self
             .conn
             .query_row(
@@ -1040,55 +1117,66 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
-            .map_err(|_| "db".to_string())?;
+            .map_err(|_| "Failed to look up board_column".to_string())?;
         if let Some((_, Some(ref lhlc))) = local {
             if hlc <= lhlc.as_str() {
                 return Ok(ApplyOutcome::IgnoredOlder);
             }
         }
-        if d.op == "tombstone" {
+        if op == SyncOp::Tombstone {
             if let Some((id, _)) = local {
                 self.conn
                     .execute(
                         "UPDATE board_columns SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE id = ?2",
                         params![hlc, id],
                     )
-                    .map_err(|_| "tombstone".to_string())?;
+                    .map_err(|_| "Failed to tombstone board_column".to_string())?;
             }
             return Ok(ApplyOutcome::Applied);
         }
-        let p = d.payload.as_ref().ok_or_else(|| "Missing payload".to_string())?;
-        let name = p.get("name").and_then(Value::as_str).unwrap_or("Column");
-        let position = p.get("position").and_then(Value::as_i64).unwrap_or(0);
-        let board_sid = p.get("board_sync_id").and_then(Value::as_str).unwrap_or("");
+        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
         let board_id: Option<i64> = self
             .conn
-            .query_row("SELECT id FROM boards WHERE sync_id = ?1", params![board_sid], |r| r.get(0))
+            .query_row(
+                "SELECT id FROM boards WHERE sync_id = ?1",
+                params![p.board_sync_id],
+                |r| r.get(0),
+            )
             .optional()
-            .map_err(|_| "db".to_string())?;
+            .map_err(|_| "Failed to look up parent board".to_string())?;
         let Some(bid) = board_id else {
             self.defer_delta(d)?;
             return Ok(ApplyOutcome::DeferredMissingParent);
         };
+        let now = utc_now_rfc3339(&self.conn);
+        let created_at = non_empty_ts(p.created_at.as_deref(), &now);
+        let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
         if let Some((id, _)) = local {
             self.conn
                 .execute(
-                    "UPDATE board_columns SET name = ?1, position = ?2, board_id = ?3, sync_hlc = ?4, deleted_at = NULL WHERE id = ?5",
-                    params![name, position, bid, hlc, id],
+                    "UPDATE board_columns SET name = ?1, position = ?2, board_id = ?3, updated_at = ?4, sync_hlc = ?5, deleted_at = NULL WHERE id = ?6",
+                    params![p.name, p.position, bid, updated_at, hlc, id],
                 )
-                .map_err(|_| "update".to_string())?;
+                .map_err(|_| "Failed to update board_column".to_string())?;
         } else {
             self.conn
                 .execute(
-                    "INSERT INTO board_columns (board_id, name, position, sync_id, sync_hlc) VALUES (?1, ?2, ?3, ?4, ?5)",
-                    params![bid, name, position, d.entity_sync_id, hlc],
+                    "INSERT INTO board_columns (board_id, name, position, created_at, updated_at, sync_id, sync_hlc)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![bid, p.name, p.position, created_at, updated_at, d.entity_sync_id, hlc],
                 )
-                .map_err(|_| "insert".to_string())?;
+                .map_err(|_| "Failed to insert board_column".to_string())?;
         }
         Ok(ApplyOutcome::Applied)
     }
 
-    fn apply_board_card(&self, d: &DecryptedRemoteDelta, hlc: &str) -> Result<ApplyOutcome, String> {
+    fn apply_board_card(
+        &self,
+        d: &DecryptedRemoteDelta,
+        op: SyncOp,
+        payload: Option<&BoardCardPayload>,
+        hlc: &str,
+    ) -> Result<ApplyOutcome, String> {
         let local: Option<(i64, Option<String>)> = self
             .conn
             .query_row(
@@ -1097,58 +1185,57 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
-            .map_err(|_| "db".to_string())?;
+            .map_err(|_| "Failed to look up board_card".to_string())?;
         if let Some((_, Some(ref lhlc))) = local {
             if hlc <= lhlc.as_str() {
                 return Ok(ApplyOutcome::IgnoredOlder);
             }
         }
-        if d.op == "tombstone" {
+        if op == SyncOp::Tombstone {
             if let Some((id, _)) = local {
                 self.conn
                     .execute(
                         "UPDATE board_cards SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE id = ?2",
                         params![hlc, id],
                     )
-                    .map_err(|_| "tombstone".to_string())?;
+                    .map_err(|_| "Failed to tombstone board_card".to_string())?;
             }
             return Ok(ApplyOutcome::Applied);
         }
-        let p = d.payload.as_ref().ok_or_else(|| "Missing payload".to_string())?;
-        let col_sid = p.get("column_sync_id").and_then(Value::as_str).unwrap_or("");
-        let board_sid = p.get("board_sync_id").and_then(Value::as_str).unwrap_or("");
-        let col_id: Option<i64> = self
+        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
+        let col_row: Option<(i64, i64)> = self
             .conn
-            .query_row("SELECT id FROM board_columns WHERE sync_id = ?1", params![col_sid], |r| r.get(0))
+            .query_row(
+                "SELECT id, board_id FROM board_columns WHERE sync_id = ?1",
+                params![p.column_sync_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
             .optional()
-            .map_err(|_| "db".to_string())?;
+            .map_err(|_| "Failed to look up parent board_column".to_string())?;
         let board_id: Option<i64> = self
             .conn
-            .query_row("SELECT id FROM boards WHERE sync_id = ?1", params![board_sid], |r| r.get(0))
+            .query_row(
+                "SELECT id FROM boards WHERE sync_id = ?1",
+                params![p.board_sync_id],
+                |r| r.get(0),
+            )
             .optional()
-            .map_err(|_| "db".to_string())?;
-        let (Some(cid), Some(bid)) = (col_id, board_id) else {
+            .map_err(|_| "Failed to look up parent board".to_string())?;
+        let (Some((cid, col_board_id)), Some(bid)) = (col_row, board_id) else {
             self.defer_delta(d)?;
             return Ok(ApplyOutcome::DeferredMissingParent);
         };
+        if col_board_id != bid {
+            return Err("Rejected board_card with cross-board column mismatch".to_string());
+        }
 
-        let title = p.get("title").and_then(Value::as_str).unwrap_or("");
-        let description = p.get("description").and_then(Value::as_str).unwrap_or("");
-        let position = p.get("position").and_then(Value::as_i64).unwrap_or(0);
-        let card_date = p.get("card_date").and_then(Value::as_str);
-        let at_time = p.get("at_time").and_then(Value::as_str);
-        let card_type = p.get("card_type").and_then(Value::as_str).unwrap_or("simple");
-        let priority = p.get("priority").and_then(Value::as_str).unwrap_or("normal");
-        let completed_at = p.get("completed_at").and_then(Value::as_str);
-        let archived_at = p.get("archived_at").and_then(Value::as_str);
-        let diablo_marked_at = p.get("diablo_marked_at").and_then(Value::as_str);
-        let cadence = p.get("cadence").and_then(Value::as_str);
-        let assignee = p.get("assignee").and_then(Value::as_str).unwrap_or("");
-        let lane = p.get("lane").and_then(Value::as_str).unwrap_or("Today");
-        let remind_minutes = p.get("remind_minutes").and_then(Value::as_i64);
-        let reminded_at = p.get("reminded_at").and_then(Value::as_str);
-        let created_at = p.get("created_at").and_then(Value::as_str).unwrap_or("");
-        let updated_at = p.get("updated_at").and_then(Value::as_str).unwrap_or("");
+        let card_type = normalize_card_type(&p.card_type);
+        let cadence = normalize_cadence(p.cadence.as_deref());
+        let assignee = normalize_assignee(p.assignee.as_deref());
+        let priority = p.priority.filter(|v| (1..=99).contains(v));
+        let now = utc_now_rfc3339(&self.conn);
+        let created_at = non_empty_ts(p.created_at.as_deref(), &now);
+        let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
 
         if let Some((id, _)) = local {
             self.conn
@@ -1161,14 +1248,29 @@ impl Store {
                          reminded_at = ?17, updated_at = ?18, sync_hlc = ?19, deleted_at = NULL
                      WHERE id = ?20",
                     params![
-                        bid, cid, title, description, position,
-                        card_date, at_time, card_type, priority,
-                        completed_at, archived_at, diablo_marked_at,
-                        cadence, assignee, lane, remind_minutes,
-                        reminded_at, updated_at, hlc, id
+                        bid,
+                        cid,
+                        p.title,
+                        p.description,
+                        p.position,
+                        p.card_date,
+                        p.at_time,
+                        card_type,
+                        priority,
+                        p.completed_at,
+                        p.archived_at,
+                        p.diablo_marked_at,
+                        cadence,
+                        assignee,
+                        p.lane,
+                        p.remind_minutes,
+                        p.reminded_at,
+                        updated_at,
+                        hlc,
+                        id
                     ],
                 )
-                .map_err(|_| "update card".to_string())?;
+                .map_err(|_| "Failed to update board_card".to_string())?;
         } else {
             self.conn
                 .execute(
@@ -1180,96 +1282,159 @@ impl Store {
                         created_at, updated_at, sync_id, sync_hlc
                      ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
                     params![
-                        bid, cid, title, description, position,
-                        card_date, at_time, card_type, priority,
-                        completed_at, archived_at, diablo_marked_at,
-                        cadence, assignee, lane, remind_minutes, reminded_at,
-                        created_at, updated_at, d.entity_sync_id, hlc
+                        bid,
+                        cid,
+                        p.title,
+                        p.description,
+                        p.position,
+                        p.card_date,
+                        p.at_time,
+                        card_type,
+                        priority,
+                        p.completed_at,
+                        p.archived_at,
+                        p.diablo_marked_at,
+                        cadence,
+                        assignee,
+                        p.lane,
+                        p.remind_minutes,
+                        p.reminded_at,
+                        created_at,
+                        updated_at,
+                        d.entity_sync_id,
+                        hlc
                     ],
                 )
-                .map_err(|_| "insert card".to_string())?;
+                .map_err(|_| "Failed to insert board_card".to_string())?;
         }
         Ok(ApplyOutcome::Applied)
     }
 
-    fn apply_board_card_event(&self, d: &DecryptedRemoteDelta) -> Result<ApplyOutcome, String> {
+    fn apply_board_card_event(
+        &self,
+        d: &DecryptedRemoteDelta,
+        op: SyncOp,
+        payload: Option<&BoardCardEventPayload>,
+        hlc: &str,
+    ) -> Result<ApplyOutcome, String> {
         // Append-only union (ADR 0012): INSERT OR IGNORE by sync_id
-        if d.op == "tombstone" {
+        if op == SyncOp::Tombstone {
             return Ok(ApplyOutcome::IgnoredOlder);
         }
-        let p = d.payload.as_ref().ok_or_else(|| "Missing payload".to_string())?;
-        let card_sid = p.get("card_sync_id").and_then(Value::as_str).unwrap_or("");
+        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
         let card_id: Option<i64> = self
             .conn
-            .query_row("SELECT id FROM board_cards WHERE sync_id = ?1", params![card_sid], |r| r.get(0))
+            .query_row(
+                "SELECT id FROM board_cards WHERE sync_id = ?1",
+                params![p.card_sync_id],
+                |r| r.get(0),
+            )
             .optional()
-            .map_err(|_| "db".to_string())?;
+            .map_err(|_| "Failed to look up parent board_card".to_string())?;
         let Some(cid) = card_id else {
             self.defer_delta(d)?;
             return Ok(ApplyOutcome::DeferredMissingParent);
         };
-        let kind = p.get("kind").and_then(Value::as_str).unwrap_or("edited");
-        let field = p.get("field").and_then(Value::as_str).unwrap_or("");
-        let translate_col = |raw: Option<&str>| -> Option<String> {
-            let val = raw?;
-            if field == "column" {
-                if let Ok(Some(local_col)) = self
+
+        let translate_col = |raw: Option<&str>| -> Result<Option<String>, ApplyOutcome> {
+            let Some(val) = raw else {
+                return Ok(None);
+            };
+            if p.field == "column" && !val.trim().is_empty() {
+                match self
                     .conn
-                    .query_row("SELECT id FROM board_columns WHERE sync_id = ?1", params![val], |r| r.get::<_, i64>(0))
+                    .query_row(
+                        "SELECT id FROM board_columns WHERE sync_id = ?1",
+                        params![val],
+                        |r| r.get::<_, i64>(0),
+                    )
                     .optional()
                 {
-                    return Some(local_col.to_string());
+                    Ok(Some(local_col)) => return Ok(Some(local_col.to_string())),
+                    Ok(None) => return Err(ApplyOutcome::DeferredMissingParent),
+                    Err(_) => return Err(ApplyOutcome::DeferredMissingParent),
                 }
             }
-            Some(val.to_string())
+            Ok(Some(val.to_string()))
         };
-        let old_val = translate_col(p.get("old_value").and_then(Value::as_str));
-        let new_val = translate_col(p.get("new_value").and_then(Value::as_str));
-        let actor = p.get("actor").and_then(Value::as_str).unwrap_or("user");
-        let created_at = p.get("created_at").and_then(Value::as_str).unwrap_or("");
+
+        let old_val = match translate_col(p.old_value.as_deref()) {
+            Ok(v) => v,
+            Err(ApplyOutcome::DeferredMissingParent) => {
+                self.defer_delta(d)?;
+                return Ok(ApplyOutcome::DeferredMissingParent);
+            }
+            Err(other) => return Ok(other),
+        };
+        let new_val = match translate_col(p.new_value.as_deref()) {
+            Ok(v) => v,
+            Err(ApplyOutcome::DeferredMissingParent) => {
+                self.defer_delta(d)?;
+                return Ok(ApplyOutcome::DeferredMissingParent);
+            }
+            Err(other) => return Ok(other),
+        };
+
+        let at = if p.at.trim().is_empty() {
+            utc_now_rfc3339(&self.conn)
+        } else {
+            p.at.clone()
+        };
         self.conn
             .execute(
-                "INSERT OR IGNORE INTO board_card_events (card_id, kind, field, old_value, new_value, actor, created_at, sync_id, sync_hlc)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-                params![cid, kind, field, old_val, new_val, actor, created_at, d.entity_sync_id, d.hlc],
+                "INSERT OR IGNORE INTO board_card_events (card_id, at, field, old_value, new_value, actor, sync_id, sync_hlc)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![cid, at, p.field, old_val, new_val, p.actor, d.entity_sync_id, hlc],
             )
-            .map_err(|_| "insert card event".to_string())?;
+            .map_err(|_| "Failed to insert board_card_event".to_string())?;
         Ok(ApplyOutcome::Applied)
     }
 
-    fn apply_card_diablo_line(&self, d: &DecryptedRemoteDelta, hlc: &str) -> Result<ApplyOutcome, String> {
-        if d.op == "tombstone" {
+    fn apply_card_diablo_line(
+        &self,
+        d: &DecryptedRemoteDelta,
+        op: SyncOp,
+        payload: Option<&CardDiabloLinePayload>,
+        hlc: &str,
+    ) -> Result<ApplyOutcome, String> {
+        if op == SyncOp::Tombstone {
             let _ = self.conn.execute(
                 "UPDATE card_diablo_lines SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE sync_id = ?2",
                 params![hlc, d.entity_sync_id],
             );
             return Ok(ApplyOutcome::Applied);
         }
-        let p = d.payload.as_ref().ok_or_else(|| "Missing payload".to_string())?;
-        let card_sid = p.get("card_sync_id").and_then(Value::as_str).unwrap_or("");
+        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
         let card_id: Option<i64> = self
             .conn
-            .query_row("SELECT id FROM board_cards WHERE sync_id = ?1", params![card_sid], |r| r.get(0))
+            .query_row(
+                "SELECT id FROM board_cards WHERE sync_id = ?1",
+                params![p.card_sync_id],
+                |r| r.get(0),
+            )
             .optional()
-            .map_err(|_| "db".to_string())?;
+            .map_err(|_| "Failed to look up parent board_card".to_string())?;
         let Some(cid) = card_id else {
             self.defer_delta(d)?;
             return Ok(ApplyOutcome::DeferredMissingParent);
         };
-        let sender = p.get("sender").and_then(Value::as_str).unwrap_or("user");
-        let body = p.get("body").and_then(Value::as_str).unwrap_or("");
-        let created_at = p.get("created_at").and_then(Value::as_str).unwrap_or("");
         self.conn
             .execute(
-                "INSERT OR IGNORE INTO card_diablo_lines (card_id, sender, body, created_at, sync_id, sync_hlc)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![cid, sender, body, created_at, d.entity_sync_id, hlc],
+                "INSERT OR IGNORE INTO card_diablo_lines (card_id, role, content, sync_id, sync_hlc)
+                 VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![cid, p.role, p.content, d.entity_sync_id, hlc],
             )
-            .map_err(|_| "insert diablo line".to_string())?;
+            .map_err(|_| "Failed to insert card_diablo_line".to_string())?;
         Ok(ApplyOutcome::Applied)
     }
 
-    fn apply_calendar_event(&self, d: &DecryptedRemoteDelta, hlc: &str) -> Result<ApplyOutcome, String> {
+    fn apply_calendar_event(
+        &self,
+        d: &DecryptedRemoteDelta,
+        op: SyncOp,
+        payload: Option<&CalendarEventPayload>,
+        hlc: &str,
+    ) -> Result<ApplyOutcome, String> {
         let local: Option<(i64, Option<String>)> = self
             .conn
             .query_row(
@@ -1278,13 +1443,13 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
-            .map_err(|_| "db".to_string())?;
+            .map_err(|_| "Failed to look up calendar_event".to_string())?;
         if let Some((_, Some(ref lhlc))) = local {
             if hlc <= lhlc.as_str() {
                 return Ok(ApplyOutcome::IgnoredOlder);
             }
         }
-        if d.op == "tombstone" {
+        if op == SyncOp::Tombstone {
             if let Some((id, _)) = local {
                 let _ = self.conn.execute(
                     "UPDATE calendar_events SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE id = ?2",
@@ -1293,77 +1458,101 @@ impl Store {
             }
             return Ok(ApplyOutcome::Applied);
         }
-        let p = d.payload.as_ref().ok_or_else(|| "Missing payload".to_string())?;
-        let day = p.get("day").and_then(Value::as_str).unwrap_or("");
-        let kind = p.get("kind").and_then(Value::as_str).unwrap_or("event");
-        let text = p.get("text").and_then(Value::as_str).unwrap_or("");
-        let at_time = p.get("at_time").and_then(Value::as_str);
-        let created_at = p.get("created_at").and_then(Value::as_str).unwrap_or("");
-        let updated_at = p.get("updated_at").and_then(Value::as_str).unwrap_or("");
+        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
+        let now = utc_now_rfc3339(&self.conn);
+        let created_at = non_empty_ts(p.created_at.as_deref(), &now);
+        let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
         if let Some((id, _)) = local {
             self.conn
                 .execute(
                     "UPDATE calendar_events SET day = ?1, kind = ?2, text = ?3, at_time = ?4, updated_at = ?5, sync_hlc = ?6, deleted_at = NULL WHERE id = ?7",
-                    params![day, kind, text, at_time, updated_at, hlc, id],
+                    params![p.day, p.kind, p.text, p.at_time, updated_at, hlc, id],
                 )
-                .map_err(|_| "update".to_string())?;
+                .map_err(|_| "Failed to update calendar_event".to_string())?;
         } else {
             self.conn
                 .execute(
                     "INSERT INTO calendar_events (day, kind, text, at_time, created_at, updated_at, sync_id, sync_hlc)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    params![day, kind, text, at_time, created_at, updated_at, d.entity_sync_id, hlc],
+                    params![p.day, p.kind, p.text, p.at_time, created_at, updated_at, d.entity_sync_id, hlc],
                 )
-                .map_err(|_| "insert".to_string())?;
+                .map_err(|_| "Failed to insert calendar_event".to_string())?;
         }
         Ok(ApplyOutcome::Applied)
     }
 
-    fn apply_focus_sitting(&self, d: &DecryptedRemoteDelta, hlc: &str) -> Result<ApplyOutcome, String> {
+    fn apply_focus_sitting(
+        &self,
+        d: &DecryptedRemoteDelta,
+        op: SyncOp,
+        payload: Option<&FocusSittingPayload>,
+        hlc: &str,
+    ) -> Result<ApplyOutcome, String> {
         // Singleton id=1: ignore tombstones so focus_sittings row 1 is never deleted
-        if d.op == "tombstone" {
+        if op == SyncOp::Tombstone {
             return Ok(ApplyOutcome::IgnoredOlder);
         }
         let local_hlc: Option<String> = self
             .conn
             .query_row("SELECT sync_hlc FROM focus_sittings WHERE id = 1", [], |r| r.get(0))
             .optional()
-            .map_err(|_| "db".to_string())?
+            .map_err(|_| "Failed to look up focus_sitting".to_string())?
             .flatten();
         if let Some(ref lhlc) = local_hlc {
             if hlc <= lhlc.as_str() {
                 return Ok(ApplyOutcome::IgnoredOlder);
             }
         }
-        let p = d.payload.as_ref().ok_or_else(|| "Missing payload".to_string())?;
-        let body = p.get("body").and_then(Value::as_str).unwrap_or("");
-        let updated_at = p.get("updated_at").and_then(Value::as_str).unwrap_or("");
-        let pinned_card_id: Option<i64> = match p.get("pinned_card_sync_id").and_then(Value::as_str) {
-            Some(csid) if !csid.is_empty() => self
-                .conn
-                .query_row("SELECT id FROM board_cards WHERE sync_id = ?1", params![csid], |r| r.get(0))
-                .optional()
-                .map_err(|_| "db".to_string())?,
+        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
+        let pinned_card_id: Option<i64> = match p.pinned_card_sync_id.as_deref() {
+            Some(csid) if !csid.trim().is_empty() => {
+                let found: Option<i64> = self
+                    .conn
+                    .query_row(
+                        "SELECT id FROM board_cards WHERE sync_id = ?1 AND deleted_at IS NULL",
+                        params![csid],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(|_| "Failed to resolve pinned board_card".to_string())?;
+                match found {
+                    Some(id) => Some(id),
+                    None => {
+                        self.defer_delta(d)?;
+                        return Ok(ApplyOutcome::DeferredMissingParent);
+                    }
+                }
+            }
             _ => None,
         };
+        let now = utc_now_rfc3339(&self.conn);
+        let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
+        let canonical_sid = normalize_focus_sitting_sync_id(&d.entity_sync_id);
+        let _ = canonical_sid; // Always store canonical singleton sync_id
         self.conn
             .execute(
                 "INSERT INTO focus_sittings (id, body, pinned_card_id, updated_at, sync_id, sync_hlc)
-                 VALUES (1, ?1, ?2, ?3, 'singleton:focus-sitting:1', ?4)
+                 VALUES (1, ?1, ?2, ?3, ?4, ?5)
                  ON CONFLICT(id) DO UPDATE SET
                     body = excluded.body,
                     pinned_card_id = excluded.pinned_card_id,
                     updated_at = excluded.updated_at,
-                    sync_id = 'singleton:focus-sitting:1',
+                    sync_id = excluded.sync_id,
                     sync_hlc = excluded.sync_hlc,
                     deleted_at = NULL",
-                params![body, pinned_card_id, updated_at, hlc],
+                params![p.body, pinned_card_id, updated_at, CANONICAL_FOCUS_SITTING_SYNC_ID, hlc],
             )
-            .map_err(|_| "upsert focus_sitting".to_string())?;
+            .map_err(|_| "Failed to upsert focus_sitting".to_string())?;
         Ok(ApplyOutcome::Applied)
     }
 
-    fn apply_focus_line(&self, d: &DecryptedRemoteDelta, hlc: &str) -> Result<ApplyOutcome, String> {
+    fn apply_focus_line(
+        &self,
+        d: &DecryptedRemoteDelta,
+        op: SyncOp,
+        payload: Option<&FocusLinePayload>,
+        hlc: &str,
+    ) -> Result<ApplyOutcome, String> {
         let local: Option<(i64, Option<String>)> = self
             .conn
             .query_row(
@@ -1372,13 +1561,13 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
-            .map_err(|_| "db".to_string())?;
+            .map_err(|_| "Failed to look up focus_line".to_string())?;
         if let Some((_, Some(ref lhlc))) = local {
             if hlc <= lhlc.as_str() {
                 return Ok(ApplyOutcome::IgnoredOlder);
             }
         }
-        if d.op == "tombstone" {
+        if op == SyncOp::Tombstone {
             if let Some((id, _)) = local {
                 let _ = self.conn.execute(
                     "UPDATE focus_lines SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE id = ?2",
@@ -1387,33 +1576,39 @@ impl Store {
             }
             return Ok(ApplyOutcome::Applied);
         }
-        let p = d.payload.as_ref().ok_or_else(|| "Missing payload".to_string())?;
-        let text = p.get("text").and_then(Value::as_str).unwrap_or("");
-        let done = if p.get("done").and_then(Value::as_bool).unwrap_or(false) { 1 } else { 0 };
-        let position = p.get("position").and_then(Value::as_i64).unwrap_or(0);
-        let created_at = p.get("created_at").and_then(Value::as_str).unwrap_or("");
+        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
+        let done = if p.done { 1i64 } else { 0i64 };
+        let now = utc_now_rfc3339(&self.conn);
+        let created_at = non_empty_ts(p.created_at.as_deref(), &now);
+        let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
         if let Some((id, _)) = local {
             self.conn
                 .execute(
-                    "UPDATE focus_lines SET text = ?1, done = ?2, position = ?3, sync_hlc = ?4, deleted_at = NULL WHERE id = ?5",
-                    params![text, done, position, hlc, id],
+                    "UPDATE focus_lines SET text = ?1, done = ?2, position = ?3, updated_at = ?4, sync_hlc = ?5, deleted_at = NULL WHERE id = ?6",
+                    params![p.text, done, p.position, updated_at, hlc, id],
                 )
-                .map_err(|_| "update".to_string())?;
+                .map_err(|_| "Failed to update focus_line".to_string())?;
         } else {
             self.conn
                 .execute(
-                    "INSERT INTO focus_lines (text, done, position, created_at, sync_id, sync_hlc)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                    params![text, done, position, created_at, d.entity_sync_id, hlc],
+                    "INSERT INTO focus_lines (text, done, position, created_at, updated_at, sync_id, sync_hlc)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![p.text, done, p.position, created_at, updated_at, d.entity_sync_id, hlc],
                 )
-                .map_err(|_| "insert".to_string())?;
+                .map_err(|_| "Failed to insert focus_line".to_string())?;
         }
         Ok(ApplyOutcome::Applied)
     }
 
-    /// Winning-device Conflict Copy for `drafts`: if local HLC > remote HLC AND remote.base_hlc != local.sync_hlc
-    /// AND body differs, create deterministic Conflict Copy `conflict:<entity_sync_id>:<delta_id[..16]>` and enqueue.
-    fn apply_draft(&self, d: &DecryptedRemoteDelta, hlc: &str) -> Result<ApplyOutcome, String> {
+    /// Winning-device Conflict Copy for `drafts`: if local HLC > remote HLC AND `remote.base_hlc != local.sync_hlc`
+    /// AND body differs, create deterministic bounded Conflict Copy `conflict:<sha256_32>:<delta_16>` and enqueue.
+    fn apply_draft(
+        &self,
+        d: &DecryptedRemoteDelta,
+        op: SyncOp,
+        payload: Option<&DraftPayload>,
+        hlc: &str,
+    ) -> Result<ApplyOutcome, String> {
         let local: Option<(i64, String, String, Option<String>)> = self
             .conn
             .query_row(
@@ -1422,9 +1617,9 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .optional()
-            .map_err(|_| "db".to_string())?;
+            .map_err(|_| "Failed to look up draft".to_string())?;
 
-        if d.op == "tombstone" {
+        if op == SyncOp::Tombstone {
             if let Some((id, _, _, ref lhlc)) = local {
                 if lhlc.as_deref().is_some_and(|l| hlc <= l) {
                     return Ok(ApplyOutcome::IgnoredOlder);
@@ -1437,39 +1632,57 @@ impl Store {
             return Ok(ApplyOutcome::Applied);
         }
 
-        let p = d.payload.as_ref().ok_or_else(|| "Missing payload".to_string())?;
-        let remote_title = p.get("title").and_then(Value::as_str).unwrap_or("Untitled");
-        let remote_body = p.get("body").and_then(Value::as_str).unwrap_or("");
-        let tags_json = p.get("tags_json").and_then(Value::as_str).unwrap_or("[]");
-        let created_at = p.get("created_at").and_then(Value::as_str).unwrap_or("");
-        let updated_at = p.get("updated_at").and_then(Value::as_str).unwrap_or("");
+        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
+        let folder = p.folder.as_deref().unwrap_or("");
+        let tags_json = p.tags_json.as_deref().unwrap_or("[]");
+        let now = utc_now_rfc3339(&self.conn);
+        let created_at = non_empty_ts(p.created_at.as_deref(), &now);
+        let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
 
         if let Some((id, _local_title, local_body, Some(ref lhlc))) = local {
             if hlc <= lhlc.as_str() {
-                // Winning device detects true concurrent offline edit via base_hlc != local.sync_hlc
-                let is_concurrent = d.base_hlc.as_deref() != Some(lhlc.as_str()) && remote_body != local_body;
+                let is_concurrent =
+                    d.base_hlc.as_deref() != Some(lhlc.as_str()) && p.body != local_body;
                 if is_concurrent && d.delta_id.len() >= 16 && d.delta_id.is_ascii() {
-                    let conflict_sid = format!("conflict:{}:{}", d.entity_sync_id, &d.delta_id[..16]);
+                    let conflict_sid = derive_conflict_sync_id(&d.entity_sync_id, &d.delta_id);
                     let losing_dev = sanitize_device_name(&d.device_name);
-                    let conflict_title = format!("{remote_title} (Conflict from {losing_dev})");
+                    let conflict_title = format!("{} (Conflict from {losing_dev})", p.title);
                     let inserted = self
                         .conn
                         .execute(
-                            "INSERT OR IGNORE INTO drafts (title, body, tags_json, created_at, updated_at, sync_id, sync_hlc)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                            params![conflict_title, remote_body, tags_json, created_at, updated_at, conflict_sid, lhlc],
+                            "INSERT OR IGNORE INTO drafts (title, body, folder, tags_json, created_at, updated_at, sync_id, sync_hlc)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                            params![
+                                conflict_title,
+                                p.body,
+                                folder,
+                                tags_json,
+                                created_at,
+                                updated_at,
+                                conflict_sid,
+                                lhlc
+                            ],
                         )
-                        .map_err(|_| "insert conflict copy".to_string())?;
+                        .map_err(|_| "Failed to insert draft conflict copy".to_string())?;
                     if inserted == 1 {
-                        let cp = serde_json::json!({
-                            "title": conflict_title,
-                            "body": remote_body,
-                            "tags_json": tags_json,
-                            "created_at": created_at,
-                            "updated_at": updated_at,
-                        })
-                        .to_string();
-                        let _ = self.insert_outbox("draft", &conflict_sid, "upsert", lhlc, None, Some(&cp));
+                        let cp = SyncPayload::Draft(DraftPayload {
+                            title: conflict_title,
+                            body: p.body.clone(),
+                            folder: Some(folder.to_string()),
+                            tags_json: Some(tags_json.to_string()),
+                            created_at: Some(created_at),
+                            updated_at: Some(updated_at),
+                        });
+                        let json = SyncCodec::to_json_string(&cp)?;
+                        let _ = insert_outbox_conn(
+                            &self.conn,
+                            EntityType::Draft,
+                            &conflict_sid,
+                            SyncOp::Upsert,
+                            lhlc,
+                            None,
+                            Some(&json),
+                        );
                     }
                     return Ok(ApplyOutcome::ConflictCopyCreated);
                 }
@@ -1477,24 +1690,39 @@ impl Store {
             }
             self.conn
                 .execute(
-                    "UPDATE drafts SET title = ?1, body = ?2, tags_json = ?3, updated_at = ?4, sync_hlc = ?5, deleted_at = NULL WHERE id = ?6",
-                    params![remote_title, remote_body, tags_json, updated_at, hlc, id],
+                    "UPDATE drafts SET title = ?1, body = ?2, folder = ?3, tags_json = ?4, updated_at = ?5, sync_hlc = ?6, deleted_at = NULL WHERE id = ?7",
+                    params![p.title, p.body, folder, tags_json, updated_at, hlc, id],
                 )
-                .map_err(|_| "update draft".to_string())?;
+                .map_err(|_| "Failed to update draft".to_string())?;
         } else {
             self.conn
                 .execute(
-                    "INSERT INTO drafts (title, body, tags_json, created_at, updated_at, sync_id, sync_hlc)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![remote_title, remote_body, tags_json, created_at, updated_at, d.entity_sync_id, hlc],
+                    "INSERT INTO drafts (title, body, folder, tags_json, created_at, updated_at, sync_id, sync_hlc)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![
+                        p.title,
+                        p.body,
+                        folder,
+                        tags_json,
+                        created_at,
+                        updated_at,
+                        d.entity_sync_id,
+                        hlc
+                    ],
                 )
-                .map_err(|_| "insert draft".to_string())?;
+                .map_err(|_| "Failed to insert draft".to_string())?;
         }
         Ok(ApplyOutcome::Applied)
     }
 
     /// Applies `books` metadata ONLY — strictly excludes `source_path` (defaults `""` on insert, preserved on update).
-    fn apply_book(&self, d: &DecryptedRemoteDelta, hlc: &str) -> Result<ApplyOutcome, String> {
+    fn apply_book(
+        &self,
+        d: &DecryptedRemoteDelta,
+        op: SyncOp,
+        payload: Option<&BookPayload>,
+        hlc: &str,
+    ) -> Result<ApplyOutcome, String> {
         let local: Option<(i64, Option<String>)> = self
             .conn
             .query_row(
@@ -1503,13 +1731,13 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
-            .map_err(|_| "db".to_string())?;
+            .map_err(|_| "Failed to look up book".to_string())?;
         if let Some((_, Some(ref lhlc))) = local {
             if hlc <= lhlc.as_str() {
                 return Ok(ApplyOutcome::IgnoredOlder);
             }
         }
-        if d.op == "tombstone" {
+        if op == SyncOp::Tombstone {
             if let Some((id, _)) = local {
                 let _ = self.conn.execute(
                     "UPDATE books SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE id = ?2",
@@ -1518,41 +1746,50 @@ impl Store {
             }
             return Ok(ApplyOutcome::Applied);
         }
-        let p = d.payload.as_ref().ok_or_else(|| "Missing payload".to_string())?;
-        let title = p.get("title").and_then(Value::as_str).unwrap_or("");
-        let author = p.get("author").and_then(Value::as_str).unwrap_or("");
-        let status = p.get("status").and_then(Value::as_str).unwrap_or("reading");
-        let source_kind = p.get("source_kind").and_then(Value::as_str).unwrap_or("none");
-        let source_url = p.get("source_url").and_then(Value::as_str).unwrap_or("");
-        if !is_valid_source_url(source_url) {
-            return Err("Rejected remote book with invalid source_url scheme".to_string());
+        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
+        if !is_valid_source_url(&p.source_url) {
+            return Err("Rejected remote book with invalid source_url".to_string());
         }
-        let created_at = p
-            .get("created_at")
-            .and_then(Value::as_str)
-            .unwrap_or_else(|| p.get("updated_at").and_then(Value::as_str).unwrap_or(""));
-        let updated_at = p.get("updated_at").and_then(Value::as_str).unwrap_or("");
+        let now = utc_now_rfc3339(&self.conn);
+        let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
+        let created_at = non_empty_ts(p.created_at.as_deref(), &updated_at);
         if let Some((id, _)) = local {
             // Note: source_path is intentionally NOT touched on update
             self.conn
                 .execute(
                     "UPDATE books SET title = ?1, author = ?2, status = ?3, source_kind = ?4, source_url = ?5, updated_at = ?6, sync_hlc = ?7, deleted_at = NULL WHERE id = ?8",
-                    params![title, author, status, source_kind, source_url, updated_at, hlc, id],
+                    params![p.title, p.author, p.status, p.source_kind, p.source_url, updated_at, hlc, id],
                 )
-                .map_err(|_| "update book".to_string())?;
+                .map_err(|_| "Failed to update book".to_string())?;
         } else {
             self.conn
                 .execute(
                     "INSERT INTO books (title, author, status, source_kind, source_path, source_url, created_at, updated_at, sync_id, sync_hlc)
                      VALUES (?1, ?2, ?3, ?4, '', ?5, ?6, ?7, ?8, ?9)",
-                    params![title, author, status, source_kind, source_url, created_at, updated_at, d.entity_sync_id, hlc],
+                    params![
+                        p.title,
+                        p.author,
+                        p.status,
+                        p.source_kind,
+                        p.source_url,
+                        created_at,
+                        updated_at,
+                        d.entity_sync_id,
+                        hlc
+                    ],
                 )
-                .map_err(|_| "insert book".to_string())?;
+                .map_err(|_| "Failed to insert book".to_string())?;
         }
         Ok(ApplyOutcome::Applied)
     }
 
-    fn apply_note(&self, d: &DecryptedRemoteDelta, hlc: &str) -> Result<ApplyOutcome, String> {
+    fn apply_note(
+        &self,
+        d: &DecryptedRemoteDelta,
+        op: SyncOp,
+        payload: Option<&NotePayload>,
+        hlc: &str,
+    ) -> Result<ApplyOutcome, String> {
         let local: Option<(i64, i64, String, String, Option<String>)> = self
             .conn
             .query_row(
@@ -1561,9 +1798,9 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )
             .optional()
-            .map_err(|_| "db".to_string())?;
+            .map_err(|_| "Failed to look up note".to_string())?;
 
-        if d.op == "tombstone" {
+        if op == SyncOp::Tombstone {
             if let Some((id, _, _, _, ref lhlc)) = local {
                 if lhlc.as_deref().is_some_and(|l| hlc <= l) {
                     return Ok(ApplyOutcome::IgnoredOlder);
@@ -1576,47 +1813,66 @@ impl Store {
             return Ok(ApplyOutcome::Applied);
         }
 
-        let p = d.payload.as_ref().ok_or_else(|| "Missing payload".to_string())?;
-        let book_sid = p.get("book_sync_id").and_then(Value::as_str).unwrap_or("");
+        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
         let book_id: Option<i64> = self
             .conn
-            .query_row("SELECT id FROM books WHERE sync_id = ?1", params![book_sid], |r| r.get(0))
+            .query_row(
+                "SELECT id FROM books WHERE sync_id = ?1",
+                params![p.book_sync_id],
+                |r| r.get(0),
+            )
             .optional()
-            .map_err(|_| "db".to_string())?;
+            .map_err(|_| "Failed to look up parent book".to_string())?;
         let Some(bid) = book_id else {
             self.defer_delta(d)?;
             return Ok(ApplyOutcome::DeferredMissingParent);
         };
-        let remote_content = p.get("content").and_then(Value::as_str).unwrap_or("");
-        let location = p.get("location").and_then(Value::as_str).unwrap_or("");
-        let created_at = p.get("created_at").and_then(Value::as_str).unwrap_or("");
-        let updated_at = p.get("updated_at").and_then(Value::as_str).unwrap_or("");
+        let now = utc_now_rfc3339(&self.conn);
+        let created_at = non_empty_ts(p.created_at.as_deref(), &now);
+        let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
 
         if let Some((id, local_bid, local_content, _loc, Some(ref lhlc))) = local {
             if hlc <= lhlc.as_str() {
-                let is_concurrent = d.base_hlc.as_deref() != Some(lhlc.as_str()) && remote_content != local_content;
+                let is_concurrent =
+                    d.base_hlc.as_deref() != Some(lhlc.as_str()) && p.content != local_content;
                 if is_concurrent && d.delta_id.len() >= 16 && d.delta_id.is_ascii() {
-                    let conflict_sid = format!("conflict:{}:{}", d.entity_sync_id, &d.delta_id[..16]);
+                    let conflict_sid = derive_conflict_sync_id(&d.entity_sync_id, &d.delta_id);
                     let losing_dev = sanitize_device_name(&d.device_name);
-                    let conflict_content = format!("[Conflict from {losing_dev}]\n\n{remote_content}");
+                    let conflict_content = format!("[Conflict from {losing_dev}]\n\n{}", p.content);
                     let inserted = self
                         .conn
                         .execute(
                             "INSERT OR IGNORE INTO notes (book_id, content, location, created_at, updated_at, sync_id, sync_hlc)
                              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                            params![local_bid, conflict_content, location, created_at, updated_at, conflict_sid, lhlc],
+                            params![
+                                local_bid,
+                                conflict_content,
+                                p.location,
+                                created_at,
+                                updated_at,
+                                conflict_sid,
+                                lhlc
+                            ],
                         )
-                        .map_err(|_| "insert note conflict".to_string())?;
+                        .map_err(|_| "Failed to insert note conflict copy".to_string())?;
                     if inserted == 1 {
-                        let cp = serde_json::json!({
-                            "book_sync_id": book_sid,
-                            "content": conflict_content,
-                            "location": location,
-                            "created_at": created_at,
-                            "updated_at": updated_at,
-                        })
-                        .to_string();
-                        let _ = self.insert_outbox("note", &conflict_sid, "upsert", lhlc, None, Some(&cp));
+                        let cp = SyncPayload::Note(NotePayload {
+                            book_sync_id: p.book_sync_id.clone(),
+                            content: conflict_content,
+                            location: p.location.clone(),
+                            created_at: Some(created_at),
+                            updated_at: Some(updated_at),
+                        });
+                        let json = SyncCodec::to_json_string(&cp)?;
+                        let _ = insert_outbox_conn(
+                            &self.conn,
+                            EntityType::Note,
+                            &conflict_sid,
+                            SyncOp::Upsert,
+                            lhlc,
+                            None,
+                            Some(&json),
+                        );
                     }
                     return Ok(ApplyOutcome::ConflictCopyCreated);
                 }
@@ -1625,22 +1881,28 @@ impl Store {
             self.conn
                 .execute(
                     "UPDATE notes SET book_id = ?1, content = ?2, location = ?3, updated_at = ?4, sync_hlc = ?5, deleted_at = NULL WHERE id = ?6",
-                    params![bid, remote_content, location, updated_at, hlc, id],
+                    params![bid, p.content, p.location, updated_at, hlc, id],
                 )
-                .map_err(|_| "update note".to_string())?;
+                .map_err(|_| "Failed to update note".to_string())?;
         } else {
             self.conn
                 .execute(
                     "INSERT INTO notes (book_id, content, location, created_at, updated_at, sync_id, sync_hlc)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![bid, remote_content, location, created_at, updated_at, d.entity_sync_id, hlc],
+                    params![bid, p.content, p.location, created_at, updated_at, d.entity_sync_id, hlc],
                 )
-                .map_err(|_| "insert note".to_string())?;
+                .map_err(|_| "Failed to insert note".to_string())?;
         }
         Ok(ApplyOutcome::Applied)
     }
 
-    fn apply_highlight(&self, d: &DecryptedRemoteDelta, hlc: &str) -> Result<ApplyOutcome, String> {
+    fn apply_highlight(
+        &self,
+        d: &DecryptedRemoteDelta,
+        op: SyncOp,
+        payload: Option<&HighlightPayload>,
+        hlc: &str,
+    ) -> Result<ApplyOutcome, String> {
         let local: Option<(i64, Option<String>)> = self
             .conn
             .query_row(
@@ -1649,13 +1911,13 @@ impl Store {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
-            .map_err(|_| "db".to_string())?;
+            .map_err(|_| "Failed to look up highlight".to_string())?;
         if let Some((_, Some(ref lhlc))) = local {
             if hlc <= lhlc.as_str() {
                 return Ok(ApplyOutcome::IgnoredOlder);
             }
         }
-        if d.op == "tombstone" {
+        if op == SyncOp::Tombstone {
             if let Some((id, _)) = local {
                 let _ = self.conn.execute(
                     "UPDATE highlights SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE id = ?2",
@@ -1664,44 +1926,50 @@ impl Store {
             }
             return Ok(ApplyOutcome::Applied);
         }
-        let p = d.payload.as_ref().ok_or_else(|| "Missing payload".to_string())?;
-        let book_sid = p.get("book_sync_id").and_then(Value::as_str).unwrap_or("");
+        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
         let book_id: Option<i64> = self
             .conn
-            .query_row("SELECT id FROM books WHERE sync_id = ?1", params![book_sid], |r| r.get(0))
+            .query_row(
+                "SELECT id FROM books WHERE sync_id = ?1",
+                params![p.book_sync_id],
+                |r| r.get(0),
+            )
             .optional()
-            .map_err(|_| "db".to_string())?;
+            .map_err(|_| "Failed to look up parent book".to_string())?;
         let Some(bid) = book_id else {
             self.defer_delta(d)?;
             return Ok(ApplyOutcome::DeferredMissingParent);
         };
-        let note_id: Option<i64> = match p.get("note_sync_id").and_then(Value::as_str) {
-            Some(nsid) if !nsid.is_empty() => self
+        let note_id: Option<i64> = match p.note_sync_id.as_deref() {
+            Some(nsid) if !nsid.trim().is_empty() => self
                 .conn
-                .query_row("SELECT id FROM notes WHERE sync_id = ?1", params![nsid], |r| r.get(0))
+                .query_row(
+                    "SELECT id FROM notes WHERE sync_id = ?1 AND deleted_at IS NULL",
+                    params![nsid],
+                    |r| r.get(0),
+                )
                 .optional()
-                .map_err(|_| "db".to_string())?,
+                .map_err(|_| "Failed to look up highlight note".to_string())?,
             _ => None,
         };
-        let text = p.get("text").and_then(Value::as_str).unwrap_or("");
-        let location = p.get("location").and_then(Value::as_str).unwrap_or("");
-        let created_at = p.get("created_at").and_then(Value::as_str).unwrap_or("");
-        let updated_at = p.get("updated_at").and_then(Value::as_str).unwrap_or("");
+        let now = utc_now_rfc3339(&self.conn);
+        let created_at = non_empty_ts(p.created_at.as_deref(), &now);
+        let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
         if let Some((id, _)) = local {
             self.conn
                 .execute(
                     "UPDATE highlights SET book_id = ?1, note_id = ?2, text = ?3, location = ?4, updated_at = ?5, sync_hlc = ?6, deleted_at = NULL WHERE id = ?7",
-                    params![bid, note_id, text, location, updated_at, hlc, id],
+                    params![bid, note_id, p.text, p.location, updated_at, hlc, id],
                 )
-                .map_err(|_| "update highlight".to_string())?;
+                .map_err(|_| "Failed to update highlight".to_string())?;
         } else {
             self.conn
                 .execute(
                     "INSERT INTO highlights (book_id, note_id, text, location, created_at, updated_at, sync_id, sync_hlc)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    params![bid, note_id, text, location, created_at, updated_at, d.entity_sync_id, hlc],
+                    params![bid, note_id, p.text, p.location, created_at, updated_at, d.entity_sync_id, hlc],
                 )
-                .map_err(|_| "insert highlight".to_string())?;
+                .map_err(|_| "Failed to insert highlight".to_string())?;
         }
         Ok(ApplyOutcome::Applied)
     }
@@ -1740,58 +2008,22 @@ impl Store {
         let Some(device_id) = self.sync_device_id() else {
             return;
         };
-        let _ = self.enqueue_sync_upsert_inner(entity_type, row_id, &device_id);
+        let Ok(parsed_type) = EntityType::from_str(entity_type) else {
+            return;
+        };
+        if self
+            .enqueue_sync_upsert_inner(parsed_type, row_id, &device_id)
+            .is_err()
+        {
+            eprintln!("sync outbox enqueue failed for {parsed_type:?}");
+        }
     }
 
     pub(crate) fn maybe_enqueue_focus_sitting(&self) {
-        let Some(device_id) = self.sync_device_id() else {
-            return;
-        };
-        let Ok(hlc) = self.advance_sync_hlc(&device_id) else {
-            return;
-        };
-        let row: Option<(String, Option<i64>, String, Option<String>, Option<String>)> = self
-            .conn
-            .query_row(
-                "SELECT body, pinned_card_id, updated_at, sync_id, sync_hlc FROM focus_sittings WHERE id = 1 AND deleted_at IS NULL",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-            )
-            .optional()
-            .ok()
-            .flatten();
-        let Some((body, pinned_card_id, updated_at, existing_sid, base_hlc)) = row else {
-            return;
-        };
-        let sid = existing_sid.unwrap_or_else(|| "seed:focus-sitting:main".to_string());
-        let card_sid: Option<String> = pinned_card_id.and_then(|cid| {
-            self.conn
-                .query_row("SELECT sync_id FROM board_cards WHERE id = ?1", params![cid], |r| r.get(0))
-                .optional()
-                .ok()
-                .flatten()
-        });
-        let _ = self.conn.execute(
-            "UPDATE focus_sittings SET sync_id = ?1, sync_hlc = ?2 WHERE id = 1",
-            params![sid, hlc],
-        );
-        let payload = serde_json::json!({
-            "body": body,
-            "pinned_card_sync_id": card_sid,
-            "updated_at": updated_at,
-        })
-        .to_string();
-        let _ = self.insert_outbox(
-            "focus_sitting",
-            &sid,
-            "upsert",
-            &hlc,
-            base_hlc.as_deref(),
-            Some(&payload),
-        );
+        self.maybe_enqueue_sync_upsert("focus_sitting", 1);
     }
 
-    /// Soft-deletes a synced row and enqueues a `delete` delta when Sync is active.
+    /// Soft-deletes a synced row and enqueues a canonical `tombstone` delta when Sync is active.
     /// Returns `Ok(true)` if soft-deleted (caller should skip hard `DELETE`), or `Ok(false)` in Local-Only Mode.
     pub(crate) fn maybe_soft_delete_sync_row(
         &self,
@@ -1805,327 +2037,66 @@ impl Store {
         if !SYNCED_TABLES.contains(&table) {
             return Ok(false);
         }
+        let parsed_type = EntityType::from_str(entity_type)?;
         let hlc = self.advance_sync_hlc(&device_id)?;
-        let query_sql = format!("SELECT sync_id, sync_hlc FROM {table} WHERE id = ?1");
-        let existing: Option<(Option<String>, Option<String>)> = self
-            .conn
-            .query_row(&query_sql, params![row_id], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()
-            .map_err(|_| "Failed to look up sync row for delete".to_string())?;
+        let existing = select_sync_meta(&self.conn, parsed_type, row_id)?;
         let Some((sid_opt, base_hlc)) = existing else {
             return Ok(true);
         };
         let sid = sid_opt.unwrap_or_else(|| Uuid::new_v4().to_string());
-        let update_sql = format!(
-            "UPDATE {table} SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
-        );
-        self.conn
-            .execute(&update_sql, params![sid, hlc, row_id])
-            .map_err(|_| "Failed to soft-delete synced row".to_string())?;
-        self.insert_outbox(entity_type, &sid, "delete", &hlc, base_hlc.as_deref(), None)?;
+        soft_delete_sync_meta(&self.conn, parsed_type, row_id, &sid, &hlc)?;
+        insert_outbox_conn(
+            &self.conn,
+            parsed_type,
+            &sid,
+            SyncOp::Tombstone,
+            &hlc,
+            base_hlc.as_deref(),
+            None,
+        )?;
         Ok(true)
     }
 
-    fn ensure_row_sync_id(&self, table: &str, row_id: i64, hlc: &str) -> Result<(String, Option<String>), String> {
-        let select_sql = format!("SELECT sync_id, sync_hlc FROM {table} WHERE id = ?1");
-        let existing: Option<(Option<String>, Option<String>)> = self
-            .conn
-            .query_row(&select_sql, params![row_id], |r| Ok((r.get(0)?, r.get(1)?)))
-            .optional()
-            .map_err(|_| "sync lookup failed".to_string())?;
+    fn ensure_row_sync_id(
+        &self,
+        entity_type: EntityType,
+        row_id: i64,
+        hlc: &str,
+    ) -> Result<(String, Option<String>), String> {
+        let existing = select_sync_meta(&self.conn, entity_type, row_id)?;
         let Some((sid_opt, prev_hlc)) = existing else {
             return Err("row not found".to_string());
         };
-        let sid = sid_opt.unwrap_or_else(|| Uuid::new_v4().to_string());
-        let update_sql = format!("UPDATE {table} SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3");
-        self.conn
-            .execute(&update_sql, params![sid, hlc, row_id])
-            .map_err(|_| "sync stamp failed".to_string())?;
+        let sid = if entity_type == EntityType::FocusSitting {
+            CANONICAL_FOCUS_SITTING_SYNC_ID.to_string()
+        } else {
+            sid_opt.unwrap_or_else(|| Uuid::new_v4().to_string())
+        };
+        stamp_sync_meta(&self.conn, entity_type, row_id, &sid, hlc)?;
         Ok((sid, prev_hlc))
     }
 
     fn enqueue_sync_upsert_inner(
         &self,
-        entity_type: &str,
+        entity_type: EntityType,
         row_id: i64,
         device_id: &str,
     ) -> Result<(), String> {
         let hlc = self.advance_sync_hlc(device_id)?;
-        match entity_type {
-            "board_group" => {
-                let (sid, base_hlc) = self.ensure_row_sync_id("board_groups", row_id, &hlc)?;
-                let (name, position): (String, i64) = self
-                    .conn
-                    .query_row("SELECT name, position FROM board_groups WHERE id = ?1", params![row_id], |r| Ok((r.get(0)?, r.get(1)?)))
-                    .map_err(|_| "read board_group".to_string())?;
-                let payload = serde_json::json!({ "name": name, "position": position }).to_string();
-                self.insert_outbox("board_group", &sid, "upsert", &hlc, base_hlc.as_deref(), Some(&payload))?;
-            }
-            "board" => {
-                let (sid, base_hlc) = self.ensure_row_sync_id("boards", row_id, &hlc)?;
-                let (name, position, group_sid): (String, i64, Option<String>) = self
-                    .conn
-                    .query_row(
-                        "SELECT b.name, b.position, bg.sync_id FROM boards b LEFT JOIN board_groups bg ON bg.id = b.group_id WHERE b.id = ?1",
-                        params![row_id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                    )
-                    .map_err(|_| "read board".to_string())?;
-                let payload = serde_json::json!({
-                    "name": name,
-                    "position": position,
-                    "group_sync_id": group_sid.unwrap_or_else(|| "seed:board-group:general".to_string()),
-                })
-                .to_string();
-                self.insert_outbox("board", &sid, "upsert", &hlc, base_hlc.as_deref(), Some(&payload))?;
-            }
-            "board_column" => {
-                let (sid, base_hlc) = self.ensure_row_sync_id("board_columns", row_id, &hlc)?;
-                let (name, position, board_sid): (String, i64, Option<String>) = self
-                    .conn
-                    .query_row(
-                        "SELECT c.name, c.position, b.sync_id FROM board_columns c JOIN boards b ON b.id = c.board_id WHERE c.id = ?1",
-                        params![row_id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                    )
-                    .map_err(|_| "read board_column".to_string())?;
-                let Some(bsid) = board_sid else { return Ok(()); };
-                let payload = serde_json::json!({
-                    "board_sync_id": bsid,
-                    "name": name,
-                    "position": position,
-                })
-                .to_string();
-                self.insert_outbox("board_column", &sid, "upsert", &hlc, base_hlc.as_deref(), Some(&payload))?;
-            }
-            "board_card" => {
-                let (sid, base_hlc) = self.ensure_row_sync_id("board_cards", row_id, &hlc)?;
-                let payload_val: Option<Value> = self
-                    .conn
-                    .query_row(
-                        "SELECT c.sync_id, k.title, k.position, k.card_date, k.at_time, k.description,
-                                k.card_type, k.completed_at, k.archived_at, k.lane, k.diablo_marked_at,
-                                k.remind_minutes, k.reminded_at, k.cadence, k.assignee, k.priority
-                         FROM board_cards k
-                         JOIN board_columns c ON c.id = k.column_id
-                         WHERE k.id = ?1",
-                        params![row_id],
-                        |r| {
-                            let col_sid: Option<String> = r.get(0)?;
-                            Ok(col_sid.map(|csid| {
-                                serde_json::json!({
-                                    "column_sync_id": csid,
-                                    "title": r.get::<_, String>(1).unwrap_or_default(),
-                                    "position": r.get::<_, i64>(2).unwrap_or(0),
-                                    "card_date": r.get::<_, Option<String>>(3).unwrap_or(None),
-                                    "at_time": r.get::<_, Option<String>>(4).unwrap_or(None),
-                                    "description": r.get::<_, Option<String>>(5).unwrap_or(None),
-                                    "card_type": r.get::<_, String>(6).unwrap_or_else(|_| "simple".to_string()),
-                                    "completed_at": r.get::<_, Option<String>>(7).unwrap_or(None),
-                                    "archived_at": r.get::<_, Option<String>>(8).unwrap_or(None),
-                                    "lane": r.get::<_, String>(9).unwrap_or_default(),
-                                    "diablo_marked_at": r.get::<_, Option<String>>(10).unwrap_or(None),
-                                    "remind_minutes": r.get::<_, Option<i64>>(11).unwrap_or(None),
-                                    "reminded_at": r.get::<_, Option<String>>(12).unwrap_or(None),
-                                    "cadence": r.get::<_, Option<String>>(13).unwrap_or(None),
-                                    "assignee": r.get::<_, Option<String>>(14).unwrap_or(None),
-                                    "priority": r.get::<_, Option<i64>>(15).unwrap_or(None),
-                                })
-                            }))
-                        },
-                    )
-                    .map_err(|_| "read board_card".to_string())?;
-                if let Some(pv) = payload_val {
-                    self.insert_outbox("board_card", &sid, "upsert", &hlc, base_hlc.as_deref(), Some(&pv.to_string()))?;
-                }
-            }
-            "board_card_event" => {
-                let (sid, base_hlc) = self.ensure_row_sync_id("board_card_events", row_id, &hlc)?;
-                let row: Option<(Option<String>, String, Option<String>, Option<String>, String)> = self
-                    .conn
-                    .query_row(
-                        "SELECT k.sync_id, e.field, e.old_value, e.new_value, e.at
-                         FROM board_card_events e JOIN board_cards k ON k.id = e.card_id WHERE e.id = ?1",
-                        params![row_id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-                    )
-                    .optional()
-                    .map_err(|_| "read card event".to_string())?;
-                if let Some((Some(card_sid), field, old_val, new_val, at)) = row {
-                    let payload = serde_json::json!({
-                        "card_sync_id": card_sid,
-                        "field": field,
-                        "old_value": old_val,
-                        "new_value": new_val,
-                        "at": at,
-                    })
-                    .to_string();
-                    self.insert_outbox("board_card_event", &sid, "upsert", &hlc, base_hlc.as_deref(), Some(&payload))?;
-                }
-            }
-            "card_diablo_line" => {
-                let (sid, base_hlc) = self.ensure_row_sync_id("card_diablo_lines", row_id, &hlc)?;
-                let row: Option<(Option<String>, String, String)> = self
-                    .conn
-                    .query_row(
-                        "SELECT k.sync_id, l.role, l.content FROM card_diablo_lines l JOIN board_cards k ON k.id = l.card_id WHERE l.id = ?1",
-                        params![row_id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
-                    )
-                    .optional()
-                    .map_err(|_| "read diablo line".to_string())?;
-                if let Some((Some(card_sid), role, content)) = row {
-                    let payload = serde_json::json!({
-                        "card_sync_id": card_sid,
-                        "role": role,
-                        "content": content,
-                    })
-                    .to_string();
-                    self.insert_outbox("card_diablo_line", &sid, "upsert", &hlc, base_hlc.as_deref(), Some(&payload))?;
-                }
-            }
-            "calendar_event" => {
-                let (sid, base_hlc) = self.ensure_row_sync_id("calendar_events", row_id, &hlc)?;
-                let (day, kind, text, at_time): (String, String, String, Option<String>) = self
-                    .conn
-                    .query_row(
-                        "SELECT day, kind, text, at_time FROM calendar_events WHERE id = ?1",
-                        params![row_id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                    )
-                    .map_err(|_| "read calendar_event".to_string())?;
-                let payload = serde_json::json!({
-                    "day": day,
-                    "kind": kind,
-                    "text": text,
-                    "at_time": at_time,
-                })
-                .to_string();
-                self.insert_outbox("calendar_event", &sid, "upsert", &hlc, base_hlc.as_deref(), Some(&payload))?;
-            }
-            "focus_line" => {
-                let (sid, base_hlc) = self.ensure_row_sync_id("focus_lines", row_id, &hlc)?;
-                let (text, done, position, created_at, updated_at): (String, i64, i64, String, String) = self
-                    .conn
-                    .query_row(
-                        "SELECT text, done, position, created_at, updated_at FROM focus_lines WHERE id = ?1",
-                        params![row_id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-                    )
-                    .map_err(|_| "read focus_line".to_string())?;
-                let payload = serde_json::json!({
-                    "text": text,
-                    "done": done != 0,
-                    "position": position,
-                    "created_at": created_at,
-                    "updated_at": updated_at,
-                })
-                .to_string();
-                self.insert_outbox("focus_line", &sid, "upsert", &hlc, base_hlc.as_deref(), Some(&payload))?;
-            }
-            "draft" => {
-                let (sid, base_hlc) = self.ensure_row_sync_id("drafts", row_id, &hlc)?;
-                let (title, body, folder, tags_json, updated_at): (String, String, String, String, String) = self
-                    .conn
-                    .query_row(
-                        "SELECT title, body, folder, tags_json, updated_at FROM drafts WHERE id = ?1",
-                        params![row_id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
-                    )
-                    .map_err(|_| "read draft".to_string())?;
-                let payload = serde_json::json!({
-                    "title": title,
-                    "body": body,
-                    "folder": folder,
-                    "tags_json": tags_json,
-                    "updated_at": updated_at,
-                })
-                .to_string();
-                self.insert_outbox("draft", &sid, "upsert", &hlc, base_hlc.as_deref(), Some(&payload))?;
-            }
-            "book" => {
-                let (sid, base_hlc) = self.ensure_row_sync_id("books", row_id, &hlc)?;
-                // Intentionally excludes `source_path` (Spec 4.2 §3.2)
-                let (title, author, status, source_kind, source_url, created_at, updated_at): (
-                    String,
-                    String,
-                    String,
-                    String,
-                    String,
-                    String,
-                    String,
-                ) = self
-                    .conn
-                    .query_row(
-                        "SELECT title, author, status, source_kind, source_url, created_at, updated_at FROM books WHERE id = ?1",
-                        params![row_id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?)),
-                    )
-                    .map_err(|_| "read book".to_string())?;
-                let payload = serde_json::json!({
-                    "title": title,
-                    "author": author,
-                    "status": status,
-                    "source_kind": source_kind,
-                    "source_url": source_url,
-                    "created_at": created_at,
-                    "updated_at": updated_at,
-                })
-                .to_string();
-                self.insert_outbox("book", &sid, "upsert", &hlc, base_hlc.as_deref(), Some(&payload))?;
-            }
-            "note" => {
-                let (sid, base_hlc) = self.ensure_row_sync_id("notes", row_id, &hlc)?;
-                let row: Option<(Option<String>, String, String, String)> = self
-                    .conn
-                    .query_row(
-                        "SELECT b.sync_id, n.content, n.location, n.updated_at FROM notes n JOIN books b ON b.id = n.book_id WHERE n.id = ?1",
-                        params![row_id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-                    )
-                    .optional()
-                    .map_err(|_| "read note".to_string())?;
-                if let Some((Some(book_sid), content, location, updated_at)) = row {
-                    let payload = serde_json::json!({
-                        "book_sync_id": book_sid,
-                        "content": content,
-                        "location": location,
-                        "updated_at": updated_at,
-                    })
-                    .to_string();
-                    self.insert_outbox("note", &sid, "upsert", &hlc, base_hlc.as_deref(), Some(&payload))?;
-                }
-            }
-            "highlight" => {
-                let (sid, base_hlc) = self.ensure_row_sync_id("highlights", row_id, &hlc)?;
-                let row: Option<(Option<String>, Option<String>, String, String, String, String)> = self
-                    .conn
-                    .query_row(
-                        "SELECT b.sync_id, n.sync_id, h.text, h.location, h.created_at, h.updated_at
-                         FROM highlights h
-                         JOIN books b ON b.id = h.book_id
-                         LEFT JOIN notes n ON n.id = h.note_id
-                         WHERE h.id = ?1",
-                        params![row_id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?)),
-                    )
-                    .optional()
-                    .map_err(|_| "read highlight".to_string())?;
-                if let Some((Some(book_sid), note_sid, text, location, created_at, updated_at)) = row {
-                    let payload = serde_json::json!({
-                        "book_sync_id": book_sid,
-                        "note_sync_id": note_sid,
-                        "text": text,
-                        "location": location,
-                        "created_at": created_at,
-                        "updated_at": updated_at,
-                    })
-                    .to_string();
-                    self.insert_outbox("highlight", &sid, "upsert", &hlc, base_hlc.as_deref(), Some(&payload))?;
-                }
-            }
-            _ => {}
-        }
+        let (sid, base_hlc) = self.ensure_row_sync_id(entity_type, row_id, &hlc)?;
+        let Some(payload) = SyncCodec::encode_row(&self.conn, entity_type, row_id)? else {
+            return Ok(());
+        };
+        let payload_json = SyncCodec::to_json_string(&payload)?;
+        insert_outbox_conn(
+            &self.conn,
+            entity_type,
+            &sid,
+            SyncOp::Upsert,
+            &hlc,
+            base_hlc.as_deref(),
+            Some(&payload_json),
+        )?;
         Ok(())
     }
 }

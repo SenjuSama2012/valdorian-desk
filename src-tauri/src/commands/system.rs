@@ -548,20 +548,24 @@ pub(crate) fn rollback_update(
 
 #[tauri::command]
 pub(crate) async fn mcp_approve(
-    app: tauri::AppHandle,
+    proposals: tauri::State<'_, mcp::ProposalEngine>,
     hermes: tauri::State<'_, HermesState>,
     proposal_id: String,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<serde_json::Value, String> {
     app_lock.require_unlocked()?;
-    let port = hermes.maybe_port()?;
-    mcp::approve_from_app(app, port, proposal_id).await
+    let gateway = hermes.maybe_port()?;
+    proposals.approve(&proposal_id, gateway).await
 }
 
 #[tauri::command]
-pub(crate) fn mcp_deny(app: tauri::AppHandle, proposal_id: String, app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>) -> Result<serde_json::Value, String> {
+pub(crate) fn mcp_deny(
+    proposals: tauri::State<'_, mcp::ProposalEngine>,
+    proposal_id: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<serde_json::Value, String> {
     app_lock.require_unlocked()?;
-    mcp::deny_from_app(&app, &proposal_id)
+    proposals.deny(&proposal_id)
 }
 
 #[tauri::command]

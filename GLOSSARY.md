@@ -117,6 +117,18 @@ _Avoid_: chat prompt, confirm popup
 A persisted assistant message together with its collapsible reasoning trace, tool-call timeline, token counts, elapsed duration, and interrupted flag.
 _Avoid_: raw reply, log dump
 
+**SyncCodec**:
+The single typed Rust module inside `focus-core` that defines canonical `SyncOp` (`Upsert` | `Tombstone`) and `SyncPayload` across all 13 synced workspace entities for backfill, live capture, and remote apply.
+_Avoid_: sync JSON helper, delta mapper
+
+**DeskHost**:
+The single injected glass-to-host seam (`src/desk/`) owning IPC commands, typed host event subscriptions, native file dialogs, and external URL opening behind `tauriAdapter` and `previewAdapter`.
+_Avoid_: Tauri wrapper, IPC client
+
+**ConversationThread**:
+The unified glass conversation module shared by `Chat` and `Agent Drawer` that owns transcript rendering, `Ctrl+F` search, scroll detachment, slash commands, prompt history, and optimistic send rollback.
+_Avoid_: chat widget, drawer list
+
 **Iron Hands**:
 A paint. Home Medusa, Focus Gorgon, Boards Clan, Lyceum Father, Library Vault, Chat Signal, Calendar Council. Medusa is their world. The Gorgon is the primarch's emblem. Father is the Iron Father. Council is the Iron Council.
 

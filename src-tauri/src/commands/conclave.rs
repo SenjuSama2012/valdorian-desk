@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use tauri::Emitter;
-use crate::{coordinator, hermes, HermesState, HostState};
+use crate::{HermesState, HostState, coordinator, hermes, turn_engine};
 
 #[tauri::command]
 pub(crate) fn list_chat_threads(
@@ -113,79 +113,26 @@ pub(crate) async fn room_say(
     turn_id: String,
     on_event: tauri::ipc::Channel<hermes::AgentStreamPayload>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
-) -> Result<coordinator::RoomSayOutcome, String> {
+) -> Result<turn_engine::RoomSayOutcome, String> {
     app_lock.require_unlocked()?;
-    let port = hermes.port()?;
-    let target_key = format!("room:{room_id}");
-    let registry = state.active_runs();
-    let (guard, cancel, approval_wakeup) = registry.begin_turn(
-        &turn_id,
-        &target_key,
-        0,
-        String::new(),
-        String::new(),
-        None,
-        None,
-    )?;
-    let publish = stream_publisher(
-        app.clone(),
+    let gateway = hermes.port()?;
+    let sink: Arc<dyn turn_engine::StreamSink> = Arc::new(turn_engine::TauriStreamSink::new(
+        app,
         on_event,
-        turn_id.clone(),
-        target_key.clone(),
-        Arc::clone(&registry),
         Arc::clone(&app_lock),
-    );
-    let turn_ctx = hermes::StreamTurnContext {
-        turn_id: turn_id.clone(),
-        registry: Arc::clone(&registry),
-        approval_wakeup,
-    };
-    let result = coordinator::room_say(
+    ));
+    turn_engine::run_room_turn(
         &state,
-        port,
+        gateway,
         room_id,
         content,
         agent_ids,
         from_agent_id,
         skip_user_append.unwrap_or(false),
-        publish,
-        cancel,
-        Some(turn_ctx),
+        turn_id,
+        sink,
     )
-    .await;
-    // Drop guard strictly BEFORE emitting terminal done/error so queued auto-dispatch never races.
-    drop(guard);
-    match &result {
-        Ok(outcome) => {
-            if let Some(ref err) = outcome.error {
-                emit_terminal_event(
-                    &app,
-                    &app_lock,
-                    &turn_id,
-                    &target_key,
-                    hermes::StreamEvent::error(err.clone()),
-                );
-            } else {
-                emit_terminal_event(
-                    &app,
-                    &app_lock,
-                    &turn_id,
-                    &target_key,
-                    hermes::StreamEvent::done(outcome.stopped),
-                );
-            }
-        }
-        Err(err) => {
-            emit_terminal_event(
-                &app,
-                &app_lock,
-                &turn_id,
-                &target_key,
-                hermes::StreamEvent::error(err.clone()),
-            );
-        }
-    }
-    result
+    .await
 }
 
 #[tauri::command]
@@ -238,12 +185,8 @@ pub(crate) fn delete_agent(
     hermes: tauri::State<'_, HermesState>,
     id: i64,
 ) -> Result<(), String> {
-    let result = state.with_store(|store| store.delete_agent(id));
-    if result.is_ok() {
-        let targets = state.active_runs().cancel_runs_for_agent(id);
-        spawn_best_effort_stops(&hermes, targets);
-    }
-    result
+    let gateway = hermes.maybe_port()?;
+    state.delete_agent(id, gateway)
 }
 
 #[tauri::command]
@@ -253,11 +196,7 @@ pub(crate) async fn probe_hermes_gateway(
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<hermes::HermesGatewayProbe, String> {
     app_lock.require_unlocked()?;
-    tauri::async_runtime::spawn_blocking(move || {
-        hermes::probe_gateway(&endpoint, env_path.as_deref())
-    })
-    .await
-    .map_err(|err| err.to_string())?
+    hermes::probe_gateway(&endpoint, env_path.as_deref()).await
 }
 
 #[tauri::command]
@@ -268,11 +207,7 @@ pub(crate) async fn probe_hermes_profile(
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<hermes::HermesProfileProbe, String> {
     app_lock.require_unlocked()?;
-    tauri::async_runtime::spawn_blocking(move || {
-        hermes::probe_profile(&endpoint, &slug, env_path.as_deref())
-    })
-    .await
-    .map_err(|err| err.to_string())?
+    hermes::probe_profile(&endpoint, &slug, env_path.as_deref()).await
 }
 
 #[tauri::command]
@@ -511,32 +446,6 @@ pub(crate) async fn hermes_dry_run(hermes: tauri::State<'_, HermesState>, app_lo
     coordinator::dry_run(port).await
 }
 
-fn stream_publisher(
-    app: tauri::AppHandle,
-    on_event: tauri::ipc::Channel<hermes::AgentStreamPayload>,
-    turn_id: String,
-    target_key: String,
-    registry: Arc<crate::turn_registry::ActiveRunRegistry>,
-    app_lock: Arc<crate::auth::AppLockState>,
-) -> Arc<dyn Fn(hermes::StreamEvent) + Send + Sync> {
-    let seq = std::sync::atomic::AtomicU64::new(1);
-    Arc::new(move |event| {
-        // Terminal Done/Error events are emitted exclusively by `emit_terminal_event`
-        // strictly AFTER `ActiveTurnGuard` (and `RoomChainGuard`) drop.
-        if matches!(event.kind, hermes::StreamKind::Done | hermes::StreamKind::Error) {
-            return;
-        }
-        registry.record_live_event(&turn_id, &event);
-        if app_lock.is_locked() {
-            return;
-        }
-        let mut payload = hermes::AgentStreamPayload::from_event(&turn_id, &target_key, &event);
-        payload.seq = Some(seq.fetch_add(1, std::sync::atomic::Ordering::Relaxed));
-        let _ = on_event.send(payload.clone());
-        let _ = app.emit("desk://agent-stream", payload);
-    })
-}
-
 fn emit_terminal_event(
     app: &tauri::AppHandle,
     app_lock: &crate::auth::AppLockState,
@@ -556,25 +465,15 @@ fn emit_terminal_event(
 
 fn spawn_best_effort_stops(
     hermes: &HermesState,
-    targets: Vec<crate::turn_registry::StopTarget>,
+    targets: Vec<turn_engine::StopTarget>,
 ) {
     if targets.is_empty() {
         return;
     }
-    let Ok(Some(port)) = hermes.maybe_port() else {
+    let Ok(gateway) = hermes.maybe_port() else {
         return;
     };
-    for target in targets {
-        let port_clone = Arc::clone(&port);
-        tauri::async_runtime::spawn_blocking(move || {
-            port_clone.stop_run(
-                &target.endpoint,
-                target.profile.as_deref(),
-                target.env_path.as_deref(),
-                &target.run_id,
-            );
-        });
-    }
+    turn_engine::spawn_best_effort_stops(gateway, targets);
 }
 
 #[tauri::command]
@@ -636,78 +535,27 @@ pub(crate) async fn stream_scoped_turn(
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<Vec<focus_core::ScopedMessage>, String> {
     app_lock.require_unlocked()?;
-    let port = hermes.maybe_port()?;
-    let target_key = format!("drawer:{thread_id}");
-    let agent = state.with_store(|store| {
-        let thread = store.scoped_thread(thread_id)?;
-        store
-            .list_agents()?
-            .into_iter()
-            .find(|a| a.id == thread.agent_id)
-            .ok_or_else(|| format!("No agent with id {}", thread.agent_id))
-    })?;
-    let registry = state.active_runs();
-    let (guard, cancel, approval_wakeup) = registry.begin_turn(
-        &turn_id,
-        &target_key,
-        agent.id,
-        agent.name.clone(),
-        agent.endpoint.clone().unwrap_or_default(),
-        agent.profile.clone(),
-        agent.env_path.clone(),
-    )?;
-    let publish = stream_publisher(
-        app.clone(),
+    let gateway = hermes.maybe_port()?;
+    let sink: Arc<dyn turn_engine::StreamSink> = Arc::new(turn_engine::TauriStreamSink::new(
+        app,
         on_event,
-        turn_id.clone(),
-        target_key.clone(),
-        Arc::clone(&registry),
         Arc::clone(&app_lock),
-    );
-    let turn_ctx = hermes::StreamTurnContext {
-        turn_id: turn_id.clone(),
-        registry: Arc::clone(&registry),
-        approval_wakeup,
-    };
-    let result = coordinator::stream_scoped_turn(
+    ));
+    turn_engine::run_drawer_turn(
         &state,
-        port,
+        gateway,
         thread_id,
         content,
+        turn_id,
         skip_user_append.unwrap_or(false),
-        publish,
-        cancel,
-        coordinator::TalkMidnight {
+        turn_engine::TalkMidnight {
             opt_in: midnight_opt_in,
-            now_unix_seconds: coordinator::unix_now(),
+            now_unix_seconds: turn_engine::unix_now(),
             offset_east_seconds: tz_offset_seconds,
         },
-        Some(turn_ctx),
+        sink,
     )
-    .await;
-    drop(guard);
-    match result {
-        Ok((messages, stopped)) => {
-            emit_terminal_event(
-                &app,
-                &app_lock,
-                &turn_id,
-                &target_key,
-                hermes::StreamEvent::done(stopped),
-            );
-            Ok(messages)
-        }
-        Err(err) => {
-            emit_terminal_event(
-                &app,
-                &app_lock,
-                &turn_id,
-                &target_key,
-                hermes::StreamEvent::error(err.clone()),
-            );
-            Err(err)
-        }
-    }
+    .await
 }
 
 #[tauri::command]
@@ -724,72 +572,22 @@ pub(crate) async fn stream_agent_chat(
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<Vec<focus_core::AgentMessage>, String> {
     app_lock.require_unlocked()?;
-    let port = hermes.port()?;
-    let target_key = format!("agent:{agent_id}");
-    let agent = state.with_store(|store| {
-        store
-            .list_agents()?
-            .into_iter()
-            .find(|a| a.id == agent_id)
-            .ok_or_else(|| format!("No agent with id {agent_id}"))
-    })?;
-    let registry = state.active_runs();
-    let (guard, cancel, approval_wakeup) = registry.begin_turn(
-        &turn_id,
-        &target_key,
-        agent.id,
-        agent.name.clone(),
-        agent.endpoint.clone().unwrap_or_default(),
-        agent.profile.clone(),
-        agent.env_path.clone(),
-    )?;
-    let publish = stream_publisher(
-        app.clone(),
+    let gateway = hermes.port()?;
+    let sink: Arc<dyn turn_engine::StreamSink> = Arc::new(turn_engine::TauriStreamSink::new(
+        app,
         on_event,
-        turn_id.clone(),
-        target_key.clone(),
-        Arc::clone(&registry),
         Arc::clone(&app_lock),
-    );
-    let turn_ctx = hermes::StreamTurnContext {
-        turn_id: turn_id.clone(),
-        registry: Arc::clone(&registry),
-        approval_wakeup,
-    };
-    let result = coordinator::stream_agent_chat(
+    ));
+    turn_engine::run_agent_turn(
         &state,
-        port,
+        gateway,
         agent_id,
         content,
+        turn_id,
         skip_user_append.unwrap_or(false),
-        publish,
-        cancel,
-        Some(turn_ctx),
+        sink,
     )
-    .await;
-    drop(guard);
-    match result {
-        Ok((messages, stopped)) => {
-            emit_terminal_event(
-                &app,
-                &app_lock,
-                &turn_id,
-                &target_key,
-                hermes::StreamEvent::done(stopped),
-            );
-            Ok(messages)
-        }
-        Err(err) => {
-            emit_terminal_event(
-                &app,
-                &app_lock,
-                &turn_id,
-                &target_key,
-                hermes::StreamEvent::error(err.clone()),
-            );
-            Err(err)
-        }
-    }
+    .await
 }
 
 #[tauri::command]
@@ -818,90 +616,19 @@ pub(crate) async fn hermes_respond_approval(
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<hermes::ApprovalDecisionResult, String> {
     app_lock.require_unlocked()?;
-    if decision != "once" && decision != "deny" {
-        return Err("Invalid approval decision".to_string());
-    }
-    let clean_run_id = hermes::validate_run_id(&run_id)?;
-    let port = hermes.port()?;
-    let registry = state.active_runs();
-    let now_ms = crate::turn_registry::now_unix_ms();
-    let start = registry.begin_approval_response(&turn_id, &clean_run_id, &approval_id, now_ms)?;
-    let (endpoint, profile, env_path, target_key, hermes_request_id, execution_generation) =
-        match start {
-            crate::turn_registry::ApprovalResponseStart::Expired {
-                target_key,
-                approval_id: expired_id,
-            } => {
-                emit_terminal_event(
-                    &app,
-                    &app_lock,
-                    &turn_id,
-                    &target_key,
-                    hermes::StreamEvent::approval_resolved(expired_id, "expired".to_string()),
-                );
-                return Ok(hermes::ApprovalDecisionResult {
-                    status: "expired".to_string(),
-                    choice: "expired".to_string(),
-                    message: Some("Approval expired before it was sent.".to_string()),
-                });
-            }
-            crate::turn_registry::ApprovalResponseStart::Ready {
-                endpoint,
-                profile,
-                env_path,
-                target_key,
-                hermes_request_id,
-                execution_generation,
-            } => (
-                endpoint,
-                profile,
-                env_path,
-                target_key,
-                hermes_request_id,
-                execution_generation,
-            ),
-        };
-
-    let run_id_owned = clean_run_id.clone();
-    let decision_owned = decision.clone();
-    let joined = tauri::async_runtime::spawn_blocking(move || {
-        port.respond_approval(
-            &endpoint,
-            profile.as_deref(),
-            env_path.as_deref(),
-            &run_id_owned,
-            &decision_owned,
-            hermes_request_id.as_deref(),
-            execution_generation,
-        )
-    })
-    .await;
-
-    let outcome = match joined {
-        Ok(res) => res,
-        Err(join_err) => {
-            registry.finish_approval_response(&turn_id, &approval_id, false);
-            return Err(join_err.to_string());
-        }
-    };
-
-    match outcome {
-        Ok(res) => {
-            registry.finish_approval_response(&turn_id, &approval_id, true);
-            emit_terminal_event(
-                &app,
-                &app_lock,
-                &turn_id,
-                &target_key,
-                hermes::StreamEvent::approval_resolved(approval_id, res.choice.clone()),
-            );
-            Ok(res)
-        }
-        Err(err) => {
-            registry.finish_approval_response(&turn_id, &approval_id, false);
-            Err(err)
-        }
-    }
+    let gateway = hermes.port()?;
+    let app_clone = app.clone();
+    let lock_clone = Arc::clone(&app_lock);
+    turn_engine::respond_approval(
+        &state,
+        gateway,
+        &turn_id,
+        &run_id,
+        &approval_id,
+        &decision,
+        &move |tid, tkey, ev| emit_terminal_event(&app_clone, &lock_clone, tid, tkey, ev),
+    )
+    .await
 }
 
 #[tauri::command]
@@ -976,14 +703,8 @@ pub(crate) fn delete_room(
     hermes: tauri::State<'_, HermesState>,
     room_id: i64,
 ) -> Result<(), String> {
-    let result = state.with_store(|store| store.delete_room(room_id));
-    if result.is_ok() {
-        let targets = state
-            .active_runs()
-            .cancel_runs_for_target(&format!("room:{room_id}"));
-        spawn_best_effort_stops(&hermes, targets);
-    }
-    result
+    let gateway = hermes.maybe_port()?;
+    state.delete_room(room_id, gateway)
 }
 
 #[tauri::command]

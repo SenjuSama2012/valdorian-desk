@@ -230,7 +230,388 @@ fn live_mutators_enqueue_outbox_and_soft_delete_filters_reads() {
     assert!(store.list_focus_lines().expect("lines").iter().all(|l| l.id != fl.id));
 
     let after_del = store.list_outbox_batch(100).expect("after del");
-    assert!(after_del.iter().any(|d| d.entity_type == "draft" && d.op == "delete"));
-    assert!(after_del.iter().any(|d| d.entity_type == "calendar_event" && d.op == "delete"));
-    assert!(after_del.iter().any(|d| d.entity_type == "focus_line" && d.op == "delete"));
+    assert!(after_del.iter().any(|d| d.entity_type == "draft" && d.op == "tombstone"));
+    assert!(after_del.iter().any(|d| d.entity_type == "calendar_event" && d.op == "tombstone"));
+    assert!(after_del.iter().any(|d| d.entity_type == "focus_line" && d.op == "tombstone"));
+}
+
+fn enable_sync_account(store: &Store, device_id: &str) {
+    store
+        .set_sync_account_state(&SyncAccountState {
+            server_url: "https://sync.example.invalid".to_string(),
+            account_id: "acct-sync-codec".to_string(),
+            username: "alice".to_string(),
+            device_id: device_id.to_string(),
+            device_name: format!("Device-{device_id}"),
+            is_owner: true,
+            totp_enabled: false,
+            using_local_http: false,
+            signed_in_at: "2026-12-10T00:00:00Z".to_string(),
+        })
+        .expect("set sync account");
+}
+
+fn transfer_outbox(src: &Store, dst: &Store) -> usize {
+    let mut transferred = 0usize;
+    loop {
+        let batch = src.list_outbox_batch(200).expect("list outbox");
+        if batch.is_empty() {
+            break;
+        }
+        let ids: Vec<String> = batch.iter().map(|d| d.delta_id.clone()).collect();
+        for item in batch {
+            let payload = item
+                .payload_json
+                .as_deref()
+                .map(|s| serde_json::from_str(s).expect("valid payload json"));
+            let _outcome = dst
+                .apply_remote_delta(&DecryptedRemoteDelta {
+                    delta_id: item.delta_id,
+                    entity_type: item.entity_type,
+                    entity_sync_id: item.entity_sync_id,
+                    op: item.op,
+                    hlc: item.hlc,
+                    base_hlc: item.base_hlc,
+                    device_name: "Store A".to_string(),
+                    payload,
+                })
+                .expect("apply remote delta");
+            transferred += 1;
+        }
+        src.ack_outbox_deltas(&ids).expect("ack outbox");
+    }
+    transferred
+}
+
+#[test]
+fn sync_codec_full_13_entity_two_store_roundtrip_and_tombstones() {
+    let store_a = Store::open(&temp_db_path("codec-a")).expect("open A");
+    let store_b = Store::open(&temp_db_path("codec-b")).expect("open B");
+    enable_sync_account(&store_a, "dev-a");
+    enable_sync_account(&store_b, "dev-b");
+
+    // Verify set_sync_cursor does NOT prematurely mark initial_backfill = true
+    store_a
+        .set_sync_cursor(0, "2026-12-10T00:00:00Z", "")
+        .expect("set cursor");
+    assert!(
+        !store_a.get_sync_cursor().expect("cursor").initial_backfill,
+        "set_sync_cursor must leave initial_backfill = false until backfill_sync_ids runs"
+    );
+
+    // Backfill seeded defaults on A and sync to B
+    store_a.backfill_sync_ids("dev-a", true).expect("backfill A");
+    assert!(store_a.get_sync_cursor().expect("cursor").initial_backfill);
+    let _ = store_b.backfill_sync_ids("dev-b", false).expect("backfill B");
+    let _ = transfer_outbox(&store_a, &store_b);
+
+    // 1. board_group
+    let group = store_a.create_board_group("Operations").expect("group");
+    // 2. board
+    let board = store_a.create_board_in("Mission Board", Some(group.id)).expect("board");
+    // 3. board_column
+    let cols = store_a.list_columns(board.id).expect("cols");
+    let col_a = &cols[0];
+    let cols_after = store_a.create_column(board.id, "In Review").expect("col B");
+    let col_b = cols_after.iter().find(|c| c.name == "In Review").expect("In Review");
+    // 4. board_card (with description, priority, assignee, cadence)
+    let card = store_a
+        .add_board_card(board.id, col_a.id, "Deploy SyncCodec")
+        .expect("card");
+    store_a
+        .set_board_card_description(card.id, "Full typed sync")
+        .expect("desc");
+    store_a
+        .set_board_card_type(card.id, "advanced")
+        .expect("type");
+    store_a
+        .set_board_card_priority(card.id, Some(2))
+        .expect("prio");
+    store_a
+        .set_board_card_cadence(card.id, Some("day"))
+        .expect("cadence");
+    store_a
+        .set_board_card_assignee(card.id, Some("frey"))
+        .expect("assignee");
+    // 5. board_card_event (column move triggers column_id <-> column_sync_id translation)
+    store_a
+        .move_board_card(card.id, col_b.id, Some(0))
+        .expect("move card");
+    // 6. card_diablo_line
+    store_a
+        .append_card_diablo_line(card.id, "assistant", "Ready for deployment")
+        .expect("diablo line");
+    // 7. calendar_event
+    let cal = store_a
+        .add_calendar_event("2026-12-12", "task", "Launch review", Some("14:00"))
+        .expect("cal");
+    // 8. focus_line
+    let fl = store_a.add_focus_line("Verify 13 entities").expect("focus line");
+    // 9. focus_sitting (pinned to card)
+    store_a
+        .set_focus_pinned_card(Some(card.id))
+        .expect("pin card");
+    store_a
+        .save_focus_sitting("Focus sitting note")
+        .expect("save sitting");
+    // 10. draft (with folder + tags)
+    let draft = store_a
+        .save_draft_meta(
+            None,
+            "Architecture Notes",
+            "Typed SyncCodec body",
+            "Engineering",
+            &["rust".to_string(), "sync".to_string()],
+        )
+        .expect("draft");
+    // 11. book (with local source_path excluded, valid source_url kept)
+    let book = store_a
+        .add_book_with_source(
+            "Designing Data-Intensive Applications",
+            "Kleppmann",
+            "url",
+            "/private/local/ddia.pdf",
+            "https://dataintensive.net/",
+        )
+        .expect("book");
+    // 12. note
+    let _note = store_a
+        .add_book_note(book.id, "Replication invariants", "Ch 5")
+        .expect("note");
+    // 13. highlight
+    let _hl = store_a
+        .add_book_highlight(book.id, "Leaderless replication", "p. 177")
+        .expect("highlight");
+
+    let count = transfer_outbox(&store_a, &store_b);
+    assert!(count >= 13, "expected at least 13 deltas, got {count}");
+
+    // Verify all 13 entities arrived intact on Store B
+    assert!(store_b.list_board_groups().expect("groups").iter().any(|g| g.name == "Operations"));
+    let b_board = store_b
+        .list_boards()
+        .expect("boards")
+        .into_iter()
+        .find(|b| b.name == "Mission Board")
+        .expect("Mission Board on B");
+    let b_cols = store_b.list_columns(b_board.id).expect("cols B");
+    let b_col_review = b_cols.iter().find(|c| c.name == "In Review").expect("In Review col on B");
+    let b_cards = store_b.list_board_cards(b_board.id).expect("cards B");
+    let b_card = b_cards.iter().find(|c| c.title == "Deploy SyncCodec").expect("card on B");
+    assert_eq!(b_card.column_id, b_col_review.id);
+    assert_eq!(b_card.description.as_deref(), Some("Full typed sync"));
+    assert_eq!(b_card.priority, Some(2));
+    assert_eq!(b_card.assignee.as_deref(), Some("frey"));
+    assert_eq!(b_card.cadence.as_deref(), Some("day"));
+    assert_eq!(b_card.card_type, "advanced");
+
+    // Store::board_card public verb works
+    let direct_card = store_b.board_card(b_card.id).expect("board_card");
+    assert_eq!(direct_card.id, b_card.id);
+
+    let b_events = store_b.list_card_events(b_card.id).expect("events B");
+    assert!(
+        b_events
+            .iter()
+            .any(|e| e.field == "column" && e.new_value.as_deref() == Some(&b_col_review.id.to_string())),
+        "column move event must translate column_sync_id back to Store B's local column_id: {b_events:?}"
+    );
+    let b_diablo = store_b.list_card_diablo_lines(b_card.id).expect("diablo B");
+    assert!(b_diablo.iter().any(|l| l.role == "assistant" && l.content == "Ready for deployment"));
+    assert!(store_b.list_calendar_events().expect("cal B").iter().any(|e| e.text == "Launch review"));
+    assert!(store_b.list_focus_lines().expect("fl B").iter().any(|l| l.text == "Verify 13 entities"));
+    let b_sitting = store_b.focus_sitting().expect("sitting B");
+    assert_eq!(b_sitting.body, "Focus sitting note");
+    assert_eq!(b_sitting.pinned_card_id, Some(b_card.id));
+
+    let b_draft = store_b
+        .list_drafts(None)
+        .expect("drafts B")
+        .into_iter()
+        .find(|d| d.title == "Architecture Notes")
+        .expect("draft on B");
+    assert_eq!(b_draft.folder, "Engineering");
+    assert_eq!(b_draft.tags, vec!["rust", "sync"]);
+
+    let b_book = store_b
+        .list_books()
+        .expect("books B")
+        .into_iter()
+        .find(|b| b.title == "Designing Data-Intensive Applications")
+        .expect("book on B");
+    assert_eq!(b_book.source_path, "");
+    assert_eq!(b_book.source_url, "https://dataintensive.net/");
+
+    let b_notes = store_b.list_book_notes(b_book.id).expect("notes B");
+    assert!(b_notes.iter().any(|n| n.content == "Replication invariants"));
+    let b_hls = store_b.list_book_highlights(b_book.id).expect("highlights B");
+    assert!(b_hls.iter().any(|h| h.text == "Leaderless replication"));
+
+    // Soft-delete on A propagates canonical tombstone to B
+    store_a.delete_draft(draft.id).expect("del draft A");
+    store_a.delete_calendar_event(cal.id).expect("del cal A");
+    store_a.delete_focus_line(fl.id).expect("del fl A");
+    store_a.delete_board(board.id).expect("del board A");
+    let _ = transfer_outbox(&store_a, &store_b);
+    assert!(store_b.list_drafts(None).expect("drafts B").iter().all(|d| d.title != "Architecture Notes"));
+    assert!(store_b.list_calendar_events().expect("cal B").iter().all(|e| e.text != "Launch review"));
+    assert!(store_b.list_focus_lines().expect("fl B").iter().all(|l| l.text != "Verify 13 entities"));
+    assert!(
+        store_b.board_card(b_card.id).is_err(),
+        "Store::board_card must reject cards whose parent board is soft-deleted"
+    );
+}
+
+#[test]
+fn sync_codec_security_url_validation_deferred_drain_and_no_format_sql() {
+    let store = Store::open(&temp_db_path("codec-sec")).expect("open");
+
+    // 1. Strict books.source_url validation
+    let valid_urls = ["", "https://example.com/book.epub", "http://books.example.org:8080/a"];
+    for url in valid_urls {
+        assert!(focus_core::is_valid_source_url(url), "expected valid: {url}");
+    }
+    let bad_urls = [
+        "javascript:alert(1)",
+        "file:///etc/passwd",
+        "http://localhost/book",
+        "http://sub.localhost/book",
+        "http://example.com./book",
+        "http://user:pass@example.com/book",
+        "http://127.0.0.1:8080/book",
+        "http://169.254.169.254/latest/meta-data",
+        "http://0.0.0.0/book",
+        "http://255.255.255.255/book",
+        "http://[::1]/book",
+        "http://[fc00::1]/book",
+        "http://[fe80::1]/book",
+        "http://[::ffff:127.0.0.1]/book",
+        "https://example.com/\nheader",
+    ];
+    for url in bad_urls {
+        assert!(!focus_core::is_valid_source_url(url), "expected rejected: {url}");
+    }
+
+    // 2. Conflict Copy entity_sync_id stays bounded <= 58 bytes even across nested conflicts
+    let mut sid = "draft-root-uuid-1234567890".to_string();
+    for i in 0..5 {
+        sid = focus_core::derive_conflict_sync_id(&sid, &format!("delta-{i:010}-abcdef"));
+        assert!(sid.len() <= 58, "conflict sync_id exceeded 58 bytes: {sid}");
+    }
+
+    // 3. Legacy op == "delete" is accepted on apply and normalized
+    let draft_sid = "legacy-del-draft".to_string();
+    store
+        .apply_remote_delta(&DecryptedRemoteDelta {
+            delta_id: "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa".to_string(),
+            entity_type: "draft".to_string(),
+            entity_sync_id: draft_sid.clone(),
+            op: "upsert".to_string(),
+            hlc: "1765320000100:000001:dev-1".to_string(),
+            base_hlc: None,
+            device_name: "Legacy".to_string(),
+            payload: Some(serde_json::json!({ "title": "Legacy", "body": "Hi" })),
+        })
+        .expect("upsert");
+    store
+        .apply_remote_delta(&DecryptedRemoteDelta {
+            delta_id: "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb".to_string(),
+            entity_type: "draft".to_string(),
+            entity_sync_id: draft_sid,
+            op: "delete".to_string(),
+            hlc: "1765320000200:000001:dev-1".to_string(),
+            base_hlc: None,
+            device_name: "Legacy".to_string(),
+            payload: None,
+        })
+        .expect("legacy delete");
+    assert!(store.list_drafts(None).expect("drafts").iter().all(|d| d.title != "Legacy"));
+
+    // 4. Deferred drain handles > 100 rows across multi-level hierarchy in fixed-point passes
+    store.backfill_sync_ids("dev-1", false).expect("seed general group sync_id");
+    let board_sid = "deferred-board-1";
+    let col_sid = "deferred-col-1";
+    for i in 0..115 {
+        let outcome = store
+            .apply_remote_delta(&DecryptedRemoteDelta {
+                delta_id: format!("card-delta-{i:04}-1111-1111"),
+                entity_type: "board_card".to_string(),
+                entity_sync_id: format!("deferred-card-{i:04}"),
+                op: "upsert".to_string(),
+                hlc: format!("1765320001{i:03}:000001:dev-2"),
+                base_hlc: None,
+                device_name: "Peer".to_string(),
+                payload: Some(serde_json::json!({
+                    "board_sync_id": board_sid,
+                    "column_sync_id": col_sid,
+                    "title": format!("Deferred Card {i}"),
+                    "priority": "high",
+                    "assignee": "invalid_user",
+                    "lane": "Today"
+                })),
+            })
+            .expect("defer card");
+        assert_eq!(outcome, ApplyOutcome::DeferredMissingParent);
+    }
+    // Defer the column before the board arrives
+    let col_out = store
+        .apply_remote_delta(&DecryptedRemoteDelta {
+            delta_id: "col-delta-0001-1111-1111".to_string(),
+            entity_type: "board_column".to_string(),
+            entity_sync_id: col_sid.to_string(),
+            op: "upsert".to_string(),
+            hlc: "1765320000900:000001:dev-2".to_string(),
+            base_hlc: None,
+            device_name: "Peer".to_string(),
+            payload: Some(serde_json::json!({
+                "board_sync_id": board_sid,
+                "name": "Deferred Col",
+                "position": 0
+            })),
+        })
+        .expect("defer col");
+    assert_eq!(col_out, ApplyOutcome::DeferredMissingParent);
+
+    // Now the board arrives -> fixed-point drain resolves column AND all 115 cards!
+    let board_out = store
+        .apply_remote_delta(&DecryptedRemoteDelta {
+            delta_id: "board-delta-0001-1111-1111".to_string(),
+            entity_type: "board".to_string(),
+            entity_sync_id: board_sid.to_string(),
+            op: "upsert".to_string(),
+            hlc: "1765320000800:000001:dev-2".to_string(),
+            base_hlc: None,
+            device_name: "Peer".to_string(),
+            payload: Some(serde_json::json!({
+                "name": "Deferred Board",
+                "position": 1
+            })),
+        })
+        .expect("apply board");
+    assert_eq!(board_out, ApplyOutcome::Applied);
+
+    let b = store
+        .list_boards()
+        .expect("boards")
+        .into_iter()
+        .find(|b| b.name == "Deferred Board")
+        .expect("board exists");
+    let cards = store.list_board_cards(b.id).expect("cards");
+    assert_eq!(cards.len(), 115, "all 115 deferred cards must drain past old LIMIT 100");
+    assert_eq!(cards[0].priority, Some(1), "legacy 'high' priority maps to 1");
+    assert_eq!(cards[0].assignee, None, "invalid assignee normalizes to None");
+
+    // 5. Static source check: zero format! SQL interpolation in sync.rs, sync_codec.rs, cards.rs
+    let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    for rel in ["src/db/sync.rs", "src/db/sync_codec.rs", "src/db/cards.rs"] {
+        let src = std::fs::read_to_string(manifest_dir.join(rel)).expect("read source");
+        assert!(
+            !src.contains("format!(\"SELECT")
+                && !src.contains("format!(\"UPDATE")
+                && !src.contains("format!(\"DELETE")
+                && !src.contains("format!(\"INSERT")
+                && !src.contains("format!(\"{CARD_SQL}"),
+            "dynamic format! SQL found in {rel}"
+        );
+    }
 }
