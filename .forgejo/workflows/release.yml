@@ -1,0 +1,208 @@
+name: Forgejo Linux Release
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+    inputs:
+      tag_name:
+        description: "Release tag to build & publish (e.g. v0.3.0)"
+        required: true
+        type: string
+
+permissions: {}
+
+jobs:
+  release-linux:
+    name: Build, Sign & Publish Linux Release to Forgejo
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Resolve release ref
+        id: resolve
+        env:
+          INPUT_TAG: ${{ inputs.tag_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          if [[ ! "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+([.-][0-9A-Za-z.-]+)?$ ]]; then
+            echo "Invalid release tag format: $TAG" >&2
+            exit 1
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout repository at release tag
+        uses: https://github.com/actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          ref: ${{ steps.resolve.outputs.tag }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Ensure host toolchains on PATH
+        run: |
+          echo "$HOME/.bun/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+          echo "$HOME/.local/share/mise/shims" >> "$GITHUB_PATH"
+
+      - name: Verify signing secret is configured
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+            echo "Missing TAURI_SIGNING_PRIVATE_KEY repository secret in Forgejo." >&2
+            exit 1
+          fi
+
+      - name: Generate Imperial release notes
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+        run: |
+          node scripts/release-notes.mjs "$TAG" > release-notes.md
+          cat release-notes.md
+
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build and sign Linux AppImage
+        env:
+          NO_STRIP: "true"
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+        run: bun run tauri build --bundles appimage
+
+      - name: Package tarball, latest.json, and SHA256SUMS.txt
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+          SERVER_URL: ${{ github.server_url }}
+          REPO_PATH: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          VERSION="$(node -e 'console.log(JSON.parse(require("fs").readFileSync("src-tauri/tauri.conf.json","utf8")).version)')"
+          BUNDLE_DIR="src-tauri/target/release/bundle/appimage"
+          APPIMAGE="$(ls -t "$BUNDLE_DIR"/*.AppImage 2>/dev/null | head -n 1 || true)"
+          SIG_FILE="${APPIMAGE}.sig"
+
+          if [[ -z "$APPIMAGE" || ! -f "$APPIMAGE" || ! -f "$SIG_FILE" ]]; then
+            echo "Expected signed AppImage and .sig in $BUNDLE_DIR" >&2
+            exit 1
+          fi
+
+          OUT_DIR="release-out"
+          rm -rf "$OUT_DIR"
+          mkdir -p "$OUT_DIR"
+
+          ASSET_NAME="Valdorian-Desk_${VERSION}_amd64.AppImage"
+          TARBALL_NAME="Valdorian-Desk_${VERSION}_linux-x86_64.tar.gz"
+
+          cp "$APPIMAGE" "$OUT_DIR/$ASSET_NAME"
+          chmod +x "$OUT_DIR/$ASSET_NAME"
+          cp "$SIG_FILE" "$OUT_DIR/${ASSET_NAME}.sig"
+
+          STAGE_DIR="$(mktemp -d)"
+          trap 'rm -rf "$STAGE_DIR"' EXIT
+          PKG_DIR="$STAGE_DIR/valdorian-desk-${VERSION}"
+          mkdir -p "$PKG_DIR"
+          if [[ -f "src-tauri/target/release/valdorian-desk" ]]; then
+            cp "src-tauri/target/release/valdorian-desk" "$PKG_DIR/valdorian-desk"
+            chmod +x "$PKG_DIR/valdorian-desk"
+          fi
+          cp "$OUT_DIR/$ASSET_NAME" "$PKG_DIR/$ASSET_NAME"
+          cp "scripts/install-omarchy.sh" "$PKG_DIR/install-omarchy.sh"
+          chmod +x "$PKG_DIR/install-omarchy.sh"
+          if [[ -f "src-tauri/icons/512x512.png" ]]; then
+            cp "src-tauri/icons/512x512.png" "$PKG_DIR/valdorian-desk.png"
+          fi
+          tar -czf "$OUT_DIR/$TARBALL_NAME" -C "$STAGE_DIR" "valdorian-desk-${VERSION}"
+
+          DOWNLOAD_URL="${SERVER_URL%/}/${REPO_PATH}/releases/download/${TAG}/${ASSET_NAME}"
+          node - "$OUT_DIR/latest.json" "$VERSION" "release-notes.md" "$OUT_DIR/${ASSET_NAME}.sig" "$DOWNLOAD_URL" <<'NODE'
+          const fs = require("fs");
+          const [outPath, version, notesPath, sigPath, url] = process.argv.slice(2);
+          const notes = fs.readFileSync(notesPath, "utf8").trim();
+          const sig = fs.readFileSync(sigPath, "utf8").trim();
+          const manifest = {
+            version,
+            notes,
+            pub_date: new Date().toISOString().replace(/\.\d{3}Z$/, "Z"),
+            platforms: {
+              "linux-x86_64": {
+                signature: sig,
+                url,
+              },
+            },
+          };
+          fs.writeFileSync(outPath, JSON.stringify(manifest, null, 2) + "\n", "utf8");
+          NODE
+
+          (cd "$OUT_DIR" && sha256sum "$ASSET_NAME" "${ASSET_NAME}.sig" "$TARBALL_NAME" "latest.json" > SHA256SUMS.txt)
+          ls -lh "$OUT_DIR"
+
+      - name: Publish release & upload assets to Forgejo
+        env:
+          TAG: ${{ steps.resolve.outputs.tag }}
+          SERVER_URL: ${{ github.server_url }}
+          REPO_PATH: ${{ github.repository }}
+          API_TOKEN: ${{ secrets.FORGEJO_RELEASE_TOKEN || github.token }}
+        run: |
+          set -euo pipefail
+          BASE="${SERVER_URL%/}/api/v1/repos/${REPO_PATH}"
+          CFG="$(mktemp)"
+          chmod 600 "$CFG"
+          trap 'rm -f "$CFG"' EXIT
+          printf 'header = "Authorization: token %s"\n' "$API_TOKEN" > "$CFG"
+
+          EXISTING_ID="$(curl -sS -K "$CFG" "$BASE/releases/tags/$TAG" | node -e '
+            const raw = require("fs").readFileSync(0, "utf8");
+            try { const d = JSON.parse(raw); console.log(d && d.id ? d.id : ""); } catch { console.log(""); }
+          ')"
+
+          PAYLOAD="$(node -e '
+            const fs = require("fs");
+            const tag = process.argv[1];
+            const body = fs.readFileSync("release-notes.md", "utf8").trim();
+            console.log(JSON.stringify({
+              tag_name: tag,
+              target_commitish: "main",
+              name: `Valdorian Desk ${tag}`,
+              body,
+              draft: false,
+              prerelease: false,
+            }));
+          ' "$TAG")"
+
+          if [[ -n "$EXISTING_ID" ]]; then
+            echo "Updating existing Forgejo release $TAG (id $EXISTING_ID)..."
+            curl -fsS -K "$CFG" -X PATCH -H "Content-Type: application/json" -d "$PAYLOAD" "$BASE/releases/$EXISTING_ID" >/dev/null
+            RELEASE_ID="$EXISTING_ID"
+            # Remove stale assets with matching names before re-uploading
+            curl -fsS -K "$CFG" "$BASE/releases/$RELEASE_ID/assets" | node -e '
+              const fs = require("fs");
+              const assets = JSON.parse(fs.readFileSync(0, "utf8"));
+              if (Array.isArray(assets)) {
+                for (const a of assets) console.log(a.id);
+              }
+            ' | while read -r AID; do
+              if [[ -n "$AID" ]]; then
+                curl -fsS -K "$CFG" -X DELETE "$BASE/releases/$RELEASE_ID/assets/$AID" >/dev/null
+              fi
+            done
+          else
+            echo "Creating Forgejo release $TAG..."
+            RELEASE_ID="$(curl -fsS -K "$CFG" -X POST -H "Content-Type: application/json" -d "$PAYLOAD" "$BASE/releases" | node -e '
+              const d = JSON.parse(require("fs").readFileSync(0, "utf8"));
+              if (!d || !d.id) process.exit(1);
+              console.log(d.id);
+            ')"
+          fi
+
+          for f in release-out/*; do
+            NAME="$(basename "$f")"
+            echo "Uploading $NAME to Forgejo release #$RELEASE_ID..."
+            curl -fsS -K "$CFG" -X POST \
+              -F "attachment=@$f" \
+              "$BASE/releases/$RELEASE_ID/assets?name=$NAME" >/dev/null
+          done
+
+          echo "Published Forgejo release ${TAG}: ${SERVER_URL%/}/${REPO_PATH}/releases/tag/${TAG}"
