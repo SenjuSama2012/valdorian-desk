@@ -29,6 +29,11 @@ if [[ ! -f "$TOKEN_FILE" ]]; then
   exit 1
 fi
 TOKEN="$(tr -d '\r\n' < "$TOKEN_FILE")"
+CURL_CFG="$(mktemp)"
+chmod 600 "$CURL_CFG"
+STAGE_DIR="$(mktemp -d)"
+trap 'rm -rf "$STAGE_DIR" "$CURL_CFG"' EXIT
+printf 'header = "Authorization: token %s"\n' "$TOKEN" > "$CURL_CFG"
 
 if [[ ! -f "$KEY_FILE" ]]; then
   echo "Missing Tauri signing private key at $KEY_FILE." >&2
@@ -39,13 +44,17 @@ fi
 
 VERSION="$(python3 -c "import json; print(json.load(open('$REPO_ROOT/src-tauri/tauri.conf.json'))['version'])")"
 TAG="v${VERSION}"
+if [[ -z "${1:-}" && -f "$REPO_ROOT/scripts/release-notes.mjs" ]]; then
+  NOTES="$(node "$REPO_ROOT/scripts/release-notes.mjs" "$TAG")"
+fi
 echo "Building signed Valdorian Desk ${TAG}..."
 
+export NO_STRIP="true"
 export TAURI_SIGNING_PRIVATE_KEY="$(cat "$KEY_FILE")"
 export TAURI_SIGNING_PRIVATE_KEY_PASSWORD="${TAURI_SIGNING_PRIVATE_KEY_PASSWORD:-}"
 
 cd "$REPO_ROOT"
-bun run tauri build
+bun run tauri build --bundles appimage
 
 BUNDLE_DIR="$REPO_ROOT/src-tauri/target/release/bundle/appimage"
 APPIMAGE="$(ls -t "$BUNDLE_DIR"/*.AppImage 2>/dev/null | head -n 1 || true)"
@@ -62,8 +71,6 @@ TARBALL_PATH="$BUNDLE_DIR/$TARBALL_NAME"
 BINARY_PATH="$REPO_ROOT/src-tauri/target/release/valdorian-desk"
 
 # Build a clean standalone tarball containing the binary, icon, and Omarchy installer
-STAGE_DIR="$(mktemp -d)"
-trap 'rm -rf "$STAGE_DIR"' EXIT
 PKG_DIR="$STAGE_DIR/valdorian-desk-${VERSION}"
 mkdir -p "$PKG_DIR"
 if [[ -f "$BINARY_PATH" ]]; then
@@ -102,26 +109,37 @@ with open(out_path, "w", encoding="utf-8") as fh:
     json.dump(manifest, fh, indent=2)
 PY
 
+SHA_FILE="$BUNDLE_DIR/SHA256SUMS.txt"
+(
+  cd "$BUNDLE_DIR"
+  cp -f "$APPIMAGE" "$STAGE_DIR/$ASSET_NAME"
+  cp -f "$SIG_FILE" "$STAGE_DIR/${ASSET_NAME}.sig"
+  cp -f "$TARBALL_PATH" "$STAGE_DIR/$TARBALL_NAME"
+  cp -f "$MANIFEST" "$STAGE_DIR/latest.json"
+  (cd "$STAGE_DIR" && sha256sum "$ASSET_NAME" "${ASSET_NAME}.sig" "$TARBALL_NAME" "latest.json" > "$SHA_FILE")
+)
+
 echo "Publishing Forgejo release ${TAG}..."
-RELEASE_ID="$(curl -sS -H "Authorization: token $TOKEN" "$FORGEJO_BASE/api/v1/repos/$FORGEJO_REPO_PATH/releases/tags/$TAG" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('id',''))" || true)"
+RELEASE_ID="$(curl -sS -K "$CURL_CFG" "$FORGEJO_BASE/api/v1/repos/$FORGEJO_REPO_PATH/releases/tags/$TAG" | python3 -c "import json,sys; d=json.load(sys.stdin); print(d.get('id',''))" || true)"
 
 if [[ -n "$RELEASE_ID" ]]; then
   echo "Replacing existing release ${TAG} (id ${RELEASE_ID})..."
-  curl -sS -X DELETE -H "Authorization: token $TOKEN" "$FORGEJO_BASE/api/v1/repos/$FORGEJO_REPO_PATH/releases/$RELEASE_ID" >/dev/null
+  curl -sS -K "$CURL_CFG" -X DELETE "$FORGEJO_BASE/api/v1/repos/$FORGEJO_REPO_PATH/releases/$RELEASE_ID" >/dev/null
 fi
 
-PAYLOAD="$(python3 -c "import json,sys; print(json.dumps({'tag_name':sys.argv[1],'target_commitish':'master','name':'Valdorian Desk '+sys.argv[1],'body':sys.argv[2],'draft':False,'prerelease':False}))" "$TAG" "$NOTES")"
-NEW_ID="$(curl -sS -X POST -H "Authorization: token $TOKEN" -H "Content-Type: application/json" -d "$PAYLOAD" "$FORGEJO_BASE/api/v1/repos/$FORGEJO_REPO_PATH/releases" | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])")"
+PAYLOAD="$(python3 -c "import json,sys; print(json.dumps({'tag_name':sys.argv[1],'target_commitish':'main','name':'Valdorian Desk '+sys.argv[1],'body':sys.argv[2],'draft':False,'prerelease':False}))" "$TAG" "$NOTES")"
+NEW_ID="$(curl -sS -K "$CURL_CFG" -X POST -H "Content-Type: application/json" -d "$PAYLOAD" "$FORGEJO_BASE/api/v1/repos/$FORGEJO_REPO_PATH/releases" | python3 -c "import json,sys; print(json.load(sys.stdin)['id'])")"
 
 for pair in \
   "$APPIMAGE:$ASSET_NAME" \
   "$SIG_FILE:${ASSET_NAME}.sig" \
   "$TARBALL_PATH:$TARBALL_NAME" \
-  "$MANIFEST:latest.json"; do
+  "$MANIFEST:latest.json" \
+  "$SHA_FILE:SHA256SUMS.txt"; do
   FILE_PATH="${pair%%:*}"
   UPLOAD_NAME="${pair##*:}"
   echo "Uploading $UPLOAD_NAME..."
-  curl -sS -X POST -H "Authorization: token $TOKEN" \
+  curl -sS -K "$CURL_CFG" -X POST \
     -F "attachment=@$FILE_PATH" \
     "$FORGEJO_BASE/api/v1/repos/$FORGEJO_REPO_PATH/releases/$NEW_ID/assets?name=$UPLOAD_NAME" >/dev/null
 done
