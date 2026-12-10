@@ -77,6 +77,34 @@ The collapsible right-hand drawer available in every room to summon a Hermes age
 **Desk Status Bar**:
 The modular bottom bar holding reorderable, clickable status widgets for Hermes, Desk MCP, Focus timer, and due reminders.
 
+**Sync Account**:
+An authenticated identity on a Sync Server that links multiple devices to one encrypted workspace. Optional; the desk works offline in local-only mode without one.
+_Avoid_: login, profile
+
+**Sync Server**:
+The optional self-hosted relay that authenticates devices and stores encrypted workspace deltas.
+_Avoid_: cloud, host
+
+**Sync Recovery Key**:
+The client-held root secret that derives the workspace encryption key on each paired device. Never sent to or readable by the Sync Server.
+_Avoid_: master password, server key
+
+**Device Session**:
+A named, revocable authenticated link between one physical device and a Sync Account.
+_Avoid_: cookie, login token
+
+**Local App Lock**:
+An optional client-side passphrase overlay that locks the desktop window on demand or after idle timeout without requiring a Sync Account.
+_Avoid_: disk encryption, login screen
+
+**Sync Delta**:
+An end-to-end encrypted, cursor-ordered change record representing one create, update, or tombstone on a synced workspace entity.
+_Avoid_: diff, patch, row
+
+**Conflict Copy**:
+An automatically preserved sibling draft or note created when two offline devices concurrently edit the same long-form text body.
+_Avoid_: duplicate, backup
+
 **Iron Hands**:
 A paint. Home Medusa, Focus Gorgon, Boards Clan, Lyceum Father, Library Vault, Chat Signal, Calendar Council. Medusa is their world. The Gorgon is the primarch's emblem. Father is the Iron Father. Council is the Iron Council.
 
