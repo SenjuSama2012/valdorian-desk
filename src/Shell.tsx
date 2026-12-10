@@ -38,6 +38,7 @@ import {
 } from "@/hooks/use-global-shortcuts";
 import { AgentDrawer } from "./AgentDrawer";
 import { DeskScopeProvider } from "./conclave/deskScope";
+import { TurnRegistryProvider, useTurnRegistry } from "./conclave/turnRegistry";
 import { BoardPane } from "./BoardPane";
 import { FactionEmblem } from "./emblems";
 import {
@@ -115,6 +116,46 @@ export function Shell({ localLockEnabled = false, onLockNow }: ShellProps) {
   );
 }
 
+function AgentsHeaderButton({
+  agentDrawerOpen,
+  onToggle,
+}: {
+  agentDrawerOpen: boolean;
+  onToggle: () => void;
+}) {
+  const { pendingApprovalCount, runningTurnCount } = useTurnRegistry();
+  const hasApproval = pendingApprovalCount > 0;
+  const hasRunning = runningTurnCount > 0;
+
+  return (
+    <button
+      type="button"
+      aria-label={agentDrawerOpen ? "Close Agent Drawer" : "Open Agent Drawer"}
+      aria-pressed={agentDrawerOpen}
+      className={`inline-flex h-7 items-center gap-1.5 rounded-[calc(var(--desk-radius)*0.6)] border px-2 text-xs transition-colors ${
+        hasApproval
+          ? "border-amber-500/70 bg-amber-500/15 font-medium text-amber-800 hover:bg-amber-500/25 dark:text-amber-200"
+          : "border-border bg-card text-foreground hover:bg-accent"
+      }`}
+      onClick={onToggle}
+    >
+      <Bot size={14} strokeWidth={1.5} aria-hidden="true" />
+      <span>Agents</span>
+      {hasApproval ? (
+        <span className="inline-flex items-center gap-1 rounded-full bg-amber-500 px-1.5 py-0.2 text-[10px] font-semibold text-white">
+          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-white" />
+          Approval needed
+        </span>
+      ) : hasRunning && !agentDrawerOpen ? (
+        <span className="inline-flex items-center gap-1 rounded-full bg-primary/15 px-1.5 py-0.2 text-[10px] font-medium text-primary">
+          <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-primary" />
+          {runningTurnCount} running
+        </span>
+      ) : null}
+    </button>
+  );
+}
+
 function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean; onLockNow?: () => void }) {
   const location = useLocation();
   const navigate = useNavigate();
@@ -160,6 +201,11 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
 
   return (
     <DeskScopeProvider pathname={location.pathname} onOpenAgentDrawer={openAgentDrawer}>
+      <TurnRegistryProvider
+        drawerOpen={agentDrawerOpen}
+        pathname={location.pathname}
+        onOpenDrawer={() => setAgentDrawerOpen(true)}
+      >
       <Sidebar collapsible="icon">
         <SidebarHeader>
           <div className="rail-head">
@@ -269,16 +315,10 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
               )}
               <div className="flex items-center gap-2" data-slot="room-header-actions" />
               <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  aria-label={agentDrawerOpen ? "Close Agent Drawer" : "Open Agent Drawer"}
-                  aria-pressed={agentDrawerOpen}
-                  className="inline-flex h-7 items-center gap-1.5 rounded-[calc(var(--desk-radius)*0.6)] border border-border bg-card px-2 text-xs text-foreground hover:bg-accent"
-                  onClick={() => setAgentDrawerOpen((open) => !open)}
-                >
-                  <Bot size={14} strokeWidth={1.5} aria-hidden="true" />
-                  <span>Agents</span>
-                </button>
+                <AgentsHeaderButton
+                  agentDrawerOpen={agentDrawerOpen}
+                  onToggle={() => setAgentDrawerOpen((open) => !open)}
+                />
               </div>
             </header>
             <div className="flex min-h-0 flex-1">
@@ -303,6 +343,7 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
         </div>
       <DeskStatusBar />
     </SidebarInset>
+      </TurnRegistryProvider>
     </DeskScopeProvider>
   );
 }

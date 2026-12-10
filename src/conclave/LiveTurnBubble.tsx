@@ -1,7 +1,16 @@
 import { useEffect, useState } from "react";
-import { Brain, ChevronDown, ChevronRight, Loader2, Wrench } from "lucide-react";
+import {
+  AlertCircle,
+  Brain,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Loader2,
+  Wrench,
+} from "lucide-react";
+import type { ApprovalRequestPayload, PersistedToolCall } from "@/desk";
+import { ApprovalCard } from "./ApprovalCard";
 import { ChatMessageBody } from "./ChatMessageBody";
-import type { StreamToolPill } from "./useTurnStream";
 
 function formatElapsed(startedAt: number | null, now: number): string {
   if (startedAt === null) {
@@ -21,13 +30,19 @@ export function LiveTurnBubble({
   live,
   reasoning,
   tools,
+  statusText,
+  pendingApproval,
+  onRespondApproval,
   startedAt,
   onPreview,
 }: {
   speaker: string;
   live: string;
   reasoning: string;
-  tools: readonly StreamToolPill[];
+  tools: readonly PersistedToolCall[];
+  statusText?: string | null;
+  pendingApproval?: ApprovalRequestPayload | null;
+  onRespondApproval?: (decision: "once" | "deny") => Promise<void>;
   startedAt: number | null;
   onPreview?: (lang: string, content: string) => void;
 }) {
@@ -46,15 +61,20 @@ export function LiveTurnBubble({
   }, [startedAt]);
 
   const trimmedReasoning = reasoning.trim();
-  const activeTool = tools.length > 0 ? tools[tools.length - 1] : null;
-  const phaseLabel =
-    live.trim().length > 0
-      ? "Writing…"
-      : activeTool
-        ? `Running ${activeTool.name}…`
-        : trimmedReasoning.length > 0
-          ? "Reasoning…"
-          : "Thinking…";
+  const activeTool =
+    [...tools].reverse().find((t) => t.status === "running") ??
+    (tools.length > 0 ? tools[tools.length - 1] : null);
+  const phaseLabel = pendingApproval
+    ? "Waiting for approval…"
+    : statusText && statusText.trim().length > 0
+      ? statusText.trim()
+      : live.trim().length > 0
+        ? "Writing…"
+        : activeTool
+          ? `Running ${activeTool.name}…`
+          : trimmedReasoning.length > 0
+            ? "Reasoning…"
+            : "Thinking…";
 
   return (
     <div className="flex flex-col items-start gap-1.5">
@@ -76,7 +96,13 @@ export function LiveTurnBubble({
               key={tool.id}
               className="inline-flex items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 font-mono text-[10px] text-muted-foreground"
             >
-              <Wrench size={10} aria-hidden="true" />
+              {tool.status === "error" ? (
+                <AlertCircle size={10} className="text-destructive" aria-hidden="true" />
+              ) : tool.status === "ok" ? (
+                <CheckCircle2 size={10} className="text-emerald-500" aria-hidden="true" />
+              ) : (
+                <Wrench size={10} aria-hidden="true" />
+              )}
               {tool.name}
             </span>
           ))}
@@ -113,6 +139,10 @@ export function LiveTurnBubble({
             </div>
           )}
         </div>
+      ) : null}
+
+      {pendingApproval && onRespondApproval ? (
+        <ApprovalCard approval={pendingApproval} onRespond={onRespondApproval} />
       ) : null}
 
       {live.length > 0 ? (

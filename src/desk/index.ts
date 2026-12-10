@@ -4,11 +4,15 @@ import { createTauriDeskClient } from "./tauriAdapter";
 export type { DeskClient } from "./client";
 export { createTauriDeskClient } from "./tauriAdapter";
 export type {
+  ActiveTurnSnapshot,
   AdlerLevel,
   AgentMessage,
   AgentStreamPayload,
   AgentSummary,
+  ApprovalDecisionResult,
+  ApprovalRequestPayload,
   AuthStatusDto,
+  PersistedToolCall,
   BoardCard,
   BoardColumn,
   BoardGroup,

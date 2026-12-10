@@ -397,10 +397,13 @@ export function findMentionQuery(draft: string, cursorPos: number): MentionQuery
   };
 }
 
+export type CalloutKind = "NOTE" | "TIP" | "IMPORTANT" | "WARNING" | "CAUTION";
+
 export type MessageBlock =
   | { kind: "heading"; level: 1 | 2 | 3; text: string }
   | { kind: "code"; lang: string; text: string }
   | { kind: "table"; headers: string[]; rows: string[][] }
+  | { kind: "callout"; callout: CalloutKind; text: string }
   | { kind: "blockquote"; text: string }
   | { kind: "olist"; items: string[] }
   | { kind: "list"; items: string[] }
@@ -495,7 +498,29 @@ export function parseMessageBlocks(content: string): MessageBlock[] {
         quoteLines.push(qLine.replace(/^>\s?/, ""));
         i += 1;
       }
-      blocks.push({ kind: "blockquote", text: quoteLines.join("\n") });
+      const firstLine = (quoteLines[0] ?? "").trim();
+      const calloutMatch = /^\[!(NOTE|TIP|IMPORTANT|WARNING|CAUTION)\]\s*(.*)$/i.exec(firstLine);
+      if (calloutMatch?.[1]) {
+        const rawKind = calloutMatch[1].toUpperCase();
+        const callout: CalloutKind =
+          rawKind === "TIP"
+            ? "TIP"
+            : rawKind === "IMPORTANT"
+              ? "IMPORTANT"
+              : rawKind === "WARNING"
+                ? "WARNING"
+                : rawKind === "CAUTION"
+                  ? "CAUTION"
+                  : "NOTE";
+        const restLines: string[] = [];
+        if (calloutMatch[2] && calloutMatch[2].trim().length > 0) {
+          restLines.push(calloutMatch[2].trim());
+        }
+        restLines.push(...quoteLines.slice(1));
+        blocks.push({ kind: "callout", callout, text: restLines.join("\n").trim() });
+      } else {
+        blocks.push({ kind: "blockquote", text: quoteLines.join("\n") });
+      }
       continue;
     }
 
