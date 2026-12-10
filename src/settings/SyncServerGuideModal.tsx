@@ -16,6 +16,14 @@ type SyncServerGuideModalProps = {
   onAskHermes?: (prompt: string) => void;
 };
 
+function CodeChip({ children }: { children: string }) {
+  return (
+    <code className="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] font-medium text-foreground">
+      {children}
+    </code>
+  );
+}
+
 const DISTRO_INSTALL: Record<
   LinuxDistro,
   { label: string; subtitle: string; installCmd: string; runCmd: string; note?: string }
@@ -53,7 +61,7 @@ const DISTRO_INSTALL: Record<
       'sudo usermod -aG docker "$USER"',
     ].join("\n"),
     runCmd: buildSyncServerDockerSnippet(),
-    note: "On immutable Fedora (Bazzite / Silverblue), Podman is already pre-installed — you can run `podman compose up -d` in `valdorian-desk/sync-server/deploy` instead of installing Docker.",
+    note: "On immutable Fedora (Bazzite / Silverblue), Podman is already built in — run `podman compose up -d` inside `valdorian-desk/sync-server/deploy` instead of installing Docker.",
   },
 };
 
@@ -172,24 +180,29 @@ export function SyncServerGuideModal({
         </div>
 
         {/* Scrollable Body */}
-        <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5 text-xs">
+        <div className="flex-1 space-y-5 overflow-y-auto px-6 py-5 text-xs leading-relaxed">
           {/* Recommended AI Path */}
-          <div className="space-y-2.5 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4">
+          <div className="space-y-3 rounded-xl border border-emerald-500/30 bg-emerald-500/10 p-4">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex items-center gap-2">
                 <ShieldCheck className="h-4 w-4 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
-                <span className="text-xs font-semibold text-foreground">
-                  Recommended (Easiest): Let an AI Agent or Coding CLI Install It
+                <span className="text-sm font-semibold text-foreground">
+                  Recommended: Let an AI Agent or CLI Install It
                 </span>
               </div>
-              <span className="rounded-full bg-emerald-500/20 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
+              <span className="rounded-full bg-emerald-500/20 px-2.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-emerald-700 dark:text-emerald-300">
                 Preferred Path
               </span>
             </div>
-            <p className="text-muted-foreground">
-              Instead of wrestling with Docker or systemd manually, hand the pre-written install prompt to <strong className="text-foreground">Hermes</strong>, <strong className="text-foreground">Claude Code</strong>, <strong className="text-foreground">Codex</strong>, or any terminal AI assistant on the server where you want to host sync. It will install <code>valdorian-sync</code>, verify health, and hand you back a single copyable URL.
-            </p>
-            <div className="flex flex-wrap gap-2">
+            <ul className="list-disc space-y-1.5 pl-4 text-muted-foreground">
+              <li>
+                Hand the pre-written install prompt to <strong className="text-foreground">Hermes</strong>, <strong className="text-foreground">Claude Code</strong>, <strong className="text-foreground">Codex</strong>, or any terminal AI assistant on your server.
+              </li>
+              <li>
+                It installs <CodeChip>valdorian-sync</CodeChip>, checks health, and replies with a single copyable URL to paste into Valdorian Desk.
+              </li>
+            </ul>
+            <div className="flex flex-wrap gap-2 pt-0.5">
               {onAskHermes && (
                 <Button
                   type="button"
@@ -249,8 +262,8 @@ export function SyncServerGuideModal({
           {/* TAB 1: Linux */}
           {tab === "linux" && (
             <div className="space-y-4">
-              <div className="space-y-1.5">
-                <p className="font-medium text-foreground">Pick your Linux distribution:</p>
+              <div className="space-y-2">
+                <p className="font-semibold text-foreground">Pick your Linux distribution:</p>
                 <div className="flex flex-wrap gap-1.5">
                   {(["omarchy", "ubuntu", "fedora"] as const).map((d) => (
                     <Button
@@ -293,9 +306,9 @@ export function SyncServerGuideModal({
                   {activeDistro.installCmd}
                 </pre>
                 {activeDistro.note && (
-                  <p className="rounded-md border border-border bg-muted/40 p-2.5 text-[11px] text-muted-foreground">
-                    <strong className="text-foreground">Tip:</strong> {activeDistro.note}
-                  </p>
+                  <div className="rounded-lg border border-border bg-muted/40 p-3 text-[11px] text-muted-foreground">
+                    <strong className="text-foreground">Bazzite / Silverblue tip:</strong> {activeDistro.note}
+                  </div>
                 )}
               </div>
 
@@ -326,9 +339,17 @@ export function SyncServerGuideModal({
                 <pre className="overflow-x-auto rounded-lg border border-border bg-background p-3 font-mono text-[11px] text-foreground">
                   {activeDistro.runCmd}
                 </pre>
-                <p className="text-[11px] text-muted-foreground">
-                  Docker compiles <code>valdorian-sync</code> automatically inside the container (takes ~1–2 minutes the first time), creates an isolated data volume, and auto-generates your secrets on port <code>8742</code>. To test on this same computer, use <code>http://127.0.0.1:8742</code>. To sync other devices, see the <strong className="text-foreground">Connecting Devices</strong> tab.
-                </p>
+                <ul className="list-disc space-y-1.5 rounded-lg border border-border bg-muted/30 p-3.5 pl-7 text-[11px] text-muted-foreground">
+                  <li>
+                    Docker compiles <CodeChip>valdorian-sync</CodeChip> inside the container (~1–2 min first run) and auto-generates secrets on port <CodeChip>8742</CodeChip>.
+                  </li>
+                  <li>
+                    Testing on this same PC? Use <CodeChip>http://127.0.0.1:8742</CodeChip>.
+                  </li>
+                  <li>
+                    Syncing other devices? Open the <strong className="text-foreground">Connecting Devices</strong> tab next.
+                  </li>
+                </ul>
               </div>
             </div>
           )}
@@ -336,13 +357,21 @@ export function SyncServerGuideModal({
           {/* TAB 2: Proxmox LXC */}
           {tab === "proxmox" && (
             <div className="space-y-4">
-              <div className="space-y-1.5 rounded-lg border border-border bg-muted/40 p-3">
-                <p className="font-semibold text-foreground">
-                  Best Practice on Proxmox: Bare-Metal Systemd inside an Unprivileged LXC
+              <div className="space-y-2 rounded-xl border border-border bg-muted/40 p-4">
+                <p className="text-sm font-semibold text-foreground">
+                  Recommended on Proxmox: Bare-Metal Systemd (Unprivileged LXC)
                 </p>
-                <p className="text-muted-foreground">
-                  Running Docker inside an unprivileged Proxmox LXC often hits nesting/AppArmor/network headaches (requiring <code>nesting=1</code>, <code>keyctl=1</code>, or falling back to a privileged LXC or full Linux VM). Because <code>valdorian-sync</code> is a single self-contained Rust binary with SQLite, running it directly via systemd in a tiny <strong>unprivileged</strong> Debian/Ubuntu LXC (512 MB RAM, 2 GB disk) is cleaner, faster, and avoids Docker altogether.
-                </p>
+                <ul className="list-disc space-y-1.5 pl-4 text-muted-foreground">
+                  <li>
+                    <strong className="text-foreground">Skip Docker inside LXC:</strong> Docker inside unprivileged LXCs often hits AppArmor, overlayfs, or network bridge headaches.
+                  </li>
+                  <li>
+                    <strong className="text-foreground">Tiny footprint:</strong> <CodeChip>valdorian-sync</CodeChip> is a single Rust binary + SQLite — runs happily in an <strong className="text-foreground">unprivileged Debian/Ubuntu LXC</strong> (512 MB RAM, 2 GB disk).
+                  </li>
+                  <li>
+                    <strong className="text-foreground">Zero manual secrets:</strong> Systemd creates <CodeChip>/var/lib/valdorian-sync</CodeChip> (<CodeChip>0700</CodeChip>) and auto-generates your <CodeChip>bootstrap.token</CodeChip>.
+                  </li>
+                </ul>
               </div>
 
               <div className="space-y-2">
@@ -403,13 +432,21 @@ export function SyncServerGuideModal({
                 </pre>
               </div>
 
-              <div className="space-y-1.5 rounded-lg border border-border bg-muted/30 p-3 text-[11px] text-muted-foreground">
-                <p className="font-semibold text-foreground">
+              <div className="space-y-2 rounded-xl border border-border bg-muted/30 p-4">
+                <p className="text-sm font-semibold text-foreground">
                   Option 2 — Prefer Docker on Proxmox?
                 </p>
-                <p>
-                  For Docker on Proxmox, a lightweight <strong>Ubuntu/Debian VM</strong> is the cleanest path (full kernel isolation, zero LXC AppArmor/overlayfs quirks). If you use a Docker LXC instead: enable <strong>Nesting</strong> (<code>nesting=1</code>) and <strong>keyctl</strong> (<code>keyctl=1</code>) under LXC Options → Features on unprivileged containers — or use a privileged LXC if your network/storage bridge requires it — then follow the <strong>Linux (Docker)</strong> tab.
-                </p>
+                <ul className="list-disc space-y-1.5 pl-4 text-muted-foreground">
+                  <li>
+                    <strong className="text-foreground">Cleanest Docker setup:</strong> Use a lightweight <strong className="text-foreground">Ubuntu/Debian VM</strong> (full kernel isolation, zero LXC quirks).
+                  </li>
+                  <li>
+                    <strong className="text-foreground">Unprivileged Docker LXC:</strong> Enable <CodeChip>nesting=1</CodeChip> and <CodeChip>keyctl=1</CodeChip> under <em>LXC → Options → Features</em>.
+                  </li>
+                  <li>
+                    <strong className="text-foreground">Privileged Docker LXC:</strong> If your network bridge or storage mount requires a privileged container, enable <CodeChip>nesting=1</CodeChip>, then follow the <strong className="text-foreground">Linux (Docker)</strong> tab.
+                  </li>
+                </ul>
               </div>
             </div>
           )}
@@ -417,17 +454,17 @@ export function SyncServerGuideModal({
           {/* TAB 3: Windows / macOS */}
           {tab === "desktop" && (
             <div className="space-y-4">
-              <div className="space-y-1.5 rounded-lg border border-border bg-muted/40 p-3">
-                <p className="font-semibold text-foreground">Windows 10/11 &amp; macOS (Docker Desktop)</p>
-                <ol className="list-decimal space-y-1 pl-4 text-muted-foreground">
+              <div className="space-y-2 rounded-xl border border-border bg-muted/40 p-4">
+                <p className="text-sm font-semibold text-foreground">Windows 10/11 &amp; macOS (Docker Desktop)</p>
+                <ol className="list-decimal space-y-1.5 pl-4 text-muted-foreground">
                   <li>
                     Install <strong className="text-foreground">Docker Desktop</strong> (from docker.com) and make sure it is open and running.
                   </li>
                   <li>
-                    Install <strong className="text-foreground">Git</strong> (on macOS, running <code>git</code> in Terminal prompts Apple&apos;s installer automatically; on Windows, install Git for Windows).
+                    Install <strong className="text-foreground">Git</strong> (macOS prompts automatically on first <CodeChip>git</CodeChip> command; on Windows install Git for Windows).
                   </li>
                   <li>
-                    Open <strong className="text-foreground">PowerShell</strong> (Windows) or <strong className="text-foreground">Terminal</strong> (macOS) and run the commands below:
+                    Open <strong className="text-foreground">PowerShell</strong> (Windows) or <strong className="text-foreground">Terminal</strong> (macOS) and run the commands below.
                   </li>
                 </ol>
               </div>
@@ -457,9 +494,9 @@ export function SyncServerGuideModal({
                 <pre className="overflow-x-auto rounded-lg border border-border bg-background p-3 font-mono text-[11px] text-foreground">
                   {buildSyncServerDockerSnippet()}
                 </pre>
-                <p className="text-[11px] text-muted-foreground">
-                  Note: Your Sync Server only syncs while the computer hosting it is awake. For 24/7 sync across a desktop and laptop, hosting on an always-on home server, Raspberry Pi, Proxmox LXC, or small VPS is ideal.
-                </p>
+                <div className="rounded-lg border border-border bg-muted/30 p-3 text-[11px] text-muted-foreground">
+                  <strong className="text-foreground">Heads up:</strong> Sync only runs while the host computer is awake. For 24/7 sync between a desktop and laptop, an always-on home server, Raspberry Pi, Proxmox LXC, or small VPS works best.
+                </div>
               </div>
             </div>
           )}
@@ -467,31 +504,44 @@ export function SyncServerGuideModal({
           {/* TAB 4: Connecting Devices */}
           {tab === "network" && (
             <div className="space-y-4">
-              <div className="space-y-1.5 rounded-lg border border-border bg-muted/40 p-3">
-                <p className="font-semibold text-foreground">
-                  Why does it bind to 127.0.0.1:8742 by default?
+              <div className="space-y-2 rounded-xl border border-border bg-muted/40 p-4">
+                <p className="text-sm font-semibold text-foreground">
+                  Why does it bind to <CodeChip>127.0.0.1:8742</CodeChip> by default?
                 </p>
-                <p className="text-muted-foreground">
-                  Safety first (fail-closed): <code>valdorian-sync</code> never exposes plain HTTP to the public internet by default. To connect your desktop and laptop, pick one of the two safe paths below:
-                </p>
+                <ul className="list-disc space-y-1.5 pl-4 text-muted-foreground">
+                  <li>
+                    <strong className="text-foreground">Fail-closed safety:</strong> Plain HTTP is never exposed to the public internet out of the box.
+                  </li>
+                  <li>
+                    Pick either <strong className="text-foreground">Path A (Private Mesh VPN)</strong> or <strong className="text-foreground">Path B (HTTPS Reverse Proxy)</strong> below to connect your other devices securely.
+                  </li>
+                </ul>
               </div>
 
-              <div className="space-y-2 rounded-lg border border-border bg-card p-4">
+              <div className="space-y-2.5 rounded-xl border border-border bg-card p-4">
                 <div className="flex items-center gap-2">
                   <Terminal className="h-4 w-4 text-foreground" aria-hidden="true" />
-                  <h3 className="font-semibold text-foreground">
-                    Path A (Easiest): Private Mesh VPN (Tailscale or NetBird)
+                  <h3 className="text-sm font-semibold text-foreground">
+                    Path A (Easiest) — Private Mesh VPN (Tailscale or NetBird)
                   </h3>
                 </div>
-                <p className="text-muted-foreground">
-                  Zero open router ports and no domain name needed. Install Tailscale or NetBird on your Sync Server and your devices, bind <code>valdorian-sync</code> to that server&apos;s mesh IP (<code>&lt;mesh-ip&gt;:8742</code> with <code>VALDORIAN_TRUST_PROXY=false</code>), and in Valdorian Desk check <em>&ldquo;Allow plain http:// for this local, LAN, or Tailscale/NetBird mesh host&rdquo;</em>. All traffic stays encrypted inside your WireGuard mesh tunnel.
-                </p>
+                <ul className="list-disc space-y-1.5 pl-4 text-muted-foreground">
+                  <li>
+                    <strong className="text-foreground">No router ports or domain needed:</strong> All traffic stays encrypted inside your WireGuard mesh tunnel.
+                  </li>
+                  <li>
+                    Bind <CodeChip>valdorian-sync</CodeChip> to your server&apos;s mesh IP (<CodeChip>&lt;mesh-ip&gt;:8742</CodeChip>) and set <CodeChip>VALDORIAN_TRUST_PROXY=false</CodeChip>.
+                  </li>
+                  <li>
+                    In Valdorian Desk, paste <CodeChip>http://&lt;mesh-ip&gt;:8742</CodeChip> and check <em>&ldquo;Allow plain http:// for this local, LAN, or Tailscale/NetBird mesh host&rdquo;</em>.
+                  </li>
+                </ul>
               </div>
 
-              <div className="space-y-2 rounded-lg border border-border bg-card p-4">
-                <div className="flex items-center justify-between">
-                  <h3 className="font-semibold text-foreground">
-                    Path B (Public Domain): Reverse Proxy with HTTPS (Caddy, Traefik, Nginx Proxy Manager)
+              <div className="space-y-2.5 rounded-xl border border-border bg-card p-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <h3 className="text-sm font-semibold text-foreground">
+                    Path B (Public Domain) — HTTPS Reverse Proxy
                   </h3>
                   <Button
                     type="button"
@@ -512,9 +562,17 @@ export function SyncServerGuideModal({
                     )}
                   </Button>
                 </div>
-                <p className="text-muted-foreground">
-                  Keep <code>valdorian-sync</code> bound to <code>127.0.0.1:8742</code> with <code>VALDORIAN_TRUST_PROXY=true</code>, and point <strong className="text-foreground">Caddy</strong>, <strong className="text-foreground">Traefik</strong>, or <strong className="text-foreground">Nginx Proxy Manager</strong> at <code>127.0.0.1:8742</code> with a 5 MB max request body size. Then paste <code>https://your-sync-domain</code> into Valdorian Desk.
-                </p>
+                <ul className="list-disc space-y-1.5 pl-4 text-muted-foreground">
+                  <li>
+                    Works with <strong className="text-foreground">Caddy</strong>, <strong className="text-foreground">Traefik</strong>, or <strong className="text-foreground">Nginx Proxy Manager</strong>.
+                  </li>
+                  <li>
+                    Keep <CodeChip>valdorian-sync</CodeChip> bound to <CodeChip>127.0.0.1:8742</CodeChip> with <CodeChip>VALDORIAN_TRUST_PROXY=true</CodeChip> and allow a <strong className="text-foreground">5 MB</strong> max request body size.
+                  </li>
+                  <li>
+                    Paste <CodeChip>https://your-sync-domain</CodeChip> into Valdorian Desk.
+                  </li>
+                </ul>
                 <pre className="overflow-x-auto rounded-lg border border-border bg-background p-3 font-mono text-[11px] text-foreground">
                   {CADDY_SNIPPET}
                 </pre>

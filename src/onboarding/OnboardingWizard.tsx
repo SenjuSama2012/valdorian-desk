@@ -341,7 +341,7 @@ export function OnboardingWizard({
                       <pre className="overflow-x-auto rounded border border-border bg-background p-2 font-mono text-[11px] text-foreground">
                         {buildSyncServerDockerSnippet()}
                       </pre>
-                      <div className="flex flex-wrap items-center gap-2">
+                      <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
                         <Button
                           type="button"
                           size="sm"
@@ -371,11 +371,12 @@ export function OnboardingWizard({
                         <Button
                           type="button"
                           size="sm"
-                          variant="secondary"
+                          variant="outline"
+                          className="border-sky-500/40 bg-sky-500/15 font-medium text-sky-700 hover:bg-sky-500/25 hover:text-sky-800 dark:text-sky-300 dark:hover:text-sky-200"
                           onClick={() => setGuideModalOpen(true)}
                         >
                           <BookOpen className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
-                          Advanced Setup Guide (Omarchy / Linux / Proxmox / Win / Mac)
+                          Advanced Setup Guide
                         </Button>
                       </div>
                     </div>
