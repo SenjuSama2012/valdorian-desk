@@ -179,16 +179,51 @@ fn read_forgejo_updater_token(parsed: &reqwest::Url) -> Option<String> {
     }
 }
 
-async fn resolve_update_endpoint(url: &str) -> Result<(reqwest::Url, Option<String>), String> {
+/// Enforce strict transport policy for updater endpoints and asset download URLs:
+/// public hosts MUST use `https://`; plain `http://` is permitted only for private
+/// LAN (RFC 1918), Tailscale/NetBird CGNAT (RFC 6598), and loopback hosts (binaries are
+/// always verified against the baked-in Ed25519 signing public key regardless).
+fn validate_updater_transport(parsed: &reqwest::Url) -> Result<(), String> {
+    if parsed.scheme() == "https"
+        || (parsed.scheme() == "http" && is_private_updater_host(parsed))
+    {
+        Ok(())
+    } else {
+        Err("Public update addresses must use https://.".to_string())
+    }
+}
+
+/// When a user fetches a self-hosted Forgejo/Gitea manifest over a mesh VPN (e.g. NetBird
+/// or Tailscale `100.x.y.z`), the server's `ROOT_URL` often embeds its home LAN IP in
+/// `browser_download_url` and `latest.json`'s `url` field. When both the requested manifest
+/// URL and the returned private download URL are private hosts, keep the download on the
+/// exact reachable origin the user configured so off-LAN mesh updates succeed cleanly.
+fn rewrite_private_origin(
+    manifest_origin: &reqwest::Url,
+    target: &reqwest::Url,
+) -> reqwest::Url {
+    if !is_private_updater_host(manifest_origin) || !is_private_updater_host(target) {
+        return target.clone();
+    }
+    let mut rewritten = target.clone();
+    let _ = rewritten.set_scheme(manifest_origin.scheme());
+    if let Some(host) = manifest_origin.host_str() {
+        let _ = rewritten.set_host(Some(host));
+    }
+    let _ = rewritten.set_port(manifest_origin.port());
+    rewritten
+}
+
+async fn resolve_update_endpoint(
+    url: &str,
+) -> Result<(reqwest::Url, reqwest::Url, Option<String>), String> {
     let trimmed = url.trim();
     if trimmed.is_empty() {
         return Err("No update source set.".to_string());
     }
     let parsed =
         reqwest::Url::parse(trimmed).map_err(|_| "The update address is not a URL.".to_string())?;
-    if parsed.scheme() != "https" && !(parsed.scheme() == "http" && is_private_updater_host(&parsed)) {
-        return Err("Public update addresses must use https://.".to_string());
-    }
+    validate_updater_transport(&parsed)?;
     let token = read_forgejo_updater_token(&parsed);
 
     // Forgejo's /releases/latest/download/<asset> web redirect does not accept API tokens on
@@ -223,13 +258,16 @@ async fn resolve_update_endpoint(url: &str) -> Result<(reqwest::Url, Option<Stri
                                 None
                             }
                         }) {
-                            if let Ok(resolved) = reqwest::Url::parse(download_url) {
-                                let same_origin = resolved.scheme() == parsed.scheme()
-                                    && resolved.host_str() == parsed.host_str()
-                                    && resolved.port_or_known_default()
-                                        == parsed.port_or_known_default();
-                                let resolved_token = if same_origin { token } else { None };
-                                return Ok((resolved, resolved_token));
+                            if let Ok(raw_resolved) = reqwest::Url::parse(download_url) {
+                                let resolved = rewrite_private_origin(&parsed, &raw_resolved);
+                                if validate_updater_transport(&resolved).is_ok() {
+                                    let same_origin = resolved.scheme() == parsed.scheme()
+                                        && resolved.host_str() == parsed.host_str()
+                                        && resolved.port_or_known_default()
+                                            == parsed.port_or_known_default();
+                                    let resolved_token = if same_origin { token } else { None };
+                                    return Ok((parsed, resolved, resolved_token));
+                                }
                             }
                         }
                     }
@@ -238,14 +276,14 @@ async fn resolve_update_endpoint(url: &str) -> Result<(reqwest::Url, Option<Stri
         }
     }
 
-    Ok((parsed, token))
+    Ok((parsed.clone(), parsed, token))
 }
 
 async fn updater_at(
     app: &tauri::AppHandle,
     url: &str,
-) -> Result<tauri_plugin_updater::Updater, String> {
-    let (parsed, token) = resolve_update_endpoint(url).await?;
+) -> Result<(tauri_plugin_updater::Updater, reqwest::Url), String> {
+    let (origin, parsed, token) = resolve_update_endpoint(url).await?;
     let mut builder = app
         .updater_builder()
         .endpoints(vec![parsed])
@@ -255,16 +293,17 @@ async fn updater_at(
             .header("Authorization", format!("token {tok}"))
             .map_err(|err| explain_update(&err.to_string()))?;
     }
-    builder
+    let updater = builder
         .build()
-        .map_err(|err| explain_update(&err.to_string()))
+        .map_err(|err| explain_update(&err.to_string()))?;
+    Ok((updater, origin))
 }
 
 async fn offer_update(app: tauri::AppHandle, url: String) -> Result<Option<UpdateOffer>, String> {
     if url.trim().is_empty() {
         return Err("No update source set.".to_string());
     }
-    let updater = updater_at(&app, &url).await?;
+    let (updater, _origin) = updater_at(&app, &url).await?;
     match updater
         .check()
         .await
@@ -369,14 +408,16 @@ async fn download_update(
             total: None,
         },
     );
-    let updater = updater_at(&app, &url).await?;
-    let Some(update) = updater
+    let (updater, manifest_origin) = updater_at(&app, &url).await?;
+    let Some(mut update) = updater
         .check()
         .await
         .map_err(|err| explain_update(&err.to_string()))?
     else {
         return Err("You're on the latest version.".to_string());
     };
+    update.download_url = rewrite_private_origin(&manifest_origin, &update.download_url);
+    validate_updater_transport(&update.download_url)?;
     if let Some(appimage) = current_appimage_path() {
         let _ = app.emit(
             "desk://update-progress",
@@ -625,5 +666,67 @@ pub(crate) fn desk_log_path(
 ) -> Result<String, String> {
     app_lock.require_unlocked()?;
     Ok(log.path_string())
+}
+
+#[cfg(test)]
+mod updater_transport_tests {
+    use std::net::Ipv4Addr;
+
+    use super::{rewrite_private_origin, validate_updater_transport};
+
+    #[test]
+    fn transport_policy_requires_https_for_public_and_allows_private_http() {
+        let lan_ip = Ipv4Addr::new(192, 168, 1, 50);
+        let mesh_ip = Ipv4Addr::new(100, 64, 0, 10);
+        let public_https = reqwest::Url::parse(
+            "https://github.com/example/valdorian-desk/releases/latest/download/latest.json",
+        )
+        .expect("valid url");
+        let public_http = reqwest::Url::parse(
+            "http://example.com/valdorian-desk/releases/latest/download/latest.json",
+        )
+        .expect("valid url");
+        let lan_http = reqwest::Url::parse(&format!(
+            "http://{lan_ip}:3000/owner/valdorian-desk/releases/latest/download/latest.json"
+        ))
+        .expect("valid url");
+        let mesh_http = reqwest::Url::parse(&format!(
+            "http://{mesh_ip}:3000/owner/valdorian-desk/releases/latest/download/latest.json"
+        ))
+        .expect("valid url");
+
+        assert!(validate_updater_transport(&public_https).is_ok());
+        assert!(validate_updater_transport(&public_http).is_err());
+        assert!(validate_updater_transport(&lan_http).is_ok());
+        assert!(validate_updater_transport(&mesh_http).is_ok());
+    }
+
+    #[test]
+    fn private_mesh_origin_rewrites_private_lan_asset_but_never_public_urls() {
+        let lan_ip = Ipv4Addr::new(192, 168, 1, 50);
+        let mesh_ip = Ipv4Addr::new(100, 64, 0, 10);
+        let mesh_manifest = reqwest::Url::parse(&format!(
+            "http://{mesh_ip}:3000/owner/valdorian-desk/releases/latest/download/latest.json"
+        ))
+        .expect("valid url");
+        let lan_asset = reqwest::Url::parse(&format!(
+            "http://{lan_ip}:3000/owner/valdorian-desk/releases/download/v0.3.0/app.AppImage"
+        ))
+        .expect("valid url");
+        let rewritten = rewrite_private_origin(&mesh_manifest, &lan_asset);
+        assert_eq!(
+            rewritten.as_str(),
+            format!(
+                "http://{mesh_ip}:3000/owner/valdorian-desk/releases/download/v0.3.0/app.AppImage"
+            )
+        );
+
+        let public_asset = reqwest::Url::parse(
+            "https://github.com/example/valdorian-desk/releases/download/v0.3.0/app.AppImage",
+        )
+        .expect("valid url");
+        let untouched = rewrite_private_origin(&mesh_manifest, &public_asset);
+        assert_eq!(untouched.as_str(), public_asset.as_str());
+    }
 }
 
