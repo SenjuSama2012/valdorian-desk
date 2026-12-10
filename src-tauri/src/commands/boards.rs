@@ -38,6 +38,39 @@ pub(crate) fn rename_board_group(
 }
 
 #[tauri::command]
+pub(crate) fn move_board_group(
+    state: tauri::State<'_, HostState>,
+    id: i64,
+    index: i64,
+) -> Result<Vec<focus_core::BoardGroup>, String> {
+    state.with_store(|store| store.move_board_group(id, index))
+}
+
+#[tauri::command]
+pub(crate) fn list_board_templates(
+    state: tauri::State<'_, HostState>,
+) -> Result<Vec<focus_core::BoardTemplate>, String> {
+    state.with_store(|store| store.list_board_templates())
+}
+
+#[tauri::command]
+pub(crate) fn create_board_template(
+    state: tauri::State<'_, HostState>,
+    name: String,
+    columns: Vec<String>,
+) -> Result<focus_core::BoardTemplate, String> {
+    state.with_store(|store| store.create_board_template(&name, &columns))
+}
+
+#[tauri::command]
+pub(crate) fn delete_board_template(
+    state: tauri::State<'_, HostState>,
+    id: i64,
+) -> Result<Vec<focus_core::BoardTemplate>, String> {
+    state.with_store(|store| store.delete_board_template(id))
+}
+
+#[tauri::command]
 pub(crate) fn rename_board(
     state: tauri::State<'_, HostState>,
     id: i64,
@@ -62,6 +95,16 @@ pub(crate) fn create_board(
     group_id: Option<i64>,
 ) -> Result<focus_core::Board, String> {
     state.with_store(|store| store.create_board_in(&name, group_id))
+}
+
+#[tauri::command]
+pub(crate) fn create_board_with_columns(
+    state: tauri::State<'_, HostState>,
+    name: String,
+    group_id: Option<i64>,
+    columns: Vec<String>,
+) -> Result<focus_core::Board, String> {
+    state.with_store(|store| store.create_board_with_columns(&name, group_id, &columns))
 }
 
 #[tauri::command]
@@ -133,6 +176,27 @@ pub(crate) fn add_board_card(
 ) -> Result<Vec<focus_core::BoardCard>, String> {
     state.with_store(|store| {
         store.add_board_card(board_id, column_id, &title)?;
+        store.list_board_cards(board_id)
+    })
+}
+
+#[tauri::command]
+pub(crate) fn add_board_card_with_details(
+    state: tauri::State<'_, HostState>,
+    board_id: i64,
+    column_id: i64,
+    title: String,
+    description: Option<String>,
+    priority: Option<i64>,
+) -> Result<Vec<focus_core::BoardCard>, String> {
+    state.with_store(|store| {
+        store.add_board_card_with_details(
+            board_id,
+            column_id,
+            &title,
+            description.as_deref(),
+            priority,
+        )?;
         store.list_board_cards(board_id)
     })
 }

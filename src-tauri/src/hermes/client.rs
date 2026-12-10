@@ -379,11 +379,17 @@ impl HermesClient {
             let text = read_capped_body_async(response, MAX_ERROR_BODY_BYTES)
                 .await
                 .unwrap_or_default();
-            return Err(format_redacted_http_error(
+            let original_err = format_redacted_http_error(
                 &format!("POST {url} failed"),
                 status,
                 &text,
-            ));
+            );
+            if status.as_u16() == 404 {
+                return Err(self
+                    .reverify_profile_on_404(&v1_base, &token, original_err)
+                    .await);
+            }
+            return Err(original_err);
         }
         let text = read_capped_body_async(response, MAX_COMPLETION_BODY_BYTES).await?;
         let completion: ChatCompletion = serde_json::from_str(&text)
@@ -393,6 +399,55 @@ impl HermesClient {
             .first()
             .and_then(|c| c.message.content.clone())
             .ok_or_else(|| "Hermes returned no assistant content".to_string())
+    }
+
+    /// Structurally extracts `<slug>` from a validated `{origin}/p/<slug>/v1` base URL.
+    fn extract_profile_slug_from_v1_base(v1_base: &str) -> Option<String> {
+        let parsed = reqwest::Url::parse(v1_base).ok()?;
+        let segments: Vec<&str> = parsed.path_segments()?.filter(|s| !s.is_empty()).collect();
+        if segments.len() == 3 && segments[0] == "p" && segments[2] == "v1" {
+            let clean = validate_profile_slug(segments[1]).ok()?;
+            return Some(clean);
+        }
+        None
+    }
+
+    /// Single non-looping 4s probe against `GET {v1_base}/models` on named-profile `404`.
+    async fn reverify_profile_on_404(
+        &self,
+        v1_base: &str,
+        token: &str,
+        original_err: String,
+    ) -> String {
+        let Some(slug) = Self::extract_profile_slug_from_v1_base(v1_base) else {
+            return original_err;
+        };
+        let probe_url = format!("{}/models", v1_base.trim_end_matches('/'));
+        let probe_resp = self
+            .http
+            .get(&probe_url)
+            .timeout(Duration::from_secs(4))
+            .bearer_auth(token)
+            .send()
+            .await;
+        match probe_resp {
+            Ok(resp) => {
+                let status = resp.status().as_u16();
+                let _ = read_capped_body_async(resp, MAX_CONTROL_JSON_BYTES).await;
+                if status == 404 {
+                    format!(
+                        "Agent profile '{slug}' is not currently served by this Hermes gateway (404). Re-verify or refresh this gateway's profile slugs in Settings → Hermes Homelab."
+                    )
+                } else if status == 401 || status == 403 {
+                    format!(
+                        "Hermes gateway rejected the bearer token while re-verifying profile '{slug}'. Check your API key in Settings → Hermes Homelab."
+                    )
+                } else {
+                    original_err
+                }
+            }
+            Err(_) => original_err,
+        }
     }
 
     pub async fn ask_diablo_async(
@@ -442,11 +497,17 @@ impl HermesClient {
             let text = read_capped_body_async(response, MAX_ERROR_BODY_BYTES)
                 .await
                 .unwrap_or_default();
-            return Err(format_redacted_http_error(
+            let original_err = format_redacted_http_error(
                 &format!("POST {url} failed"),
                 status,
                 &text,
-            ));
+            );
+            if status.as_u16() == 404 {
+                return Err(self
+                    .reverify_profile_on_404(&api_base, &token, original_err)
+                    .await);
+            }
+            return Err(original_err);
         }
         let text = read_capped_body_async(response, MAX_COMPLETION_BODY_BYTES).await?;
         let completion: ChatCompletion = serde_json::from_str(&text)
@@ -527,11 +588,17 @@ impl HermesClient {
             let text = read_capped_body_async(response, MAX_ERROR_BODY_BYTES)
                 .await
                 .unwrap_or_default();
-            return Err(format_redacted_http_error(
+            let original_err = format_redacted_http_error(
                 &format!("POST {url} failed"),
                 status,
                 &text,
-            ));
+            );
+            if status.as_u16() == 404 {
+                return Err(self
+                    .reverify_profile_on_404(&v1_base, &token, original_err)
+                    .await);
+            }
+            return Err(original_err);
         }
 
         let is_sse = response
@@ -1177,5 +1244,107 @@ pub async fn probe_profile(
                 "Could not reach profile on gateway.".to_string()
             }),
         }),
+    }
+}
+
+#[cfg(test)]
+mod phase7_reverify_tests {
+    use super::*;
+    use std::sync::{Arc, Mutex};
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    async fn spawn_mock_hermes(
+        chat_status: &'static str,
+        probe_status: &'static str,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let paths = Arc::new(Mutex::new(Vec::new()));
+        let paths_bg = Arc::clone(&paths);
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let path = first_line.split_whitespace().nth(1).unwrap_or("").to_string();
+                let status = if path.ends_with("/models") {
+                    probe_status
+                } else {
+                    chat_status
+                };
+                if let Ok(mut guard) = paths_bg.lock() {
+                    guard.push(path);
+                }
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: 2\r\nConnection: close\r\n\r\n{{}}"
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), paths)
+    }
+
+    #[tokio::test]
+    async fn reverify_profile_on_404_handles_404_401_500_and_200_without_fallback() {
+        let client = HermesClient::new(HermesConfig::from_env().expect("config")).expect("client");
+
+        // Non-profile URL returns original error without probing.
+        let untouched = client
+            .reverify_profile_on_404("http://127.0.0.1:8642/v1", "tok", "orig-404".to_string())
+            .await;
+        assert_eq!(untouched, "orig-404");
+
+        // Probe 404 -> actionable error, exactly 1 probe, zero fallback to /v1/chat/completions.
+        let (origin_404, paths_404) = spawn_mock_hermes("404 Not Found", "404 Not Found").await;
+        let msg_404 = client
+            .reverify_profile_on_404(
+                &format!("{origin_404}/p/suiren/v1"),
+                "tok",
+                "orig-404".to_string(),
+            )
+            .await;
+        assert!(msg_404.contains("Agent profile 'suiren' is not currently served"));
+        let recorded_404 = paths_404.lock().expect("lock").clone();
+        assert_eq!(recorded_404, vec!["/p/suiren/v1/models"]);
+        assert!(!recorded_404.iter().any(|p| p == "/v1/chat/completions"));
+
+        // Probe 401 -> bearer rejection error, exactly 1 probe.
+        let (origin_401, paths_401) = spawn_mock_hermes("404 Not Found", "401 Unauthorized").await;
+        let msg_401 = client
+            .reverify_profile_on_404(
+                &format!("{origin_401}/p/suiren/v1"),
+                "tok",
+                "orig-404".to_string(),
+            )
+            .await;
+        assert!(msg_401.contains("rejected the bearer token"));
+        assert_eq!(paths_401.lock().expect("lock").len(), 1);
+
+        // Probe 500 -> returns original sanitized error without looping.
+        let (origin_500, paths_500) =
+            spawn_mock_hermes("404 Not Found", "500 Internal Server Error").await;
+        let msg_500 = client
+            .reverify_profile_on_404(
+                &format!("{origin_500}/p/suiren/v1"),
+                "tok",
+                "orig-404".to_string(),
+            )
+            .await;
+        assert_eq!(msg_500, "orig-404");
+        assert_eq!(paths_500.lock().expect("lock").len(), 1);
+
+        // Probe 200 -> returns original sanitized error without looping.
+        let (origin_200, paths_200) = spawn_mock_hermes("404 Not Found", "200 OK").await;
+        let msg_200 = client
+            .reverify_profile_on_404(
+                &format!("{origin_200}/p/suiren/v1"),
+                "tok",
+                "orig-404".to_string(),
+            )
+            .await;
+        assert_eq!(msg_200, "orig-404");
+        assert_eq!(paths_200.lock().expect("lock").len(), 1);
     }
 }
