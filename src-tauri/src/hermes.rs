@@ -67,6 +67,7 @@ pub(crate) trait HermesPort: Send + Sync + 'static {
         _run_id: &str,
         _choice: &str,
         _request_id: Option<&str>,
+        _execution_generation: Option<i64>,
     ) -> Result<ApprovalDecisionResult, String> {
         Err("Approval response is not supported by this Hermes port.".to_string())
     }
@@ -739,6 +740,7 @@ impl HermesClient {
     }
 
     /// Answer an in-flight Hermes `approval.request` (`choice` must be `"once"` or `"deny"`).
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn respond_approval(
         &self,
         endpoint: &str,
@@ -747,6 +749,7 @@ impl HermesClient {
         run_id: &str,
         choice: &str,
         request_id: Option<&str>,
+        execution_generation: Option<i64>,
     ) -> Result<ApprovalDecisionResult, String> {
         if choice != "once" && choice != "deny" {
             return Err("Invalid approval decision".to_string());
@@ -755,9 +758,17 @@ impl HermesClient {
         let v1_base = validate_agent_endpoint(endpoint)?;
         let token = self.bearer_for_parts(&v1_base, profile, env_path)?;
         let url = format!("{}/runs/{clean_run_id}/approval", v1_base.trim_end_matches('/'));
-        let payload = match request_id.map(str::trim).filter(|id| !id.is_empty()) {
-            Some(req_id) => json!({ "choice": choice, "request_id": req_id }),
-            None => json!({ "choice": choice }),
+        let payload = match (
+            request_id.map(str::trim).filter(|id| !id.is_empty()),
+            execution_generation,
+        ) {
+            (Some(req_id), Some(generation)) => json!({
+                "choice": choice,
+                "request_id": req_id,
+                "execution_generation": generation,
+            }),
+            (Some(req_id), None) => json!({ "choice": choice, "request_id": req_id }),
+            (None, _) => json!({ "choice": choice }),
         };
         let response = self
             .http
@@ -1890,6 +1901,8 @@ fn apply_approval_request(
         }
     }
 
+    let execution_generation = json_i64(value.get("execution_generation"));
+
     let approval_id = generate_approval_id()?;
     let timeout_secs = json_i64(value.get("timeout_secs").or_else(|| value.get("timeout_s")))
         .unwrap_or(DEFAULT_APPROVAL_TIMEOUT_SECS)
@@ -1952,6 +1965,7 @@ fn apply_approval_request(
             &ctx.turn_id,
             &run_id,
             hermes_request_id,
+            execution_generation,
             payload.clone(),
             expires_at_ms,
         ) {
@@ -2679,9 +2693,17 @@ impl HermesPort for HermesClient {
         run_id: &str,
         choice: &str,
         request_id: Option<&str>,
+        execution_generation: Option<i64>,
     ) -> Result<ApprovalDecisionResult, String> {
         HermesClient::respond_approval(
-            self, endpoint, profile, env_path, run_id, choice, request_id,
+            self,
+            endpoint,
+            profile,
+            env_path,
+            run_id,
+            choice,
+            request_id,
+            execution_generation,
         )
     }
 
@@ -3827,7 +3849,14 @@ mod probe_security_tests {
             expires_at_ms: now + 60_000,
         };
         registry
-            .register_pending_approval("turn-sec-1", "chatcmpl-sec", None, payload, now + 60_000)
+            .register_pending_approval(
+                "turn-sec-1",
+                "chatcmpl-sec",
+                None,
+                None,
+                payload,
+                now + 60_000,
+            )
             .expect("register");
 
         // Snapshot includes pending approval for post-unlock re-hydration.
@@ -3897,17 +3926,17 @@ mod probe_security_tests {
         .expect("client");
 
         assert!(client
-            .respond_approval(&ok_ep, None, None, "chatcmpl-1", "always", None)
+            .respond_approval(&ok_ep, None, None, "chatcmpl-1", "always", None, None)
             .is_err());
         let ok = client
-            .respond_approval(&ok_ep, None, None, "chatcmpl-1", "once", Some("req-123"))
+            .respond_approval(&ok_ep, None, None, "chatcmpl-1", "once", Some("req-123"), Some(1))
             .expect("200");
         assert_eq!(ok.status, "applied");
         assert_eq!(ok.choice, "once");
 
         let conflict_ep = spawn_approval("409 Conflict", r#"{"error":"already resolved"}"#);
         let expired = client
-            .respond_approval(&conflict_ep, None, None, "chatcmpl-1", "deny", None)
+            .respond_approval(&conflict_ep, None, None, "chatcmpl-1", "deny", None, None)
             .expect("409");
         assert_eq!(expired.status, "expired");
         assert_eq!(expired.choice, "expired");

@@ -20,6 +20,7 @@ pub(crate) struct PendingApprovalMeta {
     pub approval_id: String,
     pub run_id: String,
     pub hermes_request_id: Option<String>,
+    pub execution_generation: Option<i64>,
     pub in_flight: bool,
     pub expires_at_ms: i64,
     pub payload: ApprovalRequestPayload,
@@ -60,6 +61,7 @@ pub(crate) enum ApprovalResponseStart {
         env_path: Option<String>,
         target_key: String,
         hermes_request_id: Option<String>,
+        execution_generation: Option<i64>,
     },
     Expired {
         target_key: String,
@@ -238,6 +240,7 @@ impl ActiveRunRegistry {
         turn_id: &str,
         run_id: &str,
         hermes_request_id: Option<String>,
+        execution_generation: Option<i64>,
         payload: ApprovalRequestPayload,
         expires_at_ms: i64,
     ) -> Result<(), String> {
@@ -257,6 +260,7 @@ impl ActiveRunRegistry {
             approval_id: payload.approval_id.clone(),
             run_id: run_id.to_string(),
             hermes_request_id,
+            execution_generation,
             in_flight: false,
             expires_at_ms,
             payload,
@@ -336,12 +340,14 @@ impl ActiveRunRegistry {
         }
         pending.in_flight = true;
         let hermes_request_id = pending.hermes_request_id.clone();
+        let execution_generation = pending.execution_generation;
         Ok(ApprovalResponseStart::Ready {
             endpoint: meta.endpoint.clone(),
             profile: meta.profile.clone(),
             env_path: meta.env_path.clone(),
             target_key: meta.target_key.clone(),
             hermes_request_id,
+            execution_generation,
         })
     }
 

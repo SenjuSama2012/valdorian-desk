@@ -826,32 +826,41 @@ pub(crate) async fn hermes_respond_approval(
     let registry = state.active_runs();
     let now_ms = crate::turn_registry::now_unix_ms();
     let start = registry.begin_approval_response(&turn_id, &clean_run_id, &approval_id, now_ms)?;
-    let (endpoint, profile, env_path, target_key, hermes_request_id) = match start {
-        crate::turn_registry::ApprovalResponseStart::Expired {
-            target_key,
-            approval_id: expired_id,
-        } => {
-            emit_terminal_event(
-                &app,
-                &app_lock,
-                &turn_id,
-                &target_key,
-                hermes::StreamEvent::approval_resolved(expired_id, "expired".to_string()),
-            );
-            return Ok(hermes::ApprovalDecisionResult {
-                status: "expired".to_string(),
-                choice: "expired".to_string(),
-                message: Some("Approval expired before it was sent.".to_string()),
-            });
-        }
-        crate::turn_registry::ApprovalResponseStart::Ready {
-            endpoint,
-            profile,
-            env_path,
-            target_key,
-            hermes_request_id,
-        } => (endpoint, profile, env_path, target_key, hermes_request_id),
-    };
+    let (endpoint, profile, env_path, target_key, hermes_request_id, execution_generation) =
+        match start {
+            crate::turn_registry::ApprovalResponseStart::Expired {
+                target_key,
+                approval_id: expired_id,
+            } => {
+                emit_terminal_event(
+                    &app,
+                    &app_lock,
+                    &turn_id,
+                    &target_key,
+                    hermes::StreamEvent::approval_resolved(expired_id, "expired".to_string()),
+                );
+                return Ok(hermes::ApprovalDecisionResult {
+                    status: "expired".to_string(),
+                    choice: "expired".to_string(),
+                    message: Some("Approval expired before it was sent.".to_string()),
+                });
+            }
+            crate::turn_registry::ApprovalResponseStart::Ready {
+                endpoint,
+                profile,
+                env_path,
+                target_key,
+                hermes_request_id,
+                execution_generation,
+            } => (
+                endpoint,
+                profile,
+                env_path,
+                target_key,
+                hermes_request_id,
+                execution_generation,
+            ),
+        };
 
     let run_id_owned = clean_run_id.clone();
     let decision_owned = decision.clone();
@@ -863,6 +872,7 @@ pub(crate) async fn hermes_respond_approval(
             &run_id_owned,
             &decision_owned,
             hermes_request_id.as_deref(),
+            execution_generation,
         )
     })
     .await;
