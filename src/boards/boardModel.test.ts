@@ -4,6 +4,7 @@ import type { BoardCard } from "../desk/types";
 import {
   PRIORITY_VALUES,
   adjacentColumnCardId,
+  beginColumnRenameCommit,
   boardQuery,
   cadenceLabel,
   cardMatches,
@@ -160,5 +161,21 @@ describe("boardModel", () => {
     expect(pickCardAfterRemoval(ids, 30)).toBe(20);
     expect(pickCardAfterRemoval([10], 10)).toBeNull();
     expect(pickCardAfterRemoval(ids, 99)).toBeNull();
+  });
+
+  test("sortBoardCards breaks equal-priority ties by position before title", () => {
+    const older = makeCard({ id: 1, title: "Alpha", priority: null, position: 1 });
+    const newerAtTop = makeCard({ id: 2, title: "Zeta", priority: null, position: 0 });
+    const sorted = sortBoardCards([older, newerAtTop], "priority", "asc");
+    expect(sorted.map((c) => c.id)).toEqual([2, 1]);
+  });
+
+  test("beginColumnRenameCommit deduplicates Enter + immediate onBlur for the same column", () => {
+    const first = beginColumnRenameCommit(null, 42);
+    expect(first).toEqual({ allowed: true, nextInFlightId: 42 });
+    const dup = beginColumnRenameCommit(first.nextInFlightId, 42);
+    expect(dup).toEqual({ allowed: false, nextInFlightId: 42 });
+    const other = beginColumnRenameCommit(first.nextInFlightId, 99);
+    expect(other).toEqual({ allowed: true, nextInFlightId: 99 });
   });
 });

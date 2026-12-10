@@ -12,6 +12,7 @@ import type {
   BoardColumn,
   BoardGroup,
   BoardRecord,
+  BoardTemplate,
   BookAdlerState,
   BookSourceKind,
   CalibreConfig,
@@ -69,8 +70,17 @@ export interface DeskClient {
   createBoardGroup(name: string): Promise<BoardGroup>;
   renameBoardGroup(id: number, name: string): Promise<BoardGroup>;
   deleteBoardGroup(id: number): Promise<BoardGroup[]>;
+  moveBoardGroup(id: number, index: number): Promise<BoardGroup[]>;
+  listBoardTemplates(): Promise<BoardTemplate[]>;
+  createBoardTemplate(name: string, columns: string[]): Promise<BoardTemplate>;
+  deleteBoardTemplate(id: number): Promise<BoardTemplate[]>;
   listBoards(): Promise<BoardRecord[]>;
   createBoard(name: string, groupId?: number): Promise<BoardRecord>;
+  createBoardWithColumns(
+    name: string,
+    groupId: number | null,
+    columns: string[],
+  ): Promise<BoardRecord>;
   renameBoard(id: number, name: string): Promise<BoardRecord>;
   copyBoard(id: number, groupId: number): Promise<BoardRecord>;
   moveBoard(id: number, groupId: number, index: number): Promise<BoardRecord[]>;
@@ -87,6 +97,13 @@ export interface DeskClient {
   listBoardCards(boardId: number): Promise<BoardCard[]>;
   listArchivedBoardCards(boardId: number): Promise<BoardCard[]>;
   addBoardCard(boardId: number, columnId: number, title: string): Promise<BoardCard[]>;
+  addBoardCardWithDetails(
+    boardId: number,
+    columnId: number,
+    title: string,
+    description: string | null,
+    priority: number | null,
+  ): Promise<BoardCard[]>;
   updateBoardCard(id: number, title: string): Promise<BoardCard[]>;
   placeBoardCard(
     id: number,

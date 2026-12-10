@@ -9,6 +9,7 @@ import type {
   BoardColumn,
   BoardGroup,
   BoardRecord,
+  BoardTemplate,
   BookAdlerState,
   CalibreConfig,
   CalendarEvent,
@@ -121,6 +122,8 @@ export function createPreviewDeskClient(): DeskHost {
   ];
   let nextBoardId = 2;
   let nextColumnId = 4;
+  let nextTemplateId = 1;
+  let boardTemplates: BoardTemplate[] = [];
   let cards: BoardCard[] = [];
   let drafts: DraftRecord[] = [];
   let focusLines: FocusLineRecord[] = [];
@@ -492,6 +495,67 @@ export function createPreviewDeskClient(): DeskHost {
       return listGroupsSync();
     },
 
+    async moveBoardGroup(id, index) {
+      const ordered = listGroupsSync();
+      const currentIdx = ordered.findIndex((g) => g.id === id);
+      if (currentIdx < 0) {
+        throw new Error("That board group does not exist.");
+      }
+      const [moved] = ordered.splice(currentIdx, 1);
+      const slot = Math.max(0, Math.min(index, ordered.length));
+      ordered.splice(slot, 0, moved);
+      groups = ordered.map((g, position) => ({ ...g, position }));
+      return listGroupsSync();
+    },
+
+    async listBoardTemplates() {
+      return [...boardTemplates].sort(
+        (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.id - b.id,
+      );
+    },
+
+    async createBoardTemplate(name, columnNames) {
+      const cleanName = name.trim();
+      if (cleanName.length === 0 || cleanName.length > 80) {
+        throw new Error("Template name must be between 1 and 80 characters.");
+      }
+      if (columnNames.length > 20) {
+        throw new Error("A board template can hold at most 20 columns.");
+      }
+      const seen = new Set<string>();
+      const cleanColumns: string[] = [];
+      for (const raw of columnNames) {
+        const trimmed = raw.trim();
+        if (trimmed.length === 0 || trimmed.length > 60) {
+          throw new Error("Column names must be between 1 and 60 characters.");
+        }
+        const key = trimmed.toLowerCase();
+        if (seen.has(key)) {
+          throw new Error("Column names in a template must be unique.");
+        }
+        seen.add(key);
+        cleanColumns.push(trimmed);
+      }
+      const now = new Date().toISOString();
+      const created: BoardTemplate = {
+        id: nextTemplateId,
+        name: cleanName,
+        columns: cleanColumns,
+        created_at: now,
+        updated_at: now,
+      };
+      nextTemplateId += 1;
+      boardTemplates = [...boardTemplates, created];
+      return created;
+    },
+
+    async deleteBoardTemplate(id) {
+      boardTemplates = boardTemplates.filter((item) => item.id !== id);
+      return [...boardTemplates].sort(
+        (a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.id - b.id,
+      );
+    },
+
     async listBoards() {
       return listBoardsSync();
     },
@@ -507,6 +571,29 @@ export function createPreviewDeskClient(): DeskHost {
         columns = [
           ...columns,
           { id: nextColumnId, board_id: board.id, name: columnName, position },
+        ];
+        nextColumnId += 1;
+      });
+      return board;
+    },
+
+    async createBoardWithColumns(name, groupId, columnNames) {
+      const cleanName = name.trim();
+      if (cleanName.length === 0) {
+        throw new Error("A board needs a name.");
+      }
+      const groupIdChosen = groupId ?? groups[0]?.id ?? 1;
+      if (!groups.some((g) => g.id === groupIdChosen)) {
+        throw new Error("That board group does not exist.");
+      }
+      const boardPosition = boards.filter((item) => item.group_id === groupIdChosen).length;
+      const board = { id: nextBoardId, name: cleanName, group_id: groupIdChosen, position: boardPosition };
+      nextBoardId += 1;
+      boards = [...boards, board];
+      columnNames.forEach((columnName, position) => {
+        columns = [
+          ...columns,
+          { id: nextColumnId, board_id: board.id, name: columnName.trim(), position },
         ];
         nextColumnId += 1;
       });
@@ -687,6 +774,50 @@ export function createPreviewDeskClient(): DeskHost {
           cadence: null,
           assignee: null,
           priority: null,
+        },
+      ];
+      nextCardId += 1;
+      return listBoardCardsSync(boardId);
+    },
+
+    async addBoardCardWithDetails(boardId, columnId, title, description, priority) {
+      const cleanTitle = title.trim();
+      if (cleanTitle.length === 0) {
+        throw new Error("A card needs a title.");
+      }
+      if (priority !== null && (priority < 1 || priority > 99)) {
+        throw new Error("Priority must be between 1 and 99.");
+      }
+      const board = boards.find((item) => item.id === boardId);
+      const col = columns.find((item) => item.id === columnId);
+      cards = cards.map((card) =>
+        card.column_id === columnId && card.archived_at === null
+          ? { ...card, position: card.position + 1 }
+          : card,
+      );
+      const cleanDesc = description && description.trim().length > 0 ? description.trim() : null;
+      cards = [
+        ...cards,
+        {
+          id: nextCardId,
+          column_id: columnId,
+          title: cleanTitle,
+          position: 0,
+          card_date: null,
+          at_time: null,
+          description: cleanDesc,
+          card_type: "simple",
+          board_id: boardId,
+          board_name: board?.name ?? "Board",
+          completed_at: null,
+          archived_at: null,
+          lane: col?.name ?? "Today",
+          diablo_marked_at: null,
+          remind_minutes: null,
+          reminded_at: null,
+          cadence: null,
+          assignee: null,
+          priority,
         },
       ];
       nextCardId += 1;

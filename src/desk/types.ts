@@ -6,6 +6,14 @@ export type BoardGroup = {
   position: number;
 };
 
+export type BoardTemplate = {
+  id: number;
+  name: string;
+  columns: string[];
+  created_at: string;
+  updated_at: string;
+};
+
 export type BoardRecord = {
   id: number;
   name: string;

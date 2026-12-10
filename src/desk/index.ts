@@ -19,6 +19,7 @@ export type {
   BoardColumn,
   BoardGroup,
   BoardRecord,
+  BoardTemplate,
   BookAdlerState,
   BookArgument,
   BookGenre,

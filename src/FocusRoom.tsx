@@ -534,7 +534,7 @@ export function FocusRoom() {
   }
 
   return (
-    <main className="mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 sm:p-6">
+    <main className="mx-auto flex w-full max-w-[1600px] flex-col gap-5 p-4 sm:p-6">
       {/* Dual-Register Masthead */}
       <header
         className={`relative flex flex-wrap items-center justify-between gap-3 rounded-[var(--desk-radius)] border border-border bg-card px-4 py-3.5 ${custodes ? "custodes-framed" : "shadow-xs"}`}
@@ -627,24 +627,29 @@ export function FocusRoom() {
       ) : null}
 
       {loading && !hasLoaded ? (
-        <div className="grid grid-cols-1 gap-5 lg:grid-cols-12" aria-label="Loading Focus studio">
-          <div className="flex flex-col gap-5 lg:col-span-7">
+        <div
+          className="grid grid-cols-1 gap-5 lg:grid-cols-12 xl:grid-cols-12"
+          aria-label="Loading Focus studio"
+        >
+          <div className="flex flex-col gap-5 lg:col-span-6 xl:col-span-4">
             <Skeleton className="h-72 w-full rounded-[var(--desk-radius)]" />
             <Skeleton className="h-44 w-full rounded-[var(--desk-radius)]" />
           </div>
-          <div className="flex flex-col gap-5 lg:col-span-5">
+          <div className="flex flex-col gap-5 lg:col-span-6 xl:col-span-4">
             <Skeleton className="h-64 w-full rounded-[var(--desk-radius)]" />
             <Skeleton className="h-48 w-full rounded-[var(--desk-radius)]" />
-            <Skeleton className="h-40 w-full rounded-[var(--desk-radius)]" />
+          </div>
+          <div className="flex flex-col gap-5 lg:col-span-12 xl:col-span-4">
+            <Skeleton className="h-56 w-full rounded-[var(--desk-radius)]" />
           </div>
         </div>
       ) : hasLoaded ? (
         <>
           {custodes ? <FactionDivider paint={paint} /> : null}
 
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-            {/* Left Column (~60%): Daily Focus To-Do Sheet + Sitting Notes */}
-            <div className="flex flex-col gap-5 lg:col-span-7">
+          <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12 xl:grid-cols-12">
+            {/* Column 1: Daily Vigil Sheet + Scratchpad Notes */}
+            <div className="flex flex-col gap-5 lg:col-span-6 xl:col-span-4">
               {/* Daily Focus To-Do Sheet */}
               <section
                 className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
@@ -912,8 +917,8 @@ export function FocusRoom() {
               </section>
             </div>
 
-            {/* Right Column (~40%): Vigil Timer + Today's Board Queue + Audio Deck */}
-            <div className="flex flex-col gap-5 lg:col-span-5">
+            {/* Column 2: Vigil Timer Studio + Pinned Board Queue */}
+            <div className="flex flex-col gap-5 lg:col-span-6 xl:col-span-4">
               {/* Vigil Timer Studio */}
               <section
                 className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
@@ -1388,7 +1393,10 @@ export function FocusRoom() {
                   </div>
                 ) : null}
               </section>
+            </div>
 
+            {/* Column 3: System Media & Ambient Audio Deck */}
+            <div className="flex flex-col gap-5 lg:col-span-12 xl:col-span-4">
               {/* Audio Deck Card (System Media + Ambient Soundscapes) */}
               <section
                 className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
