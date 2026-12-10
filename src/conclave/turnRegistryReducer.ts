@@ -6,7 +6,7 @@ import type {
   ScopeType,
 } from "@/desk";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
-import { MAX_QUEUED_PROMPTS } from "./composerHelpers";
+import { MAX_QUEUED_PROMPTS } from "./conversationModel";
 
 export type TurnTarget =
   | { kind: "drawer"; id: number }

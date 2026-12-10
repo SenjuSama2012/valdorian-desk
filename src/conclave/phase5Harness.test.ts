@@ -2,16 +2,16 @@ import { describe, expect, test } from "bun:test";
 import { splitHighlightSegments, splitThinkBlocks } from "./ChatMessageBody";
 import {
   INITIAL_PROMPT_HISTORY,
+  isNearBottom,
   matchSlashCommands,
   stepPromptHistory,
-} from "./composerHelpers";
+} from "./conversationModel";
 import { parseMarkdownBlocks } from "../markdown/parser";
 import {
   INITIAL_TURN_REGISTRY_STATE,
   parseTargetKey,
   turnRegistryReducer,
 } from "./turnRegistryReducer";
-import { isNearBottom } from "./useSmartAutoScroll";
 
 describe("Phase 5 TurnRegistry reducer", () => {
   test("tracks live delta, reasoning, tool_progress, approval lifecycle, and post-unlock hydration", () => {

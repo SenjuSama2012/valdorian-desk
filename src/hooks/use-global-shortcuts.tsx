@@ -15,6 +15,7 @@ export const DISMISS_PRIORITY = {
   blockingModal: 500,
   contextMenu: 400,
   boardOverlay: 300,
+  searchBar: 275,
   activeTurnStop: 250,
   agentDrawer: 200,
   cardDetailPane: 100,
