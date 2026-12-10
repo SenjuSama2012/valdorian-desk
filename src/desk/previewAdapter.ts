@@ -18,6 +18,7 @@ import type {
   FocusLineRecord,
   FocusSitting,
   LaneId,
+  MountedVault,
   ReaderBook,
   ReaderHighlight,
   ReaderNote,
@@ -26,6 +27,7 @@ import type {
   RoomSummary,
   ScopedMessage,
   ScopedThread,
+  VaultSearchHit,
 } from "./types";
 
 const DIABLO_PREVIEW_ERROR = "Diablo answers in the Focus window.";
@@ -123,6 +125,43 @@ export function createPreviewDeskClient(): DeskHost {
   let drafts: DraftRecord[] = [];
   let focusLines: FocusLineRecord[] = [];
   let nextFocusLineId = 1;
+  let nextVaultId = 1;
+  let vaultClockMs = 1_700_000_000_000;
+  const vaults = new Map<
+    string,
+    {
+      meta: MountedVault;
+      files: Map<string, { body: string; mtimeMs: number }>;
+    }
+  >();
+
+  const nextVaultMtimeMs = (): number => {
+    vaultClockMs += 1;
+    return vaultClockMs;
+  };
+
+  const normalizeVaultRelPath = (raw: string): string => {
+    const trimmed = raw.trim().replace(/\\/g, "/");
+    if (trimmed.length === 0 || trimmed.startsWith("/") || trimmed.includes("\0")) {
+      throw new Error("Invalid vault path.");
+    }
+    const parts = trimmed.split("/").filter((part) => part.length > 0);
+    if (parts.length === 0 || parts.some((part) => part === "." || part === "..")) {
+      throw new Error("Path traversal is not allowed in vault paths.");
+    }
+    return parts.join("/");
+  };
+
+  const vaultFileTitle = (relPath: string): string => {
+    const slash = relPath.lastIndexOf("/");
+    const base = slash >= 0 ? relPath.slice(slash + 1) : relPath;
+    return base.replace(/\.md$/i, "");
+  };
+
+  const vaultFileFolder = (relPath: string): string => {
+    const slash = relPath.lastIndexOf("/");
+    return slash >= 0 ? relPath.slice(0, slash) : "";
+  };
   let sitting: FocusSitting = {
     id: 1,
     body: "",
@@ -2114,31 +2153,147 @@ export function createPreviewDeskClient(): DeskHost {
     },
 
     async vaultListMounted() {
-      return [];
+      return Array.from(vaults.values()).map((entry) => ({ ...entry.meta }));
     },
-    async vaultMount() {
-      throw new Error("Mounting local Obsidian vaults requires the desktop app.");
+    async vaultMount(name, rootPath, readOnly) {
+      const cleanName = name.trim() || "Vault";
+      const cleanRoot = rootPath.trim();
+      if (cleanRoot.length === 0) {
+        throw new Error("Vault root path is required.");
+      }
+      const id = `vault-${nextVaultId++}`;
+      const meta: MountedVault = {
+        id,
+        name: cleanName,
+        root_path: cleanRoot,
+        read_only: readOnly,
+      };
+      vaults.set(id, { meta, files: new Map() });
+      return { ...meta };
     },
-    async vaultSetReadOnly() {
-      throw new Error("Mounting local Obsidian vaults requires the desktop app.");
+    async vaultSetReadOnly(vaultId, readOnly) {
+      const entry = vaults.get(vaultId);
+      if (!entry) {
+        throw new Error("Vault not found.");
+      }
+      entry.meta = { ...entry.meta, read_only: readOnly };
+      return { ...entry.meta };
     },
-    async vaultUnmount() {
-      return [];
+    async vaultUnmount(vaultId) {
+      vaults.delete(vaultId);
+      return Array.from(vaults.values()).map((entry) => ({ ...entry.meta }));
     },
-    async vaultListFiles() {
-      return [];
+    async vaultListFiles(vaultId) {
+      const entry = vaults.get(vaultId);
+      if (!entry) {
+        throw new Error("Vault not found.");
+      }
+      const encoder = new TextEncoder();
+      return Array.from(entry.files.entries())
+        .sort(([a], [b]) => a.localeCompare(b))
+        .map(([relPath, file]) => ({
+          rel_path: relPath,
+          title: vaultFileTitle(relPath),
+          folder: vaultFileFolder(relPath),
+          mtime_ms: file.mtimeMs,
+          size_bytes: encoder.encode(file.body).byteLength,
+        }));
     },
-    async vaultReadNote() {
-      throw new Error("Reading local Obsidian vaults requires the desktop app.");
+    async vaultReadNote(vaultId, relPath) {
+      const entry = vaults.get(vaultId);
+      if (!entry) {
+        throw new Error("Vault not found.");
+      }
+      const safePath = normalizeVaultRelPath(relPath);
+      const file = entry.files.get(safePath);
+      if (!file) {
+        throw new Error(`Vault note not found: ${safePath}`);
+      }
+      return {
+        rel_path: safePath,
+        title: vaultFileTitle(safePath),
+        body: file.body,
+        mtime_ms: file.mtimeMs,
+      };
     },
-    async vaultWriteNote() {
-      throw new Error("Writing local Obsidian vaults requires the desktop app.");
+    async vaultWriteNote(vaultId, relPath, body, expectedMtimeMs) {
+      const entry = vaults.get(vaultId);
+      if (!entry) {
+        throw new Error("Vault not found.");
+      }
+      if (entry.meta.read_only) {
+        throw new Error("Vault is mounted read-only.");
+      }
+      const safePath = normalizeVaultRelPath(relPath);
+      const existing = entry.files.get(safePath);
+      if (
+        expectedMtimeMs !== undefined &&
+        expectedMtimeMs !== null &&
+        existing &&
+        existing.mtimeMs !== expectedMtimeMs
+      ) {
+        throw new Error(
+          `CONFLICT: File modified externally on disk (expected ${expectedMtimeMs}, actual ${existing.mtimeMs}).`,
+        );
+      }
+      const nextMtime = nextVaultMtimeMs();
+      entry.files.set(safePath, { body, mtimeMs: nextMtime });
+      return {
+        rel_path: safePath,
+        title: vaultFileTitle(safePath),
+        body,
+        mtime_ms: nextMtime,
+      };
     },
-    async vaultCreateNote() {
-      throw new Error("Creating notes in local Obsidian vaults requires the desktop app.");
+    async vaultCreateNote(vaultId, relPath, body) {
+      const entry = vaults.get(vaultId);
+      if (!entry) {
+        throw new Error("Vault not found.");
+      }
+      if (entry.meta.read_only) {
+        throw new Error("Vault is mounted read-only.");
+      }
+      const safePath = normalizeVaultRelPath(relPath);
+      if (entry.files.has(safePath)) {
+        throw new Error(`Vault note already exists: ${safePath}`);
+      }
+      const nextMtime = nextVaultMtimeMs();
+      entry.files.set(safePath, { body, mtimeMs: nextMtime });
+      return {
+        rel_path: safePath,
+        title: vaultFileTitle(safePath),
+        body,
+        mtime_ms: nextMtime,
+      };
     },
-    async vaultSearchFiles() {
-      return [];
+    async vaultSearchFiles(vaultId, query, limit = 50) {
+      const entry = vaults.get(vaultId);
+      if (!entry) {
+        throw new Error("Vault not found.");
+      }
+      const needle = query.trim().toLowerCase();
+      if (needle.length === 0) {
+        return [];
+      }
+      const hits: VaultSearchHit[] = [];
+      for (const [relPath, file] of entry.files.entries()) {
+        const lines = file.body.split("\n");
+        for (let i = 0; i < lines.length; i += 1) {
+          const line = lines[i] ?? "";
+          if (line.toLowerCase().includes(needle)) {
+            hits.push({
+              rel_path: relPath,
+              title: vaultFileTitle(relPath),
+              snippet: line.trim().slice(0, 140),
+              line: i + 1,
+            });
+            if (hits.length >= limit) {
+              return hits;
+            }
+          }
+        }
+      }
+      return hits;
     },
 
     async researchBrowserOpen(url) {

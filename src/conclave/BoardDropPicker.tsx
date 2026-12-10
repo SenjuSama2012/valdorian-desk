@@ -1,12 +1,12 @@
-import { useEffect, useState } from "react";
+import { useCallback, useId, useState } from "react";
 import { X } from "lucide-react";
-import { Button } from "../components/ui/button";
 import {
-  useDesk,
-  errorMessage,
-  type BoardColumn,
-  type BoardRecord,
-} from "../desk";
+  BoardTargetPicker,
+  createBoardCardWithDescription,
+} from "@/boards/BoardTargetPicker";
+import { Button } from "@/components/ui/button";
+import { errorMessage, useDesk } from "@/desk";
+import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import { defaultCardTitleFromReply } from "./homelabModel";
 
@@ -27,69 +27,35 @@ export function BoardDropPicker({
   onError,
 }: BoardDropPickerProps) {
   const desk = useDesk();
+  const pickerId = useId();
   const [title, setTitle] = useState(() => defaultCardTitleFromReply(content));
-  const [boards, setBoards] = useState<BoardRecord[]>([]);
-  const [columns, setColumns] = useState<BoardColumn[]>([]);
   const [boardId, setBoardId] = useState<number | null>(null);
   const [columnId, setColumnId] = useState<number | null>(null);
+  const [boardName, setBoardName] = useState<string>("Board");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
 
   useDismissLayer(
-    "conclave-board-drop-picker",
+    `conclave-board-drop-picker-${pickerId}`,
     DISMISS_PRIORITY.boardOverlay,
     variant === "popover",
     onCancel,
   );
 
-  useEffect(() => {
-    let cancelled = false;
-    setLoading(true);
-    desk
-      .listBoards()
-      .then(async (loaded) => {
-        if (cancelled) {
-          return;
-        }
-        setBoards(loaded);
-        const first = loaded[0] ?? null;
-        setBoardId(first?.id ?? null);
-        if (first) {
-          const cols = await desk.listColumns(first.id);
-          if (!cancelled) {
-            setColumns(cols);
-            setColumnId(cols[0]?.id ?? null);
-          }
-        } else {
-          setColumns([]);
-          setColumnId(null);
-        }
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          onError?.(errorMessage(err));
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setLoading(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [onError]);
-
-  async function selectBoard(nextBoardId: number) {
-    setBoardId(nextBoardId);
-    try {
-      const cols = await desk.listColumns(nextBoardId);
-      setColumns(cols);
-      setColumnId(cols[0]?.id ?? null);
-    } catch (err: unknown) {
-      onError?.(errorMessage(err));
-    }
-  }
+  const handleSelectionChange = useCallback(
+    (
+      nextBoardId: number | null,
+      nextColumnId: number | null,
+      nextBoardName: string | null,
+      isLoading: boolean,
+    ) => {
+      setBoardId(nextBoardId);
+      setColumnId(nextColumnId);
+      setBoardName(nextBoardName ?? "Board");
+      setLoading(isLoading);
+    },
+    [],
+  );
 
   async function submit() {
     if (boardId === null || columnId === null) {
@@ -101,21 +67,16 @@ export function BoardDropPicker({
     }
     setSaving(true);
     try {
-      const before = await desk.listBoardCards(boardId);
-      const beforeIds = new Set(before.map((card) => card.id));
-      const after = await desk.addBoardCard(boardId, columnId, cleanTitle);
-      const created =
-        after.find((card) => !beforeIds.has(card.id)) ??
-        [...after].sort((a, b) => b.id - a.id)[0] ??
-        null;
-      const body = content.trim();
-      if (created && body.length > 0) {
-        await desk.setBoardCardDescription(created.id, body);
-      }
-      const boardName = boards.find((item) => item.id === boardId)?.name ?? "Board";
+      const created = await createBoardCardWithDescription(
+        desk,
+        boardId,
+        columnId,
+        cleanTitle,
+        content,
+      );
       onSaved(boardId, created?.id ?? null, boardName);
     } catch (err: unknown) {
-      onError?.(errorMessage(err));
+      onError?.(sanitizeDiagnosticsText(errorMessage(err)));
     } finally {
       setSaving(false);
     }
@@ -146,67 +107,36 @@ export function BoardDropPicker({
         </div>
       ) : null}
 
-      {loading ? (
-        <p className="text-[11px] text-muted-foreground">Loading boards…</p>
-      ) : boards.length === 0 ? (
-        <p className="text-[11px] text-muted-foreground">No boards exist yet.</p>
-      ) : (
-        <>
-          <input
-            value={title}
-            onChange={(event) => setTitle(event.currentTarget.value)}
-            placeholder="Card title…"
-            aria-label="New card title"
-            className="w-full rounded border border-border bg-background px-2 py-1 text-xs text-foreground outline-none focus:border-primary"
-          />
-          <div className="grid grid-cols-2 gap-1.5">
-            <select
-              aria-label="Target board"
-              value={boardId ?? ""}
-              onChange={(event) => void selectBoard(Number(event.currentTarget.value))}
-              className="rounded border border-border bg-background px-1.5 py-1 text-[11px]"
-            >
-              {boards.map((board) => (
-                <option key={board.id} value={board.id}>
-                  {board.name}
-                </option>
-              ))}
-            </select>
-            <select
-              aria-label="Target column"
-              value={columnId ?? ""}
-              onChange={(event) => setColumnId(Number(event.currentTarget.value))}
-              className="rounded border border-border bg-background px-1.5 py-1 text-[11px]"
-            >
-              {columns.map((col) => (
-                <option key={col.id} value={col.id}>
-                  {col.name}
-                </option>
-              ))}
-            </select>
-          </div>
-          <div className="flex justify-end gap-1.5">
-            <Button
-              type="button"
-              size="sm"
-              variant="ghost"
-              className="h-6 px-2 text-[11px]"
-              onClick={onCancel}
-            >
-              Cancel
-            </Button>
-            <Button
-              type="button"
-              size="sm"
-              disabled={saving || title.trim().length === 0 || columnId === null}
-              className="h-6 px-2.5 text-[11px]"
-              onClick={() => void submit()}
-            >
-              {saving ? "Adding…" : variant === "popover" ? "Create Card" : "Add Card"}
-            </Button>
-          </div>
-        </>
-      )}
+      <input
+        type="text"
+        value={title}
+        onChange={(event) => setTitle(event.currentTarget.value)}
+        placeholder="Card title…"
+        aria-label="Card title"
+        className="w-full rounded border border-border bg-background px-2 py-1 text-xs text-foreground outline-none focus:border-primary"
+      />
+
+      <BoardTargetPicker
+        layout="stacked"
+        disabled={saving}
+        onSelectionChange={handleSelectionChange}
+        onError={onError}
+      />
+
+      <div className="flex items-center justify-end gap-1.5">
+        <Button type="button" size="sm" variant="ghost" className="h-6 px-2 text-[11px]" onClick={onCancel}>
+          Cancel
+        </Button>
+        <Button
+          type="button"
+          size="sm"
+          className="h-6 px-2.5 text-[11px]"
+          disabled={loading || saving || boardId === null || columnId === null || title.trim().length === 0}
+          onClick={() => void submit()}
+        >
+          {saving ? "Adding…" : "Add card"}
+        </Button>
+      </div>
     </div>
   );
 }
