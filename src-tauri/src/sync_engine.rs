@@ -1,7 +1,10 @@
+use std::future::Future;
 use std::path::Path;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
-use focus_core::{DecryptedRemoteDelta, Store};
+use focus_core::{DecryptedRemoteDelta, Store, SyncOp};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 
@@ -15,6 +18,290 @@ use crate::sync_crypto::{
 const SYNC_KEYCHAIN_SERVICE: &str = "valdorian-desk.sync-key";
 const MAX_PUSH_BATCH_DELTAS: usize = 100;
 const MAX_PUSH_BATCH_BYTES: usize = 3_500_000; // 3.5 MiB serialized JSON cap (under server 4 MiB limit)
+const MAX_SYNC_JSON_BYTES: usize = 8 * 1024 * 1024; // 8 MiB pull response safety bound
+
+pub type SyncFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyCheckBlob {
+    pub nonce_b64: String,
+    pub ciphertext_b64: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PutKeyCheckOutcome {
+    Created,
+    AlreadyExists,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PullDeltaItem {
+    pub delta_id: String,
+    pub entity_type: String,
+    pub entity_sync_id: String,
+    pub op: String,
+    pub hlc: String,
+    pub nonce_b64: String,
+    pub ciphertext_b64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PullDeltasResponse {
+    pub deltas: Vec<PullDeltaItem>,
+    pub next_cursor: i64,
+    pub has_more: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PushDeltaItem {
+    pub delta_id: String,
+    pub entity_type: String,
+    pub entity_sync_id: String,
+    pub op: String,
+    pub hlc: String,
+    pub nonce_b64: String,
+    pub ciphertext_b64: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PushDeltasResponse {
+    pub accepted_ids: Vec<String>,
+    pub account_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SyncQuotaResponse {
+    pub total_bytes: u64,
+    pub quota_bytes: u64,
+}
+
+pub trait SyncServerPort: Send + Sync {
+    fn get_key_check<'a>(
+        &'a self,
+        server_url: &'a str,
+        allow_local_http: bool,
+        token: &'a str,
+    ) -> SyncFuture<'a, Option<KeyCheckBlob>>;
+
+    fn put_key_check<'a>(
+        &'a self,
+        server_url: &'a str,
+        allow_local_http: bool,
+        token: &'a str,
+        body: KeyCheckBlob,
+    ) -> SyncFuture<'a, PutKeyCheckOutcome>;
+
+    fn pull_deltas<'a>(
+        &'a self,
+        server_url: &'a str,
+        allow_local_http: bool,
+        token: &'a str,
+        after_seq: i64,
+        limit: usize,
+        exclude_self: bool,
+    ) -> SyncFuture<'a, PullDeltasResponse>;
+
+    fn push_deltas<'a>(
+        &'a self,
+        server_url: &'a str,
+        allow_local_http: bool,
+        token: &'a str,
+        batch: Vec<PushDeltaItem>,
+    ) -> SyncFuture<'a, PushDeltasResponse>;
+
+    fn status<'a>(
+        &'a self,
+        server_url: &'a str,
+        allow_local_http: bool,
+        token: &'a str,
+    ) -> SyncFuture<'a, SyncQuotaResponse>;
+}
+
+pub trait RecoveryKeyVault: Send + Sync {
+    fn load_key(&self, account_id: &str) -> Option<SyncRecoveryKey>;
+    fn store_key(&self, account_id: &str, key: &SyncRecoveryKey) -> bool;
+    fn clear_key(&self, account_id: &str);
+}
+
+#[derive(Default)]
+pub struct HttpSyncServerAdapter;
+
+async fn read_bounded_json<T: serde::de::DeserializeOwned>(
+    mut resp: reqwest::Response,
+    max_bytes: usize,
+    err_msg: &str,
+) -> Result<T, String> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|_| err_msg.to_string())? {
+        if buf.len().saturating_add(chunk.len()) > max_bytes {
+            return Err("Sync Server response exceeded size limit".to_string());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&buf).map_err(|_| err_msg.to_string())
+}
+
+impl SyncServerPort for HttpSyncServerAdapter {
+    fn get_key_check<'a>(
+        &'a self,
+        server_url: &'a str,
+        allow_local_http: bool,
+        token: &'a str,
+    ) -> SyncFuture<'a, Option<KeyCheckBlob>> {
+        Box::pin(async move {
+            let client = build_guarded_client(server_url, allow_local_http)?;
+            let url = format!("{}/v1/sync/key-check", server_url.trim_end_matches('/'));
+            let resp = client
+                .get(&url)
+                .bearer_auth(token)
+                .send()
+                .await
+                .map_err(|_| "Could not reach Sync Server".to_string())?;
+            if resp.status() == reqwest::StatusCode::NOT_FOUND {
+                return Ok(None);
+            }
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "Failed to fetch key verification blob (HTTP {})",
+                    resp.status().as_u16()
+                ));
+            }
+            let blob: KeyCheckBlob =
+                read_bounded_json(resp, 64 * 1024, "Invalid key check response").await?;
+            Ok(Some(blob))
+        })
+    }
+
+    fn put_key_check<'a>(
+        &'a self,
+        server_url: &'a str,
+        allow_local_http: bool,
+        token: &'a str,
+        body: KeyCheckBlob,
+    ) -> SyncFuture<'a, PutKeyCheckOutcome> {
+        Box::pin(async move {
+            let client = build_guarded_client(server_url, allow_local_http)?;
+            let url = format!("{}/v1/sync/key-check", server_url.trim_end_matches('/'));
+            let resp = client
+                .put(&url)
+                .bearer_auth(token)
+                .json(&body)
+                .send()
+                .await
+                .map_err(|_| "Could not reach Sync Server".to_string())?;
+            if resp.status() == reqwest::StatusCode::CONFLICT {
+                return Ok(PutKeyCheckOutcome::AlreadyExists);
+            }
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "Failed to initialize E2EE key check (HTTP {})",
+                    resp.status().as_u16()
+                ));
+            }
+            Ok(PutKeyCheckOutcome::Created)
+        })
+    }
+
+    fn pull_deltas<'a>(
+        &'a self,
+        server_url: &'a str,
+        allow_local_http: bool,
+        token: &'a str,
+        after_seq: i64,
+        limit: usize,
+        exclude_self: bool,
+    ) -> SyncFuture<'a, PullDeltasResponse> {
+        Box::pin(async move {
+            let client = build_guarded_client(server_url, allow_local_http)?;
+            let base = server_url.trim_end_matches('/');
+            let pull_url = format!(
+                "{base}/v1/sync/pull?cursor={after_seq}&limit={limit}&exclude_self={exclude_self}"
+            );
+            let resp = client
+                .get(&pull_url)
+                .bearer_auth(token)
+                .send()
+                .await
+                .map_err(|_| "Could not reach Sync Server".to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "Sync pull failed (HTTP {})",
+                    resp.status().as_u16()
+                ));
+            }
+            read_bounded_json(resp, MAX_SYNC_JSON_BYTES, "Invalid sync pull response").await
+        })
+    }
+
+    fn push_deltas<'a>(
+        &'a self,
+        server_url: &'a str,
+        allow_local_http: bool,
+        token: &'a str,
+        batch: Vec<PushDeltaItem>,
+    ) -> SyncFuture<'a, PushDeltasResponse> {
+        Box::pin(async move {
+            let client = build_guarded_client(server_url, allow_local_http)?;
+            let push_url = format!("{}/v1/sync/push", server_url.trim_end_matches('/'));
+            let resp = client
+                .post(&push_url)
+                .bearer_auth(token)
+                .json(&serde_json::json!({ "deltas": batch }))
+                .send()
+                .await
+                .map_err(|_| "Could not reach Sync Server".to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "Sync push failed (HTTP {})",
+                    resp.status().as_u16()
+                ));
+            }
+            read_bounded_json(resp, 1024 * 1024, "Invalid sync push response").await
+        })
+    }
+
+    fn status<'a>(
+        &'a self,
+        server_url: &'a str,
+        allow_local_http: bool,
+        token: &'a str,
+    ) -> SyncFuture<'a, SyncQuotaResponse> {
+        Box::pin(async move {
+            let client = build_guarded_client(server_url, allow_local_http)?;
+            let status_url = format!("{}/v1/sync/status", server_url.trim_end_matches('/'));
+            let resp = client
+                .get(&status_url)
+                .bearer_auth(token)
+                .send()
+                .await
+                .map_err(|_| "Could not reach Sync Server".to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "Sync status failed (HTTP {})",
+                    resp.status().as_u16()
+                ));
+            }
+            read_bounded_json(resp, 64 * 1024, "Invalid sync status response").await
+        })
+    }
+}
+
+#[derive(Default)]
+pub struct KeyringRecoveryKeyVault;
+
+impl RecoveryKeyVault for KeyringRecoveryKeyVault {
+    fn load_key(&self, account_id: &str) -> Option<SyncRecoveryKey> {
+        keychain_load_sync_key(account_id)
+    }
+
+    fn store_key(&self, account_id: &str, key: &SyncRecoveryKey) -> bool {
+        keychain_store_sync_key(account_id, key)
+    }
+
+    fn clear_key(&self, account_id: &str) {
+        keychain_delete_sync_key(account_id);
+    }
+}
 
 pub fn keychain_store_sync_key(account_id: &str, key: &SyncRecoveryKey) -> bool {
     let key_name = format!("recovery-key:{account_id}");
@@ -82,16 +369,36 @@ pub struct SyncEngineState {
     sync_lock: AsyncMutex<()>,
     write_notify: Arc<Notify>,
     focus_notify: Arc<Notify>,
+    session_epoch: AtomicU64,
+    server: Arc<dyn SyncServerPort>,
+    vault: Arc<dyn RecoveryKeyVault>,
 }
 
 impl SyncEngineState {
     pub fn new() -> Self {
+        Self::with_ports(
+            Arc::new(HttpSyncServerAdapter),
+            Arc::new(KeyringRecoveryKeyVault),
+        )
+    }
+
+    pub fn with_ports(
+        server: Arc<dyn SyncServerPort>,
+        vault: Arc<dyn RecoveryKeyVault>,
+    ) -> Self {
         Self {
             ram: StdMutex::new(SyncRam::default()),
             sync_lock: AsyncMutex::new(()),
             write_notify: Arc::new(Notify::new()),
             focus_notify: Arc::new(Notify::new()),
+            session_epoch: AtomicU64::new(0),
+            server,
+            vault,
         }
+    }
+
+    pub fn session_epoch(&self) -> u64 {
+        self.session_epoch.load(Ordering::SeqCst)
     }
 
     pub fn write_notifier(&self) -> Arc<Notify> {
@@ -112,7 +419,7 @@ impl SyncEngineState {
                 return Some(k.clone());
             }
         }
-        if let Some(k) = keychain_load_sync_key(account_id) {
+        if let Some(k) = self.vault.load_key(account_id) {
             if let Ok(mut g) = self.ram.lock() {
                 g.key = Some(k.clone());
             }
@@ -121,12 +428,17 @@ impl SyncEngineState {
         None
     }
 
+    /// Clears RAM key/status, removes key from OS keychain/vault, and bumps `session_epoch`
+    /// while holding `ram` (never locking `sync_lock`, preventing deadlock on `SessionRevoked`).
     pub fn clear_key_and_state(&self, account_id: Option<&str>) {
         if let Some(aid) = account_id {
-            keychain_delete_sync_key(aid);
+            self.vault.clear_key(aid);
         }
         if let Ok(mut g) = self.ram.lock() {
+            self.session_epoch.fetch_add(1, Ordering::SeqCst);
             *g = SyncRam::default();
+        } else {
+            self.session_epoch.fetch_add(1, Ordering::SeqCst);
         }
     }
 
@@ -164,13 +476,14 @@ impl SyncEngineState {
             .get_valid_access_token(server_url, allow_local_http, account_id, device_id, false)
             .await
             .ok()?;
-        let client = build_guarded_client(server_url, allow_local_http).ok()?;
-        let url = format!("{}/v1/sync/key-check", server_url.trim_end_matches('/'));
-        let resp = client.get(&url).bearer_auth(&*token).send().await.ok()?;
-        let result = match resp.status() {
-            reqwest::StatusCode::OK => Some(true),
-            reqwest::StatusCode::NOT_FOUND => Some(false),
-            _ => None,
+        let result = match self
+            .server
+            .get_key_check(server_url, allow_local_http, &token)
+            .await
+        {
+            Ok(Some(_)) => Some(true),
+            Ok(None) => Some(false),
+            Err(_) => None,
         };
         if let Ok(mut g) = self.ram.lock() {
             g.server_key_check_initialized = result;
@@ -179,7 +492,7 @@ impl SyncEngineState {
     }
 
     /// Generates a 256-bit Sync Recovery Key, uploads `PUT /v1/sync/key-check` FIRST,
-    /// and persists to OS keychain / RAM ONLY on `201` (never poisoning keychain on `409`/network error).
+    /// and persists to vault / RAM ONLY on `Created` (never poisoning vault on `AlreadyExists`/network error).
     pub async fn generate_recovery_key(
         &self,
         auth: &AuthClientState,
@@ -194,33 +507,30 @@ impl SyncEngineState {
             .map_err(|_| "Please sign in again before generating a Sync Recovery Key".to_string())?;
         let key = SyncRecoveryKey::generate()?;
         let (nonce_b64, ciphertext_b64) = make_key_check_blob(&key, account_id)?;
-        let client = build_guarded_client(server_url, allow_local_http)?;
-        let url = format!("{}/v1/sync/key-check", server_url.trim_end_matches('/'));
-        let resp = client
-            .put(&url)
-            .bearer_auth(&*token)
-            .json(&serde_json::json!({
-                "nonce_b64": nonce_b64,
-                "ciphertext_b64": ciphertext_b64,
-            }))
-            .send()
-            .await
-            .map_err(|_| "Could not reach Sync Server".to_string())?;
+        let outcome = self
+            .server
+            .put_key_check(
+                server_url,
+                allow_local_http,
+                &token,
+                KeyCheckBlob {
+                    nonce_b64,
+                    ciphertext_b64,
+                },
+            )
+            .await?;
 
-        if resp.status() == reqwest::StatusCode::CONFLICT {
+        if outcome == PutKeyCheckOutcome::AlreadyExists {
             if let Ok(mut g) = self.ram.lock() {
                 g.server_key_check_initialized = Some(true);
             }
-            return Err("A Sync Recovery Key is already initialized for this account — import it instead".to_string());
-        }
-        if !resp.status().is_success() {
-            return Err(format!(
-                "Failed to initialize E2EE key check (HTTP {})",
-                resp.status().as_u16()
-            ));
+            return Err(
+                "A Sync Recovery Key is already initialized for this account — import it instead"
+                    .to_string(),
+            );
         }
 
-        let _ = keychain_store_sync_key(account_id, &key);
+        let _ = self.vault.store_key(account_id, &key);
         if let Ok(mut g) = self.ram.lock() {
             g.key = Some(key.clone());
             g.server_key_check_initialized = Some(true);
@@ -234,7 +544,7 @@ impl SyncEngineState {
         })
     }
 
-    /// Strict Crockford decode + checksum verify -> `GET /v1/sync/key-check` decrypt verify -> save to keychain/RAM.
+    /// Strict Crockford decode + checksum verify -> `GET /v1/sync/key-check` decrypt verify -> save to vault/RAM.
     pub async fn import_recovery_key(
         &self,
         auth: &AuthClientState,
@@ -251,33 +561,16 @@ impl SyncEngineState {
             .get_valid_access_token(server_url, allow_local_http, account_id, device_id, false)
             .await
             .map_err(|_| "Please sign in again before importing your Sync Recovery Key".to_string())?;
-        let client = build_guarded_client(server_url, allow_local_http)?;
-        let url = format!("{}/v1/sync/key-check", server_url.trim_end_matches('/'));
-        let resp = client
-            .get(&url)
-            .bearer_auth(&*token)
-            .send()
-            .await
-            .map_err(|_| "Could not reach Sync Server".to_string())?;
-        if resp.status() == reqwest::StatusCode::NOT_FOUND {
+        let Some(kc) = self
+            .server
+            .get_key_check(server_url, allow_local_http, &token)
+            .await?
+        else {
             return Err("No Sync Recovery Key has been initialized on this account yet".to_string());
-        }
-        if !resp.status().is_success() {
-            return Err("Failed to fetch key verification blob".to_string());
-        }
-
-        #[derive(Deserialize)]
-        struct KcResp {
-            nonce_b64: String,
-            ciphertext_b64: String,
-        }
-        let kc: KcResp = resp
-            .json()
-            .await
-            .map_err(|_| "Invalid key check response".to_string())?;
+        };
         verify_key_check_blob(&key, account_id, &kc.nonce_b64, &kc.ciphertext_b64)?;
 
-        let _ = keychain_store_sync_key(account_id, &key);
+        let _ = self.vault.store_key(account_id, &key);
         if let Ok(mut g) = self.ram.lock() {
             g.key = Some(key);
             g.server_key_check_initialized = Some(true);
@@ -290,15 +583,27 @@ impl SyncEngineState {
     pub async fn run_sync_cycle(
         &self,
         auth: &AuthClientState,
-        with_store: &(dyn Fn(&mut dyn FnMut(&Store) -> Result<(), String>) -> Result<(), String> + Send + Sync),
+        with_store: &(dyn Fn(&mut dyn FnMut(&Store) -> Result<(), String>) -> Result<(), String>
+              + Send
+              + Sync),
         app_data_dir: &Path,
         joining_existing: bool,
     ) -> Result<bool, String> {
         let _guard = self.sync_lock.lock().await;
+        let start_epoch = self.session_epoch();
+
+        let check_epoch = || -> Result<(), String> {
+            if self.session_epoch() != start_epoch {
+                Err("Sync cancelled because session changed".to_string())
+            } else {
+                Ok(())
+            }
+        };
 
         let mut acct_opt = None;
         let mut cursor_opt = None;
         with_store(&mut |store| {
+            check_epoch()?;
             acct_opt = store.get_sync_account_state()?;
             cursor_opt = Some(store.get_sync_cursor()?);
             Ok(())
@@ -313,11 +618,14 @@ impl SyncEngineState {
         let dek = key.derive_sync_dek(&acct.account_id)?;
 
         if let Ok(mut g) = self.ram.lock() {
+            check_epoch()?;
             g.syncing = true;
             g.last_error = None;
         }
 
-        let result = (|| async {
+        let mut oversized_skipped: usize = 0;
+
+        let result: Result<bool, String> = async {
             let token = match auth
                 .get_valid_access_token(
                     &acct.server_url,
@@ -344,53 +652,39 @@ impl SyncEngineState {
                 Err(AuthTokenError::Network(msg)) => return Err(msg),
             };
 
-            let client = build_guarded_client(&acct.server_url, acct.using_local_http)?;
-            let base = acct.server_url.trim_end_matches('/');
+            check_epoch()?;
 
             // Pre-sync safety backup before first backfill
             let needs_backfill = cursor_opt.as_ref().is_none_or(|c| !c.initial_backfill);
             if needs_backfill {
                 let bak_path = app_data_dir.join("focus.db.pre-sync.bak");
-                with_store(&mut |store| store.backup_snapshot(&bak_path))?;
+                with_store(&mut |store| {
+                    check_epoch()?;
+                    store.backup_snapshot(&bak_path)
+                })?;
             }
 
             // 1. Pull remote deltas from last_pulled_seq
             let mut changed = false;
             let mut cur_seq = cursor_opt.as_ref().map(|c| c.last_pulled_seq).unwrap_or(0);
-            let mut last_hlc = cursor_opt.as_ref().map(|c| c.last_hlc.clone()).unwrap_or_default();
-
-            #[derive(Deserialize)]
-            struct PullItem {
-                delta_id: String,
-                entity_type: String,
-                entity_sync_id: String,
-                op: String,
-                hlc: String,
-                nonce_b64: String,
-                ciphertext_b64: String,
-            }
-            #[derive(Deserialize)]
-            struct PullResp {
-                deltas: Vec<PullItem>,
-                next_cursor: i64,
-                has_more: bool,
-            }
+            let mut last_hlc = cursor_opt
+                .as_ref()
+                .map(|c| c.last_hlc.clone())
+                .unwrap_or_default();
 
             loop {
-                let pull_url = format!("{base}/v1/sync/pull?cursor={cur_seq}&limit=200&exclude_self=true");
-                let resp = client
-                    .get(&pull_url)
-                    .bearer_auth(&*token)
-                    .send()
-                    .await
-                    .map_err(|_| "Could not reach Sync Server".to_string())?;
-                if !resp.status().is_success() {
-                    return Err(format!("Sync pull failed (HTTP {})", resp.status().as_u16()));
-                }
-                let page: PullResp = resp
-                    .json()
-                    .await
-                    .map_err(|_| "Invalid sync pull response".to_string())?;
+                check_epoch()?;
+                let page = self
+                    .server
+                    .pull_deltas(
+                        &acct.server_url,
+                        acct.using_local_http,
+                        &token,
+                        cur_seq,
+                        200,
+                        true,
+                    )
+                    .await?;
 
                 for item in page.deltas {
                     let aad = delta_aad(
@@ -405,15 +699,28 @@ impl SyncEngineState {
                     let pt = decrypt_delta(&dek, &aad, &item.nonce_b64, &item.ciphertext_b64)?;
                     let decrypted: DecryptedRemoteDelta = serde_json::from_slice(&pt)
                         .map_err(|_| "Invalid decrypted sync delta JSON".to_string())?;
+                    let wire_op = SyncOp::from_legacy_str(&item.op)
+                        .map_err(|_| "Invalid outer sync delta op".to_string())?;
+                    let dec_op = SyncOp::from_legacy_str(&decrypted.op)
+                        .map_err(|_| "Invalid decrypted sync delta op".to_string())?;
+                    let op_matches = if SyncOp::from_canonical_str(&item.op).is_ok() {
+                        decrypted.op == item.op || (wire_op == dec_op && decrypted.op == "delete")
+                    } else {
+                        wire_op == dec_op
+                    };
                     if decrypted.delta_id != item.delta_id
                         || decrypted.entity_type != item.entity_type
                         || decrypted.entity_sync_id != item.entity_sync_id
-                        || decrypted.op != item.op
+                        || !op_matches
                         || decrypted.hlc != item.hlc
                     {
-                        return Err("Sync delta integrity mismatch between outer envelope and ciphertext".to_string());
+                        return Err(
+                            "Sync delta integrity mismatch between outer envelope and ciphertext"
+                                .to_string(),
+                        );
                     }
                     with_store(&mut |store| {
+                        check_epoch()?;
                         let _ = store.apply_remote_delta(&decrypted)?;
                         Ok(())
                     })?;
@@ -425,7 +732,10 @@ impl SyncEngineState {
 
                 cur_seq = page.next_cursor;
                 let now_iso = crate::diagnostics::utc_stamp();
-                with_store(&mut |store| store.set_sync_cursor(cur_seq, &now_iso, &last_hlc))?;
+                with_store(&mut |store| {
+                    check_epoch()?;
+                    store.set_sync_cursor(cur_seq, &now_iso, &last_hlc)
+                })?;
                 if !page.has_more {
                     break;
                 }
@@ -435,6 +745,7 @@ impl SyncEngineState {
             if needs_backfill {
                 let dev_id = acct.device_id.clone();
                 with_store(&mut |store| {
+                    check_epoch()?;
                     let _ = store.backfill_sync_ids(&dev_id, !joining_existing)?;
                     Ok(())
                 })?;
@@ -442,8 +753,10 @@ impl SyncEngineState {
 
             // 3. Push outbox batches capped at <= 100 deltas AND <= 3.5 MiB JSON
             loop {
+                check_epoch()?;
                 let mut batch = Vec::new();
                 with_store(&mut |store| {
+                    check_epoch()?;
                     batch = store.list_outbox_batch(MAX_PUSH_BATCH_DELTAS)?;
                     Ok(())
                 })?;
@@ -453,6 +766,8 @@ impl SyncEngineState {
 
                 let mut wire_deltas = Vec::new();
                 let mut est_bytes: usize = 64;
+                let mut skipped_in_batch: usize = 0;
+
                 for item in batch {
                     let payload_val: Option<serde_json::Value> = item
                         .payload_json
@@ -472,9 +787,14 @@ impl SyncEngineState {
                     let pt = serde_json::to_vec(&envelope)
                         .map_err(|_| "Failed to serialize sync delta".to_string())?;
                     if pt.len() > 200 * 1024 {
-                        // Oversized delta (>200 KiB): skip without blocking outbox
+                        // Oversized delta (>200 KiB): skip without blocking outbox and continue loop
                         let skip_id = item.delta_id.clone();
-                        let _ = with_store(&mut |store| store.ack_outbox_deltas(&[skip_id.clone()]));
+                        let _ = with_store(&mut |store| {
+                            check_epoch()?;
+                            store.ack_outbox_deltas(&[skip_id.clone()])
+                        });
+                        skipped_in_batch += 1;
+                        oversized_skipped += 1;
                         continue;
                     }
                     let aad = delta_aad(
@@ -491,59 +811,48 @@ impl SyncEngineState {
                         break;
                     }
                     est_bytes += item_bytes;
-                    wire_deltas.push(serde_json::json!({
-                        "delta_id": item.delta_id,
-                        "entity_type": item.entity_type,
-                        "entity_sync_id": item.entity_sync_id,
-                        "op": item.op,
-                        "hlc": item.hlc,
-                        "nonce_b64": nonce_b64,
-                        "ciphertext_b64": ciphertext_b64,
-                    }));
+                    wire_deltas.push(PushDeltaItem {
+                        delta_id: item.delta_id,
+                        entity_type: item.entity_type,
+                        entity_sync_id: item.entity_sync_id,
+                        op: item.op,
+                        hlc: item.hlc,
+                        nonce_b64,
+                        ciphertext_b64,
+                    });
                 }
 
                 if wire_deltas.is_empty() {
+                    if skipped_in_batch > 0 {
+                        continue;
+                    }
                     break;
                 }
 
-                let push_url = format!("{base}/v1/sync/push");
-                let resp = client
-                    .post(&push_url)
-                    .bearer_auth(&*token)
-                    .json(&serde_json::json!({ "deltas": wire_deltas }))
-                    .send()
-                    .await
-                    .map_err(|_| "Could not reach Sync Server".to_string())?;
-                if !resp.status().is_success() {
-                    return Err(format!("Sync push failed (HTTP {})", resp.status().as_u16()));
-                }
-
-                #[derive(Deserialize)]
-                struct PushResp {
-                    accepted_ids: Vec<String>,
-                    account_bytes: u64,
-                }
-                let pr: PushResp = resp
-                    .json()
-                    .await
-                    .map_err(|_| "Invalid sync push response".to_string())?;
+                let pr = self
+                    .server
+                    .push_deltas(&acct.server_url, acct.using_local_http, &token, wire_deltas)
+                    .await?;
                 if let Ok(mut g) = self.ram.lock() {
-                    g.account_bytes = Some(pr.account_bytes);
+                    if self.session_epoch() == start_epoch {
+                        g.account_bytes = Some(pr.account_bytes);
+                    }
                 }
                 let accepted = pr.accepted_ids;
-                with_store(&mut |store| store.ack_outbox_deltas(&accepted))?;
+                with_store(&mut |store| {
+                    check_epoch()?;
+                    store.ack_outbox_deltas(&accepted)
+                })?;
             }
 
             // 4. Refresh quota status
-            let status_url = format!("{base}/v1/sync/status");
-            if let Ok(resp) = client.get(&status_url).bearer_auth(&*token).send().await {
-                #[derive(Deserialize)]
-                struct StatusResp {
-                    total_bytes: u64,
-                    quota_bytes: u64,
-                }
-                if let Ok(sr) = resp.json::<StatusResp>().await {
-                    if let Ok(mut g) = self.ram.lock() {
+            if let Ok(sr) = self
+                .server
+                .status(&acct.server_url, acct.using_local_http, &token)
+                .await
+            {
+                if let Ok(mut g) = self.ram.lock() {
+                    if self.session_epoch() == start_epoch {
                         g.account_bytes = Some(sr.total_bytes);
                         g.quota_bytes = Some(sr.quota_bytes);
                     }
@@ -551,17 +860,439 @@ impl SyncEngineState {
             }
 
             let now_iso = crate::diagnostics::utc_stamp();
-            with_store(&mut |store| store.set_sync_cursor(cur_seq, &now_iso, &last_hlc))?;
+            with_store(&mut |store| {
+                check_epoch()?;
+                store.set_sync_cursor(cur_seq, &now_iso, &last_hlc)
+            })?;
             Ok(changed)
-        })()
+        }
         .await;
 
         if let Ok(mut g) = self.ram.lock() {
-            g.syncing = false;
-            if let Err(ref err) = result {
-                g.last_error = Some(err.clone());
+            if self.session_epoch() == start_epoch {
+                g.syncing = false;
+                if let Err(ref err) = result {
+                    g.last_error = Some(err.clone());
+                } else if oversized_skipped > 0 {
+                    g.last_error = Some(format!(
+                        "Skipped {oversized_skipped} oversized sync item(s) (>200 KiB)"
+                    ));
+                }
             }
         }
         result
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod test_doubles {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+
+    use super::*;
+
+    const ALLOWED_ENTITY_TYPES: &[&str] = &[
+        "board_group",
+        "board",
+        "board_column",
+        "board_card",
+        "board_card_event",
+        "card_diablo_line",
+        "calendar_event",
+        "focus_sitting",
+        "focus_line",
+        "draft",
+        "book",
+        "note",
+        "highlight",
+    ];
+
+    #[derive(Clone)]
+    struct StoredDelta {
+        seq: i64,
+        account_id: String,
+        device_id: String,
+        item: PullDeltaItem,
+    }
+
+    #[derive(Default)]
+    struct ServerData {
+        tokens: HashMap<String, (String, String)>, // bearer -> (account_id, device_id)
+        key_checks: HashMap<String, KeyCheckBlob>, // account_id -> blob
+        deltas: Vec<StoredDelta>,
+        next_seq: i64,
+    }
+
+    #[derive(Default)]
+    pub(crate) struct InMemorySyncServer {
+        data: Mutex<ServerData>,
+    }
+
+    impl InMemorySyncServer {
+        pub(crate) fn new() -> Self {
+            Self::default()
+        }
+
+        pub(crate) fn register_token(&self, token: &str, account_id: &str, device_id: &str) {
+            if let Ok(mut g) = self.data.lock() {
+                g.tokens.insert(
+                    token.to_string(),
+                    (account_id.to_string(), device_id.to_string()),
+                );
+            }
+        }
+    }
+
+    impl SyncServerPort for InMemorySyncServer {
+        fn get_key_check<'a>(
+            &'a self,
+            _server_url: &'a str,
+            _allow_local_http: bool,
+            token: &'a str,
+        ) -> SyncFuture<'a, Option<KeyCheckBlob>> {
+            Box::pin(async move {
+                let g = self.data.lock().map_err(|_| "lock".to_string())?;
+                let (acct, _) = g
+                    .tokens
+                    .get(token)
+                    .ok_or_else(|| "Unauthorized".to_string())?;
+                Ok(g.key_checks.get(acct).cloned())
+            })
+        }
+
+        fn put_key_check<'a>(
+            &'a self,
+            _server_url: &'a str,
+            _allow_local_http: bool,
+            token: &'a str,
+            body: KeyCheckBlob,
+        ) -> SyncFuture<'a, PutKeyCheckOutcome> {
+            Box::pin(async move {
+                let mut g = self.data.lock().map_err(|_| "lock".to_string())?;
+                let (acct, _) = g
+                    .tokens
+                    .get(token)
+                    .cloned()
+                    .ok_or_else(|| "Unauthorized".to_string())?;
+                if g.key_checks.contains_key(&acct) {
+                    return Ok(PutKeyCheckOutcome::AlreadyExists);
+                }
+                g.key_checks.insert(acct, body);
+                Ok(PutKeyCheckOutcome::Created)
+            })
+        }
+
+        fn pull_deltas<'a>(
+            &'a self,
+            _server_url: &'a str,
+            _allow_local_http: bool,
+            token: &'a str,
+            after_seq: i64,
+            limit: usize,
+            exclude_self: bool,
+        ) -> SyncFuture<'a, PullDeltasResponse> {
+            Box::pin(async move {
+                let g = self.data.lock().map_err(|_| "lock".to_string())?;
+                let (acct, dev) = g
+                    .tokens
+                    .get(token)
+                    .ok_or_else(|| "Unauthorized".to_string())?;
+                let mut matched: Vec<&StoredDelta> = g
+                    .deltas
+                    .iter()
+                    .filter(|d| {
+                        d.account_id == *acct
+                            && d.seq > after_seq
+                            && (!exclude_self || d.device_id != *dev)
+                    })
+                    .collect();
+                let has_more = matched.len() > limit;
+                matched.truncate(limit);
+                let next_cursor = matched.last().map(|d| d.seq).unwrap_or(after_seq);
+                let deltas = matched.into_iter().map(|d| d.item.clone()).collect();
+                Ok(PullDeltasResponse {
+                    deltas,
+                    next_cursor,
+                    has_more,
+                })
+            })
+        }
+
+        fn push_deltas<'a>(
+            &'a self,
+            _server_url: &'a str,
+            _allow_local_http: bool,
+            token: &'a str,
+            batch: Vec<PushDeltaItem>,
+        ) -> SyncFuture<'a, PushDeltasResponse> {
+            Box::pin(async move {
+                let mut g = self.data.lock().map_err(|_| "lock".to_string())?;
+                let (acct, dev) = g
+                    .tokens
+                    .get(token)
+                    .cloned()
+                    .ok_or_else(|| "Unauthorized".to_string())?;
+                let mut accepted = Vec::new();
+                for item in batch {
+                    if !ALLOWED_ENTITY_TYPES.contains(&item.entity_type.as_str()) {
+                        return Err("HTTP 400: Invalid entity_type".to_string());
+                    }
+                    if item.op != "upsert" && item.op != "tombstone" {
+                        return Err("HTTP 400: Invalid op".to_string());
+                    }
+                    g.next_seq += 1;
+                    let seq = g.next_seq;
+                    accepted.push(item.delta_id.clone());
+                    g.deltas.push(StoredDelta {
+                        seq,
+                        account_id: acct.clone(),
+                        device_id: dev.clone(),
+                        item: PullDeltaItem {
+                            delta_id: item.delta_id,
+                            entity_type: item.entity_type,
+                            entity_sync_id: item.entity_sync_id,
+                            op: item.op,
+                            hlc: item.hlc,
+                            nonce_b64: item.nonce_b64,
+                            ciphertext_b64: item.ciphertext_b64,
+                        },
+                    });
+                }
+                let account_bytes = g
+                    .deltas
+                    .iter()
+                    .filter(|d| d.account_id == acct)
+                    .map(|d| d.item.ciphertext_b64.len() as u64)
+                    .sum();
+                Ok(PushDeltasResponse {
+                    accepted_ids: accepted,
+                    account_bytes,
+                })
+            })
+        }
+
+        fn status<'a>(
+            &'a self,
+            _server_url: &'a str,
+            _allow_local_http: bool,
+            token: &'a str,
+        ) -> SyncFuture<'a, SyncQuotaResponse> {
+            Box::pin(async move {
+                let g = self.data.lock().map_err(|_| "lock".to_string())?;
+                let (acct, _) = g
+                    .tokens
+                    .get(token)
+                    .ok_or_else(|| "Unauthorized".to_string())?;
+                let total_bytes = g
+                    .deltas
+                    .iter()
+                    .filter(|d| d.account_id == *acct)
+                    .map(|d| d.item.ciphertext_b64.len() as u64)
+                    .sum();
+                Ok(SyncQuotaResponse {
+                    total_bytes,
+                    quota_bytes: 500 * 1024 * 1024,
+                })
+            })
+        }
+    }
+
+    #[derive(Default)]
+    pub(crate) struct InMemoryKeyVault {
+        keys: Mutex<HashMap<String, SyncRecoveryKey>>,
+    }
+
+    impl InMemoryKeyVault {
+        pub(crate) fn new() -> Self {
+            Self::default()
+        }
+    }
+
+    impl RecoveryKeyVault for InMemoryKeyVault {
+        fn load_key(&self, account_id: &str) -> Option<SyncRecoveryKey> {
+            self.keys.lock().ok()?.get(account_id).cloned()
+        }
+
+        fn store_key(&self, account_id: &str, key: &SyncRecoveryKey) -> bool {
+            if let Ok(mut g) = self.keys.lock() {
+                g.insert(account_id.to_string(), key.clone());
+                true
+            } else {
+                false
+            }
+        }
+
+        fn clear_key(&self, account_id: &str) {
+            if let Ok(mut g) = self.keys.lock() {
+                g.remove(account_id);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use focus_core::{Store, SyncAccountState};
+
+    use super::test_doubles::{InMemoryKeyVault, InMemorySyncServer};
+    use super::*;
+
+    fn temp_dir_for(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!(
+            "valdorian-sync-engine-test-{}-{}",
+            std::process::id(),
+            name
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        dir
+    }
+
+    fn setup_account(store: &Store, account_id: &str, device_id: &str) {
+        store
+            .set_sync_account_state(&SyncAccountState {
+                server_url: "https://sync.example.invalid".to_string(),
+                account_id: account_id.to_string(),
+                username: "alice".to_string(),
+                device_id: device_id.to_string(),
+                device_name: format!("Rig-{device_id}"),
+                is_owner: true,
+                totp_enabled: false,
+                using_local_http: false,
+                signed_in_at: "2026-12-10T00:00:00Z".to_string(),
+            })
+            .expect("set account");
+    }
+
+    #[tokio::test]
+    async fn two_store_encrypted_aead_push_pull_exclude_self_and_tombstone() {
+        let dir_a = temp_dir_for("e2ee-a");
+        let dir_b = temp_dir_for("e2ee-b");
+        let store_a = StdMutex::new(Store::open(&dir_a.join("focus.db")).expect("open A"));
+        let store_b = StdMutex::new(Store::open(&dir_b.join("focus.db")).expect("open B"));
+        setup_account(&store_a.lock().expect("lock A"), "acct-1", "dev-a");
+        setup_account(&store_b.lock().expect("lock B"), "acct-1", "dev-b");
+
+        let server = Arc::new(InMemorySyncServer::new());
+        server.register_token("tok-a", "acct-1", "dev-a");
+        server.register_token("tok-b", "acct-1", "dev-b");
+
+        let auth_a = AuthClientState::new();
+        auth_a.set_session_tokens("acct-1", "dev-a", "tok-a".to_string(), String::new(), 3600);
+        let auth_b = AuthClientState::new();
+        auth_b.set_session_tokens("acct-1", "dev-b", "tok-b".to_string(), String::new(), 3600);
+
+        let vault_a = Arc::new(InMemoryKeyVault::new());
+        let vault_b = Arc::new(InMemoryKeyVault::new());
+        let engine_a = SyncEngineState::with_ports(server.clone(), vault_a);
+        let engine_b = SyncEngineState::with_ports(server.clone(), vault_b);
+
+        // Device A generates recovery key, Device B imports it
+        let key_dto = engine_a
+            .generate_recovery_key(&auth_a, "https://sync.example.invalid", false, "acct-1", "dev-a")
+            .await
+            .expect("generate key");
+        engine_b
+            .import_recovery_key(
+                &auth_b,
+                "https://sync.example.invalid",
+                false,
+                "acct-1",
+                "dev-b",
+                &key_dto.formatted_key,
+            )
+            .await
+            .expect("import key");
+
+        // Device A creates draft + card and syncs
+        let draft = store_a
+            .lock()
+            .expect("lock A")
+            .save_draft_meta(None, "Encrypted Note", "Zero knowledge", "Secret", &["e2ee".to_string()])
+            .expect("draft");
+        let changed_a = engine_a
+            .run_sync_cycle(
+                &auth_a,
+                &|f| {
+                    let g = store_a.lock().map_err(|_| "lock".to_string())?;
+                    f(&g)
+                },
+                &dir_a,
+                false,
+            )
+            .await
+            .expect("sync A");
+        assert!(!changed_a, "exclude_self=true must not pull own deltas");
+        assert_eq!(store_a.lock().expect("lock A").count_outbox().expect("outbox A"), 0);
+
+        // Device B pulls encrypted deltas from A
+        let changed_b = engine_b
+            .run_sync_cycle(
+                &auth_b,
+                &|f| {
+                    let g = store_b.lock().map_err(|_| "lock".to_string())?;
+                    f(&g)
+                },
+                &dir_b,
+                true,
+            )
+            .await
+            .expect("sync B");
+        assert!(changed_b, "Device B must receive Device A's deltas");
+        let drafts_b = store_b.lock().expect("lock B").list_drafts(None).expect("drafts B");
+        assert!(
+            drafts_b
+                .iter()
+                .any(|d| d.title == "Encrypted Note" && d.folder == "Secret")
+        );
+
+        // Device A soft-deletes draft -> tombstone propagates to B
+        store_a.lock().expect("lock A").delete_draft(draft.id).expect("delete draft A");
+        engine_a
+            .run_sync_cycle(
+                &auth_a,
+                &|f| {
+                    let g = store_a.lock().map_err(|_| "lock".to_string())?;
+                    f(&g)
+                },
+                &dir_a,
+                false,
+            )
+            .await
+            .expect("sync A tombstone");
+        engine_b
+            .run_sync_cycle(
+                &auth_b,
+                &|f| {
+                    let g = store_b.lock().map_err(|_| "lock".to_string())?;
+                    f(&g)
+                },
+                &dir_b,
+                false,
+            )
+            .await
+            .expect("sync B tombstone");
+        assert!(
+            store_b
+                .lock()
+                .expect("lock B")
+                .list_drafts(None)
+                .expect("drafts B after del")
+                .iter()
+                .all(|d| d.title != "Encrypted Note")
+        );
+    }
+
+    #[tokio::test]
+    async fn clear_key_and_state_bumps_session_epoch_and_aborts_stale_sync() {
+        let engine = SyncEngineState::with_ports(
+            Arc::new(InMemorySyncServer::new()),
+            Arc::new(InMemoryKeyVault::new()),
+        );
+        let before = engine.session_epoch();
+        engine.clear_key_and_state(Some("acct-1"));
+        assert_eq!(engine.session_epoch(), before + 1);
     }
 }

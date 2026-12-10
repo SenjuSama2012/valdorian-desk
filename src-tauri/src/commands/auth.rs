@@ -843,7 +843,9 @@ pub(crate) async fn sync_generate_recovery_key(
             &st.device_id,
         )
         .await?;
-    let _ = app.emit("desk://sync-updated", ());
+    if !lock.is_locked() {
+        let _ = app.emit("desk://sync-updated", ());
+    }
     Ok(dto)
 }
 
@@ -881,7 +883,9 @@ pub(crate) async fn sync_import_recovery_key(
             true,
         )
         .await;
-    let _ = app.emit("desk://sync-updated", ());
+    if !lock.is_locked() {
+        let _ = app.emit("desk://sync-updated", ());
+    }
     host.with_store(|s| Ok(sync.snapshot_status(s)))
 }
 
@@ -906,7 +910,9 @@ pub(crate) async fn sync_now(
             false,
         )
         .await?;
-    let _ = app.emit("desk://sync-updated", ());
+    if !lock.is_locked() {
+        let _ = app.emit("desk://sync-updated", ());
+    }
     host.with_store(|s| Ok(sync.snapshot_status(s)))
 }
 

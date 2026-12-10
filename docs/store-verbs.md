@@ -206,3 +206,7 @@ Each line is the method name, what it does in plain words, and the day it appear
 - `clear_agent_messages` — Deletes local messages in one agent's direct thread while preserving its Hermes session id. Landed 2026-12-09.
 - `clear_room_messages` — Deletes local messages in one room while preserving seated agents and their Hermes sessions. Landed 2026-12-09.
 - `clear_scoped_thread_messages` — Deletes local messages in one scoped drawer thread while preserving its Hermes session id. Landed 2026-12-09.
+
+## Architecture Deepening (Phase 6)
+
+- `board_card` — Looks up a single non-deleted board card (on a non-deleted board) directly by id. Landed 2026-12-10.

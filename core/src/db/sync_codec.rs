@@ -1,0 +1,1141 @@
+use std::net::{Ipv4Addr, Ipv6Addr};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Deserializer, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use url::{Host, Url};
+
+pub const CANONICAL_FOCUS_SITTING_SYNC_ID: &str = "singleton:focus-sitting:1";
+pub const LEGACY_FOCUS_SITTING_SYNC_ID: &str = "seed:focus-sitting:main";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SyncOp {
+    Upsert,
+    Tombstone,
+}
+
+impl SyncOp {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Upsert => "upsert",
+            Self::Tombstone => "tombstone",
+        }
+    }
+
+    pub fn from_canonical_str(raw: &str) -> Result<Self, String> {
+        match raw {
+            "upsert" => Ok(Self::Upsert),
+            "tombstone" => Ok(Self::Tombstone),
+            _ => Err("Invalid sync op".to_string()),
+        }
+    }
+
+    pub fn from_legacy_str(raw: &str) -> Result<Self, String> {
+        match raw {
+            "upsert" => Ok(Self::Upsert),
+            "tombstone" | "delete" => Ok(Self::Tombstone),
+            _ => Err("Invalid sync op".to_string()),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum EntityType {
+    BoardGroup,
+    Board,
+    BoardColumn,
+    BoardCard,
+    BoardCardEvent,
+    CardDiabloLine,
+    CalendarEvent,
+    FocusSitting,
+    FocusLine,
+    Draft,
+    Book,
+    Note,
+    Highlight,
+}
+
+impl EntityType {
+    /// All 13 synced entities in topological parent-first order.
+    pub const ALL: [EntityType; 13] = [
+        Self::BoardGroup,
+        Self::FocusLine,
+        Self::Draft,
+        Self::Book,
+        Self::CalendarEvent,
+        Self::Board,
+        Self::Note,
+        Self::BoardColumn,
+        Self::Highlight,
+        Self::BoardCard,
+        Self::BoardCardEvent,
+        Self::CardDiabloLine,
+        Self::FocusSitting,
+    ];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::BoardGroup => "board_group",
+            Self::Board => "board",
+            Self::BoardColumn => "board_column",
+            Self::BoardCard => "board_card",
+            Self::BoardCardEvent => "board_card_event",
+            Self::CardDiabloLine => "card_diablo_line",
+            Self::CalendarEvent => "calendar_event",
+            Self::FocusSitting => "focus_sitting",
+            Self::FocusLine => "focus_line",
+            Self::Draft => "draft",
+            Self::Book => "book",
+            Self::Note => "note",
+            Self::Highlight => "highlight",
+        }
+    }
+
+    pub fn from_str(raw: &str) -> Result<Self, String> {
+        match raw {
+            "board_group" => Ok(Self::BoardGroup),
+            "board" => Ok(Self::Board),
+            "board_column" => Ok(Self::BoardColumn),
+            "board_card" => Ok(Self::BoardCard),
+            "board_card_event" => Ok(Self::BoardCardEvent),
+            "card_diablo_line" => Ok(Self::CardDiabloLine),
+            "calendar_event" => Ok(Self::CalendarEvent),
+            "focus_sitting" => Ok(Self::FocusSitting),
+            "focus_line" => Ok(Self::FocusLine),
+            "draft" => Ok(Self::Draft),
+            "book" => Ok(Self::Book),
+            "note" => Ok(Self::Note),
+            "highlight" => Ok(Self::Highlight),
+            _ => Err("Unknown sync entity_type".to_string()),
+        }
+    }
+
+    pub fn topo_tier(self) -> i64 {
+        match self {
+            Self::BoardGroup
+            | Self::FocusLine
+            | Self::Draft
+            | Self::Book
+            | Self::CalendarEvent => 1,
+            Self::Board | Self::Note => 2,
+            Self::BoardColumn | Self::Highlight => 3,
+            Self::BoardCard => 4,
+            Self::BoardCardEvent | Self::CardDiabloLine | Self::FocusSitting => 5,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardGroupPayload {
+    pub name: String,
+    #[serde(default)]
+    pub position: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardPayload {
+    pub name: String,
+    #[serde(default)]
+    pub group_sync_id: Option<String>,
+    #[serde(default)]
+    pub position: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardColumnPayload {
+    pub board_sync_id: String,
+    pub name: String,
+    #[serde(default)]
+    pub position: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+fn deserialize_card_priority<'de, D>(deserializer: D) -> Result<Option<i64>, D::Error>
+where
+    D: Deserializer<'de>,
+{
+    let val = Option::<Value>::deserialize(deserializer)?;
+    let Some(v) = val else {
+        return Ok(None);
+    };
+    match v {
+        Value::Null => Ok(None),
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                if (1..=99).contains(&i) {
+                    Ok(Some(i))
+                } else {
+                    Ok(None)
+                }
+            } else {
+                Ok(None)
+            }
+        }
+        Value::String(s) => match s.trim().to_ascii_lowercase().as_str() {
+            "high" => Ok(Some(1)),
+            "medium" => Ok(Some(2)),
+            "low" => Ok(Some(3)),
+            "normal" | "" => Ok(None),
+            other => match other.parse::<i64>() {
+                Ok(i) if (1..=99).contains(&i) => Ok(Some(i)),
+                _ => Ok(None),
+            },
+        },
+        _ => Ok(None),
+    }
+}
+
+pub fn normalize_assignee(raw: Option<&str>) -> Option<String> {
+    match raw.map(str::trim) {
+        Some("default") => Some("default".to_string()),
+        Some("frey") => Some("frey".to_string()),
+        Some("gabiru") => Some("gabiru".to_string()),
+        _ => None,
+    }
+}
+
+pub fn normalize_cadence(raw: Option<&str>) -> Option<String> {
+    match raw.map(str::trim) {
+        Some("day") => Some("day".to_string()),
+        Some("week") => Some("week".to_string()),
+        Some("month") => Some("month".to_string()),
+        _ => None,
+    }
+}
+
+pub fn normalize_card_type(raw: &str) -> &'static str {
+    match raw.trim() {
+        "advanced" => "advanced",
+        _ => "simple",
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardCardPayload {
+    pub board_sync_id: String,
+    pub column_sync_id: String,
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub description: Option<String>,
+    #[serde(default)]
+    pub position: i64,
+    #[serde(default)]
+    pub lane: String,
+    #[serde(default)]
+    pub card_date: Option<String>,
+    #[serde(default)]
+    pub at_time: Option<String>,
+    #[serde(default = "default_card_type")]
+    pub card_type: String,
+    #[serde(default)]
+    pub completed_at: Option<String>,
+    #[serde(default)]
+    pub archived_at: Option<String>,
+    #[serde(default)]
+    pub diablo_marked_at: Option<String>,
+    #[serde(default)]
+    pub cadence: Option<String>,
+    #[serde(default)]
+    pub assignee: Option<String>,
+    #[serde(default, deserialize_with = "deserialize_card_priority")]
+    pub priority: Option<i64>,
+    #[serde(default)]
+    pub remind_minutes: Option<i64>,
+    #[serde(default)]
+    pub reminded_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+fn default_card_type() -> String {
+    "simple".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardCardEventPayload {
+    pub card_sync_id: String,
+    #[serde(default)]
+    pub at: String,
+    #[serde(default)]
+    pub field: String,
+    #[serde(default)]
+    pub old_value: Option<String>,
+    #[serde(default)]
+    pub new_value: Option<String>,
+    #[serde(default = "default_actor")]
+    pub actor: String,
+}
+
+fn default_actor() -> String {
+    "user".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CardDiabloLinePayload {
+    pub card_sync_id: String,
+    #[serde(default = "default_actor")]
+    pub role: String,
+    #[serde(default)]
+    pub content: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct CalendarEventPayload {
+    #[serde(default)]
+    pub day: String,
+    #[serde(default = "default_calendar_kind")]
+    pub kind: String,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub at_time: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+fn default_calendar_kind() -> String {
+    "event".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FocusSittingPayload {
+    #[serde(default)]
+    pub pinned_card_sync_id: Option<String>,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FocusLinePayload {
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub done: bool,
+    #[serde(default)]
+    pub position: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DraftPayload {
+    #[serde(default = "default_draft_title")]
+    pub title: String,
+    #[serde(default)]
+    pub body: String,
+    #[serde(default)]
+    pub folder: Option<String>,
+    #[serde(default)]
+    pub tags_json: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+fn default_draft_title() -> String {
+    "Untitled".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BookPayload {
+    #[serde(default)]
+    pub title: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default = "default_book_status")]
+    pub status: String,
+    #[serde(default = "default_source_kind")]
+    pub source_kind: String,
+    #[serde(default)]
+    pub source_url: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+fn default_book_status() -> String {
+    "reading".to_string()
+}
+
+fn default_source_kind() -> String {
+    "none".to_string()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NotePayload {
+    pub book_sync_id: String,
+    #[serde(default)]
+    pub content: String,
+    #[serde(default)]
+    pub location: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HighlightPayload {
+    pub book_sync_id: String,
+    #[serde(default)]
+    pub note_sync_id: Option<String>,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub location: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+/// Typed payload paired with outer `EntityType` on the wire (never self-tagged).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SyncPayload {
+    BoardGroup(BoardGroupPayload),
+    Board(BoardPayload),
+    BoardColumn(BoardColumnPayload),
+    BoardCard(BoardCardPayload),
+    BoardCardEvent(BoardCardEventPayload),
+    CardDiabloLine(CardDiabloLinePayload),
+    CalendarEvent(CalendarEventPayload),
+    FocusSitting(FocusSittingPayload),
+    FocusLine(FocusLinePayload),
+    Draft(DraftPayload),
+    Book(BookPayload),
+    Note(NotePayload),
+    Highlight(HighlightPayload),
+}
+
+pub struct SyncCodec;
+
+impl SyncCodec {
+    pub fn to_json_string(payload: &SyncPayload) -> Result<String, String> {
+        let res = match payload {
+            SyncPayload::BoardGroup(p) => serde_json::to_string(p),
+            SyncPayload::Board(p) => serde_json::to_string(p),
+            SyncPayload::BoardColumn(p) => serde_json::to_string(p),
+            SyncPayload::BoardCard(p) => serde_json::to_string(p),
+            SyncPayload::BoardCardEvent(p) => serde_json::to_string(p),
+            SyncPayload::CardDiabloLine(p) => serde_json::to_string(p),
+            SyncPayload::CalendarEvent(p) => serde_json::to_string(p),
+            SyncPayload::FocusSitting(p) => serde_json::to_string(p),
+            SyncPayload::FocusLine(p) => serde_json::to_string(p),
+            SyncPayload::Draft(p) => serde_json::to_string(p),
+            SyncPayload::Book(p) => serde_json::to_string(p),
+            SyncPayload::Note(p) => serde_json::to_string(p),
+            SyncPayload::Highlight(p) => serde_json::to_string(p),
+        };
+        res.map_err(|_| "Failed to serialize sync payload".to_string())
+    }
+
+    pub fn decode_payload(entity_type: EntityType, value: &Value) -> Result<SyncPayload, String> {
+        match entity_type {
+            EntityType::BoardGroup => serde_json::from_value(value.clone())
+                .map(SyncPayload::BoardGroup)
+                .map_err(|_| "Invalid board_group sync payload".to_string()),
+            EntityType::Board => serde_json::from_value(value.clone())
+                .map(SyncPayload::Board)
+                .map_err(|_| "Invalid board sync payload".to_string()),
+            EntityType::BoardColumn => serde_json::from_value(value.clone())
+                .map(SyncPayload::BoardColumn)
+                .map_err(|_| "Invalid board_column sync payload".to_string()),
+            EntityType::BoardCard => serde_json::from_value(value.clone())
+                .map(SyncPayload::BoardCard)
+                .map_err(|_| "Invalid board_card sync payload".to_string()),
+            EntityType::BoardCardEvent => serde_json::from_value(value.clone())
+                .map(SyncPayload::BoardCardEvent)
+                .map_err(|_| "Invalid board_card_event sync payload".to_string()),
+            EntityType::CardDiabloLine => serde_json::from_value(value.clone())
+                .map(SyncPayload::CardDiabloLine)
+                .map_err(|_| "Invalid card_diablo_line sync payload".to_string()),
+            EntityType::CalendarEvent => serde_json::from_value(value.clone())
+                .map(SyncPayload::CalendarEvent)
+                .map_err(|_| "Invalid calendar_event sync payload".to_string()),
+            EntityType::FocusSitting => serde_json::from_value(value.clone())
+                .map(SyncPayload::FocusSitting)
+                .map_err(|_| "Invalid focus_sitting sync payload".to_string()),
+            EntityType::FocusLine => serde_json::from_value(value.clone())
+                .map(SyncPayload::FocusLine)
+                .map_err(|_| "Invalid focus_line sync payload".to_string()),
+            EntityType::Draft => serde_json::from_value(value.clone())
+                .map(SyncPayload::Draft)
+                .map_err(|_| "Invalid draft sync payload".to_string()),
+            EntityType::Book => serde_json::from_value(value.clone())
+                .map(SyncPayload::Book)
+                .map_err(|_| "Invalid book sync payload".to_string()),
+            EntityType::Note => serde_json::from_value(value.clone())
+                .map(SyncPayload::Note)
+                .map_err(|_| "Invalid note sync payload".to_string()),
+            EntityType::Highlight => serde_json::from_value(value.clone())
+                .map(SyncPayload::Highlight)
+                .map_err(|_| "Invalid highlight sync payload".to_string()),
+        }
+    }
+
+    /// Reads one local SQLite row and encodes it into a typed `SyncPayload`.
+    /// Returns `Ok(None)` if the row or a required parent is missing/soft-deleted or lacks a `sync_id`.
+    pub fn encode_row(
+        conn: &Connection,
+        entity_type: EntityType,
+        row_id: i64,
+    ) -> Result<Option<SyncPayload>, String> {
+        match entity_type {
+            EntityType::BoardGroup => conn
+                .query_row(
+                    "SELECT name, position, created_at, updated_at
+                     FROM board_groups
+                     WHERE id = ?1 AND deleted_at IS NULL",
+                    params![row_id],
+                    |r| {
+                        Ok(SyncPayload::BoardGroup(BoardGroupPayload {
+                            name: r.get(0)?,
+                            position: r.get(1)?,
+                            created_at: r.get(2)?,
+                            updated_at: r.get(3)?,
+                        }))
+                    },
+                )
+                .optional()
+                .map_err(|_| "Failed to encode board_group row".to_string()),
+
+            EntityType::Board => {
+                let row: Option<(String, i64, String, String, Option<String>, Option<String>)> = conn
+                    .query_row(
+                        "SELECT b.name, b.position, b.created_at, b.updated_at, bg.sync_id, bg.deleted_at
+                         FROM boards b
+                         LEFT JOIN board_groups bg ON bg.id = b.group_id
+                         WHERE b.id = ?1 AND b.deleted_at IS NULL",
+                        params![row_id],
+                        |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                r.get(4)?,
+                                r.get(5)?,
+                            ))
+                        },
+                    )
+                    .optional()
+                    .map_err(|_| "Failed to encode board row".to_string())?;
+                let Some((name, position, created_at, updated_at, group_sid, group_deleted)) = row else {
+                    return Ok(None);
+                };
+                if group_deleted.is_some() {
+                    return Ok(None);
+                }
+                Ok(Some(SyncPayload::Board(BoardPayload {
+                    name,
+                    group_sync_id: Some(
+                        group_sid.unwrap_or_else(|| "seed:board-group:general".to_string()),
+                    ),
+                    position,
+                    created_at: Some(created_at),
+                    updated_at: Some(updated_at),
+                })))
+            }
+
+            EntityType::BoardColumn => {
+                let row: Option<(String, i64, String, String, Option<String>)> = conn
+                    .query_row(
+                        "SELECT c.name, c.position, c.created_at, c.updated_at, b.sync_id
+                         FROM board_columns c
+                         JOIN boards b ON b.id = c.board_id
+                         WHERE c.id = ?1 AND c.deleted_at IS NULL AND b.deleted_at IS NULL",
+                        params![row_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                    )
+                    .optional()
+                    .map_err(|_| "Failed to encode board_column row".to_string())?;
+                let Some((name, position, created_at, updated_at, Some(board_sync_id))) = row else {
+                    return Ok(None);
+                };
+                Ok(Some(SyncPayload::BoardColumn(BoardColumnPayload {
+                    board_sync_id,
+                    name,
+                    position,
+                    created_at: Some(created_at),
+                    updated_at: Some(updated_at),
+                })))
+            }
+
+            EntityType::BoardCard => {
+                let row: Option<(Option<String>, Option<String>, BoardCardPayload)> = conn
+                    .query_row(
+                        "SELECT b.sync_id, c.sync_id, k.title, k.description, k.position, k.lane,
+                                k.card_date, k.at_time, k.card_type, k.completed_at, k.archived_at,
+                                k.diablo_marked_at, k.cadence, k.assignee, k.priority,
+                                k.remind_minutes, k.reminded_at, k.created_at, k.updated_at
+                         FROM board_cards k
+                         JOIN boards b ON b.id = k.board_id
+                         JOIN board_columns c ON c.id = k.column_id
+                         WHERE k.id = ?1
+                           AND k.deleted_at IS NULL
+                           AND b.deleted_at IS NULL
+                           AND c.deleted_at IS NULL",
+                        params![row_id],
+                        |r| {
+                            let board_sid: Option<String> = r.get(0)?;
+                            let col_sid: Option<String> = r.get(1)?;
+                            let raw_card_type: String = r.get(8)?;
+                            let raw_cadence: Option<String> = r.get(12)?;
+                            let raw_assignee: Option<String> = r.get(13)?;
+                            let raw_priority: Option<i64> = r.get(14)?;
+                            Ok((
+                                board_sid,
+                                col_sid,
+                                BoardCardPayload {
+                                    board_sync_id: String::new(),
+                                    column_sync_id: String::new(),
+                                    title: r.get(2)?,
+                                    description: r.get(3)?,
+                                    position: r.get(4)?,
+                                    lane: r.get(5)?,
+                                    card_date: r.get(6)?,
+                                    at_time: r.get(7)?,
+                                    card_type: normalize_card_type(&raw_card_type).to_string(),
+                                    completed_at: r.get(9)?,
+                                    archived_at: r.get(10)?,
+                                    diablo_marked_at: r.get(11)?,
+                                    cadence: normalize_cadence(raw_cadence.as_deref()),
+                                    assignee: normalize_assignee(raw_assignee.as_deref()),
+                                    priority: raw_priority.filter(|p| (1..=99).contains(p)),
+                                    remind_minutes: r.get(15)?,
+                                    reminded_at: r.get(16)?,
+                                    created_at: r.get(17)?,
+                                    updated_at: r.get(18)?,
+                                },
+                            ))
+                        },
+                    )
+                    .optional()
+                    .map_err(|_| "Failed to encode board_card row".to_string())?;
+                let Some((Some(board_sync_id), Some(column_sync_id), mut payload)) = row else {
+                    return Ok(None);
+                };
+                payload.board_sync_id = board_sync_id;
+                payload.column_sync_id = column_sync_id;
+                Ok(Some(SyncPayload::BoardCard(payload)))
+            }
+
+            EntityType::BoardCardEvent => {
+                let row: Option<(
+                    Option<String>,
+                    String,
+                    String,
+                    Option<String>,
+                    Option<String>,
+                    String,
+                )> = conn
+                    .query_row(
+                        "SELECT k.sync_id, e.at, e.field, e.old_value, e.new_value, e.actor
+                         FROM board_card_events e
+                         JOIN board_cards k ON k.id = e.card_id
+                         JOIN boards b ON b.id = k.board_id
+                         WHERE e.id = ?1
+                           AND e.deleted_at IS NULL
+                           AND k.deleted_at IS NULL
+                           AND b.deleted_at IS NULL",
+                        params![row_id],
+                        |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                r.get(4)?,
+                                r.get(5)?,
+                            ))
+                        },
+                    )
+                    .optional()
+                    .map_err(|_| "Failed to encode board_card_event row".to_string())?;
+                let Some((Some(card_sync_id), at, field, old_raw, new_raw, actor)) = row else {
+                    return Ok(None);
+                };
+                let translate_col_to_sync = |raw: Option<String>| -> Option<String> {
+                    let v = raw?;
+                    if field == "column" {
+                        if let Ok(local_col_id) = v.trim().parse::<i64>() {
+                            if let Ok(Some(col_sid)) = conn
+                                .query_row(
+                                    "SELECT sync_id FROM board_columns WHERE id = ?1",
+                                    params![local_col_id],
+                                    |r| r.get::<_, Option<String>>(0),
+                                )
+                                .optional()
+                                .map(Option::flatten)
+                            {
+                                return Some(col_sid);
+                            }
+                        }
+                    }
+                    Some(v)
+                };
+                Ok(Some(SyncPayload::BoardCardEvent(BoardCardEventPayload {
+                    card_sync_id,
+                    at,
+                    old_value: translate_col_to_sync(old_raw),
+                    new_value: translate_col_to_sync(new_raw),
+                    field,
+                    actor,
+                })))
+            }
+
+            EntityType::CardDiabloLine => {
+                let row: Option<(Option<String>, String, String)> = conn
+                    .query_row(
+                        "SELECT k.sync_id, l.role, l.content
+                         FROM card_diablo_lines l
+                         JOIN board_cards k ON k.id = l.card_id
+                         JOIN boards b ON b.id = k.board_id
+                         WHERE l.id = ?1
+                           AND l.deleted_at IS NULL
+                           AND k.deleted_at IS NULL
+                           AND b.deleted_at IS NULL",
+                        params![row_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()
+                    .map_err(|_| "Failed to encode card_diablo_line row".to_string())?;
+                let Some((Some(card_sync_id), role, content)) = row else {
+                    return Ok(None);
+                };
+                Ok(Some(SyncPayload::CardDiabloLine(CardDiabloLinePayload {
+                    card_sync_id,
+                    role,
+                    content,
+                })))
+            }
+
+            EntityType::CalendarEvent => conn
+                .query_row(
+                    "SELECT day, kind, text, at_time, created_at, updated_at
+                     FROM calendar_events
+                     WHERE id = ?1 AND deleted_at IS NULL",
+                    params![row_id],
+                    |r| {
+                        Ok(SyncPayload::CalendarEvent(CalendarEventPayload {
+                            day: r.get(0)?,
+                            kind: r.get(1)?,
+                            text: r.get(2)?,
+                            at_time: r.get(3)?,
+                            created_at: r.get(4)?,
+                            updated_at: r.get(5)?,
+                        }))
+                    },
+                )
+                .optional()
+                .map_err(|_| "Failed to encode calendar_event row".to_string()),
+
+            EntityType::FocusSitting => {
+                let row: Option<(String, Option<i64>, String)> = conn
+                    .query_row(
+                        "SELECT body, pinned_card_id, updated_at
+                         FROM focus_sittings
+                         WHERE id = ?1 AND deleted_at IS NULL",
+                        params![row_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()
+                    .map_err(|_| "Failed to encode focus_sitting row".to_string())?;
+                let Some((body, pinned_card_id, updated_at)) = row else {
+                    return Ok(None);
+                };
+                let pinned_card_sync_id: Option<String> = match pinned_card_id {
+                    Some(cid) => conn
+                        .query_row(
+                            "SELECT sync_id FROM board_cards WHERE id = ?1 AND deleted_at IS NULL",
+                            params![cid],
+                            |r| r.get::<_, Option<String>>(0),
+                        )
+                        .optional()
+                        .map_err(|_| "Failed to resolve pinned card sync_id".to_string())?
+                        .flatten(),
+                    None => None,
+                };
+                Ok(Some(SyncPayload::FocusSitting(FocusSittingPayload {
+                    pinned_card_sync_id,
+                    body,
+                    updated_at: Some(updated_at),
+                })))
+            }
+
+            EntityType::FocusLine => conn
+                .query_row(
+                    "SELECT text, done, position, created_at, updated_at
+                     FROM focus_lines
+                     WHERE id = ?1 AND deleted_at IS NULL",
+                    params![row_id],
+                    |r| {
+                        Ok(SyncPayload::FocusLine(FocusLinePayload {
+                            text: r.get(0)?,
+                            done: r.get::<_, i64>(1)? != 0,
+                            position: r.get(2)?,
+                            created_at: r.get(3)?,
+                            updated_at: r.get(4)?,
+                        }))
+                    },
+                )
+                .optional()
+                .map_err(|_| "Failed to encode focus_line row".to_string()),
+
+            EntityType::Draft => conn
+                .query_row(
+                    "SELECT title, body, folder, tags_json, created_at, updated_at
+                     FROM drafts
+                     WHERE id = ?1 AND deleted_at IS NULL",
+                    params![row_id],
+                    |r| {
+                        Ok(SyncPayload::Draft(DraftPayload {
+                            title: r.get(0)?,
+                            body: r.get(1)?,
+                            folder: r.get(2)?,
+                            tags_json: r.get(3)?,
+                            created_at: r.get(4)?,
+                            updated_at: r.get(5)?,
+                        }))
+                    },
+                )
+                .optional()
+                .map_err(|_| "Failed to encode draft row".to_string()),
+
+            EntityType::Book => conn
+                .query_row(
+                    // Intentionally excludes `source_path` (local device path is never synced).
+                    "SELECT title, author, status, source_kind, source_url, created_at, updated_at
+                     FROM books
+                     WHERE id = ?1 AND deleted_at IS NULL",
+                    params![row_id],
+                    |r| {
+                        Ok(SyncPayload::Book(BookPayload {
+                            title: r.get(0)?,
+                            author: r.get(1)?,
+                            status: r.get(2)?,
+                            source_kind: r.get(3)?,
+                            source_url: r.get(4)?,
+                            created_at: r.get(5)?,
+                            updated_at: r.get(6)?,
+                        }))
+                    },
+                )
+                .optional()
+                .map_err(|_| "Failed to encode book row".to_string()),
+
+            EntityType::Note => {
+                let row: Option<(Option<String>, String, String, String, String)> = conn
+                    .query_row(
+                        "SELECT b.sync_id, n.content, n.location, n.created_at, n.updated_at
+                         FROM notes n
+                         JOIN books b ON b.id = n.book_id
+                         WHERE n.id = ?1 AND n.deleted_at IS NULL AND b.deleted_at IS NULL",
+                        params![row_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                    )
+                    .optional()
+                    .map_err(|_| "Failed to encode note row".to_string())?;
+                let Some((Some(book_sync_id), content, location, created_at, updated_at)) = row else {
+                    return Ok(None);
+                };
+                Ok(Some(SyncPayload::Note(NotePayload {
+                    book_sync_id,
+                    content,
+                    location,
+                    created_at: Some(created_at),
+                    updated_at: Some(updated_at),
+                })))
+            }
+
+            EntityType::Highlight => {
+                let row: Option<(
+                    Option<String>,
+                    Option<String>,
+                    String,
+                    String,
+                    String,
+                    String,
+                )> = conn
+                    .query_row(
+                        "SELECT b.sync_id,
+                                CASE WHEN n.deleted_at IS NULL THEN n.sync_id ELSE NULL END,
+                                h.text, h.location, h.created_at, h.updated_at
+                         FROM highlights h
+                         JOIN books b ON b.id = h.book_id
+                         LEFT JOIN notes n ON n.id = h.note_id
+                         WHERE h.id = ?1 AND h.deleted_at IS NULL AND b.deleted_at IS NULL",
+                        params![row_id],
+                        |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                r.get(4)?,
+                                r.get(5)?,
+                            ))
+                        },
+                    )
+                    .optional()
+                    .map_err(|_| "Failed to encode highlight row".to_string())?;
+                let Some((
+                    Some(book_sync_id),
+                    note_sync_id,
+                    text,
+                    location,
+                    created_at,
+                    updated_at,
+                )) = row
+                else {
+                    return Ok(None);
+                };
+                Ok(Some(SyncPayload::Highlight(HighlightPayload {
+                    book_sync_id,
+                    note_sync_id,
+                    text,
+                    location,
+                    created_at: Some(created_at),
+                    updated_at: Some(updated_at),
+                })))
+            }
+        }
+    }
+}
+
+pub fn normalize_focus_sitting_sync_id(raw: &str) -> &str {
+    if raw == LEGACY_FOCUS_SITTING_SYNC_ID || raw.trim().is_empty() {
+        CANONICAL_FOCUS_SITTING_SYNC_ID
+    } else {
+        raw
+    }
+}
+
+/// Deterministic bounded `entity_sync_id` for conflict copies: `conflict:<sha256_32>:<delta_16>` (`<= 58` bytes).
+pub fn derive_conflict_sync_id(entity_sync_id: &str, delta_id: &str) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(entity_sync_id.as_bytes());
+    let digest = hasher.finalize();
+    let mut hash_hex = String::with_capacity(32);
+    for b in &digest[..16] {
+        use std::fmt::Write as _;
+        let _ = write!(&mut hash_hex, "{b:02x}");
+    }
+    let delta_prefix: String = delta_id
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(16)
+        .collect();
+    format!("conflict:{hash_hex}:{delta_prefix}")
+}
+
+fn is_forbidden_ipv4(ip: Ipv4Addr) -> bool {
+    ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+}
+
+fn is_forbidden_ipv6(ip: Ipv6Addr) -> bool {
+    let seg0 = ip.segments()[0];
+    let is_link_local = (seg0 & 0xffc0) == 0xfe80;
+    let is_ula = (seg0 & 0xfe00) == 0xfc00;
+    ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || is_link_local
+        || is_ula
+        || ip.to_ipv4_mapped().is_some()
+}
+
+/// Validates a synced `books.source_url` fail-closed. Empty string is permitted.
+pub fn is_valid_source_url(raw: &str) -> bool {
+    if raw.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return true;
+    }
+    let Ok(parsed) = Url::parse(trimmed) else {
+        return false;
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return false;
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return false;
+    }
+    match parsed.host() {
+        Some(Host::Domain(domain)) => {
+            if domain.is_empty() || domain.ends_with('.') {
+                return false;
+            }
+            let lower = domain.to_ascii_lowercase();
+            if lower == "localhost" || lower.ends_with(".localhost") {
+                return false;
+            }
+            true
+        }
+        Some(Host::Ipv4(ip)) => !is_forbidden_ipv4(ip),
+        Some(Host::Ipv6(ip)) => !is_forbidden_ipv6(ip),
+        None => false,
+    }
+}
+
+/// Static compile-time SQL lookup for `(sync_id, sync_hlc)` by `EntityType` (zero `format!` SQL).
+pub fn select_sync_meta(
+    conn: &Connection,
+    entity_type: EntityType,
+    row_id: i64,
+) -> Result<Option<(Option<String>, Option<String>)>, String> {
+    let sql = match entity_type {
+        EntityType::BoardGroup => "SELECT sync_id, sync_hlc FROM board_groups WHERE id = ?1",
+        EntityType::Board => "SELECT sync_id, sync_hlc FROM boards WHERE id = ?1",
+        EntityType::BoardColumn => "SELECT sync_id, sync_hlc FROM board_columns WHERE id = ?1",
+        EntityType::BoardCard => "SELECT sync_id, sync_hlc FROM board_cards WHERE id = ?1",
+        EntityType::BoardCardEvent => {
+            "SELECT sync_id, sync_hlc FROM board_card_events WHERE id = ?1"
+        }
+        EntityType::CardDiabloLine => {
+            "SELECT sync_id, sync_hlc FROM card_diablo_lines WHERE id = ?1"
+        }
+        EntityType::CalendarEvent => "SELECT sync_id, sync_hlc FROM calendar_events WHERE id = ?1",
+        EntityType::FocusSitting => "SELECT sync_id, sync_hlc FROM focus_sittings WHERE id = ?1",
+        EntityType::FocusLine => "SELECT sync_id, sync_hlc FROM focus_lines WHERE id = ?1",
+        EntityType::Draft => "SELECT sync_id, sync_hlc FROM drafts WHERE id = ?1",
+        EntityType::Book => "SELECT sync_id, sync_hlc FROM books WHERE id = ?1",
+        EntityType::Note => "SELECT sync_id, sync_hlc FROM notes WHERE id = ?1",
+        EntityType::Highlight => "SELECT sync_id, sync_hlc FROM highlights WHERE id = ?1",
+    };
+    conn.query_row(sql, params![row_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .optional()
+        .map_err(|_| "Sync metadata lookup failed".to_string())
+}
+
+/// Static compile-time SQL update for `(sync_id, sync_hlc)` by `EntityType`.
+pub fn stamp_sync_meta(
+    conn: &Connection,
+    entity_type: EntityType,
+    row_id: i64,
+    sync_id: &str,
+    hlc: &str,
+) -> Result<(), String> {
+    let sql = match entity_type {
+        EntityType::BoardGroup => {
+            "UPDATE board_groups SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
+        }
+        EntityType::Board => "UPDATE boards SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3",
+        EntityType::BoardColumn => {
+            "UPDATE board_columns SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
+        }
+        EntityType::BoardCard => {
+            "UPDATE board_cards SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
+        }
+        EntityType::BoardCardEvent => {
+            "UPDATE board_card_events SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
+        }
+        EntityType::CardDiabloLine => {
+            "UPDATE card_diablo_lines SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
+        }
+        EntityType::CalendarEvent => {
+            "UPDATE calendar_events SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
+        }
+        EntityType::FocusSitting => {
+            "UPDATE focus_sittings SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
+        }
+        EntityType::FocusLine => {
+            "UPDATE focus_lines SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
+        }
+        EntityType::Draft => "UPDATE drafts SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3",
+        EntityType::Book => "UPDATE books SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3",
+        EntityType::Note => "UPDATE notes SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3",
+        EntityType::Highlight => {
+            "UPDATE highlights SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
+        }
+    };
+    conn.execute(sql, params![sync_id, hlc, row_id])
+        .map_err(|_| "Sync metadata stamp failed".to_string())?;
+    Ok(())
+}
+
+/// Static compile-time SQL soft-delete by `EntityType`.
+pub fn soft_delete_sync_meta(
+    conn: &Connection,
+    entity_type: EntityType,
+    row_id: i64,
+    sync_id: &str,
+    hlc: &str,
+) -> Result<(), String> {
+    let sql = match entity_type {
+        EntityType::BoardGroup => {
+            "UPDATE board_groups SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
+        }
+        EntityType::Board => {
+            "UPDATE boards SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
+        }
+        EntityType::BoardColumn => {
+            "UPDATE board_columns SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
+        }
+        EntityType::BoardCard => {
+            "UPDATE board_cards SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
+        }
+        EntityType::BoardCardEvent => {
+            "UPDATE board_card_events SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
+        }
+        EntityType::CardDiabloLine => {
+            "UPDATE card_diablo_lines SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
+        }
+        EntityType::CalendarEvent => {
+            "UPDATE calendar_events SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
+        }
+        EntityType::FocusSitting => {
+            "UPDATE focus_sittings SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
+        }
+        EntityType::FocusLine => {
+            "UPDATE focus_lines SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
+        }
+        EntityType::Draft => {
+            "UPDATE drafts SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
+        }
+        EntityType::Book => {
+            "UPDATE books SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
+        }
+        EntityType::Note => {
+            "UPDATE notes SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
+        }
+        EntityType::Highlight => {
+            "UPDATE highlights SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
+        }
+    };
+    conn.execute(sql, params![sync_id, hlc, row_id])
+        .map_err(|_| "Failed to soft-delete synced row".to_string())?;
+    Ok(())
+}

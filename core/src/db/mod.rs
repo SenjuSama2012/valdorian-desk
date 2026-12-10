@@ -9,6 +9,7 @@ mod platform;
 mod reader;
 mod schema;
 mod sync;
+mod sync_codec;
 mod writer;
 
 pub use auth::{LocalAppLockRow, SyncAccountState, is_valid_idle_timeout};
@@ -16,6 +17,9 @@ pub use cards::{diablo_calendar_body, diablo_calendar_message};
 pub use onboarding::OnboardingStateRow;
 pub use sync::{
     ApplyOutcome, DecryptedRemoteDelta, OutboxDelta, SyncCursorState, clamp_remote_hlc, next_hlc,
+};
+pub use sync_codec::{
+    EntityType, SyncCodec, SyncOp, SyncPayload, derive_conflict_sync_id, is_valid_source_url,
 };
 
 use std::path::Path;

@@ -3,13 +3,26 @@ use rusqlite::{params, Connection};
 use super::agents::blank;
 use super::*;
 
+macro_rules! card_sql {
+    ($suffix:literal) => {
+        concat!(
+            "SELECT c.id, c.column_id, c.title, c.position, c.card_date, c.at_time, c.description, ",
+            "c.card_type, c.board_id, b.name, c.completed_at, c.archived_at, c.lane, c.diablo_marked_at, ",
+            "c.remind_minutes, c.reminded_at, c.cadence, c.assignee, c.priority ",
+            "FROM board_cards c ",
+            "JOIN boards b ON b.id = c.board_id ",
+            $suffix
+        )
+    };
+}
+
 impl Store {
     pub fn list_board_cards(&self, board_id: i64) -> Result<Vec<BoardCard>, String> {
         let _board = self.board(board_id)?;
         let mut statement = self
             .conn
-            .prepare(&format!(
-                "{CARD_SQL} WHERE c.board_id = ?1 AND c.archived_at IS NULL AND c.deleted_at IS NULL ORDER BY c.position, c.id"
+            .prepare(card_sql!(
+                "WHERE c.board_id = ?1 AND c.archived_at IS NULL AND c.deleted_at IS NULL AND b.deleted_at IS NULL ORDER BY c.position, c.id"
             ))
             .map_err(|err| err.to_string())?;
         let rows = statement
@@ -466,10 +479,10 @@ impl Store {
     pub fn queued_diablo_cards(&self) -> Result<Vec<BoardCard>, String> {
         let mut statement = self
             .conn
-            .prepare(&format!(
-                "{CARD_SQL}
-                 WHERE c.diablo_marked_at IS NOT NULL
+            .prepare(card_sql!(
+                "WHERE c.diablo_marked_at IS NOT NULL
                    AND c.deleted_at IS NULL
+                   AND b.deleted_at IS NULL
                    AND (
                         c.diablo_synced_at IS NULL
                         OR c.diablo_marked_at >= c.diablo_synced_at
@@ -591,14 +604,14 @@ impl Store {
     pub fn due_board_cards(&self, now: &str) -> Result<Vec<BoardCard>, String> {
         let mut statement = self
             .conn
-            .prepare(&format!(
-                "{CARD_SQL}
-                 WHERE c.card_type = 'advanced'
+            .prepare(card_sql!(
+                "WHERE c.card_type = 'advanced'
                    AND c.card_date IS NOT NULL
                    AND c.at_time IS NOT NULL
                    AND c.completed_at IS NULL
                    AND c.archived_at IS NULL
                    AND c.deleted_at IS NULL
+                   AND b.deleted_at IS NULL
                    AND c.remind_minutes IS NOT NULL
                    AND c.reminded_at IS NULL
                    AND datetime(c.card_date || ' ' || c.at_time, '-' || c.remind_minutes || ' minutes')
@@ -643,8 +656,8 @@ impl Store {
         let _board = self.board(board_id)?;
         let mut statement = self
             .conn
-            .prepare(&format!(
-                "{CARD_SQL} WHERE c.board_id = ?1 AND c.archived_at IS NOT NULL AND c.deleted_at IS NULL ORDER BY c.archived_at, c.id"
+            .prepare(card_sql!(
+                "WHERE c.board_id = ?1 AND c.archived_at IS NOT NULL AND c.deleted_at IS NULL AND b.deleted_at IS NULL ORDER BY c.archived_at, c.id"
             ))
             .map_err(|err| err.to_string())?;
         let rows = statement
@@ -700,8 +713,8 @@ impl Store {
     pub fn dated_board_cards(&self) -> Result<Vec<BoardCard>, String> {
         let mut statement = self
             .conn
-            .prepare(&format!(
-                "{CARD_SQL} WHERE c.card_type = 'advanced' AND c.card_date IS NOT NULL AND c.archived_at IS NULL AND c.deleted_at IS NULL ORDER BY c.card_date, c.id"
+            .prepare(card_sql!(
+                "WHERE c.card_type = 'advanced' AND c.card_date IS NOT NULL AND c.archived_at IS NULL AND c.deleted_at IS NULL AND b.deleted_at IS NULL ORDER BY c.card_date, c.id"
             ))
             .map_err(|err| err.to_string())?;
         let rows = statement
@@ -778,9 +791,13 @@ impl Store {
         Ok(())
     }
 
-    fn board_card(&self, id: i64) -> Result<BoardCard, String> {
+    pub fn board_card(&self, id: i64) -> Result<BoardCard, String> {
         self.conn
-            .query_row(&format!("{CARD_SQL} WHERE c.id = ?1 AND c.deleted_at IS NULL"), [id], map_card)
+            .query_row(
+                card_sql!("WHERE c.id = ?1 AND c.deleted_at IS NULL AND b.deleted_at IS NULL"),
+                [id],
+                map_card,
+            )
             .map_err(|_| format!("No board card with id {id}"))
     }
 
@@ -948,12 +965,6 @@ fn advance_date(day: &str, cadence: &str) -> Result<String, String> {
     };
     Ok(format!("{year:04}-{month:02}-{day:02}"))
 }
-
-const CARD_SQL: &str = "
-    SELECT c.id, c.column_id, c.title, c.position, c.card_date, c.at_time, c.description, c.card_type, c.board_id, b.name, c.completed_at, c.archived_at, c.lane, c.diablo_marked_at, c.remind_minutes, c.reminded_at, c.cadence, c.assignee, c.priority
-    FROM board_cards c
-    JOIN boards b ON b.id = c.board_id
-";
 
 fn map_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<BoardCard> {
     Ok(BoardCard {

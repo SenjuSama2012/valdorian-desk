@@ -241,9 +241,11 @@ pub fn run() -> Result<(), tauri::Error> {
                             )
                             .await;
                         if let Ok(changed) = res {
-                            let _ = sync_handle.emit("desk://sync-updated", ());
-                            if changed {
-                                let _ = sync_handle.emit("desk://store-changed", ());
+                            if !lock.is_locked() {
+                                let _ = sync_handle.emit("desk://sync-updated", ());
+                                if changed {
+                                    let _ = sync_handle.emit("desk://store-changed", ());
+                                }
                             }
                         }
                     }
