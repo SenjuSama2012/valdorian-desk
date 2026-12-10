@@ -35,7 +35,7 @@ export function ConfirmDialog({
             {queue.index} of {queue.total}
           </p>
         ) : null}
-        <p>{body}</p>
+        <p className="max-h-60 overflow-y-auto break-words">{body}</p>
         <div className="confirm-actions">
           <button type="button" onClick={onCancel}>
             Cancel

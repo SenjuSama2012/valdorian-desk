@@ -1,5 +1,6 @@
 import { useEffect, type ReactNode } from "react";
 import { ThemeProvider as NextThemesProvider, useTheme } from "next-themes";
+import { useDesk } from "@/desk";
 
 const CLASS_MAP = { light: "light", dark: "dark" } as const;
 
@@ -14,23 +15,21 @@ export function ThemeProvider({ children }: { children: ReactNode }) {
       storageKey="app-theme"
       disableTransitionOnChange
     >
-      <TauriThemeSync />
       {children}
     </NextThemesProvider>
   );
 }
 
-function TauriThemeSync() {
+export function TauriThemeSync() {
+  const host = useDesk();
   const { theme, resolvedTheme } = useTheme();
   useEffect(() => {
-    if (!("__TAURI_INTERNALS__" in window)) {
+    if (!host.isDesktop) {
       return;
     }
     const next = theme === "system" ? null : resolvedTheme === "light" ? "light" : "dark";
-    void import("@tauri-apps/api/window")
-      .then(({ getCurrentWindow }) => getCurrentWindow().setTheme(next))
-      .catch(() => undefined);
-  }, [theme, resolvedTheme]);
+    void host.setWindowTheme(next).catch(() => undefined);
+  }, [host, theme, resolvedTheme]);
   return null;
 }
 

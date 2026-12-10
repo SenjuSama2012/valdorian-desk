@@ -1,5 +1,5 @@
 import { useState, type MouseEvent, type ReactNode } from "react";
-import { isSafeHttpUrl } from "./conclave/ChatMessageBody";
+import { normalizeSafeHttpUrl } from "./desk";
 
 const CHOICES = [
   "bash",
@@ -85,17 +85,18 @@ function inline(source: string, key: string, handlers?: InlineHandlers): ReactNo
       const split = token.indexOf("](");
       const label = token.slice(1, split);
       const href = token.slice(split + 2, -1).trim();
-      if (isSafeHttpUrl(href)) {
+      const safeHref = normalizeSafeHttpUrl(href);
+      if (safeHref) {
         nodes.push(
           <a
             key={`${key}-a${index}`}
-            href={href}
+            href={safeHref}
             target="_blank"
             rel="noopener noreferrer"
             onClick={
               handlers?.onLinkClick
                 ? (event) => {
-                    handlers.onLinkClick?.(href, event);
+                    handlers.onLinkClick?.(safeHref, event);
                   }
                 : undefined
             }

@@ -1,5 +1,6 @@
-import type {
-  AdlerLevel,
+import {
+  isSafeHttpUrl,
+  type AdlerLevel,
   BookAdlerState,
   BookGenre,
   CalibreConfig,
@@ -233,14 +234,7 @@ export function defaultLocationForMode(isCalibreMode: boolean, explicit?: string
 }
 
 export function isValidHttpUrl(raw: string): boolean {
-  const trimmed = raw.trim();
-  if (trimmed.length === 0) return false;
-  try {
-    const parsed = new URL(trimmed);
-    return parsed.protocol === "http:" || parsed.protocol === "https:";
-  } catch {
-    return false;
-  }
+  return isSafeHttpUrl(raw);
 }
 
 export function formatCitation(

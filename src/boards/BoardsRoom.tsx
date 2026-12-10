@@ -36,7 +36,7 @@ import {
   type DateStyle,
 } from "../dates";
 import {
-  desk,
+  useDesk,
   errorMessage,
   type BoardCard,
   type BoardColumn,
@@ -88,6 +88,7 @@ function localNow(): string {
 }
 
 export function BoardsRoom() {
+  const desk = useDesk();
   const { paint } = useLook();
   const location = useLocation();
   const navigate = useNavigate();

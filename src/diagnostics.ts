@@ -1,4 +1,4 @@
-import { desk } from "./desk";
+import type { DeskClient } from "./desk";
 import { sanitizeDiagnosticsText } from "./diagnosticsFormat";
 
 export {
@@ -16,23 +16,20 @@ export {
   type LogLevelFilter,
 } from "./diagnosticsFormat";
 
-let installed = false;
-
-export function reportDeskError(source: string, err: unknown): void {
+export function reportDeskError(host: DeskClient, source: string, err: unknown): void {
   const rawMessage = err instanceof Error ? err.message : String(err);
   const rawStack = err instanceof Error ? (err.stack ?? null) : null;
   const message = sanitizeDiagnosticsText(rawMessage);
   const stack = rawStack !== null ? sanitizeDiagnosticsText(rawStack) : null;
-  void desk.logFrontendError("ERROR", source, message, stack).catch(() => undefined);
+  void host.logFrontendError("ERROR", source, message, stack).catch(() => undefined);
 }
 
-/** Install global window error + unhandledrejection listeners once. */
-export function installGlobalErrorHandlers(): void {
-  if (installed || typeof window === "undefined") {
-    return;
+/** Install global window error + unhandledrejection listeners and return a cleanup function. */
+export function installGlobalErrorHandlers(host: DeskClient): () => void {
+  if (typeof window === "undefined") {
+    return () => undefined;
   }
-  installed = true;
-  window.addEventListener("error", (event) => {
+  const onError = (event: ErrorEvent) => {
     const err = event.error;
     const rawMessage =
       err instanceof Error ? err.message : event.message || "Uncaught window error";
@@ -42,9 +39,15 @@ export function installGlobalErrorHandlers(): void {
         : `${event.filename}:${event.lineno}:${event.colno}`;
     const message = sanitizeDiagnosticsText(rawMessage);
     const stack = rawStack !== null ? sanitizeDiagnosticsText(rawStack) : null;
-    void desk.logFrontendError("ERROR", "window", message, stack).catch(() => undefined);
-  });
-  window.addEventListener("unhandledrejection", (event) => {
-    reportDeskError("promise", event.reason);
-  });
+    void host.logFrontendError("ERROR", "window", message, stack).catch(() => undefined);
+  };
+  const onRejection = (event: PromiseRejectionEvent) => {
+    reportDeskError(host, "promise", event.reason);
+  };
+  window.addEventListener("error", onError);
+  window.addEventListener("unhandledrejection", onRejection);
+  return () => {
+    window.removeEventListener("error", onError);
+    window.removeEventListener("unhandledrejection", onRejection);
+  };
 }

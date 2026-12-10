@@ -18,11 +18,13 @@ import {
 import { ConfirmDialog } from "../ConfirmDialog";
 import { useOpenAgentDrawer } from "./deskScope";
 import {
-  desk,
+  useDesk,
   errorMessage,
+  validateHermesGatewayUrl,
   type AgentSummary,
   type HermesGatewayProbe,
 } from "../desk";
+import { configureRemoteHermesGateway } from "../mcpSettings";
 import {
   buildAgentEndpoint,
   classifyProbeError,
@@ -68,6 +70,7 @@ export function HermesHomelabPanel({
   onAgentsChanged: (next: AgentSummary[], deletedId?: number) => void;
   onHostsChanged?: (hosts: HomelabHost[]) => void;
 }) {
+  const desk = useDesk();
   const [hosts, setHosts] = useState<HomelabHost[]>(() => readHomelabHosts(localStorage));
   const [probes, setProbes] = useState<Record<string, HermesGatewayProbe>>({});
   const [probingHostId, setProbingHostId] = useState<string | null>(null);
@@ -206,14 +209,18 @@ export function HermesHomelabPanel({
       setFormError("Host label is required (e.g. Home or Optiplex).");
       return;
     }
-    if (!cleanBase.includes(":8642")) {
-      setFormError("Base URL must include port :8642 (e.g. http://host:8642).");
+    const validated = validateHermesGatewayUrl(cleanBase);
+    if (!validated) {
+      setFormError(
+        "Enter a valid Hermes gateway URL with port :8642 (http:// or https://, no credentials or blocked addresses).",
+      );
       return;
     }
+    const canonicalBase = validated.replace(/\/p\/[^/]+\/v1$/, "").replace(/\/v1$/, "");
     if (editingHostId !== null) {
       const next = hosts.map((host) =>
         host.id === editingHostId
-          ? { ...host, label: cleanLabel, hostUrl: cleanBase, envPath: hostEnvPath.trim() }
+          ? { ...host, label: cleanLabel, hostUrl: canonicalBase, envPath: hostEnvPath.trim() }
           : host,
       );
       persistHosts(next);
@@ -221,7 +228,7 @@ export function HermesHomelabPanel({
       const id = `host-${Date.now().toString(36)}`;
       const next: HomelabHost[] = [
         ...hosts,
-        { id, label: cleanLabel, hostUrl: cleanBase, envPath: hostEnvPath.trim() },
+        { id, label: cleanLabel, hostUrl: canonicalBase, envPath: hostEnvPath.trim() },
       ];
       persistHosts(next);
     }
@@ -404,42 +411,38 @@ export function HermesHomelabPanel({
     setSavingKeyHostId(host.id);
     setFormError(null);
     try {
-      const relEnvPath = await desk.saveGatewayApiKey(host.label, trimmed, host.hostUrl);
+      const result = await configureRemoteHermesGateway({
+        desk,
+        storage: localStorage,
+        label: host.label,
+        rawUrl: host.hostUrl,
+        apiKey: trimmed,
+        existingEnvPath: host.envPath,
+        agentMode: "update-existing",
+        existingAgents: agents,
+      });
+      if (result.probe) {
+        const probeResult = result.probe;
+        setProbes((current) => ({ ...current, [host.id]: probeResult }));
+      }
+      if (!result.ok) {
+        setFormError(result.error);
+        return;
+      }
       setGatewayKeyDrafts((current) => {
         const next = { ...current };
         delete next[host.id];
         return next;
       });
       setKeyEditorHostId(null);
-      const updatedHost: HomelabHost = { ...host, envPath: relEnvPath };
-      persistHosts(hosts.map((item) => (item.id === host.id ? updatedHost : item)));
-      const matchingAgents = agents.filter((agent) =>
-        sameGatewayOrigin(agent.endpoint, host.hostUrl),
-      );
-      if (matchingAgents.length > 0) {
-        await Promise.all(
-          matchingAgents.map((agent) =>
-            desk.updateAgent(
-              agent.id,
-              agent.name,
-              agent.role,
-              agent.endpoint ?? buildAgentEndpoint(host.hostUrl, agent.profile ?? ""),
-              agent.model ?? "",
-              agent.profile ?? "",
-              relEnvPath,
-              null,
-            ),
-          ),
-        );
-        const refreshed = await desk.listAgents();
-        onAgentsChanged(refreshed);
-      }
+      const nextHosts = readHomelabHosts(localStorage);
+      setHosts(nextHosts);
+      onHostsChanged?.(nextHosts);
+      const refreshed = await desk.listAgents();
+      onAgentsChanged(refreshed);
       setStatusNote(
-        matchingAgents.length > 0
-          ? `Saved key to ${relEnvPath} and synced ${matchingAgents.length} agent${matchingAgents.length === 1 ? "" : "s"}. Re-probing ${host.label}…`
-          : `Saved key to ${relEnvPath}. Re-probing ${host.label}…`,
+        `Verified ${host.label} and saved key to ${result.envPath ?? "peers/"}.`,
       );
-      await probeHost(updatedHost);
     } catch (err: unknown) {
       setFormError(errorMessage(err));
     } finally {

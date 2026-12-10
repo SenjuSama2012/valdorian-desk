@@ -11,7 +11,7 @@ import {
 } from "lucide-react";
 import { useDeskToast } from "@/components/ui/toast";
 import {
-  desk,
+  useDesk,
   errorMessage,
   type BoardRecord,
   type BookAdlerState,
@@ -85,6 +85,7 @@ export function ReadingCarrel({
   onRelocateBook,
   onAskAgent,
 }: ReadingCarrelProps) {
+  const desk = useDesk();
   const { pushToast } = useDeskToast();
 
   const [isCompact, setIsCompact] = useState<boolean>(() =>

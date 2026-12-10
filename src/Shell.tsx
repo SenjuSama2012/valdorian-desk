@@ -4,8 +4,7 @@ import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { DeskStatusBar } from "@/components/DeskStatusBar";
 import { ModeToggle } from "@/components/mode-toggle";
 import { RoomErrorBoundary } from "@/components/RoomErrorBoundary";
-import { desk, deskBridge } from "@/desk";
-import { installGlobalErrorHandlers } from "@/diagnostics";
+import { useDesk } from "@/desk";
 import { AmbientAudioProvider } from "@/focus/ambientAudio";
 import { MediaStatusProvider } from "@/focus/mediaStatus";
 import { migrateLegacyFocusOnce } from "@/focus/focusMigration";
@@ -32,13 +31,12 @@ import { McpListenerNotice } from "./McpListenerNotice";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
   DISMISS_PRIORITY,
-  DismissStackProvider,
   useDismissLayer,
   useGlobalShortcuts,
 } from "@/hooks/use-global-shortcuts";
 import { AgentDrawer } from "./AgentDrawer";
 import { DeskScopeProvider } from "./conclave/deskScope";
-import { TurnRegistryProvider, useTurnRegistry } from "./conclave/turnRegistry";
+import { TurnRegistryProvider, useTurnAlerts } from "./conclave/turnRegistry";
 import { BoardPane } from "./BoardPane";
 import { FactionEmblem } from "./emblems";
 import {
@@ -89,29 +87,27 @@ type ShellProps = {
 };
 
 export function Shell({ localLockEnabled = false, onLockNow }: ShellProps) {
+  const desk = useDesk();
   useEffect(() => {
-    installGlobalErrorHandlers();
-    void migrateLegacyFocusOnce(desk, localStorage, deskBridge()).catch(() => undefined);
-  }, []);
+    void migrateLegacyFocusOnce(desk, localStorage, desk.isDesktop).catch(() => undefined);
+  }, [desk]);
 
   return (
     <LookProvider>
-      <DismissStackProvider>
-        <DeskToastProvider>
-          <FocusTimerProvider>
-            <MediaStatusProvider>
-              <AmbientAudioProvider>
-                <McpListenerNotice />
-                <TooltipProvider>
-                  <SidebarProvider>
-                    <ShellFrame localLockEnabled={localLockEnabled} onLockNow={onLockNow} />
-                  </SidebarProvider>
-                </TooltipProvider>
-              </AmbientAudioProvider>
-            </MediaStatusProvider>
-          </FocusTimerProvider>
-        </DeskToastProvider>
-      </DismissStackProvider>
+      <DeskToastProvider>
+        <FocusTimerProvider>
+          <MediaStatusProvider>
+            <AmbientAudioProvider>
+              <McpListenerNotice />
+              <TooltipProvider>
+                <SidebarProvider>
+                  <ShellFrame localLockEnabled={localLockEnabled} onLockNow={onLockNow} />
+                </SidebarProvider>
+              </TooltipProvider>
+            </AmbientAudioProvider>
+          </MediaStatusProvider>
+        </FocusTimerProvider>
+      </DeskToastProvider>
     </LookProvider>
   );
 }
@@ -123,7 +119,7 @@ function AgentsHeaderButton({
   agentDrawerOpen: boolean;
   onToggle: () => void;
 }) {
-  const { pendingApprovalCount, runningTurnCount } = useTurnRegistry();
+  const { pendingApprovalCount, activeCount: runningTurnCount } = useTurnAlerts();
   const hasApproval = pendingApprovalCount > 0;
   const hasRunning = runningTurnCount > 0;
 
@@ -157,6 +153,7 @@ function AgentsHeaderButton({
 }
 
 function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean; onLockNow?: () => void }) {
+  const host = useDesk();
   const location = useLocation();
   const navigate = useNavigate();
   const { paint } = useLook();
@@ -324,7 +321,7 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
             </header>
             <div className="flex min-h-0 flex-1">
               <div className="desk-shell min-h-0 flex-1">
-                <RoomErrorBoundary resetKey={location.pathname}>
+                <RoomErrorBoundary host={host} resetKey={location.pathname}>
                   <Outlet />
                 </RoomErrorBoundary>
               </div>

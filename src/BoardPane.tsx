@@ -3,7 +3,7 @@ import { useNavigate, useSearchParams } from "react-router";
 import { ChevronRight, Plus, Trash2, X } from "lucide-react";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { desk, errorMessage, type BoardGroup, type BoardRecord } from "./desk";
+import { useDesk, errorMessage, type BoardGroup, type BoardRecord } from "./desk";
 
 type DropTarget = {
   groupId: number;
@@ -123,6 +123,7 @@ function BoardPaneMenu({
 }
 
 export function BoardPane({ corner }: { corner?: ReactNode }) {
+  const desk = useDesk();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const openId = Number(params.get("board") ?? "");

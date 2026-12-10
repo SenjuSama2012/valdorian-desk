@@ -1,8 +1,11 @@
 import { useEffect, useRef } from "react";
 import { useDeskToast } from "@/components/ui/toast";
-import { readPendingListenerError, watchMcpListenerErrors } from "./mcpListenerError";
+import { useDesk } from "./desk";
+import { sanitizeDiagnosticsText } from "./diagnosticsFormat";
+import { listenerErrorMessage } from "./mcpListenerError";
 
 export function McpListenerNotice() {
+  const desk = useDesk();
   const { pushToast } = useDeskToast();
   const replayed = useRef(false);
 
@@ -11,8 +14,11 @@ export function McpListenerNotice() {
     let cancelled = false;
     void (async () => {
       try {
-        const unlisten = await watchMcpListenerErrors((message) => {
-          pushToast(message, "error");
+        const unlisten = await desk.subscribeReady("mcp-listener-error", (payload) => {
+          const message = listenerErrorMessage(payload);
+          if (message !== null) {
+            pushToast(sanitizeDiagnosticsText(message), "error");
+          }
         });
         if (cancelled) {
           unlisten();
@@ -22,21 +28,21 @@ export function McpListenerNotice() {
         if (replayed.current) {
           return;
         }
-        const pending = await readPendingListenerError();
+        const pending = listenerErrorMessage(await desk.mcpListenerError());
         if (cancelled || pending === null) {
           return;
         }
         replayed.current = true;
-        pushToast(pending, "error");
+        pushToast(sanitizeDiagnosticsText(pending), "error");
       } catch {
-        // Browser preview has no Tauri event bus.
+        // Ignore unavailable listener errors in preview mode.
       }
     })();
     return () => {
       cancelled = true;
       stop?.();
     };
-  }, [pushToast]);
+  }, [desk, pushToast]);
 
   return null;
 }

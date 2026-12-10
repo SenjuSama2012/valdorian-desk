@@ -25,7 +25,7 @@ describe("Phase 5 TurnRegistry reducer", () => {
     });
 
     expect(state.followRoom).toBe(false);
-    expect(state.turnsByTarget["drawer:42"]?.busy).toBe(true);
+    expect(state.turnsByTarget.get("drawer:42")?.busy).toBe(true);
 
     state = turnRegistryReducer(state, {
       type: "STREAM_EVENT",
@@ -80,7 +80,7 @@ describe("Phase 5 TurnRegistry reducer", () => {
       },
     });
 
-    const duringApproval = state.turnsByTarget["drawer:42"];
+    const duringApproval = state.turnsByTarget.get("drawer:42");
     expect(duringApproval?.reasoning).toBe("Inspecting compose.yml");
     expect(duringApproval?.tools).toHaveLength(1);
     expect(duringApproval?.pendingApproval?.approval_id).toBe("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
@@ -98,7 +98,7 @@ describe("Phase 5 TurnRegistry reducer", () => {
         approval_choice: "once",
       },
     });
-    expect(state.turnsByTarget["drawer:42"]?.pendingApproval).toBeNull();
+    expect(state.turnsByTarget.get("drawer:42")?.pendingApproval).toBeNull();
 
     state = turnRegistryReducer(state, {
       type: "STREAM_EVENT",
@@ -112,8 +112,8 @@ describe("Phase 5 TurnRegistry reducer", () => {
         stopped: false,
       },
     });
-    expect(state.turnsByTarget["drawer:42"]?.busy).toBe(false);
-    expect(state.revisionByTarget["drawer:42"]).toBe(1);
+    expect(state.turnsByTarget.get("drawer:42")?.busy).toBe(false);
+    expect(state.revisionByTarget.get("drawer:42")).toBe(1);
 
     // Post-unlock hydration restores active turns & pending approvals on a fresh state.
     const hydrated = turnRegistryReducer(INITIAL_TURN_REGISTRY_STATE, {
@@ -143,8 +143,8 @@ describe("Phase 5 TurnRegistry reducer", () => {
         },
       ],
     });
-    expect(hydrated.turnsByTarget["agent:7"]?.busy).toBe(true);
-    expect(hydrated.turnsByTarget["agent:7"]?.pendingApproval?.run_id).toBe("chatcmpl-99");
+    expect(hydrated.turnsByTarget.get("agent:7")?.busy).toBe(true);
+    expect(hydrated.turnsByTarget.get("agent:7")?.pendingApproval?.run_id).toBe("chatcmpl-99");
   });
 
   test("handles multi-speaker room steps and caps queued follow-ups at 10", () => {
@@ -180,8 +180,8 @@ describe("Phase 5 TurnRegistry reducer", () => {
         completion_tokens: 0,
       },
     });
-    expect(state.turnsByTarget["room:3"]?.live).toBe("");
-    expect(state.revisionByTarget["room:3"]).toBe(1);
+    expect(state.turnsByTarget.get("room:3")?.live).toBe("");
+    expect(state.revisionByTarget.get("room:3")).toBe(1);
 
     state = turnRegistryReducer(state, {
       type: "STREAM_EVENT",
@@ -195,7 +195,7 @@ describe("Phase 5 TurnRegistry reducer", () => {
         completion_tokens: 0,
       },
     });
-    expect(state.turnsByTarget["room:3"]?.speaker).toBe("Rimuru");
+    expect(state.turnsByTarget.get("room:3")?.speaker).toBe("Rimuru");
 
     for (let i = 0; i < 12; i += 1) {
       state = turnRegistryReducer(state, {
@@ -204,7 +204,7 @@ describe("Phase 5 TurnRegistry reducer", () => {
         prompt: { id: `q-${i}`, content: `Follow-up ${i}` },
       });
     }
-    expect(state.queuesByTarget["room:3"]).toHaveLength(10);
+    expect(state.queuesByTarget.get("room:3")).toHaveLength(10);
     expect(parseTargetKey("drawer:12")).toEqual({ kind: "drawer", id: 12 });
     expect(parseTargetKey("invalid")).toBeNull();
   });
@@ -285,17 +285,17 @@ describe("Phase 5 Markdown callouts, highlight cap, think blocks, slash & recall
       targetKey: "drawer:42",
       turnId: "t-stop-1",
     });
-    expect(state.turnsByTarget["drawer:42"]?.busy).toBe(true);
-    expect(state.turnsByTarget["drawer:42"]?.statusText).toBe("Stopping…");
+    expect(state.turnsByTarget.get("drawer:42")?.busy).toBe(true);
+    expect(state.turnsByTarget.get("drawer:42")?.statusText).toBe("Stopping…");
 
     const settled = turnRegistryReducer(state, {
       type: "FINISH_TURN",
       targetKey: "drawer:42",
       turnId: "t-stop-1",
     });
-    expect(settled.turnsByTarget["drawer:42"]?.busy).toBe(false);
-    expect(settled.turnsByTarget["drawer:42"]?.statusText).toBeNull();
-    expect(settled.revisionByTarget["drawer:42"]).toBe(1);
+    expect(settled.turnsByTarget.get("drawer:42")?.busy).toBe(false);
+    expect(settled.turnsByTarget.get("drawer:42")?.statusText).toBeNull();
+    expect(settled.revisionByTarget.get("drawer:42")).toBe(1);
 
     // Second FINISH_TURN (e.g., fallback after `done` event already settled) is a pure no-op.
     const again = turnRegistryReducer(settled, {
@@ -304,6 +304,6 @@ describe("Phase 5 Markdown callouts, highlight cap, think blocks, slash & recall
       turnId: "t-stop-1",
     });
     expect(again).toBe(settled);
-    expect(again.revisionByTarget["drawer:42"]).toBe(1);
+    expect(again.revisionByTarget.get("drawer:42")).toBe(1);
   });
 });

@@ -4,8 +4,7 @@ import { useNavigate } from "react-router";
 import { useDeskToast } from "@/components/ui/toast";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import {
-  desk,
-  deskBridge,
+  useDesk,
   errorMessage,
   type BookAdlerState,
   type ReaderBook,
@@ -38,6 +37,7 @@ export function ExportDossierModal({
   highlights,
   onClose,
 }: ExportDossierModalProps) {
+  const desk = useDesk();
   const { paint } = useLook();
   const custodes = isCustodesSkin(paint);
   const navigate = useNavigate();
@@ -79,19 +79,16 @@ export function ExportDossierModal({
   }
 
   async function handleExportToFolder() {
-    if (!deskBridge()) {
+    if (!desk.isDesktop) {
       pushToast("Exporting to a local folder requires the desktop app.", "info");
       return;
     }
     setBusy(true);
     try {
-      const { open: openDialog } = await import("@tauri-apps/plugin-dialog");
-      const picked = await openDialog({
-        directory: true,
-        multiple: false,
+      const picked = await desk.pickDirectory({
         title: "Choose export folder (outside Obsidian vaults)",
       });
-      if (typeof picked !== "string" || picked.trim().length === 0) {
+      if (!picked) {
         return;
       }
       const jsonPayload = sections.includeJson

@@ -1,8 +1,9 @@
 import { useEffect, useState } from "react";
 import { HermesHomelabPanel } from "../conclave/HermesHomelabPanel";
-import { desk, type AgentSummary } from "../desk";
+import { useDesk, type AgentSummary } from "../desk";
 
 export function HermesHomelabSection() {
+  const desk = useDesk();
   const [agents, setAgents] = useState<AgentSummary[]>([]);
 
   useEffect(() => {

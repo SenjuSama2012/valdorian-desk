@@ -1,7 +1,7 @@
 import { useCallback, useRef, useState } from "react";
 import { Bell } from "lucide-react";
 import { useNavigate } from "react-router";
-import { desk } from "@/desk";
+import { useDesk } from "@/desk";
 import { formatLocalNow } from "@/home/homeModel";
 import { useLook, wornName } from "@/look";
 import type { SharedWidgetProps } from "./HermesWidget";
@@ -23,6 +23,7 @@ export function RemindersWidget({
   onDrop,
   onDragEnd,
 }: SharedWidgetProps) {
+  const desk = useDesk();
   const navigate = useNavigate();
   const { paint } = useLook();
   const [dueCount, setDueCount] = useState(0);

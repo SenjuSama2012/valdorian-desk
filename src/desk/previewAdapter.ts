@@ -1,5 +1,7 @@
 import { talkDividerContent } from "../talkMidnight";
-import type { DeskClient } from "./client";
+import type { DeskHost } from "./client";
+import { createInProcessBus } from "./eventBus";
+import { normalizeSafeHttpUrl } from "./urlGuard";
 import type {
   AgentMessage,
   AgentSummary,
@@ -87,7 +89,16 @@ function advancePreviewDate(day: string, cadence: string): string {
   return `${date.getFullYear()}-${month}-${nextDay}`;
 }
 
-export function createPreviewDeskClient(): DeskClient {
+export function createPreviewDeskClient(): DeskHost {
+  const bus = createInProcessBus();
+  const emitStoreChanged = (domain: string, action: string, ids: readonly (string | number)[] = []) => {
+    bus.emit("store-changed", {
+      domain,
+      action,
+      ids: ids.map(String),
+      at: Date.now(),
+    });
+  };
   let mcpPort = 14210;
   let netbirdBindIp: string | null = null;
   let diagLogs: string[] = [];
@@ -371,6 +382,27 @@ export function createPreviewDeskClient(): DeskClient {
   }
 
   return {
+    isDesktop: false,
+    subscribe: bus.subscribe,
+    subscribeReady: async (topic, handler) => bus.subscribe(topic, handler),
+    pickFile: async () => null,
+    pickDirectory: async () => null,
+    saveFile: async () => null,
+    openExternalUrl: async (url) => {
+      const canonical = normalizeSafeHttpUrl(url);
+      if (!canonical) {
+        return false;
+      }
+      if (typeof window !== "undefined") {
+        window.open(canonical, "_blank", "noopener,noreferrer");
+      }
+      return true;
+    },
+    setWindowTheme: async () => undefined,
+    mcpApprove: async () => undefined,
+    mcpDeny: async () => undefined,
+    mcpListenerError: async () => null,
+
     async listBoardGroups() {
       return listGroupsSync();
     },
@@ -1177,6 +1209,8 @@ export function createPreviewDeskClient(): DeskClient {
       };
       nextFocusLineId += 1;
       focusLines = [created, ...focusLines];
+      bus.emit("focus-changed", undefined);
+      emitStoreChanged("focus", "add", [created.id]);
       return { ...created };
     },
 
@@ -1187,6 +1221,8 @@ export function createPreviewDeskClient(): DeskClient {
       }
       const updated = { ...existing, done, updated_at: nowStamp() };
       focusLines = focusLines.map((line) => (line.id === id ? updated : line));
+      bus.emit("focus-changed", undefined);
+      emitStoreChanged("focus", "done", [id]);
       return { ...updated };
     },
 
@@ -1201,11 +1237,15 @@ export function createPreviewDeskClient(): DeskClient {
       }
       const updated = { ...existing, text: trimmed, updated_at: nowStamp() };
       focusLines = focusLines.map((line) => (line.id === id ? updated : line));
+      bus.emit("focus-changed", undefined);
+      emitStoreChanged("focus", "update", [id]);
       return { ...updated };
     },
 
     async deleteFocusLine(id) {
       focusLines = focusLines.filter((line) => line.id !== id);
+      bus.emit("focus-changed", undefined);
+      emitStoreChanged("focus", "delete", [id]);
     },
 
     async focusSitting() {
@@ -1268,6 +1308,9 @@ export function createPreviewDeskClient(): DeskClient {
       focusLines = focusLines.map((item) =>
         item.id === lineId ? { ...item, done: true, updated_at: nowStamp() } : item,
       );
+      bus.emit("focus-changed", undefined);
+      emitStoreChanged("focus", "graduate", [lineId]);
+      emitStoreChanged("cards", "add", [created.id]);
       return { ...created };
     },
 
@@ -1297,6 +1340,8 @@ export function createPreviewDeskClient(): DeskClient {
       if (sitting.body.trim().length === 0 && sittingBody.trim().length > 0) {
         sitting = { ...sitting, body: sittingBody, updated_at: nowStamp() };
       }
+      bus.emit("focus-changed", undefined);
+      emitStoreChanged("focus", "import", []);
       return this.listFocusLines();
     },
 
@@ -1490,9 +1535,7 @@ export function createPreviewDeskClient(): DeskClient {
         seq += 1;
         const stamped = payload.seq === undefined ? { ...payload, seq } : payload;
         onEvent(stamped);
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(new CustomEvent("desk:preview-agent-stream", { detail: stamped }));
-        }
+        bus.emit("agent-stream", stamped);
       };
       try {
         if (!skipUserAppend) {
@@ -1685,9 +1728,7 @@ export function createPreviewDeskClient(): DeskClient {
         seq += 1;
         const stamped = payload.seq === undefined ? { ...payload, seq } : payload;
         input.onEvent(stamped);
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(new CustomEvent("desk:preview-agent-stream", { detail: stamped }));
-        }
+        bus.emit("agent-stream", stamped);
       };
       roomLocks.add(input.roomId);
       try {
@@ -1901,9 +1942,7 @@ export function createPreviewDeskClient(): DeskClient {
         seq += 1;
         const stamped = payload.seq === undefined ? { ...payload, seq } : payload;
         onEvent(stamped);
-        if (typeof window !== "undefined") {
-          window.dispatchEvent(new CustomEvent("desk:preview-agent-stream", { detail: stamped }));
-        }
+        bus.emit("agent-stream", stamped);
       };
       try {
         notePreviewDivider(threadId, midnight);
@@ -2103,8 +2142,12 @@ export function createPreviewDeskClient(): DeskClient {
     },
 
     async researchBrowserOpen(url) {
+      const canonical = normalizeSafeHttpUrl(url);
+      if (!canonical) {
+        throw new Error("Only http:// and https:// URLs without embedded credentials are allowed.");
+      }
       if (typeof window !== "undefined") {
-        window.open(url, "_blank", "noopener,noreferrer");
+        window.open(canonical, "_blank", "noopener,noreferrer");
       }
       return "external";
     },
@@ -2134,8 +2177,12 @@ export function createPreviewDeskClient(): DeskClient {
       throw new Error("Exporting dossier files to a local folder requires the desktop app.");
     },
     async calibreBrowserOpen(url) {
+      const canonical = normalizeSafeHttpUrl(url);
+      if (!canonical) {
+        throw new Error("Only http:// and https:// URLs without embedded credentials are allowed.");
+      }
       if (typeof window !== "undefined") {
-        window.open(url, "_blank", "noopener,noreferrer");
+        window.open(canonical, "_blank", "noopener,noreferrer");
       }
       return "external";
     },
@@ -2170,7 +2217,9 @@ export function createPreviewDeskClient(): DeskClient {
     async authVerifyTotp() {
       throw new Error("2FA verification requires the desktop app.");
     },
-    async authLogout() {},
+    async authLogout() {
+      bus.emit("auth-updated", undefined);
+    },
     async authTotpBegin() {
       throw new Error("2FA setup requires the desktop app.");
     },
@@ -2205,6 +2254,7 @@ export function createPreviewDeskClient(): DeskClient {
       throw new Error("Local App Lock requires the desktop app.");
     },
     async localLockUnlock() {
+      bus.emit("auth-updated", undefined);
       return { unlocked: true, attempts_remaining: 5, cooldown_secs_remaining: 0 };
     },
     async syncGetStatus() {
@@ -2238,16 +2288,12 @@ export function createPreviewDeskClient(): DeskClient {
     },
     async onboardingComplete() {
       previewOnboardingCompleted = true;
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("desk:onboarding-updated"));
-      }
+      bus.emit("onboarding-updated", undefined);
       return { completed: true, completed_at: nowStamp(), local_hermes_detected: false };
     },
     async onboardingReset() {
       previewOnboardingCompleted = false;
-      if (typeof window !== "undefined") {
-        window.dispatchEvent(new CustomEvent("desk:onboarding-updated"));
-      }
+      bus.emit("onboarding-updated", undefined);
       return { completed: false, completed_at: null, local_hermes_detected: false };
     },
   };

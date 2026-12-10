@@ -2,7 +2,7 @@ import { useCallback, useState, type DragEvent } from "react";
 import { Radio, RefreshCw } from "lucide-react";
 import { useNavigate } from "react-router";
 import { readHomelabHosts, type HomelabHost } from "@/conclave/homelabModel";
-import { desk, type HermesGatewayProbe } from "@/desk";
+import { useDesk, type HermesGatewayProbe } from "@/desk";
 import { useLook, wornName } from "@/look";
 import { useVisibilityPoll, type DropEdge, type StatusWidgetId } from "./statusBarModel";
 import { WidgetPopover } from "./WidgetPopover";
@@ -38,6 +38,7 @@ export function HermesWidget({
   onDrop,
   onDragEnd,
 }: SharedWidgetProps) {
+  const desk = useDesk();
   const navigate = useNavigate();
   const { paint } = useLook();
   const [hosts, setHosts] = useState<HomelabHost[]>(() => readHomelabHosts(localStorage));

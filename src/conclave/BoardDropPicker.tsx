@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { X } from "lucide-react";
 import { Button } from "../components/ui/button";
 import {
-  desk,
+  useDesk,
   errorMessage,
   type BoardColumn,
   type BoardRecord,
@@ -26,6 +26,7 @@ export function BoardDropPicker({
   onSaved,
   onError,
 }: BoardDropPickerProps) {
+  const desk = useDesk();
   const [title, setTitle] = useState(() => defaultCardTitleFromReply(content));
   const [boards, setBoards] = useState<BoardRecord[]>([]);
   const [columns, setColumns] = useState<BoardColumn[]>([]);

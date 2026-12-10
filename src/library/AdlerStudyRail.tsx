@@ -18,7 +18,7 @@ import {
 } from "lucide-react";
 import { useDeskToast } from "@/components/ui/toast";
 import {
-  desk,
+  useDesk,
   errorMessage,
   type AdlerLevel,
   type BoardRecord,
@@ -33,7 +33,6 @@ import {
   type ReaderNote,
 } from "../desk";
 import { FactionCorners, isCustodesSkin } from "../faction/FactionSeam";
-import { emitFocusChanged } from "../focus/focusModel";
 import { useLook } from "../look";
 import {
   ADLER_LEVEL_OPTIONS,
@@ -101,6 +100,7 @@ export function AdlerStudyRail({
   onAskAgent,
   onCloseCompact,
 }: AdlerStudyRailProps) {
+  const desk = useDesk();
   const { paint } = useLook();
   const custodes = isCustodesSkin(paint);
   const { pushToast } = useDeskToast();
@@ -202,7 +202,6 @@ export function AdlerStudyRail({
     if (!clean) return;
     try {
       await desk.addFocusLine(`[${book.title}] ${clean}`);
-      emitFocusChanged();
       pushToast("Added action to Focus Today.", "success");
     } catch (err: unknown) {
       pushToast(errorMessage(err), "error");

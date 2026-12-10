@@ -3,8 +3,7 @@ import { Check, CheckSquare, Plus, Square } from "lucide-react";
 import { useNavigate } from "react-router";
 import { useDeskToast } from "@/components/ui/toast";
 import { useStoreRefresh } from "@/conclave/deskScope";
-import { desk, errorMessage, type FocusLineRecord } from "@/desk";
-import { emitFocusChanged, FOCUS_CHANGED_EVENT } from "@/focus/focusModel";
+import { useDesk, errorMessage, type FocusLineRecord } from "@/desk";
 import { useLook, wornName } from "@/look";
 import type { SharedWidgetProps } from "./HermesWidget";
 import { WidgetPopover } from "./WidgetPopover";
@@ -24,6 +23,7 @@ export function FocusSheetWidget({
   onDrop,
   onDragEnd,
 }: SharedWidgetProps) {
+  const desk = useDesk();
   const navigate = useNavigate();
   const { paint } = useLook();
   const { pushToast } = useDeskToast();
@@ -40,16 +40,14 @@ export function FocusSheetWidget({
     } catch {
       // Ignore silent status-bar poll errors
     }
-  }, []);
+  }, [desk]);
 
   useEffect(() => {
     void loadFocusOpen();
-    const onFocusChanged = () => {
+    return desk.subscribe("focus-changed", () => {
       void loadFocusOpen();
-    };
-    window.addEventListener(FOCUS_CHANGED_EVENT, onFocusChanged);
-    return () => window.removeEventListener(FOCUS_CHANGED_EVENT, onFocusChanged);
-  }, [loadFocusOpen]);
+    });
+  }, [desk, loadFocusOpen]);
 
   useStoreRefresh(() => {
     void loadFocusOpen();
@@ -72,7 +70,6 @@ export function FocusSheetWidget({
       const created = await desk.addFocusLine(text);
       setOpenFocusLines((prev) => [created, ...prev]);
       setMiniDraft("");
-      emitFocusChanged();
     } catch (err: unknown) {
       pushToast(`Could not add line: ${errorMessage(err)}`, "error");
     } finally {
@@ -92,7 +89,6 @@ export function FocusSheetWidget({
     try {
       await desk.setFocusLineDone(line.id, true);
       setOpenFocusLines((prev) => prev.filter((item) => item.id !== line.id));
-      emitFocusChanged();
     } catch (err: unknown) {
       pushToast(`Could not complete line: ${errorMessage(err)}`, "error");
     } finally {

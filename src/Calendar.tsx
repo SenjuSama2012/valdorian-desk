@@ -30,7 +30,7 @@ import {
   writeDiabloDatePrompt,
 } from "./diabloSync";
 import {
-  desk,
+  useDesk,
   errorMessage,
   type BoardCard,
   type CalendarEvent,
@@ -91,6 +91,7 @@ function eventPillClasses(event: CalendarEvent): string {
 }
 
 export function Calendar() {
+  const desk = useDesk();
   const { paint } = useLook();
   const navigate = useNavigate();
   const [searchParams, setSearchParams] = useSearchParams();

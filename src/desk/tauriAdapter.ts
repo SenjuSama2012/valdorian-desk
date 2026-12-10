@@ -1,8 +1,23 @@
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 import { sanitizeDiagnosticsText } from "../diagnosticsFormat";
 
-import type { DeskClient } from "./client";
+import type { DeskHost } from "./client";
+import {
+  createInProcessBus,
+  parseAgentStreamPayload,
+  parseMcpApprovalPayload,
+  parseMcpListenerErrorPayload,
+  parseResearchUrlPayload,
+  parseStoreChangedPayload,
+  parseUpdateProgressPayload,
+} from "./eventBus";
+import { normalizeSafeHttpUrl } from "./urlGuard";
 import type {
+  DeskHostEventName,
+  DeskHostEvents,
+  FileDialogOptions,
+  SaveDialogOptions,
   ActiveTurnSnapshot,
   AgentMessage,
   AgentStreamPayload,
@@ -119,8 +134,213 @@ function withEvents<T>(
   return invoke<T>(command, { ...args, onEvent: channel });
 }
 
-export function createTauriDeskClient(): DeskClient {
+export function createTauriDeskClient(): DeskHost {
+  const bus = createInProcessBus();
+  const bridgeRefs = new Map<DeskHostEventName, number>();
+  const bridgeUnlistens = new Map<DeskHostEventName, () => void>();
+  const bridgePending = new Map<DeskHostEventName, Promise<() => void>>();
+
+  function attachTauriBridge(topic: DeskHostEventName): Promise<() => void> | null {
+    switch (topic) {
+      case "focus-changed":
+      case "auth-updated":
+        return null;
+      case "store-changed":
+        return listen<unknown>("desk://store-changed", (event) => {
+          bus.emit("store-changed", parseStoreChangedPayload(event.payload));
+        });
+      case "agent-stream":
+        return listen<unknown>("desk://agent-stream", (event) => {
+          const parsed = parseAgentStreamPayload(event.payload);
+          if (parsed) {
+            bus.emit("agent-stream", parsed);
+          }
+        });
+      case "onboarding-updated":
+        return listen<unknown>("desk://onboarding-updated", () => {
+          bus.emit("onboarding-updated", undefined);
+        });
+      case "research-url":
+        return listen<unknown>("desk://research-url", (event) => {
+          const parsed = parseResearchUrlPayload(event.payload);
+          if (parsed) {
+            bus.emit("research-url", parsed);
+          }
+        });
+      case "mcp-approval-requested":
+        return listen<unknown>("desk://mcp-approval-requested", (event) => {
+          const parsed = parseMcpApprovalPayload(event.payload);
+          if (parsed) {
+            bus.emit("mcp-approval-requested", parsed);
+          }
+        });
+      case "mcp-listener-error":
+        return listen<unknown>("desk://mcp-listener-error", (event) => {
+          const parsed = parseMcpListenerErrorPayload(event.payload);
+          if (parsed !== undefined) {
+            bus.emit("mcp-listener-error", parsed);
+          }
+        });
+      case "update-progress":
+        return listen<unknown>("desk://update-progress", (event) => {
+          const parsed = parseUpdateProgressPayload(event.payload);
+          if (parsed) {
+            bus.emit("update-progress", parsed);
+          }
+        });
+    }
+  }
+
+  function releaseBridge(topic: DeskHostEventName): void {
+    const next = (bridgeRefs.get(topic) ?? 1) - 1;
+    if (next > 0) {
+      bridgeRefs.set(topic, next);
+      return;
+    }
+    bridgeRefs.delete(topic);
+    const fn = bridgeUnlistens.get(topic);
+    if (fn) {
+      bridgeUnlistens.delete(topic);
+      fn();
+    }
+  }
+
+  async function subscribeReady<K extends DeskHostEventName>(
+    topic: K,
+    handler: (payload: DeskHostEvents[K]) => void,
+  ): Promise<() => void> {
+    const unsubBus = bus.subscribe(topic, handler);
+    if (topic === "focus-changed" || topic === "auth-updated") {
+      return unsubBus;
+    }
+
+    const prevCount = bridgeRefs.get(topic) ?? 0;
+    bridgeRefs.set(topic, prevCount + 1);
+
+    if (!bridgeUnlistens.has(topic)) {
+      let pending = bridgePending.get(topic);
+      if (!pending) {
+        const attached = attachTauriBridge(topic);
+        if (attached) {
+          pending = attached.then((unlisten) => {
+            bridgePending.delete(topic);
+            if ((bridgeRefs.get(topic) ?? 0) === 0) {
+              unlisten();
+            } else {
+              bridgeUnlistens.set(topic, unlisten);
+            }
+            return unlisten;
+          });
+          bridgePending.set(topic, pending);
+        }
+      }
+      if (pending) {
+        try {
+          await pending;
+        } catch {
+          bridgePending.delete(topic);
+        }
+      }
+    }
+
+    let disposed = false;
+    return () => {
+      if (disposed) {
+        return;
+      }
+      disposed = true;
+      unsubBus();
+      releaseBridge(topic);
+    };
+  }
+
+  function subscribe<K extends DeskHostEventName>(
+    topic: K,
+    handler: (payload: DeskHostEvents[K]) => void,
+  ): () => void {
+    if (topic === "focus-changed" || topic === "auth-updated") {
+      return bus.subscribe(topic, handler);
+    }
+    let disposed = false;
+    let unlisten: (() => void) | null = null;
+    void subscribeReady(topic, handler)
+      .then((fn) => {
+        if (disposed) {
+          fn();
+        } else {
+          unlisten = fn;
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      disposed = true;
+      unlisten?.();
+      unlisten = null;
+    };
+  }
+
   return {
+    isDesktop: true,
+    subscribe,
+    subscribeReady,
+
+    pickFile: async (options?: FileDialogOptions) => {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const picked = await open({
+        multiple: false,
+        directory: false,
+        title: options?.title,
+        defaultPath: options?.defaultPath,
+        filters: options?.filters,
+      });
+      return typeof picked === "string" && picked.trim().length > 0 ? picked : null;
+    },
+    pickDirectory: async (options?: FileDialogOptions) => {
+      const { open } = await import("@tauri-apps/plugin-dialog");
+      const picked = await open({
+        multiple: false,
+        directory: true,
+        title: options?.title,
+        defaultPath: options?.defaultPath,
+      });
+      return typeof picked === "string" && picked.trim().length > 0 ? picked : null;
+    },
+    saveFile: async (options?: SaveDialogOptions) => {
+      const { save } = await import("@tauri-apps/plugin-dialog");
+      const picked = await save({
+        title: options?.title,
+        defaultPath: options?.defaultPath,
+        filters: options?.filters,
+      });
+      return typeof picked === "string" && picked.trim().length > 0 ? picked : null;
+    },
+    openExternalUrl: async (url: string) => {
+      const canonical = normalizeSafeHttpUrl(url);
+      if (!canonical) {
+        return false;
+      }
+      try {
+        const { openUrl } = await import("@tauri-apps/plugin-opener");
+        await openUrl(canonical);
+        return true;
+      } catch {
+        return false;
+      }
+    },
+    setWindowTheme: async (theme) => {
+      try {
+        const { getCurrentWindow } = await import("@tauri-apps/api/window");
+        await getCurrentWindow().setTheme(theme);
+      } catch {
+        // Ignore non-Tauri or unsupported platform window theme calls.
+      }
+    },
+    mcpApprove: (proposalId) => invoke<void>("mcp_approve", { proposalId }),
+    mcpDeny: (proposalId) => invoke<void>("mcp_deny", { proposalId }),
+    mcpListenerError: async () => {
+      const raw = await invoke<string | null>("mcp_listener_error");
+      return typeof raw === "string" && raw.trim().length > 0 ? raw : null;
+    },
     listBoardGroups: () => invoke<BoardGroup[]>("list_board_groups"),
     createBoardGroup: (name) => invoke<BoardGroup>("create_board_group", { name }),
     renameBoardGroup: (id, name) => invoke<BoardGroup>("rename_board_group", { id, name }),
@@ -340,17 +560,38 @@ export function createTauriDeskClient(): DeskClient {
       invoke<{ code: string; expires_in_secs: number }>("create_mcp_pairing_code"),
 
     listFocusLines: () => invoke<FocusLineRecord[]>("list_focus_lines"),
-    addFocusLine: (text) => invoke<FocusLineRecord>("add_focus_line", { text }),
-    setFocusLineDone: (id, done) => invoke<FocusLineRecord>("set_focus_line_done", { id, done }),
-    updateFocusLine: (id, text) => invoke<FocusLineRecord>("update_focus_line", { id, text }),
-    deleteFocusLine: (id) => invoke<void>("delete_focus_line", { id }),
+    addFocusLine: async (text) => {
+      const res = await invoke<FocusLineRecord>("add_focus_line", { text });
+      bus.emit("focus-changed", undefined);
+      return res;
+    },
+    setFocusLineDone: async (id, done) => {
+      const res = await invoke<FocusLineRecord>("set_focus_line_done", { id, done });
+      bus.emit("focus-changed", undefined);
+      return res;
+    },
+    updateFocusLine: async (id, text) => {
+      const res = await invoke<FocusLineRecord>("update_focus_line", { id, text });
+      bus.emit("focus-changed", undefined);
+      return res;
+    },
+    deleteFocusLine: async (id) => {
+      await invoke<void>("delete_focus_line", { id });
+      bus.emit("focus-changed", undefined);
+    },
     focusSitting: () => invoke<FocusSitting>("focus_sitting"),
     saveFocusSitting: (body) => invoke<FocusSitting>("save_focus_sitting", { body }),
     setFocusPinnedCard: (cardId) => invoke<FocusSitting>("set_focus_pinned_card", { cardId }),
-    graduateFocusLine: (lineId, boardId, columnId) =>
-      invoke<BoardCard>("graduate_focus_line", { lineId, boardId, columnId }),
-    importFocusLegacy: (lines, sittingBody) =>
-      invoke<FocusLineRecord[]>("import_focus_legacy", { lines, sittingBody }),
+    graduateFocusLine: async (lineId, boardId, columnId) => {
+      const res = await invoke<BoardCard>("graduate_focus_line", { lineId, boardId, columnId });
+      bus.emit("focus-changed", undefined);
+      return res;
+    },
+    importFocusLegacy: async (lines, sittingBody) => {
+      const res = await invoke<FocusLineRecord[]>("import_focus_legacy", { lines, sittingBody });
+      bus.emit("focus-changed", undefined);
+      return res;
+    },
 
     addBookWithSource: (title, author, sourceKind, sourcePath, sourceUrl) =>
       invoke<ReaderBook>("add_book_with_source", {
@@ -466,7 +707,7 @@ export function createTauriDeskClient(): DeskClient {
     calibreBrowserClose: () => invoke<void>("calibre_browser_close"),
 
     authGetStatus: () => invoke<AuthStatusDto>("auth_get_status"),
-    authRegister: (
+    authRegister: async (
       serverUrl,
       allowLocalHttp,
       username,
@@ -474,8 +715,8 @@ export function createTauriDeskClient(): DeskClient {
       deviceName,
       bootstrapToken,
       inviteCode,
-    ) =>
-      invoke<AuthStatusDto>("auth_register", {
+    ) => {
+      const res = await invoke<AuthStatusDto>("auth_register", {
         serverUrl,
         allowLocalHttp,
         username,
@@ -483,39 +724,86 @@ export function createTauriDeskClient(): DeskClient {
         deviceName,
         bootstrapToken: bootstrapToken ?? null,
         inviteCode: inviteCode ?? null,
-      }),
-    authLogin: (serverUrl, allowLocalHttp, username, password, deviceName) =>
-      invoke<LoginOutcomeDto>("auth_login", {
+      });
+      bus.emit("auth-updated", undefined);
+      return res;
+    },
+    authLogin: async (serverUrl, allowLocalHttp, username, password, deviceName) => {
+      const res = await invoke<LoginOutcomeDto>("auth_login", {
         serverUrl,
         allowLocalHttp,
         username,
         password,
         deviceName,
-      }),
-    authVerifyTotp: (challengeId, code) =>
-      invoke<AuthStatusDto>("auth_verify_totp", { challengeId, code }),
-    authLogout: () => invoke<void>("auth_logout"),
+      });
+      if (res.status === "authenticated") {
+        bus.emit("auth-updated", undefined);
+      }
+      return res;
+    },
+    authVerifyTotp: async (challengeId, code) => {
+      const res = await invoke<AuthStatusDto>("auth_verify_totp", { challengeId, code });
+      bus.emit("auth-updated", undefined);
+      return res;
+    },
+    authLogout: async () => {
+      await invoke<void>("auth_logout");
+      bus.emit("auth-updated", undefined);
+    },
     authTotpBegin: (currentPassword) =>
       invoke<TotpSetupDto>("auth_totp_begin", { currentPassword }),
-    authTotpConfirm: (code) => invoke<TotpConfirmDto>("auth_totp_confirm", { code }),
-    authTotpDisable: (currentPassword, code) =>
-      invoke<AuthStatusDto>("auth_totp_disable", { currentPassword, code }),
+    authTotpConfirm: async (code) => {
+      const res = await invoke<TotpConfirmDto>("auth_totp_confirm", { code });
+      bus.emit("auth-updated", undefined);
+      return res;
+    },
+    authTotpDisable: async (currentPassword, code) => {
+      const res = await invoke<AuthStatusDto>("auth_totp_disable", { currentPassword, code });
+      bus.emit("auth-updated", undefined);
+      return res;
+    },
     authListDevices: () => invoke<DeviceSessionDto[]>("auth_list_devices"),
-    authRevokeDevice: (deviceId) =>
-      invoke<AuthStatusDto>("auth_revoke_device", { deviceId }),
+    authRevokeDevice: async (deviceId) => {
+      const res = await invoke<AuthStatusDto>("auth_revoke_device", { deviceId });
+      bus.emit("auth-updated", undefined);
+      return res;
+    },
     authCreateInvite: (ttlHours) =>
       invoke<InviteDto>("auth_create_invite", { ttlHours: ttlHours ?? null }),
-    localLockEnable: (passphrase, idleTimeoutSecs) =>
-      invoke<AuthStatusDto>("local_lock_enable", { passphrase, idleTimeoutSecs }),
-    localLockChangePassphrase: (currentPassphrase, newPassphrase) =>
-      invoke<AuthStatusDto>("local_lock_change_passphrase", { currentPassphrase, newPassphrase }),
-    localLockUpdateTimeout: (idleTimeoutSecs) =>
-      invoke<AuthStatusDto>("local_lock_update_timeout", { idleTimeoutSecs }),
-    localLockDisable: (currentPassphrase) =>
-      invoke<AuthStatusDto>("local_lock_disable", { currentPassphrase }),
-    localLockLockNow: () => invoke<void>("local_lock_lock_now"),
-    localLockUnlock: (passphrase) =>
-      invoke<UnlockOutcomeDto>("local_lock_unlock", { passphrase }),
+    localLockEnable: async (passphrase, idleTimeoutSecs) => {
+      const res = await invoke<AuthStatusDto>("local_lock_enable", { passphrase, idleTimeoutSecs });
+      bus.emit("auth-updated", undefined);
+      return res;
+    },
+    localLockChangePassphrase: async (currentPassphrase, newPassphrase) => {
+      const res = await invoke<AuthStatusDto>("local_lock_change_passphrase", {
+        currentPassphrase,
+        newPassphrase,
+      });
+      bus.emit("auth-updated", undefined);
+      return res;
+    },
+    localLockUpdateTimeout: async (idleTimeoutSecs) => {
+      const res = await invoke<AuthStatusDto>("local_lock_update_timeout", { idleTimeoutSecs });
+      bus.emit("auth-updated", undefined);
+      return res;
+    },
+    localLockDisable: async (currentPassphrase) => {
+      const res = await invoke<AuthStatusDto>("local_lock_disable", { currentPassphrase });
+      bus.emit("auth-updated", undefined);
+      return res;
+    },
+    localLockLockNow: async () => {
+      await invoke<void>("local_lock_lock_now");
+      bus.emit("auth-updated", undefined);
+    },
+    localLockUnlock: async (passphrase) => {
+      const res = await invoke<UnlockOutcomeDto>("local_lock_unlock", { passphrase });
+      if (res.unlocked) {
+        bus.emit("auth-updated", undefined);
+      }
+      return res;
+    },
 
     syncGetStatus: () => invoke<SyncStatusDto>("sync_get_status"),
     syncGenerateRecoveryKey: () => invoke<RecoveryKeyDto>("sync_generate_recovery_key"),

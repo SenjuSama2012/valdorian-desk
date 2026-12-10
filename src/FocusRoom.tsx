@@ -31,7 +31,7 @@ import { useDeskToast } from "@/components/ui/toast";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import { useOpenAgentDrawer, useStoreRefresh } from "./conclave/deskScope";
 import {
-  desk,
+  useDesk,
   errorMessage,
   type BoardCard,
   type BoardColumn,
@@ -50,10 +50,8 @@ import { AMBIENT_SOUNDS, useAmbientSound } from "./focus/ambientAudio";
 import { useFastMediaPolling, useMediaStatus } from "./focus/mediaStatus";
 import {
   computeFocusProgressPct,
-  emitFocusChanged,
   filterBoardPickerCards,
   filterFocusLines,
-  FOCUS_CHANGED_EVENT,
   FOCUS_MODES,
   focusModeOption,
   readTodayQueue,
@@ -69,6 +67,7 @@ const RING_RADIUS = 56;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
 
 export function FocusRoom() {
+  const desk = useDesk();
   const { paint, host } = useLook();
   const navigate = useNavigate();
   const { pushToast } = useDeskToast();
@@ -186,12 +185,10 @@ export function FocusRoom() {
 
   // Sync with DeskStatusBar Focus Sheet widget mutations
   useEffect(() => {
-    const onFocusChanged = () => {
+    return desk.subscribe("focus-changed", () => {
       void loadAll({ silent: true });
-    };
-    window.addEventListener(FOCUS_CHANGED_EVENT, onFocusChanged);
-    return () => window.removeEventListener(FOCUS_CHANGED_EVENT, onFocusChanged);
-  }, [loadAll]);
+    });
+  }, [desk, loadAll]);
 
   // Flush pending sitting note save & clear celebration timers on unmount
   useEffect(() => {
@@ -338,7 +335,6 @@ export function FocusRoom() {
       if (filter === "done") {
         setFilter("open");
       }
-      emitFocusChanged();
     } catch (err: unknown) {
       const message = errorMessage(err);
       setActionError(message);
@@ -365,7 +361,6 @@ export function FocusRoom() {
       if (nextDone) {
         triggerCelebration(updated.id);
       }
-      emitFocusChanged();
     } catch (err: unknown) {
       const message = errorMessage(err);
       setActionError(message);
@@ -400,7 +395,6 @@ export function FocusRoom() {
       const updated = await desk.updateFocusLine(line.id, trimmed);
       setLines((current) => current.map((item) => (item.id === updated.id ? updated : item)));
       cancelEdit();
-      emitFocusChanged();
     } catch (err: unknown) {
       const message = errorMessage(err);
       setActionError(message);
@@ -426,7 +420,6 @@ export function FocusRoom() {
       if (editingId === id) {
         cancelEdit();
       }
-      emitFocusChanged();
     } catch (err: unknown) {
       const message = errorMessage(err);
       setActionError(message);
@@ -461,14 +454,12 @@ export function FocusRoom() {
         `Cleared ${deletedCount} completed item${deletedCount === 1 ? "" : "s"}.`,
         "success",
       );
-      emitFocusChanged();
     } catch (err: unknown) {
       const message = errorMessage(err);
       setActionError(message);
       pushToast(message, "error");
       if (deletedCount > 0) {
-        emitFocusChanged();
-      }
+        }
     } finally {
       setClearingDone(false);
     }
@@ -578,7 +569,6 @@ export function FocusRoom() {
       );
       setGraduatingId(null);
       pushToast(`Graduated to "${card.board_name}".`, "success");
-      emitFocusChanged();
     } catch (err: unknown) {
       const message = errorMessage(err);
       setActionError(message);

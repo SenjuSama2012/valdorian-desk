@@ -56,7 +56,7 @@ const PLAIN_AUTH_HEADER_RE =
 // 5c. Standalone Bearer tokens & sensitive env vars (quoted or unquoted)
 const BEARER_TOKEN_RE = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}(?![A-Za-z0-9._~+/=-])/g;
 const ENV_SECRET_RE =
-  /(\b(?:API_SERVER_KEY|FORGEJO_TOKEN|GH_TOKEN|GITHUB_TOKEN|VALDORIAN_TOTP_ENCRYPTION_KEY|VALDORIAN_BOOTSTRAP_TOKEN)=["']?)[^\s"';\r\n]+/g;
+  /(\b(?:API_SERVER_KEY|FORGEJO_TOKEN|GH_TOKEN|GITHUB_TOKEN|VALDORIAN_DESK_MCP_TOKEN|VALDORIAN_TOTP_ENCRYPTION_KEY|VALDORIAN_BOOTSTRAP_TOKEN)=["']?)[^\s"';\r\n]+/g;
 
 // 5d. JSON auth / TOTP / recovery secret fields
 const JSON_AUTH_SECRET_RE =
