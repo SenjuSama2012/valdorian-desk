@@ -130,9 +130,11 @@ describe("accountSecurityModel", () => {
 
     const prompt = buildSyncServerHermesPrompt();
     expect(prompt).toContain("valdorian-sync");
-    expect(prompt).toContain("port 8742");
-    expect(prompt).toContain("do NOT print secrets in chat");
-    expect(prompt).toContain("fenced ```text code block");
+    expect(prompt).toContain("Do not build the desktop app");
+    expect(prompt).toContain("VALDORIAN_TRUST_PROXY=false");
+    expect(prompt).toContain("Do not install a VPN or a reverse proxy");
+    expect(prompt).toContain("Do not print `jwt.secret`, `totp.key`, or `bootstrap.token`");
+    expect(prompt).toContain("Prove `GET /health` on the same URL this Desk will paste");
 
     const apiKeyPrompt = buildHermesApiKeyPrompt();
     expect(apiKeyPrompt).toContain("API_SERVER_KEY");

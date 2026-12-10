@@ -74,11 +74,13 @@ export function buildSyncServerDockerSnippet(): string {
 
 export function buildSyncServerHermesPrompt(): string {
   return [
-    "Deploy the standalone `valdorian-sync` server on this host so my Valdorian Desk devices can sync end-to-end encrypted data:",
-    "1. Clone or pull `https://github.com/SenjuSama2012/valdorian-desk.git` and use `sync-server/deploy/compose.yml` (Docker) or `sync-server/deploy/valdorian-sync.service` (systemd on Linux/Proxmox LXC).",
-    "2. `valdorian-sync` listens on port 8742 and auto-generates its own `0600` secrets (`jwt.secret`, `totp.key`, `bootstrap.token`) in its data directory (do NOT print secrets in chat).",
-    "3. Start the service behind HTTPS/Caddy or over our private mesh VPN (Tailscale/NetBird) and confirm `GET /health` returns 200.",
-    "4. Reply with ONLY: (a) a fenced ```text code block containing the exact Sync Server URL by itself so I can one-click copy it, (b) a one-line reminder telling me to paste that URL into Valdorian Desk -> Settings -> Account & Security -> Sync Server URL, and (c) the one-line command to read the one-time `bootstrap.token` for registering the owner account.",
+    "Deploy valdorian-sync from `https://github.com/SenjuSama2012/valdorian-desk.git` so this Valdorian Desk can sync. You are the machine that should run it. Do not build the desktop app.",
+    "",
+    "If `docker compose` works, use `sync-server/deploy/compose.yml` and leave open signup false. The file publishes `127.0.0.1:8742` so a server on this same machine is not exposed. If this Desk is on this same machine, keep that and the URL is `http://127.0.0.1:8742`. If this Desk is somewhere else, that loopback URL is wrong. Change only the published address to one address this Desk can already reach, set `VALDORIAN_TRUST_PROXY=false`, and use `http://that-address:8742`. If an HTTPS proxy is already serving this host, keep the app on loopback, set trust-proxy true, and return that HTTPS URL. Do not install a VPN or a reverse proxy. Do not listen on every interface. If Docker is missing and this is Linux, the systemd unit is the fallback, and say you used it. If neither can run, stop and say what is missing.",
+    "",
+    "Keep the data volume the compose file defines. Do not print `jwt.secret`, `totp.key`, or `bootstrap.token`.",
+    "",
+    "Prove `GET /health` on the same URL this Desk will paste. If that fails, say so and do not invent a URL. If it passes, reply with that URL alone in a text fence, one line telling me to paste it into Settings, Account and Security, Sync Server URL, and to check Allow plain http when the URL is http, plus the one command I run myself to read `bootstrap.token`.",
   ].join("\n");
 }
 
