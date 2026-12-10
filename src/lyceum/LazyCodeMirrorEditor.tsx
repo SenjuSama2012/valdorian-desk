@@ -1,0 +1,113 @@
+import { lazy, Suspense, useEffect, useRef } from "react";
+import { ErrorBoundary } from "@/components/RoomErrorBoundary";
+import { useDesk } from "@/desk";
+import type { CodeMirrorEditorHandle, CodeMirrorEditorProps } from "./CodeMirrorEditor";
+import type { PendingEditorAction, PendingScroll } from "./lyceumWorkspace";
+
+const CodeMirrorEditor = lazy(() =>
+  import("./CodeMirrorEditor").then((m) => ({ default: m.CodeMirrorEditor })),
+);
+
+export type LazyCodeMirrorEditorProps = CodeMirrorEditorProps & {
+  /** Nonce that increments when a pending editor action is queued for this pane. */
+  pendingActionNonce: number;
+  consumePendingAction: (paneId: string, docKey: string) => PendingEditorAction | null;
+  /** Nonce that increments when a pending scroll-to-line is queued for this pane. */
+  pendingScrollNonce: number;
+  consumePendingScroll: (paneId: string, docKey: string) => PendingScroll | null;
+  onHandleReady?: (paneId: string, handle: CodeMirrorEditorHandle | null) => void;
+};
+
+function EditorSkeleton() {
+  return (
+    <div
+      aria-label="Loading editor"
+      className="flex h-full min-h-[240px] flex-col gap-3 p-6 text-xs text-muted-foreground"
+    >
+      <div className="h-4 w-1/3 animate-pulse rounded bg-muted" />
+      <div className="h-3 w-4/5 animate-pulse rounded bg-muted/70" />
+      <div className="h-3 w-3/4 animate-pulse rounded bg-muted/70" />
+      <div className="h-3 w-2/3 animate-pulse rounded bg-muted/60" />
+    </div>
+  );
+}
+
+/**
+ * Lazy-loaded CodeMirror 6 seam wrapped in `<ErrorBoundary variant="panel">` + non-shifting
+ * skeleton `<Suspense>` fallback. Drains queued agent actions & scroll requests both on
+ * initial lazy mount AND on subsequent updates.
+ */
+export function LazyCodeMirrorEditor({
+  paneId,
+  docKey,
+  value,
+  livePreview,
+  focusDim,
+  readOnly,
+  placeholder,
+  wikiCandidates,
+  onChange,
+  onSelectionAction,
+  pendingActionNonce,
+  consumePendingAction,
+  pendingScrollNonce,
+  consumePendingScroll,
+  onHandleReady,
+}: LazyCodeMirrorEditorProps) {
+  const host = useDesk();
+  const handleRef = useRef<CodeMirrorEditorHandle | null>(null);
+
+  const drainPending = () => {
+    const handle = handleRef.current;
+    if (!handle) {
+      return;
+    }
+    const action = consumePendingAction(paneId, docKey);
+    if (action) {
+      if (action.kind === "replace") {
+        handle.replaceSelection(action.text);
+      } else {
+        handle.insertAtCursor(`\n${action.text}\n`);
+      }
+    }
+    const scroll = consumePendingScroll(paneId, docKey);
+    if (scroll) {
+      handle.scrollToLine(scroll.line);
+    }
+  };
+
+  useEffect(() => {
+    drainPending();
+  }, [paneId, docKey, pendingActionNonce, pendingScrollNonce]);
+
+  return (
+    <ErrorBoundary
+      host={host}
+      resetKey={`${paneId}:${docKey}`}
+      variant="panel"
+      title="Editor hit an error"
+    >
+      <Suspense fallback={<EditorSkeleton />}>
+        <CodeMirrorEditor
+          ref={(handle) => {
+            handleRef.current = handle;
+            onHandleReady?.(paneId, handle);
+            if (handle) {
+              drainPending();
+            }
+          }}
+          paneId={paneId}
+          docKey={docKey}
+          value={value}
+          livePreview={livePreview}
+          focusDim={focusDim}
+          readOnly={readOnly}
+          placeholder={placeholder}
+          wikiCandidates={wikiCandidates}
+          onChange={onChange}
+          onSelectionAction={onSelectionAction}
+        />
+      </Suspense>
+    </ErrorBoundary>
+  );
+}

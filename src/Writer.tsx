@@ -4,6 +4,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type FormEvent,
   type MouseEvent,
 } from "react";
@@ -46,8 +47,14 @@ import {
 } from "lucide-react";
 import { useSearchParams } from "react-router";
 import { Skeleton } from "@/components/ui/skeleton";
+import { BoardTargetPicker } from "@/boards/BoardTargetPicker";
+import { useEmbeddedWebview } from "@/components/EmbeddedWebviewDock";
 import { useDeskToast } from "@/components/ui/toast";
-import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
+import {
+  DISMISS_PRIORITY,
+  useDismissLayer,
+  useHasBlockingModal,
+} from "@/hooks/use-global-shortcuts";
 import { isoDate } from "./calendar/calendarModel";
 import {
   useDraftConflictHandler,
@@ -60,20 +67,20 @@ import {
   useDesk,
   errorMessage,
   normalizeSafeHttpUrl,
-  type BoardColumn,
   type BoardRecord,
   type DraftRecord,
-  type MountedVault,
-  type ResearchBrowserMode,
-  type VaultFileEntry,
   type VaultSearchHit,
 } from "./desk";
 import { FactionCorners, isCustodesSkin } from "./faction/FactionSeam";
 import { useLook, wornName } from "./look";
+import type { CodeMirrorEditorHandle } from "./lyceum/CodeMirrorEditor";
+import { LazyCodeMirrorEditor } from "./lyceum/LazyCodeMirrorEditor";
 import {
-  CodeMirrorEditor,
-  type CodeMirrorEditorHandle,
-} from "./lyceum/CodeMirrorEditor";
+  createLyceumWorkspace,
+  slugFilename,
+  type DocBuffer,
+  type LyceumWorkspace,
+} from "./lyceum/lyceumWorkspace";
 import {
   buildFolderTree,
   computeBacklinks,
@@ -82,7 +89,6 @@ import {
   extractHeadings,
   LYCEUM_EDITOR_ACTION_EVENT,
   NOTE_TEMPLATES,
-  parseFrontmatter,
   parseLyceumEditorAction,
   readDocSnapshots,
   readPinnedDocKeys,
@@ -101,87 +107,8 @@ import {
 import { ProseCompareModal } from "./lyceum/ProseCompareModal";
 import { Markdown, setFenceLanguage } from "./markdown";
 
-type PaneMode = "live" | "read" | "source";
 type LeftTab = "files" | "search" | "tags";
 type RightTab = "outline" | "backlinks" | "history";
-
-type DocBuffer = {
-  key: string;
-  ref: DocRef;
-  title: string;
-  body: string; // Body stripped of YAML frontmatter for vault notes; raw body for drafts
-  rawFrontmatter: string | null; // Preserved verbatim on vault notes
-  properties: Array<{ key: string; value: string }>;
-  folder: string;
-  tagsText: string;
-  readOnly: boolean;
-  vaultName: string | null;
-  mtimeMs: number | null;
-  dirty: boolean;
-  saving: boolean;
-  savedTitle: string;
-  savedBody: string;
-  savedFolder: string;
-  savedTagsText: string;
-};
-
-type PaneState = {
-  id: string;
-  tabs: string[]; // docKeys
-  activeKey: string | null;
-  mode: PaneMode;
-  focusDim: boolean;
-};
-
-type ConflictState = {
-  key: string;
-  heading: string;
-  subtitle: string;
-  incomingLabel: string;
-  incomingTitle: string;
-  incomingBody: string;
-  incomingRawFrontmatter: string | null;
-  incomingMtimeMs: number | null;
-};
-
-function parseTagInput(raw: string): string[] {
-  return raw
-    .split(",")
-    .map((tag) => tag.trim())
-    .filter((tag) => tag.length > 0);
-}
-
-function slugFilename(title: string): string {
-  const clean = title
-    .trim()
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, "-")
-    .replace(/^-+|-+$/g, "");
-  return `${clean.length > 0 ? clean : "draft"}.md`;
-}
-
-function draftToBuffer(item: DraftRecord): DocBuffer {
-  const tagsText = item.tags.join(", ");
-  return {
-    key: docKey({ kind: "draft", draftId: item.id }),
-    ref: { kind: "draft", draftId: item.id },
-    title: item.title,
-    body: item.body,
-    rawFrontmatter: null,
-    properties: [],
-    folder: item.folder,
-    tagsText,
-    readOnly: false,
-    vaultName: null,
-    mtimeMs: null,
-    dirty: false,
-    saving: false,
-    savedTitle: item.title,
-    savedBody: item.body,
-    savedFolder: item.folder,
-    savedTagsText: tagsText,
-  };
-}
 
 export function Writer() {
   const desk = useDesk();
@@ -190,31 +117,38 @@ export function Writer() {
   const { pushToast } = useDeskToast();
   const openAgentDrawer = useOpenAgentDrawer();
   const [searchParams] = useSearchParams();
+  const hasBlockingModal = useHasBlockingModal();
 
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<string | null>(null);
+  const [snapshotTick, setSnapshotTick] = useState(0);
+  const pushToastRef = useRef(pushToast);
+  pushToastRef.current = pushToast;
 
-  // Desk Drafts + Mounted Vaults
-  const [drafts, setDrafts] = useState<DraftRecord[]>([]);
-  const [vaults, setVaults] = useState<MountedVault[]>([]);
-  const [activeVaultId, setActiveVaultId] = useState<string>("desk"); // "desk" or vault.id
-  const [vaultFiles, setVaultFiles] = useState<Record<string, VaultFileEntry[]>>({});
-  const [loadingVault, setLoadingVault] = useState(false);
-
-  // Shared per-docKey buffers
-  const [buffers, setBuffers] = useState<Record<string, DocBuffer>>({});
-  const buffersRef = useRef<Record<string, DocBuffer>>({});
-  buffersRef.current = buffers;
-
-  // Multi-Pane Workspace (1-3 panes)
-  const [panes, setPanes] = useState<PaneState[]>([
-    { id: "pane-1", tabs: [], activeKey: null, mode: "live", focusDim: false },
-  ]);
-  const [activePaneId, setActivePaneId] = useState<string>("pane-1");
-  const panesRef = useRef(panes);
-  panesRef.current = panes;
-  const activePaneIdRef = useRef(activePaneId);
-  activePaneIdRef.current = activePaneId;
+  const workspaceRef = useRef<LyceumWorkspace | null>(null);
+  if (workspaceRef.current === null) {
+    workspaceRef.current = createLyceumWorkspace({
+      host: desk,
+      onToast: (msg, tone) => pushToastRef.current(msg, tone),
+      onSnapshotSaved: () => setSnapshotTick((t) => t + 1),
+    });
+  }
+  const workspace = workspaceRef.current;
+  const wsState = useSyncExternalStore(workspace.subscribe, workspace.getState);
+  const {
+    loading,
+    error,
+    drafts,
+    vaults,
+    activeVaultId,
+    vaultFiles,
+    loadingVault,
+    buffers,
+    panes,
+    activePaneId,
+    conflicts,
+    pendingEditorActions,
+    pendingScrolls,
+  } = wsState;
+  const setError = useCallback((msg: string | null) => workspace.setError(msg), [workspace]);
 
   // Rails & Tabs
   const [isCompact, setIsCompact] = useState<boolean>(() =>
@@ -258,16 +192,11 @@ export function Writer() {
   const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
 
   const [boards, setBoards] = useState<BoardRecord[]>([]);
-  const [pushBoardId, setPushBoardId] = useState<number | null>(null);
-  const [pushColumns, setPushColumns] = useState<BoardColumn[]>([]);
-  const [pushColumnId, setPushColumnId] = useState<number | null>(null);
   const [pushPickerOpen, setPushPickerOpen] = useState(false);
   const [confirmDeleteDraft, setConfirmDeleteDraft] = useState<DraftRecord | null>(null);
 
   // Version Snapshots & Prose Comparison (shared for History + Conflicts)
-  const [snapshotTick, setSnapshotTick] = useState(0);
   const [previewSnapshot, setPreviewSnapshot] = useState<DocSnapshot | null>(null);
-  const [conflictModal, setConflictModal] = useState<ConflictState | null>(null);
 
   // Vault-wide backlink hits for active vault note
   const [vaultBacklinkHits, setVaultBacklinkHits] = useState<VaultSearchHit[]>([]);
@@ -276,12 +205,10 @@ export function Writer() {
   const [researchOpen, setResearchOpen] = useState(false);
   const [researchUrl, setResearchUrl] = useState("https://en.wikipedia.org");
   const [researchInput, setResearchInput] = useState("https://en.wikipedia.org");
-  const [researchMode, setResearchMode] = useState<ResearchBrowserMode | null>(null);
   const researchDockRef = useRef<HTMLDivElement>(null);
 
   // Editor refs per paneId
   const editorRefs = useRef<Map<string, CodeMirrorEditorHandle | null>>(new Map());
-  const saveTimersRef = useRef<Map<string, number>>(new Map());
 
   const closeQuickSwitcher = useCallback(() => {
     setQuickSwitcherOpen(false);
@@ -327,259 +254,38 @@ export function Writer() {
       : null,
   );
 
-  // Save a single buffer immediately (used by debounce, tab close, unmount, checkpoint)
   const flushSaveBuffer = useCallback(
-    async (key: string, forceOverwrite = false) => {
-      const existingTimer = saveTimersRef.current.get(key);
-      if (existingTimer !== undefined) {
-        window.clearTimeout(existingTimer);
-        saveTimersRef.current.delete(key);
-      }
-      const buf = buffersRef.current[key];
-      if (!buf || !buf.dirty || buf.readOnly) {
-        return;
-      }
-      setBuffers((prev) => {
-        const cur = prev[key];
-        return cur ? { ...prev, [key]: { ...cur, saving: true } } : prev;
-      });
-      try {
-        if (buf.ref.kind === "draft") {
-          const saved = await desk.saveDraftMeta(
-            buf.ref.draftId,
-            buf.title,
-            buf.body,
-            buf.folder,
-            parseTagInput(buf.tagsText),
-          );
-          setDrafts((prev) => [saved, ...prev.filter((d) => d.id !== saved.id)]);
-          setBuffers((prev) => {
-            const cur = prev[key];
-            if (!cur) return prev;
-            const stillSame =
-              cur.title === buf.title &&
-              cur.body === buf.body &&
-              cur.folder === buf.folder &&
-              cur.tagsText === buf.tagsText;
-            return {
-              ...prev,
-              [key]: {
-                ...cur,
-                saving: false,
-                dirty: !stillSame,
-                savedTitle: saved.title,
-                savedBody: saved.body,
-                savedFolder: saved.folder,
-                savedTagsText: saved.tags.join(", "),
-              },
-            };
-          });
-        } else {
-          const fullBody = recombineFrontmatter(buf.rawFrontmatter, buf.body);
-          const saved = await desk.vaultWriteNote(
-            buf.ref.vaultId,
-            buf.ref.relPath,
-            fullBody,
-            forceOverwrite ? null : buf.mtimeMs,
-          );
-          setBuffers((prev) => {
-            const cur = prev[key];
-            if (!cur) return prev;
-            const stillSame = cur.body === buf.body;
-            return {
-              ...prev,
-              [key]: {
-                ...cur,
-                saving: false,
-                dirty: !stillSame,
-                mtimeMs: saved.mtime_ms,
-                savedBody: buf.body,
-              },
-            };
-          });
-        }
-      } catch (err: unknown) {
-        const msg = errorMessage(err);
-        setBuffers((prev) => {
-          const cur = prev[key];
-          return cur ? { ...prev, [key]: { ...cur, saving: false } } : prev;
-        });
-        if (msg.startsWith("CONFLICT:") && buf.ref.kind === "vault") {
-          try {
-            const disk = await desk.vaultReadNote(buf.ref.vaultId, buf.ref.relPath);
-            const parsed = parseFrontmatter(disk.body);
-            setConflictModal({
-              key,
-              heading: "External Vault File Change",
-              subtitle: `"${buf.title}" was modified outside Valdorian Desk.`,
-              incomingLabel: "Version on Disk",
-              incomingTitle: disk.title,
-              incomingBody: parsed.body,
-              incomingRawFrontmatter: parsed.rawFrontmatter,
-              incomingMtimeMs: disk.mtime_ms,
-            });
-          } catch (readErr: unknown) {
-            setError(errorMessage(readErr));
-          }
-        } else {
-          setError(msg);
-          pushToast(msg, "error");
-        }
-      }
+    async (key: string) => {
+      await workspace.flushBuffer(key);
     },
-    [pushToast],
+    [workspace],
   );
 
-  const scheduleSave = useCallback(
-    (key: string) => {
-      const existing = saveTimersRef.current.get(key);
-      if (existing !== undefined) {
-        window.clearTimeout(existing);
-      }
-      const id = window.setTimeout(() => {
-        saveTimersRef.current.delete(key);
-        void flushSaveBuffer(key);
-      }, 450);
-      saveTimersRef.current.set(key, id);
-    },
-    [flushSaveBuffer],
-  );
-
-  // Open a document in a target pane (or split into a new pane)
   const openDocument = useCallback(
     async (ref: DocRef, opts?: { split?: boolean; paneId?: string }) => {
-      const key = docKey(ref);
-      let buffer = buffersRef.current[key];
-
-      if (!buffer) {
-        if (ref.kind === "draft") {
-          const existing = drafts.find((d) => d.id === ref.draftId);
-          const loaded = existing ?? (await desk.getDraft(ref.draftId));
-          buffer = draftToBuffer(loaded);
-        } else {
-          const vault = vaults.find((v) => v.id === ref.vaultId);
-          if (!vault) {
-            pushToast("Vault is no longer mounted.", "error");
-            return;
-          }
-          const content = await desk.vaultReadNote(ref.vaultId, ref.relPath);
-          const parsed = parseFrontmatter(content.body);
-          buffer = {
-            key,
-            ref,
-            title: content.title,
-            body: parsed.body,
-            rawFrontmatter: parsed.rawFrontmatter,
-            properties: parsed.properties,
-            folder: ref.relPath.includes("/") ? ref.relPath.split("/").slice(0, -1).join("/") : "",
-            tagsText: "",
-            readOnly: vault.read_only,
-            vaultName: vault.name,
-            mtimeMs: content.mtime_ms,
-            dirty: false,
-            saving: false,
-            savedTitle: content.title,
-            savedBody: parsed.body,
-            savedFolder: "",
-            savedTagsText: "",
-          };
-        }
-        const loadedBuffer = buffer;
-        setBuffers((prev) => ({ ...prev, [key]: loadedBuffer }));
-      }
-
-      const resolvedBuffer = buffer;
-      const defaultMode: PaneMode = resolvedBuffer.readOnly ? "read" : "live";
-
-      if (opts?.split && panesRef.current.length < 3) {
-        const newId = `pane-${Date.now()}`;
-        setPanes((prev) =>
-          prev.length < 3
-            ? [
-                ...prev,
-                { id: newId, tabs: [key], activeKey: key, mode: defaultMode, focusDim: false },
-              ]
-            : prev,
-        );
-        setActivePaneId(newId);
-      } else {
-        const requestedId = opts?.paneId ?? activePaneIdRef.current;
-        setPanes((prev) => {
-          const targetId = prev.some((p) => p.id === requestedId)
-            ? requestedId
-            : (prev[0]?.id ?? requestedId);
-          return prev.map((pane) => {
-            if (pane.id !== targetId) {
-              return pane;
-            }
-            const tabs = pane.tabs.includes(key) ? pane.tabs : [...pane.tabs, key];
-            return {
-              ...pane,
-              tabs,
-              activeKey: key,
-              mode: resolvedBuffer.readOnly
-                ? "read"
-                : pane.mode === "read" && !resolvedBuffer.readOnly
-                  ? "live"
-                  : pane.mode,
-            };
-          });
-        });
-      }
+      await workspace.openDocument(ref, opts);
     },
-    [drafts, vaults, pushToast],
+    [workspace],
   );
 
-  // Initial load: drafts, vaults, boards
-  const loadVaultFiles = useCallback(async (vaultId: string) => {
-    setLoadingVault(true);
-    try {
-      const entries = await desk.vaultListFiles(vaultId);
-      setVaultFiles((prev) => ({ ...prev, [vaultId]: entries }));
-    } catch (err: unknown) {
-      setError(errorMessage(err));
-    } finally {
-      setLoadingVault(false);
-    }
-  }, []);
+  const loadVaultFiles = useCallback(
+    async (vaultId: string) => {
+      await workspace.refreshVaultFiles(vaultId);
+    },
+    [workspace],
+  );
 
   const loadInitial = useCallback(async () => {
-    setLoading(true);
-    setError(null);
-    try {
-      const [draftList, mountedVaults, boardList] = await Promise.all([
-        desk.listDrafts(""),
-        desk.vaultListMounted(),
-        desk.listBoards(),
-      ]);
-      setDrafts(draftList);
-      setVaults(mountedVaults);
-      setBoards(boardList);
-      const firstBoard = boardList[0];
-      if (firstBoard) {
-        setPushBoardId((cur) => cur ?? firstBoard.id);
-      }
-      const requestedParam = searchParams.get("draft");
-      const requestedId = requestedParam ? Number(requestedParam) : null;
-      const chosen =
-        (requestedId !== null && Number.isFinite(requestedId)
-          ? draftList.find((d) => d.id === requestedId)
-          : undefined) ?? draftList[0];
-      if (chosen) {
-        const buf = draftToBuffer(chosen);
-        setBuffers((prev) => ({ ...prev, [buf.key]: prev[buf.key] ?? buf }));
-        setPanes((prev) =>
-          prev.map((p, idx) =>
-            idx === 0 && p.tabs.length === 0 ? { ...p, tabs: [buf.key], activeKey: buf.key } : p,
-          ),
-        );
-      }
-    } catch (err: unknown) {
-      setError(errorMessage(err));
-    } finally {
-      setLoading(false);
-    }
-  }, [searchParams]);
+    const requestedParam = searchParams.get("draft");
+    const requestedId = requestedParam ? Number(requestedParam) : null;
+    await Promise.all([
+      workspace.loadInitial(requestedId),
+      desk
+        .listBoards()
+        .then(setBoards)
+        .catch(() => undefined),
+    ]);
+  }, [desk, searchParams, workspace]);
 
   useEffect(() => {
     void loadInitial();
@@ -592,88 +298,38 @@ export function Writer() {
     }
   }, [activeVaultId, vaultFiles, loadVaultFiles]);
 
-  // Load board columns for Push to Board picker
-  useEffect(() => {
-    if (pushBoardId === null) {
-      setPushColumns([]);
-      setPushColumnId(null);
-      return;
-    }
-    let cancelled = false;
-    desk
-      .listColumns(pushBoardId)
-      .then((cols) => {
-        if (!cancelled) {
-          setPushColumns(cols);
-          setPushColumnId(cols[0]?.id ?? null);
-        }
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-    };
-  }, [pushBoardId]);
-
   // MCP draft conflict delegation across ALL open draft tabs
   useDraftConflictHandler((changedIds) => {
-    void (async () => {
-      try {
-        const freshList = await desk.listDrafts("");
-        setDrafts(freshList);
-        for (const id of changedIds) {
-          const key = docKey({ kind: "draft", draftId: id });
-          const cur = buffersRef.current[key];
-          if (!cur) continue;
-          const incoming = freshList.find((d) => d.id === id);
-          if (!incoming) continue;
-          if (cur.dirty && (incoming.body !== cur.body || incoming.title !== cur.title)) {
-            setConflictModal({
-              key,
-              heading: "Agent Updated This Draft",
-              subtitle: `Hermes pushed an update to "${incoming.title || "Untitled"}" while you have unsaved edits.`,
-              incomingLabel: "Incoming Agent Version",
-              incomingTitle: incoming.title,
-              incomingBody: incoming.body,
-              incomingRawFrontmatter: null,
-              incomingMtimeMs: null,
-            });
-          } else if (!cur.dirty) {
-            setBuffers((prev) => ({ ...prev, [key]: draftToBuffer(incoming) }));
-          }
-        }
-      } catch {
-        // Ignore silent refresh error
-      }
-    })();
+    void workspace.handleMcpDraftChanged(changedIds);
   });
 
   useStoreRefresh(() => {
-    void desk.listDrafts("").then(setDrafts).catch(() => undefined);
-  });
+    void workspace.handleMcpDraftChanged([]);
+  }, ["drafts"]);
 
-  // Flush dirty buffers & close embedded Research Browser on unmount
+  // Flush dirty buffers on unmount via headless engine (non-silent error surfacing)
   useEffect(() => {
     return () => {
-      for (const timerId of saveTimersRef.current.values()) {
-        window.clearTimeout(timerId);
-      }
-      saveTimersRef.current.clear();
-      for (const buf of Object.values(buffersRef.current)) {
-        if (!buf.dirty || buf.readOnly) continue;
-        if (buf.ref.kind === "draft") {
-          void desk
-            .saveDraftMeta(buf.ref.draftId, buf.title, buf.body, buf.folder, parseTagInput(buf.tagsText))
-            .catch(() => undefined);
-        } else {
-          const full = recombineFrontmatter(buf.rawFrontmatter, buf.body);
-          void desk
-            .vaultWriteNote(buf.ref.vaultId, buf.ref.relPath, full, buf.mtimeMs)
-            .catch(() => undefined);
-        }
-      }
-      void desk.researchBrowserClose().catch(() => undefined);
+      void workspace.flushAll();
     };
+  }, [workspace]);
+
+  const handleResearchUrlChange = useCallback((next: string) => {
+    setResearchUrl(next);
+    setResearchInput(next);
   }, []);
+
+  const {
+    mode: researchMode,
+    openNow: openResearchWebview,
+    closeNow: closeResearchWebview,
+  } = useEmbeddedWebview({
+    slot: "research",
+    url: researchUrl,
+    active: researchOpen,
+    dockRef: researchDockRef,
+    onUrlChange: handleResearchUrlChange,
+  });
 
   // Open Research Browser helper
   const openResearchUrl = useCallback(
@@ -689,77 +345,10 @@ export function Writer() {
       setResearchUrl(safeUrl);
       setResearchInput(safeUrl);
       setResearchOpen(true);
-      window.requestAnimationFrame(() => {
-        const rect = researchDockRef.current?.getBoundingClientRect();
-        const x = rect ? rect.left : 600;
-        const y = rect ? rect.top : 100;
-        const w = rect && rect.width > 50 ? rect.width : 480;
-        const h = rect && rect.height > 50 ? rect.height : 600;
-        void desk
-          .researchBrowserOpen(url, x, y, w, h)
-          .then((mode) => {
-            setResearchMode(mode);
-            if (mode === "embedded") {
-              const hasOverlay = Boolean(
-                document.querySelector('[role="dialog"], aside[aria-label="Agent Drawer"]'),
-              );
-              if (hasOverlay) {
-                void desk.researchBrowserSetVisible(false).catch(() => undefined);
-              }
-            }
-          })
-          .catch((err: unknown) => pushToast(errorMessage(err), "error"));
-      });
+      await openResearchWebview(safeUrl);
     },
-    [pushToast],
+    [desk, openResearchWebview],
   );
-
-  // Sync embedded Research Browser bounds & auto-hide during any DOM modal or AgentDrawer
-  useEffect(() => {
-    if (!researchOpen || researchMode !== "embedded") {
-      return;
-    }
-    const syncBounds = () => {
-      const rect = researchDockRef.current?.getBoundingClientRect();
-      if (!rect) return;
-      void desk
-        .researchBrowserBounds(rect.left, rect.top, rect.width, rect.height)
-        .catch(() => undefined);
-    };
-    const checkOverlay = () => {
-      const hasOverlay =
-        document.querySelector('[role="dialog"], aside[aria-label="Agent Drawer"]') !== null;
-      void desk.researchBrowserSetVisible(!hasOverlay).catch(() => undefined);
-    };
-
-    syncBounds();
-    checkOverlay();
-    const ro = new ResizeObserver(syncBounds);
-    if (researchDockRef.current) {
-      ro.observe(researchDockRef.current);
-    }
-    const mo = new MutationObserver(checkOverlay);
-    mo.observe(document.body, { childList: true, subtree: true });
-    window.addEventListener("resize", syncBounds);
-
-    return () => {
-      ro.disconnect();
-      mo.disconnect();
-      window.removeEventListener("resize", syncBounds);
-    };
-  }, [researchOpen, researchMode, leftOpen, rightOpen, panes.length]);
-
-  // Listen for live Research Browser URL updates from Rust
-  useEffect(() => {
-    if (!desk.isDesktop) return;
-    return desk.subscribe("research-url", (payload) => {
-      const next = payload.url;
-      if (typeof next === "string" && next.length > 0) {
-        setResearchUrl(next);
-        setResearchInput(next);
-      }
-    });
-  }, [desk]);
 
   // Listen for AgentDrawer co-authoring actions (Insert / Replace / Open Tab / Open Research)
   useEffect(() => {
@@ -767,83 +356,23 @@ export function Writer() {
       if (!(rawEvent instanceof CustomEvent)) return;
       const action = parseLyceumEditorAction(rawEvent.detail);
       if (!action) return;
-
       if (action.kind === "open-research") {
         void openResearchUrl(action.url, action.external);
         return;
       }
-
-      if (action.kind === "open-tab") {
-        void (async () => {
-          try {
-            const created = await desk.saveDraftMeta(null, action.title || "Hermes Note", action.text, "", []);
-            setDrafts((prev) => [created, ...prev]);
-            await openDocument({ kind: "draft", draftId: created.id }, { split: panesRef.current.length < 2 });
-            pushToast(`Opened "${created.title}" in new tab.`, "success");
-          } catch (err: unknown) {
-            pushToast(errorMessage(err), "error");
-          }
-        })();
-        return;
-      }
-
-      const curPane = panesRef.current.find((p) => p.id === activePaneIdRef.current) ?? panesRef.current[0];
-      const curKey = curPane?.activeKey ?? null;
-      const curBuf = curKey ? buffersRef.current[curKey] ?? null : null;
-
-      if (!curPane || !curBuf || curBuf.readOnly) {
-        pushToast("Active pane is Read-Only — opening reply in a new draft tab.", "info");
-        void (async () => {
-          const created = await desk.saveDraftMeta(null, "Hermes Reply", action.text, "", []);
-          setDrafts((prev) => [created, ...prev]);
-          await openDocument({ kind: "draft", draftId: created.id });
-        })();
-        return;
-      }
-
-      if (curPane.mode === "read") {
-        setPanes((prev) =>
-          prev.map((p) => (p.id === curPane.id ? { ...p, mode: "live" } : p)),
-        );
-      }
-
-      // Auto-snapshot before applying agent edit
-      saveDocSnapshot(curBuf.key, "Before Hermes insert", curBuf.title, curBuf.body);
-      setSnapshotTick((t) => t + 1);
-
-      window.requestAnimationFrame(() => {
-        const handle = editorRefs.current.get(curPane.id);
-        if (handle) {
-          if (action.kind === "replace") {
-            handle.replaceSelection(action.text);
-          } else {
-            handle.insertAtCursor(`\n${action.text}\n`);
-          }
-        } else {
-          setBuffers((prev) => {
-            const latest = prev[curBuf.key];
-            if (!latest) return prev;
-            return {
-              ...prev,
-              [curBuf.key]: {
-                ...latest,
-                body: `${latest.body}\n\n${action.text}`,
-                dirty: true,
-              },
-            };
-          });
-          scheduleSave(curBuf.key);
-        }
-      });
+      void workspace.queueAgentAction(action);
     };
 
     window.addEventListener(LYCEUM_EDITOR_ACTION_EVENT, onAction);
     return () => window.removeEventListener(LYCEUM_EDITOR_ACTION_EVENT, onAction);
-  }, [openDocument, openResearchUrl, pushToast, scheduleSave]);
+  }, [workspace, openResearchUrl]);
 
   // Global Lyceum shortcuts: Ctrl+O (Quick Switcher) & Ctrl+Shift+F (Full-Text Search)
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
+      if (hasBlockingModal()) {
+        return;
+      }
       if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "o") {
         event.preventDefault();
         setQuickSwitcherOpen(true);
@@ -860,7 +389,7 @@ export function Writer() {
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, []);
+  }, [hasBlockingModal]);
 
   // Full-text vault search (debounced)
   useEffect(() => {
@@ -1039,33 +568,11 @@ export function Writer() {
     key: string,
     patch: Partial<Pick<DocBuffer, "title" | "body" | "folder" | "tagsText">>,
   ) {
-    setBuffers((prev) => {
-      const cur = prev[key];
-      if (!cur || cur.readOnly) return prev;
-      return { ...prev, [key]: { ...cur, ...patch, dirty: true } };
-    });
-    scheduleSave(key);
+    workspace.editBuffer(key, patch);
   }
 
   async function createNewNote(title = "Untitled Draft", body = "") {
-    setError(null);
-    try {
-      if (activeVault && !activeVault.read_only) {
-        const rel = slugFilename(title);
-        const created = await desk.vaultCreateNote(activeVault.id, rel, body);
-        await loadVaultFiles(activeVault.id);
-        await openDocument({ kind: "vault", vaultId: activeVault.id, relPath: created.rel_path });
-        pushToast(`Created "${created.title}" in ${activeVault.name}.`, "success");
-        return;
-      }
-      const created = await desk.saveDraftMeta(null, title, body, "", []);
-      setDrafts((prev) => [created, ...prev]);
-      await openDocument({ kind: "draft", draftId: created.id });
-    } catch (err: unknown) {
-      const msg = errorMessage(err);
-      setError(msg);
-      pushToast(msg, "error");
-    }
+    await workspace.createNewNote({ title, body });
   }
 
   async function openDailyNote() {
@@ -1088,69 +595,26 @@ export function Writer() {
     await createNewNote(tpl.title, tpl.body);
   }
 
-  async function closeTab(paneId: string, key: string, skipFlush = false) {
-    if (!skipFlush && buffersRef.current[key]?.dirty) {
-      await flushSaveBuffer(key);
-    }
-    const next = panesRef.current
-      .map((pane) => {
-        if (pane.id !== paneId) return pane;
-        const remaining = pane.tabs.filter((t) => t !== key);
-        const nextActive =
-          pane.activeKey === key ? remaining[remaining.length - 1] ?? null : pane.activeKey;
-        return { ...pane, tabs: remaining, activeKey: nextActive };
-      })
-      .filter((pane, idx, arr) => arr.length === 1 || pane.tabs.length > 0 || idx === 0);
-    setPanes(next);
-    if (!next.some((p) => p.id === activePaneIdRef.current) && next[0]) {
-      setActivePaneId(next[0].id);
-    }
+  async function closeTab(paneId: string, key: string) {
+    await workspace.closeTab(paneId, key);
   }
 
   function applyPreset(preset: WorkspacePreset) {
     if (preset === "solo") {
       setLeftOpen(false);
       setRightOpen(false);
-      setPanes((prev) => {
-        const first = prev[0];
-        return first ? [{ ...first, focusDim: true }] : prev;
-      });
+      workspace.applyPreset("solo");
       return;
     }
     if (preset === "research-draft") {
       setLeftOpen(true);
       setRightOpen(false);
-      setPanes((prev) => {
-        const updated = prev.map((p) => ({ ...p, focusDim: false }));
-        if (updated.length < 2) {
-          updated.push({
-            id: `pane-${Date.now()}`,
-            tabs: [],
-            activeKey: null,
-            mode: "live",
-            focusDim: false,
-          });
-        }
-        return updated.slice(0, 2);
-      });
+      workspace.applyPreset("research-draft");
       return;
     }
-    // wiki-coauthor
     setLeftOpen(true);
     setRightOpen(true);
-    setPanes((prev) => {
-      const updated = prev.map((p) => ({ ...p, focusDim: false }));
-      if (updated.length < 2) {
-        updated.push({
-          id: `pane-${Date.now()}`,
-          tabs: [],
-          activeKey: null,
-          mode: "live",
-          focusDim: false,
-        });
-      }
-      return updated.slice(0, 2);
-    });
+    workspace.applyPreset("wiki-coauthor");
     openAgentDrawer();
   }
 
@@ -1165,17 +629,11 @@ export function Writer() {
   async function handleMountVault(event: FormEvent) {
     event.preventDefault();
     if (!mountPath.trim()) return;
-    try {
-      const mounted = await desk.vaultMount(mountName.trim(), mountPath.trim(), mountReadOnly);
-      setVaults((prev) => [...prev.filter((v) => v.id !== mounted.id), mounted]);
-      setActiveVaultId(mounted.id);
+    const mounted = await workspace.mountVault(mountName.trim(), mountPath.trim(), mountReadOnly);
+    if (mounted) {
       setMountModalOpen(false);
       setMountName("");
       setMountPath("");
-      pushToast(`Mounted "${mounted.name}" (${mounted.read_only ? "Read-Only" : "Read-Write"}).`, "success");
-      await loadVaultFiles(mounted.id);
-    } catch (err: unknown) {
-      pushToast(errorMessage(err), "error");
     }
   }
 
@@ -1415,22 +873,7 @@ export function Writer() {
           <button
             type="button"
             disabled={panes.length >= 3}
-            onClick={() =>
-              setPanes((prev) =>
-                prev.length >= 3
-                  ? prev
-                  : [
-                      ...prev,
-                      {
-                        id: `pane-${Date.now()}`,
-                        tabs: [],
-                        activeKey: null,
-                        mode: "live",
-                        focusDim: false,
-                      },
-                    ],
-              )
-            }
+            onClick={() => workspace.splitPane()}
             className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 hover:bg-accent disabled:opacity-40"
           >
             <Columns2 size={12} aria-hidden="true" />
@@ -1442,8 +885,7 @@ export function Writer() {
             onClick={() => {
               if (researchOpen) {
                 setResearchOpen(false);
-                setResearchMode(null);
-                void desk.researchBrowserClose().catch(() => undefined);
+                void closeResearchWebview();
               } else {
                 void openResearchUrl(researchUrl);
               }
@@ -1499,7 +941,7 @@ export function Writer() {
                   aria-label="Active vault"
                   value={activeVaultId}
                   onChange={(event) => {
-                    setActiveVaultId(event.target.value);
+                    workspace.setActiveVault(event.target.value);
                     setSelectedTag(null);
                   }}
                   className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 text-xs font-medium"
@@ -1526,42 +968,14 @@ export function Writer() {
                   <button
                     type="button"
                     onClick={() =>
-                      void desk
-                        .vaultSetReadOnly(activeVault.id, !activeVault.read_only)
-                        .then((updated) => {
-                          setVaults((prev) =>
-                            prev.map((v) => (v.id === updated.id ? updated : v)),
-                          );
-                          const affectedKeys = new Set<string>();
-                          setBuffers((prev) => {
-                            let changed = false;
-                            const next: Record<string, DocBuffer> = {};
-                            for (const [k, b] of Object.entries(prev)) {
-                              if (b.ref.kind === "vault" && b.ref.vaultId === updated.id) {
-                                affectedKeys.add(k);
-                                next[k] = { ...b, readOnly: updated.read_only };
-                                changed = true;
-                              } else {
-                                next[k] = b;
-                              }
-                            }
-                            return changed ? next : prev;
-                          });
-                          if (updated.read_only) {
-                            setPanes((prev) =>
-                              prev.map((p) =>
-                                p.activeKey && affectedKeys.has(p.activeKey)
-                                  ? { ...p, mode: "read" }
-                                  : p,
-                              ),
-                            );
-                          }
+                      void workspace
+                        .toggleVaultReadOnly(activeVault.id, !activeVault.read_only)
+                        .then(() =>
                           pushToast(
-                            `${updated.name} is now ${updated.read_only ? "Read-Only" : "Read-Write"}.`,
+                            `${activeVault.name} is now ${!activeVault.read_only ? "Read-Only" : "Read-Write"}.`,
                             "info",
-                          );
-                        })
-                        .catch((err: unknown) => pushToast(errorMessage(err), "error"))
+                          ),
+                        )
                     }
                     className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 hover:bg-accent"
                   >
@@ -1583,43 +997,14 @@ export function Writer() {
                       onClick={() => {
                         void (async () => {
                           const unmountId = activeVault.id;
-                          const unmountKeys: string[] = [];
-                          for (const buf of Object.values(buffersRef.current)) {
-                            if (buf.ref.kind === "vault" && buf.ref.vaultId === unmountId) {
-                              unmountKeys.push(buf.key);
-                              if (buf.dirty) {
-                                await flushSaveBuffer(buf.key);
-                              }
+                          const vaultName = activeVault.name;
+                          for (const buf of Object.values(workspace.getState().buffers)) {
+                            if (buf.ref.kind === "vault" && buf.ref.vaultId === unmountId && buf.dirty) {
+                              await flushSaveBuffer(buf.key);
                             }
                           }
-                          const remaining = await desk.vaultUnmount(unmountId);
-                          setVaults(remaining);
-                          setActiveVaultId("desk");
-                          if (unmountKeys.length > 0) {
-                            const keySet = new Set(unmountKeys);
-                            setBuffers((prev) => {
-                              const next: Record<string, DocBuffer> = {};
-                              for (const [k, b] of Object.entries(prev)) {
-                                if (!keySet.has(k)) next[k] = b;
-                              }
-                              return next;
-                            });
-                            const nextPanes = panesRef.current
-                              .map((p) => {
-                                const remainingTabs = p.tabs.filter((t) => !keySet.has(t));
-                                const nextActive =
-                                  p.activeKey && keySet.has(p.activeKey)
-                                    ? (remainingTabs[remainingTabs.length - 1] ?? null)
-                                    : p.activeKey;
-                                return { ...p, tabs: remainingTabs, activeKey: nextActive };
-                              })
-                              .filter((p, idx, arr) => arr.length === 1 || p.tabs.length > 0 || idx === 0);
-                            setPanes(nextPanes);
-                            if (!nextPanes.some((p) => p.id === activePaneIdRef.current) && nextPanes[0]) {
-                              setActivePaneId(nextPanes[0].id);
-                            }
-                          }
-                          pushToast(`Unmounted "${activeVault.name}".`, "info");
+                          await workspace.unmountVault(unmountId);
+                          pushToast(`Unmounted "${vaultName}".`, "info");
                         })();
                       }}
                       className="rounded px-1.5 py-0.5 text-destructive hover:bg-destructive/10"
@@ -1836,7 +1221,7 @@ export function Writer() {
                           key={tag}
                           type="button"
                           onClick={() => {
-                            setActiveVaultId("desk");
+                            workspace.setActiveVault("desk");
                             setSelectedTag(tag);
                             setLeftTab("files");
                           }}
@@ -1870,7 +1255,7 @@ export function Writer() {
             return (
               <section
                 key={pane.id}
-                onMouseDown={() => setActivePaneId(pane.id)}
+                onMouseDown={() => workspace.setActivePane(pane.id)}
                 className={`flex min-w-0 flex-1 flex-col overflow-hidden ${
                   paneIndex > 0 ? "border-l border-border" : ""
                 } ${isActivePane ? "" : "opacity-95"}`}
@@ -1893,13 +1278,7 @@ export function Writer() {
                         >
                           <button
                             type="button"
-                            onClick={() =>
-                              setPanes((prev) =>
-                                prev.map((p) =>
-                                  p.id === pane.id ? { ...p, activeKey: tabKey } : p,
-                                ),
-                              )
-                            }
+                            onClick={() => workspace.setActiveTab(pane.id, tabKey)}
                             className="flex max-w-36 items-center gap-1 truncate"
                           >
                             {tabBuf?.readOnly ? <Lock size={10} aria-hidden="true" /> : null}
@@ -1926,13 +1305,7 @@ export function Writer() {
                     <button
                       type="button"
                       aria-label="Close split pane"
-                      onClick={() => {
-                        const remaining = panesRef.current.filter((p) => p.id !== pane.id);
-                        setPanes(remaining);
-                        if (pane.id === activePaneIdRef.current && remaining[0]) {
-                          setActivePaneId(remaining[0].id);
-                        }
-                      }}
+                      onClick={() => workspace.closePane(pane.id)}
                       className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
                     >
                       <X size={12} />
@@ -2010,11 +1383,7 @@ export function Writer() {
                               type="button"
                               disabled={buf.readOnly && m.id !== "read" && m.id !== "source"}
                               aria-pressed={pane.mode === m.id}
-                              onClick={() =>
-                                setPanes((prev) =>
-                                  prev.map((p) => (p.id === pane.id ? { ...p, mode: m.id } : p)),
-                                )
-                              }
+                              onClick={() => workspace.setPaneMode(pane.id, m.id)}
                               className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 ${
                                 pane.mode === m.id
                                   ? "bg-accent font-medium text-accent-foreground"
@@ -2031,13 +1400,7 @@ export function Writer() {
                           <button
                             type="button"
                             aria-pressed={pane.focusDim}
-                            onClick={() =>
-                              setPanes((prev) =>
-                                prev.map((p) =>
-                                  p.id === pane.id ? { ...p, focusDim: !p.focusDim } : p,
-                                ),
-                              )
-                            }
+                            onClick={() => workspace.toggleFocusDim(pane.id)}
                             className={`rounded border px-1.5 py-0.5 ${
                               pane.focusDim
                                 ? "border-primary bg-accent text-accent-foreground"
@@ -2150,50 +1513,26 @@ export function Writer() {
                     {pushPickerOpen && isActivePane && buf.ref.kind === "draft" ? (
                       <div className="flex flex-wrap items-center gap-2 border-b border-border bg-card px-4 py-2 text-xs">
                         <span>Push to Board:</span>
-                        <select
-                          aria-label="Target board"
-                          value={pushBoardId ?? ""}
-                          onChange={(e) => setPushBoardId(Number(e.target.value))}
-                          className="rounded border border-border bg-background px-2 py-1"
-                        >
-                          {boards.map((b) => (
-                            <option key={b.id} value={b.id}>
-                              {b.name}
-                            </option>
-                          ))}
-                        </select>
-                        <select
-                          aria-label="Target column"
-                          value={pushColumnId ?? ""}
-                          onChange={(e) => setPushColumnId(Number(e.target.value))}
-                          className="rounded border border-border bg-background px-2 py-1"
-                        >
-                          {pushColumns.map((c) => (
-                            <option key={c.id} value={c.id}>
-                              {c.name}
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          onClick={() => {
-                            void (async () => {
-                              if (pushBoardId === null || pushColumnId === null || buf.ref.kind !== "draft") return;
-                              await flushSaveBuffer(buf.key);
-                              const card = await desk.pushDraftToBoardColumn(
-                                buf.ref.draftId,
-                                pushBoardId,
-                                pushColumnId,
-                                true,
-                              );
-                              setPushPickerOpen(false);
-                              pushToast(`Pushed "${card.title}" to ${card.board_name}.`, "success");
-                            })();
+                        <BoardTargetPicker
+                          boards={boards}
+                          layout="inline"
+                          boardAriaLabel="Target board"
+                          columnAriaLabel="Target column"
+                          submitLabel="Create Card"
+                          onSubmit={async (targetBoardId, targetColumnId) => {
+                            if (buf.ref.kind !== "draft") return;
+                            await flushSaveBuffer(buf.key);
+                            const card = await desk.pushDraftToBoardColumn(
+                              buf.ref.draftId,
+                              targetBoardId,
+                              targetColumnId,
+                              true,
+                            );
+                            setPushPickerOpen(false);
+                            pushToast(`Pushed "${card.title}" to ${card.board_name}.`, "success");
                           }}
-                          className="rounded bg-primary px-2.5 py-1 font-medium text-primary-foreground"
-                        >
-                          Create Card
-                        </button>
+                          onError={(msg) => pushToast(msg, "error")}
+                        />
                         <button
                           type="button"
                           onClick={() => setPushPickerOpen(false)}
@@ -2296,10 +1635,7 @@ export function Writer() {
                         </div>
                       </div>
                     ) : (
-                      <CodeMirrorEditor
-                        ref={(inst) => {
-                          editorRefs.current.set(pane.id, inst);
-                        }}
+                      <LazyCodeMirrorEditor
                         paneId={pane.id}
                         docKey={buf.key}
                         value={buf.body}
@@ -2311,6 +1647,13 @@ export function Writer() {
                         onSelectionAction={(action, selText, surrounding) =>
                           void handleSelectionAction(pane.id, buf, action, selText, surrounding)
                         }
+                        pendingActionNonce={pendingEditorActions[pane.id]?.nonce ?? 0}
+                        consumePendingAction={workspace.consumePendingEditorAction}
+                        pendingScrollNonce={pendingScrolls[pane.id]?.nonce ?? 0}
+                        consumePendingScroll={workspace.consumePendingScroll}
+                        onHandleReady={(id, inst) => {
+                          editorRefs.current.set(id, inst);
+                        }}
                       />
                     )}
 
@@ -2395,8 +1738,7 @@ export function Writer() {
                   aria-label="Close Research Browser"
                   onClick={() => {
                     setResearchOpen(false);
-                    setResearchMode(null);
-                    void desk.researchBrowserClose().catch(() => undefined);
+                    void closeResearchWebview();
                   }}
                   className="rounded p-1 hover:bg-accent"
                 >
@@ -2465,8 +1807,8 @@ export function Writer() {
                           type="button"
                           style={{ paddingLeft: `${(h.level - 1) * 10 + 4}px` }}
                           onClick={() => {
-                            if (activePane) {
-                              editorRefs.current.get(activePane.id)?.scrollToLine(h.line);
+                            if (activePane && activeBuffer) {
+                              workspace.queueScrollToLine(activePane.id, activeBuffer.key, h.line);
                             }
                           }}
                           className="w-full truncate rounded py-1 pr-1 text-left text-xs hover:bg-accent/50"
@@ -2545,11 +1887,7 @@ export function Writer() {
                                       if (orig) {
                                         void desk
                                           .saveDraftMeta(orig.id, orig.title, nextBody, orig.folder, orig.tags)
-                                          .then((saved) =>
-                                            setDrafts((prev) =>
-                                              prev.map((d) => (d.id === saved.id ? saved : d)),
-                                            ),
-                                          );
+                                          .then(() => workspace.handleMcpDraftChanged([orig.id]));
                                       }
                                     }
                                     pushToast(`Linked "${activeBuffer.title}" in ${hit.title}.`, "success");
@@ -2826,46 +2164,30 @@ export function Writer() {
         />
       ) : null}
 
-      {/* Shared Prose Comparison Modal — MCP / Disk Conflict */}
+      {/* Shared Prose Comparison Modal — MCP / Disk Conflict (keyed per docKey) */}
       {(() => {
-        const conflictBuf = conflictModal ? buffers[conflictModal.key] : undefined;
-        if (!conflictModal || !conflictBuf) return null;
+        const activeConflict =
+          (activeBuffer ? conflicts[activeBuffer.key] : undefined) ??
+          Object.values(conflicts)[0];
+        const conflictBuf = activeConflict ? buffers[activeConflict.key] : undefined;
+        if (!activeConflict || !conflictBuf) return null;
         return (
           <ProseCompareModal
-            heading={conflictModal.heading}
-            subtitle={conflictModal.subtitle}
+            heading={activeConflict.heading}
+            subtitle={activeConflict.subtitle}
             currentTitle={conflictBuf.title}
             currentBody={conflictBuf.body}
-            incomingLabel={conflictModal.incomingLabel}
-            incomingTitle={conflictModal.incomingTitle}
-            incomingBody={conflictModal.incomingBody}
+            incomingLabel={activeConflict.incomingLabel}
+            incomingTitle={activeConflict.incomingTitle}
+            incomingBody={activeConflict.incomingBody}
             onApply={() => {
-              const cur = buffers[conflictModal.key];
-              if (!cur) {
-                setConflictModal(null);
-                return;
-              }
-              saveDocSnapshot(cur.key, "Before applying incoming edit", cur.title, cur.body);
-              setSnapshotTick((t) => t + 1);
-              setBuffers((prev) => ({
-                ...prev,
-                [cur.key]: {
-                  ...cur,
-                  title: cur.ref.kind === "draft" ? conflictModal.incomingTitle : cur.title,
-                  body: conflictModal.incomingBody,
-                  rawFrontmatter: conflictModal.incomingRawFrontmatter ?? cur.rawFrontmatter,
-                  mtimeMs: conflictModal.incomingMtimeMs ?? cur.mtimeMs,
-                  dirty: false,
-                  savedBody: conflictModal.incomingBody,
-                },
-              }));
-              setConflictModal(null);
-              pushToast("Applied incoming version (your previous version was checkpointed).", "success");
+              void workspace.resolveConflict(activeConflict.key, "apply-disk");
             }}
             onKeep={() => {
-              const targetKey = conflictModal.key;
-              setConflictModal(null);
-              void flushSaveBuffer(targetKey, true);
+              void workspace.resolveConflict(activeConflict.key, "keep-mine");
+            }}
+            onDismiss={() => {
+              workspace.dismissConflict(activeConflict.key);
             }}
           />
         );
@@ -2881,31 +2203,9 @@ export function Writer() {
           onConfirm={() => {
             const target = confirmDeleteDraft;
             setConfirmDeleteDraft(null);
-            void (async () => {
-              try {
-                const k = docKey({ kind: "draft", draftId: target.id });
-                const pendingTimer = saveTimersRef.current.get(k);
-                if (pendingTimer !== undefined) {
-                  window.clearTimeout(pendingTimer);
-                  saveTimersRef.current.delete(k);
-                }
-                await desk.deleteDraft(target.id);
-                setDrafts((prev) => prev.filter((d) => d.id !== target.id));
-                setBuffers((prev) => {
-                  const next = { ...prev };
-                  delete next[k];
-                  return next;
-                });
-                for (const pane of panesRef.current) {
-                  if (pane.tabs.includes(k)) {
-                    await closeTab(pane.id, k, true);
-                  }
-                }
-                pushToast(`Deleted "${target.title || "Untitled Draft"}".`, "info");
-              } catch (err: unknown) {
-                pushToast(errorMessage(err), "error");
-              }
-            })();
+            void workspace.deleteDraft(target.id).then(() => {
+              pushToast(`Deleted "${target.title || "Untitled Draft"}".`, "info");
+            });
           }}
         />
       ) : null}

@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { useNavigate } from "react-router";
 import { Skeleton } from "@/components/ui/skeleton";
+import { BoardTargetPicker } from "@/boards/BoardTargetPicker";
 import { useDeskToast } from "@/components/ui/toast";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import { useOpenAgentDrawer, useStoreRefresh } from "./conclave/deskScope";
@@ -34,7 +35,6 @@ import {
   useDesk,
   errorMessage,
   type BoardCard,
-  type BoardColumn,
   type BoardRecord,
   type FocusLineRecord,
 } from "./desk";
@@ -117,10 +117,6 @@ export function FocusRoom() {
 
   // Graduate to board state
   const [graduatingId, setGraduatingId] = useState<number | null>(null);
-  const [gradBoardId, setGradBoardId] = useState<number | null>(null);
-  const [gradColumns, setGradColumns] = useState<BoardColumn[]>([]);
-  const [gradColumnId, setGradColumnId] = useState<number | null>(null);
-  const [columnsLoading, setColumnsLoading] = useState(false);
 
   const loadSeqRef = useRef(0);
   const celebrateTimersRef = useRef<Map<number, number>>(new Map());
@@ -208,42 +204,6 @@ export function FocusRoom() {
       timersMap.clear();
     };
   }, []);
-
-  // Load columns when graduating a Focus line to a Board
-  useEffect(() => {
-    if (gradBoardId === null) {
-      setGradColumns([]);
-      setGradColumnId(null);
-      setColumnsLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setColumnsLoading(true);
-    setGradColumns([]);
-    setGradColumnId(null);
-    desk
-      .listColumns(gradBoardId)
-      .then((cols) => {
-        if (cancelled) {
-          return;
-        }
-        setGradColumns(cols);
-        setGradColumnId(cols[0]?.id ?? null);
-      })
-      .catch((err: unknown) => {
-        if (!cancelled) {
-          setActionError(`Could not load columns: ${errorMessage(err)}`);
-        }
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setColumnsLoading(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [gradBoardId]);
 
   const cancelEdit = useCallback(() => {
     setEditingId(null);
@@ -552,18 +512,15 @@ export function FocusRoom() {
 
   function openGraduate(lineId: number) {
     setGraduatingId(lineId);
-    if (gradBoardId === null && boards[0]) {
-      setGradBoardId(boards[0].id);
-    }
   }
 
-  async function confirmGraduate() {
-    if (graduatingId === null || gradBoardId === null || gradColumnId === null || columnsLoading) {
+  async function confirmGraduate(targetBoardId: number, targetColumnId: number) {
+    if (graduatingId === null) {
       return;
     }
     setActionError(null);
     try {
-      const card = await desk.graduateFocusLine(graduatingId, gradBoardId, gradColumnId);
+      const card = await desk.graduateFocusLine(graduatingId, targetBoardId, targetColumnId);
       setLines((current) =>
         current.map((item) => (item.id === graduatingId ? { ...item, done: true } : item)),
       );
@@ -903,43 +860,15 @@ export function FocusRoom() {
                 {graduatingId !== null ? (
                   <div className="mt-3 flex flex-wrap items-center gap-2 rounded border border-border bg-background p-2.5 text-xs">
                     <span className="font-medium">Graduate to {boardsLabel}:</span>
-                    <select
-                      aria-label="Board for graduated line"
-                      className="max-w-full rounded border border-border bg-card px-2 py-1"
-                      value={gradBoardId ?? ""}
-                      onChange={(event) => setGradBoardId(Number(event.target.value))}
-                    >
-                      {boards.map((board) => (
-                        <option key={board.id} value={board.id}>
-                          {board.name}
-                        </option>
-                      ))}
-                    </select>
-                    <select
-                      aria-label="Column for graduated line"
-                      disabled={columnsLoading || gradColumns.length === 0}
-                      className="max-w-full rounded border border-border bg-card px-2 py-1 disabled:opacity-50"
-                      value={gradColumnId ?? ""}
-                      onChange={(event) => setGradColumnId(Number(event.target.value))}
-                    >
-                      {columnsLoading ? (
-                        <option value="">Loading…</option>
-                      ) : (
-                        gradColumns.map((col) => (
-                          <option key={col.id} value={col.id}>
-                            {col.name}
-                          </option>
-                        ))
-                      )}
-                    </select>
-                    <button
-                      type="button"
-                      disabled={columnsLoading || gradColumnId === null}
-                      className="rounded bg-primary px-2.5 py-1 font-medium text-primary-foreground disabled:opacity-40"
-                      onClick={() => void confirmGraduate()}
-                    >
-                      Move
-                    </button>
+                    <BoardTargetPicker
+                      boards={boards}
+                      layout="inline"
+                      boardAriaLabel="Board for graduated line"
+                      columnAriaLabel="Column for graduated line"
+                      submitLabel="Move"
+                      onSubmit={(boardId, columnId) => confirmGraduate(boardId, columnId)}
+                      onError={(msg) => setActionError(`Could not load columns: ${msg}`)}
+                    />
                     <button
                       type="button"
                       className="rounded border border-border px-2 py-1 hover:bg-accent"

@@ -1,0 +1,317 @@
+import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { useDeskToast } from "@/components/ui/toast";
+import { errorMessage, useDesk, type DeskHost, type ResearchBrowserMode } from "@/desk";
+import { normalizeSafeHttpUrl } from "@/desk/urlGuard";
+import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
+import { useWebviewOcclusionCount } from "@/hooks/use-global-shortcuts";
+
+export type EmbeddedWebviewSlot = "research" | "calibre";
+
+export type UseEmbeddedWebviewOptions = {
+  slot: EmbeddedWebviewSlot;
+  url: string;
+  active: boolean;
+  dockRef: RefObject<HTMLElement | null>;
+  onUrlChange?: (url: string) => void;
+};
+
+export type UseEmbeddedWebviewResult = {
+  mode: ResearchBrowserMode | null;
+  openNow: (url: string, forceWindow?: boolean) => Promise<void>;
+  closeNow: () => Promise<void>;
+};
+
+const URL_CREDENTIALS_OR_QUERY_RE = /\b(https?:\/\/)([^\s/]*@)?([^\s/?#]+)([^\s?#]*)(\?[^\s#]*)?(#[^\s]*)?/gi;
+
+/** Strips URL userinfo and query strings before running `sanitizeDiagnosticsText`. */
+export function sanitizeWebviewError(raw: string): string {
+  const scrubbedUrls = raw.replace(
+    URL_CREDENTIALS_OR_QUERY_RE,
+    (_match, proto: string, _userinfo: string | undefined, host: string, path: string) =>
+      `${proto}${host}${path}`,
+  );
+  return sanitizeDiagnosticsText(scrubbedUrls) || "Unable to open embedded browser.";
+}
+
+export type DockRect = { x: number; y: number; width: number; height: number };
+
+export type WebviewControllerDeps = {
+  host: DeskHost;
+  slot: EmbeddedWebviewSlot;
+  getRect: () => DockRect;
+  getOcclusionCount: () => number;
+  onModeChange: (mode: ResearchBrowserMode | null) => void;
+  onError: (message: string) => void;
+};
+
+/**
+ * Pure, testable controller managing a single native child-webview slot (`research` or `calibre`)
+ * with shared generation/mounted cancellation, URL validation, and deduplicated visibility sync.
+ */
+export function createWebviewController(deps: WebviewControllerDeps) {
+  let mounted = true;
+  let generation = 0;
+  let mode: ResearchBrowserMode | null = null;
+  let lastOpenedUrl: string | null = null;
+  let lastVisible: boolean | null = null;
+
+  const closeSlot = (): Promise<void> =>
+    deps.slot === "research"
+      ? deps.host.researchBrowserClose()
+      : deps.host.calibreBrowserClose();
+
+  const setSlotBounds = (rect: DockRect): Promise<void> =>
+    deps.slot === "research"
+      ? deps.host.researchBrowserBounds(rect.x, rect.y, rect.width, rect.height)
+      : deps.host.calibreBrowserBounds(rect.x, rect.y, rect.width, rect.height);
+
+  const setSlotVisible = (visible: boolean): Promise<void> =>
+    deps.slot === "research"
+      ? deps.host.researchBrowserSetVisible(visible)
+      : deps.host.calibreBrowserSetVisible(visible);
+
+  function reconcileVisibility(force = false): void {
+    if (!mounted || mode !== "embedded") {
+      return;
+    }
+    const nextVisible = deps.getOcclusionCount() === 0;
+    if (!force && lastVisible === nextVisible) {
+      return;
+    }
+    lastVisible = nextVisible;
+    void setSlotVisible(nextVisible).catch(() => undefined);
+  }
+
+  function syncBounds(): void {
+    if (!mounted || mode !== "embedded") {
+      return;
+    }
+    const rect = deps.getRect();
+    void setSlotBounds(rect).catch(() => undefined);
+  }
+
+  async function open(rawUrl: string, forceWindow = false): Promise<void> {
+    const safeUrl = normalizeSafeHttpUrl(rawUrl);
+    if (!safeUrl) {
+      deps.onError("Only valid http:// or https:// URLs can be opened in the embedded browser.");
+      return;
+    }
+    const myGen = ++generation;
+    lastOpenedUrl = safeUrl;
+    const rect = deps.getRect();
+
+    try {
+      const nextMode =
+        deps.slot === "research"
+          ? await deps.host.researchBrowserOpen(safeUrl, rect.x, rect.y, rect.width, rect.height)
+          : await deps.host.calibreBrowserOpen(
+              safeUrl,
+              rect.x,
+              rect.y,
+              rect.width,
+              rect.height,
+              forceWindow,
+            );
+
+      if (!mounted || generation !== myGen) {
+        await closeSlot().catch(() => undefined);
+        return;
+      }
+
+      mode = nextMode;
+      deps.onModeChange(nextMode);
+      if (nextMode === "embedded") {
+        lastVisible = null;
+        reconcileVisibility(true);
+      }
+    } catch (err: unknown) {
+      if (mounted && generation === myGen) {
+        deps.onError(sanitizeWebviewError(errorMessage(err)));
+      }
+    }
+  }
+
+  async function close(): Promise<void> {
+    generation += 1;
+    mode = null;
+    lastOpenedUrl = null;
+    lastVisible = null;
+    if (mounted) {
+      deps.onModeChange(null);
+    }
+    await closeSlot().catch(() => undefined);
+  }
+
+  function mount(): void {
+    mounted = true;
+  }
+
+  function dispose(): void {
+    mounted = false;
+    generation += 1;
+    mode = null;
+    lastOpenedUrl = null;
+    lastVisible = null;
+    void closeSlot().catch(() => undefined);
+  }
+
+  return {
+    open,
+    close,
+    mount,
+    dispose,
+    syncBounds,
+    reconcileVisibility,
+    getLastOpenedUrl: () => lastOpenedUrl,
+    getMode: () => mode,
+  };
+}
+
+export function useEmbeddedWebview({
+  slot,
+  url,
+  active,
+  dockRef,
+  onUrlChange,
+}: UseEmbeddedWebviewOptions): UseEmbeddedWebviewResult {
+  const host = useDesk();
+  const { pushToast } = useDeskToast();
+  const occlusionCount = useWebviewOcclusionCount();
+  const [mode, setMode] = useState<ResearchBrowserMode | null>(null);
+
+  const occlusionCountRef = useRef(occlusionCount);
+  occlusionCountRef.current = occlusionCount;
+
+  const onUrlChangeRef = useRef(onUrlChange);
+  onUrlChangeRef.current = onUrlChange;
+
+  const pushToastRef = useRef(pushToast);
+  pushToastRef.current = pushToast;
+
+  const getRect = useCallback((): DockRect => {
+    const rect = dockRef.current?.getBoundingClientRect();
+    if (slot === "research") {
+      return {
+        x: rect ? rect.left : 600,
+        y: rect ? rect.top : 100,
+        width: rect && rect.width > 50 ? rect.width : 480,
+        height: rect && rect.height > 50 ? rect.height : 600,
+      };
+    }
+    return {
+      x: rect ? rect.left : 280,
+      y: rect ? rect.top : 110,
+      width: rect && rect.width > 50 ? rect.width : 820,
+      height: rect && rect.height > 50 ? rect.height : 640,
+    };
+  }, [dockRef, slot]);
+
+  const controllerRef = useRef<ReturnType<typeof createWebviewController> | null>(null);
+  if (controllerRef.current === null) {
+    controllerRef.current = createWebviewController({
+      host,
+      slot,
+      getRect,
+      getOcclusionCount: () => occlusionCountRef.current,
+      onModeChange: setMode,
+      onError: (msg) => pushToastRef.current(msg, "error"),
+    });
+  }
+
+  // Guarantee StrictMode remount recovery & unmount cleanup
+  useEffect(() => {
+    const ctrl = controllerRef.current;
+    ctrl?.mount();
+    return () => {
+      ctrl?.dispose();
+    };
+  }, []);
+
+  // Declarative open/close driven by `active` + `url`
+  useEffect(() => {
+    const ctrl = controllerRef.current;
+    if (!ctrl) {
+      return;
+    }
+    if (!active || url.trim().length === 0) {
+      void ctrl.close();
+      return;
+    }
+    const safeUrl = normalizeSafeHttpUrl(url);
+    if (!safeUrl) {
+      return;
+    }
+    // Skip duplicate open when imperative `openNow` already opened this exact URL
+    if (ctrl.getLastOpenedUrl() === safeUrl && ctrl.getMode() !== null) {
+      return;
+    }
+    let cancelled = false;
+    const rafId = window.requestAnimationFrame(() => {
+      if (cancelled) {
+        return;
+      }
+      void ctrl.open(safeUrl, false);
+    });
+    return () => {
+      cancelled = true;
+      window.cancelAnimationFrame(rafId);
+    };
+  }, [active, url]);
+
+  // Reactive visibility driven strictly by DismissStackProvider occlusion count
+  useEffect(() => {
+    controllerRef.current?.reconcileVisibility(false);
+  }, [occlusionCount, mode]);
+
+  // Bounds sync via ResizeObserver + window resize + 220ms settle timer
+  useEffect(() => {
+    const ctrl = controllerRef.current;
+    if (!ctrl || !active || mode !== "embedded") {
+      return;
+    }
+    const sync = () => ctrl.syncBounds();
+    sync();
+    const settleTimer = window.setTimeout(sync, 220);
+    const ro = new ResizeObserver(sync);
+    if (dockRef.current) {
+      ro.observe(dockRef.current);
+    }
+    window.addEventListener("resize", sync);
+    return () => {
+      window.clearTimeout(settleTimer);
+      ro.disconnect();
+      window.removeEventListener("resize", sync);
+    };
+  }, [active, mode, dockRef]);
+
+  // Subscribe to Rust research-url events when slot === "research"
+  useEffect(() => {
+    if (slot !== "research" || !host.isDesktop) {
+      return;
+    }
+    return host.subscribe("research-url", (payload) => {
+      const next = payload.url;
+      if (typeof next === "string" && next.length > 0) {
+        onUrlChangeRef.current?.(next);
+      }
+    });
+  }, [slot, host]);
+
+  const openNow = useCallback(async (nextUrl: string, forceWindow = false) => {
+    const ctrl = controllerRef.current;
+    if (!ctrl) {
+      return;
+    }
+    await ctrl.open(nextUrl, forceWindow);
+  }, []);
+
+  const closeNow = useCallback(async () => {
+    const ctrl = controllerRef.current;
+    if (!ctrl) {
+      return;
+    }
+    await ctrl.close();
+  }, []);
+
+  return { mode, openNow, closeNow };
+}

@@ -2,16 +2,16 @@ import { describe, expect, test } from "bun:test";
 import { splitHighlightSegments, splitThinkBlocks } from "./ChatMessageBody";
 import {
   INITIAL_PROMPT_HISTORY,
+  isNearBottom,
   matchSlashCommands,
   stepPromptHistory,
-} from "./composerHelpers";
-import { parseMessageBlocks } from "./homelabModel";
+} from "./conversationModel";
+import { parseMarkdownBlocks } from "../markdown/parser";
 import {
   INITIAL_TURN_REGISTRY_STATE,
   parseTargetKey,
   turnRegistryReducer,
 } from "./turnRegistryReducer";
-import { isNearBottom } from "./useSmartAutoScroll";
 
 describe("Phase 5 TurnRegistry reducer", () => {
   test("tracks live delta, reasoning, tool_progress, approval lifecycle, and post-unlock hydration", () => {
@@ -212,17 +212,20 @@ describe("Phase 5 TurnRegistry reducer", () => {
 
 describe("Phase 5 Markdown callouts, highlight cap, think blocks, slash & recall", () => {
   test("parses GitHub-style callout blocks alongside regular blockquotes", () => {
-    const blocks = parseMessageBlocks(
+    const blocks = parseMarkdownBlocks(
       "> [!WARNING]\n> Double-check port 8742.\n\n> Plain quote line",
     );
     expect(blocks[0]).toEqual({
       kind: "callout",
       callout: "WARNING",
-      text: "Double-check port 8742.",
+      title: undefined,
+      body: "Double-check port 8742.",
+      lineIndex: 0,
     });
     expect(blocks[1]).toEqual({
       kind: "blockquote",
-      text: "Plain quote line",
+      lines: ["Plain quote line"],
+      lineIndex: 3,
     });
   });
 

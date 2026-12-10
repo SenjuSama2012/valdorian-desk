@@ -4,7 +4,7 @@ import type {
   ApprovalDecisionResult,
 } from "@/desk";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
-import { MAX_QUEUED_PROMPTS } from "./composerHelpers";
+import { MAX_QUEUED_PROMPTS } from "./conversationModel";
 import {
   canonicalTargetKey,
   formatTargetKey,

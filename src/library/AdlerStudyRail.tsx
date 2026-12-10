@@ -16,6 +16,7 @@ import {
   Trash2,
   X,
 } from "lucide-react";
+import { createBoardCardWithDescription } from "@/boards/BoardTargetPicker";
 import { useDeskToast } from "@/components/ui/toast";
 import {
   useDesk,
@@ -221,11 +222,13 @@ export function AdlerStudyRail({
         pushToast("Selected board has no columns.", "error");
         return;
       }
-      const cards = await desk.addBoardCard(targetBoard, firstCol.id, title.slice(0, 120));
-      const created = cards[cards.length - 1];
-      if (created && description.trim()) {
-        await desk.setBoardCardDescription(created.id, description.trim());
-      }
+      await createBoardCardWithDescription(
+        desk,
+        targetBoard,
+        firstCol.id,
+        title.slice(0, 120),
+        description,
+      );
       pushToast("Pushed card to Boards.", "success");
     } catch (err: unknown) {
       pushToast(errorMessage(err), "error");

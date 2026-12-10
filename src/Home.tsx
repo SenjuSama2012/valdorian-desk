@@ -17,6 +17,7 @@ import {
 } from "lucide-react";
 import { Link, useNavigate } from "react-router";
 import { Skeleton } from "@/components/ui/skeleton";
+import { BoardTargetPicker } from "@/boards/BoardTargetPicker";
 import { useDeskToast } from "@/components/ui/toast";
 import { useDismissLayer, useHasBlockingModal } from "@/hooks/use-global-shortcuts";
 import {
@@ -33,7 +34,6 @@ import {
   errorMessage,
   type AgentSummary,
   type BoardCard,
-  type BoardColumn,
   type BoardRecord,
   type CalendarEvent,
   type DraftRecord,
@@ -55,7 +55,6 @@ import {
   isEditableKeyboardEvent,
   readCaptureDestination,
   resolveBoardId,
-  resolveColumnId,
   selectPriorityCards,
   timeOfDayGreeting,
   writeCaptureDestination,
@@ -108,12 +107,15 @@ export function Home() {
   const [submittingCapture, setSubmittingCapture] = useState(false);
 
   const [boards, setBoards] = useState<BoardRecord[]>([]);
-  const [captureBoardId, setCaptureBoardId] = useState<number | null>(null);
-  const [captureColumns, setCaptureColumns] = useState<BoardColumn[]>([]);
-  const [captureColumnId, setCaptureColumnId] = useState<number | null>(null);
+  const [savedDest] = useState(() => readCaptureDestination());
+  const [captureBoardId, setCaptureBoardId] = useState<number | null>(
+    () => savedDest?.boardId ?? null,
+  );
+  const [captureColumnId, setCaptureColumnId] = useState<number | null>(
+    () => savedDest?.columnId ?? null,
+  );
   const [columnsLoading, setColumnsLoading] = useState(false);
   const [columnsRefreshTick, setColumnsRefreshTick] = useState(0);
-  const userSwitchedBoardRef = useRef(false);
 
   // In-flight mutation guards
   const [busyFocusIds, setBusyFocusIds] = useState<ReadonlySet<number>>(() => new Set());
@@ -200,49 +202,22 @@ export function Home() {
     void loadDashboard({ silent: true });
   });
 
-  // Load columns whenever captureBoardId changes or dashboard refreshes
-  useEffect(() => {
-    if (captureBoardId === null) {
-      setCaptureColumns([]);
-      setCaptureColumnId(null);
-      setColumnsLoading(false);
-      return;
-    }
-    let cancelled = false;
-    setColumnsLoading(true);
-    setCaptureColumns([]);
-    setCaptureColumnId(null);
-    desk
-      .listColumns(captureBoardId)
-      .then((cols) => {
-        if (cancelled) {
-          return;
-        }
-        const saved = readCaptureDestination();
-        const savedColForBoard = saved?.boardId === captureBoardId ? saved.columnId : null;
-        const resolvedCol = resolveColumnId(savedColForBoard, cols);
-        setCaptureColumns(cols);
-        setCaptureColumnId(resolvedCol);
-        if (userSwitchedBoardRef.current && resolvedCol !== null) {
-          writeCaptureDestination(captureBoardId, resolvedCol);
-          userSwitchedBoardRef.current = false;
-        }
-      })
-      .catch((err: unknown) => {
-        if (cancelled) {
-          return;
-        }
-        setActionError(`Could not load board columns: ${errorMessage(err)}`);
-      })
-      .finally(() => {
-        if (!cancelled) {
-          setColumnsLoading(false);
-        }
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [captureBoardId, columnsRefreshTick]);
+  const handleCaptureSelection = useCallback(
+    (
+      nextBoardId: number | null,
+      nextColumnId: number | null,
+      _boardName: string | null,
+      isLoading: boolean,
+    ) => {
+      setCaptureBoardId(nextBoardId);
+      setCaptureColumnId(nextColumnId);
+      setColumnsLoading(isLoading);
+      if (nextBoardId !== null && nextColumnId !== null) {
+        writeCaptureDestination(nextBoardId, nextColumnId);
+      }
+    },
+    [],
+  );
 
   // '/' shortcut focuses Quick-Capture when not typing and no blocking modal is open
   useEffect(() => {
@@ -617,56 +592,17 @@ export function Home() {
         {captureTarget === "board" ? (
           <div className="flex flex-wrap items-center gap-2 text-xs">
             <span className="text-muted-foreground">Destination:</span>
-            {boards.length === 0 ? (
-              <span className="text-muted-foreground">Create a board and column first.</span>
-            ) : (
-              <>
-                <select
-                  aria-label="Quick capture board"
-                  className="rounded border border-border bg-background px-2 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  value={captureBoardId ?? ""}
-                  onChange={(event) => {
-                    const nextBoardId = Number(event.target.value);
-                    userSwitchedBoardRef.current = true;
-                    setCaptureBoardId(nextBoardId);
-                  }}
-                >
-                  {boards.map((board) => (
-                    <option key={board.id} value={board.id}>
-                      {board.name}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  aria-label="Quick capture column"
-                  disabled={columnsLoading || captureColumns.length === 0}
-                  className="rounded border border-border bg-background px-2 py-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-50"
-                  value={captureColumnId ?? ""}
-                  onChange={(event) => {
-                    const nextColId = Number(event.target.value);
-                    setCaptureColumnId(nextColId);
-                    if (captureBoardId !== null) {
-                      writeCaptureDestination(captureBoardId, nextColId);
-                    }
-                  }}
-                >
-                  {columnsLoading ? (
-                    <option value="">Loading columns…</option>
-                  ) : captureColumns.length === 0 ? (
-                    <option value="">No columns</option>
-                  ) : (
-                    captureColumns.map((col) => (
-                      <option key={col.id} value={col.id}>
-                        {col.name}
-                      </option>
-                    ))
-                  )}
-                </select>
-                {!columnsLoading && captureColumns.length === 0 ? (
-                  <span className="text-muted-foreground">Create a board and column first.</span>
-                ) : null}
-              </>
-            )}
+            <BoardTargetPicker
+              boards={boards}
+              initialBoardId={savedDest?.boardId ?? null}
+              initialColumnId={savedDest?.columnId ?? null}
+              refreshTick={columnsRefreshTick}
+              layout="inline"
+              boardAriaLabel="Quick capture board"
+              columnAriaLabel="Quick capture column"
+              onSelectionChange={handleCaptureSelection}
+              onError={(msg) => setActionError(`Could not load board columns: ${msg}`)}
+            />
           </div>
         ) : null}
 

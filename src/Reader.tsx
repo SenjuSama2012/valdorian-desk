@@ -99,7 +99,7 @@ export function Reader() {
     void loadInitial();
   });
 
-  // Unmount cleanup: clear pending timers & close Calibre-Web child webview
+  // Unmount cleanup: clear pending timers (Calibre-Web child webview is closed by EmbeddedWebviewDock)
   useEffect(() => {
     const timers = saveTimersRef.current;
     return () => {
@@ -107,7 +107,6 @@ export function Reader() {
         window.clearTimeout(id);
       }
       timers.clear();
-      void desk.calibreBrowserClose().catch(() => undefined);
     };
   }, []);
 

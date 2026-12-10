@@ -1,4 +1,13 @@
-import { createContext, useCallback, useContext, useEffect, useRef, type ReactNode } from "react";
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
 
 export const GLOBAL_ROOM_SHORTCUTS: readonly string[] = [
   "/",
@@ -15,6 +24,7 @@ export const DISMISS_PRIORITY = {
   blockingModal: 500,
   contextMenu: 400,
   boardOverlay: 300,
+  searchBar: 275,
   activeTurnStop: 250,
   agentDrawer: 200,
   cardDetailPane: 100,
@@ -24,15 +34,48 @@ export type DismissEntry = {
   id: string;
   priority: number;
   dismiss: () => void;
+  /**
+   * Whether this layer visually covers native child webviews (`research` / `calibre`).
+   * Defaults to `true` ONLY when `priority >= DISMISS_PRIORITY.blockingModal`.
+   */
+  occludesWebview?: boolean;
 };
 
+type InternalDismissEntry = DismissEntry & {
+  token: symbol;
+};
+
+/** Returns true if an entry should hide embedded native webviews while active. */
+export function entryOccludesWebview(entry: DismissEntry): boolean {
+  if (entry.occludesWebview !== undefined) {
+    return entry.occludesWebview;
+  }
+  return entry.priority >= DISMISS_PRIORITY.blockingModal;
+}
+
+/** Counts active layers that visually occlude native child webviews. */
+export function countWebviewOcclusions(entries: readonly DismissEntry[]): number {
+  let count = 0;
+  for (const entry of entries) {
+    if (entryOccludesWebview(entry)) {
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/**
+ * Picks the highest-priority dismiss entry. Uses `>=` for LIFO tie-breaking so the most
+ * recently mounted overlay at the same priority wins (e.g., AgentDrawer over a room pane).
+ */
 export function pickHighestDismiss(entries: readonly DismissEntry[]): DismissEntry | null {
   if (entries.length === 0) {
     return null;
   }
   let top = entries[0];
-  for (const entry of entries) {
-    if (top && entry.priority > top.priority) {
+  for (let i = 1; i < entries.length; i += 1) {
+    const entry = entries[i];
+    if (entry && top && entry.priority >= top.priority) {
       top = entry;
     }
   }
@@ -105,19 +148,32 @@ type DismissStackContextValue = {
   register: (entry: DismissEntry) => () => void;
   dismissTop: () => boolean;
   hasBlockingModal: () => boolean;
+  webviewOcclusionCount: number;
 };
 
 const DismissStackContext = createContext<DismissStackContextValue | null>(null);
 
 export function DismissStackProvider({ children }: { children: ReactNode }) {
-  const entriesRef = useRef<DismissEntry[]>([]);
+  const entriesRef = useRef<InternalDismissEntry[]>([]);
+  const [webviewOcclusionCount, setWebviewOcclusionCount] = useState(0);
 
-  const register = useCallback((entry: DismissEntry) => {
-    entriesRef.current = [...entriesRef.current.filter((item) => item.id !== entry.id), entry];
-    return () => {
-      entriesRef.current = entriesRef.current.filter((item) => item.id !== entry.id);
-    };
+  const syncOcclusionCount = useCallback(() => {
+    const next = countWebviewOcclusions(entriesRef.current);
+    setWebviewOcclusionCount((prev) => (prev === next ? prev : next));
   }, []);
+
+  const register = useCallback(
+    (entry: DismissEntry) => {
+      const token = Symbol(entry.id);
+      entriesRef.current = [...entriesRef.current, { ...entry, token }];
+      syncOcclusionCount();
+      return () => {
+        entriesRef.current = entriesRef.current.filter((item) => item.token !== token);
+        syncOcclusionCount();
+      };
+    },
+    [syncOcclusionCount],
+  );
 
   const dismissTop = useCallback(() => {
     const top = pickHighestDismiss(entriesRef.current);
@@ -145,26 +201,39 @@ export function DismissStackProvider({ children }: { children: ReactNode }) {
     return () => window.removeEventListener("keydown", onEscapeKeyDown);
   }, [dismissTop]);
 
-  return (
-    <DismissStackContext.Provider value={{ register, dismissTop, hasBlockingModal }}>
-      {children}
-    </DismissStackContext.Provider>
+  const value = useMemo<DismissStackContextValue>(
+    () => ({ register, dismissTop, hasBlockingModal, webviewOcclusionCount }),
+    [register, dismissTop, hasBlockingModal, webviewOcclusionCount],
   );
+
+  return <DismissStackContext.Provider value={value}>{children}</DismissStackContext.Provider>;
 }
 
-export function useDismissLayer(id: string, priority: number, active: boolean, dismiss: () => void) {
+export function useDismissLayer(
+  id: string,
+  priority: number,
+  active: boolean,
+  dismiss: () => void,
+  options?: { occludesWebview?: boolean },
+) {
   const ctx = useContext(DismissStackContext);
+  const occludesWebview = options?.occludesWebview;
   useEffect(() => {
     if (!ctx || !active) {
       return;
     }
-    return ctx.register({ id, priority, dismiss });
-  }, [ctx, id, priority, active, dismiss]);
+    return ctx.register({ id, priority, dismiss, occludesWebview });
+  }, [ctx, id, priority, active, dismiss, occludesWebview]);
 }
 
 export function useHasBlockingModal(): () => boolean {
   const ctx = useContext(DismissStackContext);
   return useCallback(() => ctx?.hasBlockingModal() ?? false, [ctx]);
+}
+
+export function useWebviewOcclusionCount(): number {
+  const ctx = useContext(DismissStackContext);
+  return ctx?.webviewOcclusionCount ?? 0;
 }
 
 export function useGlobalShortcuts(handlers: {

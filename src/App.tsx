@@ -2,15 +2,40 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { Navigate, Route, Routes } from "react-router";
 import "./App.css";
 import { AppLockOverlay } from "./components/AppLockOverlay";
-import { useDesk, type AuthStatusDto, type OnboardingStateDto } from "./desk";
+import { ErrorBoundary } from "./components/RoomErrorBoundary";
+import { useDesk, type AuthStatusDto, type DeskHost, type OnboardingStateDto } from "./desk";
 import { sanitizeDiagnosticsText } from "./diagnosticsFormat";
 import { DismissStackProvider } from "./hooks/use-global-shortcuts";
 import { Home } from "./Home";
 import { McpApprovalHost } from "./McpApprovalHost";
-import { OnboardingWizard } from "./onboarding/OnboardingWizard";
 import { shouldTriggerIdleLock } from "./settings/accountSecurityModel";
 import { clearSecretClipboardNow } from "./sync/clipboardGuard";
 import { Shell } from "./Shell";
+
+const OnboardingWizard = lazy(() =>
+  import("./onboarding/OnboardingWizard").then((m) => ({ default: m.OnboardingWizard })),
+);
+
+let lockDeskInFlight: Promise<void> | null = null;
+
+/**
+ * Re-entrancy-guarded lock helper: closes native child webviews (`research` + `calibre`)
+ * BEFORE locking Rust state so unmount IPC never fails against a locked host.
+ */
+export function lockDeskNow(host: DeskHost): Promise<void> {
+  if (lockDeskInFlight) {
+    return lockDeskInFlight;
+  }
+  const run = (async () => {
+    void clearSecretClipboardNow();
+    await Promise.allSettled([host.researchBrowserClose(), host.calibreBrowserClose()]);
+    await host.localLockLockNow();
+  })().finally(() => {
+    lockDeskInFlight = null;
+  });
+  lockDeskInFlight = run;
+  return run;
+}
 
 const FocusRoom = lazy(() =>
   import("./FocusRoom").then((m) => ({ default: m.FocusRoom })),
@@ -120,9 +145,8 @@ export default function App() {
   }, [desk, loadBootState]);
 
   const handleLockNow = useCallback(async () => {
-    void clearSecretClipboardNow();
     try {
-      await desk.localLockLockNow();
+      await lockDeskNow(desk);
     } catch {
       // Ignore lock errors
     }
@@ -226,11 +250,21 @@ export default function App() {
   if (boot.kind === "onboarding") {
     return (
       <DismissStackProvider>
-        <OnboardingWizard
-          initialAuth={boot.auth}
-          initialOnboarding={boot.onboarding}
-          onCompleted={() => void loadBootState()}
-        />
+        <ErrorBoundary host={desk} resetKey="onboarding" variant="fullscreen" title="Setup Wizard hit an error">
+          <Suspense
+            fallback={
+              <div className="flex min-h-screen items-center justify-center bg-background text-xs text-muted-foreground">
+                Loading Setup Wizard…
+              </div>
+            }
+          >
+            <OnboardingWizard
+              initialAuth={boot.auth}
+              initialOnboarding={boot.onboarding}
+              onCompleted={() => void loadBootState()}
+            />
+          </Suspense>
+        </ErrorBoundary>
       </DismissStackProvider>
     );
   }

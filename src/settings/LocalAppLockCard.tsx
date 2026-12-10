@@ -1,10 +1,10 @@
 import { useState } from "react";
 import { Lock, Unlock } from "lucide-react";
+import { lockDeskNow } from "@/App";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
 import { useDesk, type AuthStatusDto } from "@/desk";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
-import { clearSecretClipboardNow } from "@/sync/clipboardGuard";
 import { IDLE_TIMEOUT_OPTIONS } from "./accountSecurityModel";
 
 export type LocalAppLockCardProps = {
@@ -75,9 +75,8 @@ export function LocalAppLockCard({ auth, onUpdated }: LocalAppLockCardProps) {
   }
 
   async function handleLockNow() {
-    void clearSecretClipboardNow();
     try {
-      await desk.localLockLockNow();
+      await lockDeskNow(desk);
     } catch (err: unknown) {
       setError(sanitizeDiagnosticsText(err instanceof Error ? err.message : String(err)));
     }

@@ -2,6 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent as ReactKey, type React
 import { useNavigate, useSearchParams } from "react-router";
 import { ChevronRight, Plus, Trash2, X } from "lucide-react";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
+import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useDesk, errorMessage, type BoardGroup, type BoardRecord } from "./desk";
 
@@ -122,13 +123,28 @@ function BoardPaneMenu({
   );
 }
 
-export function BoardPane({ corner }: { corner?: ReactNode }) {
+export function BoardPane({
+  corner,
+  groups: sharedGroups,
+  boards: sharedBoards,
+  onMutated,
+  onBoardSelected,
+}: {
+  corner?: ReactNode;
+  groups?: readonly BoardGroup[];
+  boards?: readonly BoardRecord[];
+  onMutated?: () => Promise<void> | void;
+  onBoardSelected?: () => void;
+}) {
   const desk = useDesk();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const openId = Number(params.get("board") ?? "");
-  const [groups, setGroups] = useState<BoardGroup[]>([]);
-  const [boards, setBoards] = useState<BoardRecord[]>([]);
+  const [localGroups, setLocalGroups] = useState<BoardGroup[]>([]);
+  const [localBoards, setLocalBoards] = useState<BoardRecord[]>([]);
+  const groups = sharedGroups ?? localGroups;
+  const boards = sharedBoards ?? localBoards;
+  const isControlled = sharedGroups !== undefined && sharedBoards !== undefined;
   const [closed, setClosed] = useState<Record<number, boolean>>({});
   const [deletedName, setDeletedName] = useState<string | null>(null);
   const [ask, setAsk] = useState<{ kind: "board" | "group"; id: number; name: string } | null>(null);
@@ -144,17 +160,26 @@ export function BoardPane({ corner }: { corner?: ReactNode }) {
   const editSaved = useRef(false);
 
   function load() {
+    if (onMutated) {
+      void onMutated();
+      return;
+    }
     Promise.all([desk.listBoardGroups(), desk.listBoards()])
       .then(([nextGroups, nextBoards]) => {
-        setGroups(nextGroups);
-        setBoards(nextBoards);
+        setLocalGroups(nextGroups);
+        setLocalBoards(nextBoards);
+        setMoveError(null);
       })
-      .catch(() => undefined);
+      .catch((err: unknown) => {
+        setMoveError(sanitizeDiagnosticsText(errorMessage(err)));
+      });
   }
 
   useEffect(() => {
-    load();
-  }, []);
+    if (!isControlled) {
+      load();
+    }
+  }, [isControlled]);
 
   useEffect(() => {
     if (deletedName === null) {
@@ -170,6 +195,7 @@ export function BoardPane({ corner }: { corner?: ReactNode }) {
     next.delete("archive");
     next.delete("card");
     navigate({ pathname: "/boards", search: `?${next.toString()}` });
+    onBoardSelected?.();
   }
 
   async function addBoard(targetGroupId?: number) {
@@ -178,10 +204,12 @@ export function BoardPane({ corner }: { corner?: ReactNode }) {
     try {
       const created = await desk.createBoard(name, groupId);
       setClosed((current) => ({ ...current, [created.group_id]: false }));
+      setMoveError(null);
       load();
       openBoard(created.id);
       beginEdit("board", created.id, created.name);
-    } catch {
+    } catch (err: unknown) {
+      setMoveError(sanitizeDiagnosticsText(errorMessage(err)));
       load();
     }
   }
@@ -189,16 +217,6 @@ export function BoardPane({ corner }: { corner?: ReactNode }) {
   function homeGroupId(): number | null {
     const named = groups.find((group) => group.name === "General");
     return named?.id ?? groups[0]?.id ?? null;
-  }
-
-  function faultText(err: unknown): string {
-    if (typeof err === "string") {
-      return err;
-    }
-    if (err instanceof Error) {
-      return err.message;
-    }
-    return "That did not save.";
   }
 
   async function removeGroup(id: number) {
@@ -209,7 +227,7 @@ export function BoardPane({ corner }: { corner?: ReactNode }) {
       setMoveError(null);
       load();
     } catch (err: unknown) {
-      setMoveError(faultText(err));
+      setMoveError(sanitizeDiagnosticsText(errorMessage(err)));
       load();
     }
   }
@@ -218,8 +236,10 @@ export function BoardPane({ corner }: { corner?: ReactNode }) {
     const name = `Group ${groups.length + 1}`;
     try {
       await desk.createBoardGroup(name);
+      setMoveError(null);
       load();
-    } catch {
+    } catch (err: unknown) {
+      setMoveError(sanitizeDiagnosticsText(errorMessage(err)));
       load();
     }
   }
@@ -229,6 +249,7 @@ export function BoardPane({ corner }: { corner?: ReactNode }) {
     try {
       const left = await desk.deleteBoard(id);
       setDeletedName(name);
+      setMoveError(null);
       if (clip?.boardId === id) {
         setClip(null);
       }
@@ -236,7 +257,8 @@ export function BoardPane({ corner }: { corner?: ReactNode }) {
       if (openId === id && left[0]) {
         openBoard(left[0].id);
       }
-    } catch {
+    } catch (err: unknown) {
+      setMoveError(sanitizeDiagnosticsText(errorMessage(err)));
       load();
     }
   }
@@ -279,7 +301,7 @@ export function BoardPane({ corner }: { corner?: ReactNode }) {
       load();
     } catch (err: unknown) {
       editSaved.current = false;
-      setMoveError(faultText(err));
+      setMoveError(sanitizeDiagnosticsText(errorMessage(err)));
     }
   }
 
@@ -358,7 +380,7 @@ export function BoardPane({ corner }: { corner?: ReactNode }) {
       setClosed((current) => ({ ...current, [groupId]: false }));
       load();
     } catch (err: unknown) {
-      setMoveError(faultText(err));
+      setMoveError(sanitizeDiagnosticsText(errorMessage(err)));
     }
   }
 
@@ -449,7 +471,7 @@ export function BoardPane({ corner }: { corner?: ReactNode }) {
       await desk.moveBoard(id, target.groupId, slot);
       setMoveError(null);
     } catch (err: unknown) {
-      setMoveError(errorMessage(err));
+      setMoveError(sanitizeDiagnosticsText(errorMessage(err)));
     }
     setDraggingId(null);
     setDropTarget(null);

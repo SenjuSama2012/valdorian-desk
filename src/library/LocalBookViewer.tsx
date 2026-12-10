@@ -19,6 +19,7 @@ import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import { useDesk, errorMessage, normalizeSafeHttpUrl, type ReaderBook } from "../desk";
 import { isEditableKeyboardEvent } from "../home/homeModel";
 import { Markdown } from "../markdown";
+import { parseMarkdownBlocks } from "../markdown/parser";
 import { resizeCanvasToCoverDataUrl, resizeImageSourceToCoverDataUrl } from "./coverUtils";
 
 const MAX_MD_RENDER_BYTES = 5 * 1024 * 1024;
@@ -973,15 +974,9 @@ function MarkdownBookViewer({
   }, [bytes, tooLarge]);
 
   const headings = useMemo(() => {
-    const out: Array<{ line: number; level: number; text: string }> = [];
-    const lines = text.replace(/\r\n/g, "\n").split("\n");
-    for (let i = 0; i < lines.length; i += 1) {
-      const m = /^(#{1,4})\s+(.*)$/.exec(lines[i] ?? "");
-      if (m) {
-        out.push({ line: i, level: (m[1] ?? "#").length, text: (m[2] ?? "").trim() });
-      }
-    }
-    return out;
+    return parseMarkdownBlocks(text)
+      .filter((b): b is Extract<typeof b, { kind: "heading" }> => b.kind === "heading")
+      .map((h) => ({ line: h.lineIndex, level: h.level, text: h.text }));
   }, [text]);
 
   if (tooLarge) {

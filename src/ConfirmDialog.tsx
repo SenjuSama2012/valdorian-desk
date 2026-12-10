@@ -1,3 +1,4 @@
+import { useId } from "react";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 
 export function ConfirmDialog({
@@ -18,7 +19,8 @@ export function ConfirmDialog({
     total: number;
   };
 }) {
-  useDismissLayer("confirm-dialog", DISMISS_PRIORITY.blockingModal, true, onCancel);
+  const dialogId = useId();
+  useDismissLayer(`confirm-dialog-${dialogId}`, DISMISS_PRIORITY.blockingModal, true, onCancel);
 
   return (
     <div className="palette-backdrop" onClick={onCancel}>

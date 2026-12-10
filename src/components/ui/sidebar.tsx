@@ -6,6 +6,7 @@ import { cn } from "cn"
 import { Slot } from "radix-ui"
 
 import { useIsMobile } from "@/hooks/use-mobile"
+import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { Separator } from "@/components/ui/separator"
@@ -145,6 +146,14 @@ function Sidebar({
   collapsible?: "offcanvas" | "icon" | "none"
 }) {
   const { isMobile, state, openMobile, setOpenMobile } = useSidebar()
+  const closeMobileSidebar = React.useCallback(() => setOpenMobile(false), [setOpenMobile])
+  useDismissLayer(
+    "mobile-sidebar-sheet",
+    DISMISS_PRIORITY.agentDrawer,
+    isMobile && openMobile,
+    closeMobileSidebar,
+    { occludesWebview: true },
+  )
 
   if (collapsible === "none") {
     return (
