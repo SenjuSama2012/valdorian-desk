@@ -7,6 +7,7 @@ import { HermesWidget, type SharedWidgetProps } from "./status-bar/HermesWidget"
 import { McpWidget } from "./status-bar/McpWidget";
 import { MediaWidget } from "./status-bar/MediaWidget";
 import { RemindersWidget } from "./status-bar/RemindersWidget";
+import { SyncWidget } from "./status-bar/SyncWidget";
 import {
   isStatusWidgetId,
   loadWidgetOrder,
@@ -123,10 +124,12 @@ export function DeskStatusBar() {
           const props = sharedPropsFor(id);
           if (id === "hermes") return <HermesWidget key={id} {...props} />;
           if (id === "mcp") return <McpWidget key={id} {...props} />;
+          if (id === "sync") return <SyncWidget key={id} {...props} />;
           if (id === "focus-timer") return <FocusTimerWidget key={id} {...props} />;
           if (id === "focus-sheet") return <FocusSheetWidget key={id} {...props} />;
           if (id === "media") return <MediaWidget key={id} {...props} />;
-          return <RemindersWidget key={id} {...props} />;
+          if (id === "reminders") return <RemindersWidget key={id} {...props} />;
+          return null;
         })}
       </div>
 

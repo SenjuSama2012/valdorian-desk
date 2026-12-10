@@ -19,6 +19,7 @@ function memoryStorage(initial?: Record<string, string>) {
 describe("settingsModel", () => {
   test("validates known section IDs and rejects unknown values", () => {
     expect(isSettingsSectionId("preferences")).toBe(true);
+    expect(isSettingsSectionId("account")).toBe(true);
     expect(isSettingsSectionId("updates")).toBe(true);
     expect(isSettingsSectionId("hermes")).toBe(true);
     expect(isSettingsSectionId("mcp")).toBe(true);

@@ -31,6 +31,7 @@ export function applyTextSize(size: TextSize): void {
 
 export type SettingsSectionId =
   | "preferences"
+  | "account"
   | "updates"
   | "hermes"
   | "mcp"
@@ -53,6 +54,7 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
     label: "General",
     items: [
       { id: "preferences", label: "Preferences" },
+      { id: "account", label: "Account & Security" },
       { id: "updates", label: "Updates & Rollback" },
     ],
   },
@@ -72,6 +74,7 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
 export function isSettingsSectionId(value: unknown): value is SettingsSectionId {
   return (
     value === "preferences" ||
+    value === "account" ||
     value === "updates" ||
     value === "hermes" ||
     value === "mcp" ||

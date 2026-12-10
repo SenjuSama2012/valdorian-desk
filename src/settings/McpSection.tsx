@@ -17,7 +17,12 @@ import {
 import { useOpenAgentDrawer } from "../conclave/deskScope";
 import { desk, errorMessage } from "../desk";
 import { readPendingListenerError } from "../mcpListenerError";
-import { mcpSettingsFailure, saveMcpSettings } from "../mcpSettings";
+import {
+  buildQuickConnectPrompt,
+  formatPairingCode,
+  mcpSettingsFailure,
+  saveMcpSettings,
+} from "../mcpSettings";
 
 type SetupTarget = "local" | "remote";
 
@@ -52,21 +57,6 @@ function buildAgentSetupPrompt(url: string, target: SetupTarget): string {
     "3. Check whether `VALDORIAN_DESK_MCP_TOKEN` is already set in your `~/.hermes/.env` (do NOT print any token values in chat).",
     "4. If it is missing, give me the exact one-line shell command inside a fenced ```bash code block to copy `~/.config/valdorian-desk/mcp-token` from my desktop into `VALDORIAN_DESK_MCP_TOKEN` on your host without printing the token. If it is already set, reload MCP and list my Valdorian Desk boards to prove it works.",
   ].join("\n");
-}
-
-function buildQuickConnectPrompt(mcpUrl: string, code: string): string {
-  const pairUrl = `${mcpUrl}/pair`;
-  return [
-    "Quick-Connect yourself to my remote Valdorian Desk MCP server over our private mesh (no terminal needed on my side):",
-    `1. Claim the bearer token directly over our private mesh by calling POST ${pairUrl} with header Content-Type: application/json and JSON body {"code":"${code}"} (single-use, expires in 5 minutes — do NOT print or echo the returned token in chat).`,
-    "2. Save the returned `token` value into `VALDORIAN_DESK_MCP_TOKEN` inside `~/.hermes/.env` (chmod 600, replacing any existing `VALDORIAN_DESK_MCP_TOKEN` line).",
-    `3. Ensure \`mcp_servers.valdorian-desk\` in ~/.hermes/config.yaml points at ${mcpUrl} with header \`Authorization: "Bearer \${VALDORIAN_DESK_MCP_TOKEN}"\`.`,
-    "4. Reload MCP and list my Valdorian Desk boards to confirm all Desk MCP tools are live.",
-  ].join("\n");
-}
-
-function formatPairingCode(code: string): string {
-  return code.length === 6 ? `${code.slice(0, 3)}-${code.slice(3)}` : code;
 }
 
 export function McpSection() {

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { Bot, Palette, PanelLeft, PanelLeftClose, Settings } from "lucide-react";
+import { Bot, Lock, Palette, PanelLeft, PanelLeftClose, Settings } from "lucide-react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { DeskStatusBar } from "@/components/DeskStatusBar";
 import { ModeToggle } from "@/components/mode-toggle";
@@ -82,7 +82,12 @@ function RoomPane({ pathname }: { pathname: string }) {
   );
 }
 
-export function Shell() {
+type ShellProps = {
+  localLockEnabled?: boolean;
+  onLockNow?: () => void;
+};
+
+export function Shell({ localLockEnabled = false, onLockNow }: ShellProps) {
   useEffect(() => {
     installGlobalErrorHandlers();
     void migrateLegacyFocusOnce(desk, localStorage, deskBridge()).catch(() => undefined);
@@ -98,7 +103,7 @@ export function Shell() {
                 <McpListenerNotice />
                 <TooltipProvider>
                   <SidebarProvider>
-                    <ShellFrame />
+                    <ShellFrame localLockEnabled={localLockEnabled} onLockNow={onLockNow} />
                   </SidebarProvider>
                 </TooltipProvider>
               </AmbientAudioProvider>
@@ -110,7 +115,7 @@ export function Shell() {
   );
 }
 
-function ShellFrame() {
+function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean; onLockNow?: () => void }) {
   const location = useLocation();
   const navigate = useNavigate();
   const { paint } = useLook();
@@ -213,6 +218,14 @@ function ShellFrame() {
         <SidebarFooter>
           <ModeToggle />
           <SidebarMenu>
+            {localLockEnabled && onLockNow ? (
+              <SidebarMenuItem>
+                <SidebarMenuButton onClick={onLockNow} tooltip="Lock Desk">
+                  <Lock strokeWidth={1.5} />
+                  <span>Lock Desk</span>
+                </SidebarMenuButton>
+              </SidebarMenuItem>
+            ) : null}
             <SidebarMenuItem>
               <SidebarMenuButton asChild isActive={location.pathname === "/themes"} tooltip="Themes">
                 <NavLink to="/themes">

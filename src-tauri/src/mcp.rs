@@ -350,7 +350,14 @@ pub(crate) fn connect_local_hermes_mcp_in(
     if !(1..=65535).contains(&port) {
         return Err("MCP port must be between 1 and 65535.".to_string());
     }
-    if !hermes_dir.is_dir() {
+    let dir_meta = std::fs::symlink_metadata(hermes_dir).map_err(|_| {
+        "No local Hermes folder (~/.hermes) was found on this computer. Install Hermes locally first, or use the Remote Machine tab."
+            .to_string()
+    })?;
+    if dir_meta.file_type().is_symlink() {
+        return Err("Refusing to write inside ~/.hermes because it is a symlink.".to_string());
+    }
+    if !dir_meta.file_type().is_dir() {
         return Err(
             "No local Hermes folder (~/.hermes) was found on this computer. Install Hermes locally first, or use the Remote Machine tab."
                 .to_string(),
@@ -371,9 +378,12 @@ pub(crate) fn connect_local_hermes_mcp_in(
     let url = format!("http://127.0.0.1:{port}/mcp");
     let updated = upsert_hermes_mcp_server(&existing, &url, &token);
 
-    let tmp_path = hermes_dir.join(format!(".config.yaml.valdorian-tmp.{}", std::process::id()));
+    let mut rand_bytes = [0u8; 16];
+    getrandom::fill(&mut rand_bytes)
+        .map_err(|_| "Could not generate random temporary filename.".to_string())?;
+    let tmp_path = hermes_dir.join(format!(".config.yaml.valdorian-tmp.{}", hex_encode(&rand_bytes)));
     let mut options = OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;

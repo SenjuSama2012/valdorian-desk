@@ -40,3 +40,20 @@ export function mcpSettingsFailure(err: unknown): string {
   }
   return "The MCP listener could not be saved.";
 }
+
+export function formatPairingCode(code: string): string {
+  const digits = code.replace(/\D/g, "");
+  return digits.length === 6 ? `${digits.slice(0, 3)}-${digits.slice(3)}` : code;
+}
+
+export function buildQuickConnectPrompt(mcpUrl: string, code: string): string {
+  const pairUrl = mcpUrl.replace(/\/mcp\/?$/, "/mcp/pair");
+  return [
+    `Pair this Hermes host with Valdorian Desk MCP using one-time Quick Connect code ${code} (valid 5 minutes, single-use):`,
+    "",
+    `1. POST ${pairUrl} with JSON {"code":"${code}"} to receive {"token":"...","mcp_url":"${mcpUrl}"}.`,
+    `2. Save VALDORIAN_DESK_MCP_TOKEN=<token> in ~/.hermes/.env (chmod 600) — never print or echo the token in chat.`,
+    `3. Add mcp_servers.valdorian-desk pointing to ${mcpUrl} with Authorization: Bearer \${VALDORIAN_DESK_MCP_TOKEN} in ~/.hermes/config.yaml.`,
+    `4. Confirm once saved without printing any secret.`,
+  ].join("\n");
+}

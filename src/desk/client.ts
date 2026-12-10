@@ -45,6 +45,16 @@ import type {
   VaultFileEntry,
   VaultNoteContent,
   VaultSearchHit,
+  AuthStatusDto,
+  DeviceSessionDto,
+  InviteDto,
+  LoginOutcomeDto,
+  OnboardingStateDto,
+  RecoveryKeyDto,
+  SyncStatusDto,
+  TotpConfirmDto,
+  TotpSetupDto,
+  UnlockOutcomeDto,
 } from "./types";
 
 export interface DeskClient {
@@ -348,4 +358,48 @@ export interface DeskClient {
   calibreBrowserBounds(x: number, y: number, width: number, height: number): Promise<void>;
   calibreBrowserSetVisible(visible: boolean): Promise<void>;
   calibreBrowserClose(): Promise<void>;
+
+  // Phase 4.1: Sync Account Auth, TOTP 2FA & Local App Lock
+  authGetStatus(): Promise<AuthStatusDto>;
+  authRegister(
+    serverUrl: string,
+    allowLocalHttp: boolean,
+    username: string,
+    password: string,
+    deviceName: string,
+    bootstrapToken?: string | null,
+    inviteCode?: string | null,
+  ): Promise<AuthStatusDto>;
+  authLogin(
+    serverUrl: string,
+    allowLocalHttp: boolean,
+    username: string,
+    password: string,
+    deviceName: string,
+  ): Promise<LoginOutcomeDto>;
+  authVerifyTotp(challengeId: string, code: string): Promise<AuthStatusDto>;
+  authLogout(): Promise<void>;
+  authTotpBegin(currentPassword: string): Promise<TotpSetupDto>;
+  authTotpConfirm(code: string): Promise<TotpConfirmDto>;
+  authTotpDisable(currentPassword: string, code: string): Promise<AuthStatusDto>;
+  authListDevices(): Promise<DeviceSessionDto[]>;
+  authRevokeDevice(deviceId: string): Promise<AuthStatusDto>;
+  authCreateInvite(ttlHours?: number | null): Promise<InviteDto>;
+  localLockEnable(passphrase: string, idleTimeoutSecs: number): Promise<AuthStatusDto>;
+  localLockChangePassphrase(currentPassphrase: string, newPassphrase: string): Promise<AuthStatusDto>;
+  localLockUpdateTimeout(idleTimeoutSecs: number): Promise<AuthStatusDto>;
+  localLockDisable(currentPassphrase: string): Promise<AuthStatusDto>;
+  localLockLockNow(): Promise<void>;
+  localLockUnlock(passphrase: string): Promise<UnlockOutcomeDto>;
+
+  // Phase 4.2: E2EE Multi-Device Sync
+  syncGetStatus(): Promise<SyncStatusDto>;
+  syncGenerateRecoveryKey(): Promise<RecoveryKeyDto>;
+  syncImportRecoveryKey(formattedKey: string): Promise<SyncStatusDto>;
+  syncNow(): Promise<SyncStatusDto>;
+
+  // Phase 4.3: First-Run Onboarding
+  onboardingGetState(): Promise<OnboardingStateDto>;
+  onboardingComplete(): Promise<OnboardingStateDto>;
+  onboardingReset(): Promise<OnboardingStateDto>;
 }
