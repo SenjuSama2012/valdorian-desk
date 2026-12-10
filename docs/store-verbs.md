@@ -170,3 +170,30 @@ Each line is the method name, what it does in plain words, and the day it appear
 - `delete_book_note` — Deletes one Library note. Landed 2026-12-08.
 - `update_book_highlight` — Edits one Library highlight's text and location. Landed 2026-12-08.
 - `delete_book_highlight` — Deletes one Library highlight. Landed 2026-12-08.
+
+## Sync Account & Local App Lock
+
+- `get_sync_account_state` — Reads the persisted non-secret Sync Account connection state. Landed 2026-12-09.
+- `set_sync_account_state` — Saves or updates the non-secret Sync Account state. Landed 2026-12-09.
+- `clear_sync_account_state` — Clears the Sync Account state on sign-out or revocation. Landed 2026-12-09.
+- `get_local_app_lock` — Reads the Local App Lock passphrase verifier and idle timeout. Landed 2026-12-09.
+- `set_local_app_lock` — Enables or updates the Local App Lock passphrase hash and idle timeout. Landed 2026-12-09.
+- `update_local_app_lock_timeout` — Updates the Local App Lock idle timeout in seconds. Landed 2026-12-09.
+- `clear_local_app_lock` — Disables Local App Lock by removing its verifier row. Landed 2026-12-09.
+
+## E2EE Sync
+
+- `backup_snapshot` — Writes a symlink-safe atomic `0o600` online SQLite backup snapshot to a destination path. Landed 2026-12-09.
+- `get_sync_cursor` — Reads the last pulled server sequence, last sync timestamp, backfill flag, and last HLC. Landed 2026-12-09.
+- `set_sync_cursor` — Persists the updated sync pull cursor, timestamp, and HLC. Landed 2026-12-09.
+- `clear_sync_state` — Clears sync cursor, outbox, and deferred queue on sign-out or account switch. Landed 2026-12-09.
+- `count_outbox` — Returns the number of pending encrypted deltas queued for push. Landed 2026-12-09.
+- `list_outbox_batch` — Lists pending sync outbox deltas in topological push order. Landed 2026-12-09.
+- `ack_outbox_deltas` — Removes acknowledged delta IDs from the local sync outbox. Landed 2026-12-09.
+- `backfill_sync_ids` — Assigns deterministic/UUID `sync_id`s across synced tables and enqueues initial deltas. Landed 2026-12-09.
+- `apply_remote_delta` — Applies one authenticated remote sync delta with HLC LWW, append-only union, Conflict Copy, and deferred parent handling. Landed 2026-12-09.
+
+## Onboarding
+
+- `get_onboarding_state` — Reads whether First-Run Onboarding has been completed. Landed 2026-12-09.
+- `set_onboarding_completed` — Marks First-Run Onboarding completed or resets it for re-run. Landed 2026-12-09.

@@ -1,3 +1,4 @@
+mod auth;
 mod calibre_browser;
 mod commands;
 mod coordinator;
@@ -8,7 +9,10 @@ mod library_adler;
 mod library_files;
 mod mcp;
 mod media;
+mod net_guard;
 mod research_browser;
+mod sync_crypto;
+mod sync_engine;
 mod vaults;
 
 use std::collections::{HashMap, HashSet};
@@ -145,9 +149,17 @@ pub fn run() -> Result<(), tauri::Error> {
                 }
             };
 
+            let initial_locked = state
+                .with_store(|s| s.get_local_app_lock())
+                .ok()
+                .flatten()
+                .is_some();
             let adler_store = library_adler::LibraryAdlerStore::open(&dir, Some(&diag));
             app.manage(diag);
             app.manage(state);
+            app.manage(auth::AppLockState::new(initial_locked));
+            app.manage(auth::AuthClientState::new());
+            app.manage(sync_engine::SyncEngineState::new());
             app.manage(HermesState(Mutex::new(hermes_port.clone())));
             app.manage(mcp::McpRuntime::new());
             app.manage(vaults::VaultRegistry::open(&dir));
@@ -369,7 +381,31 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::library::calibre_browser_open,
             commands::library::calibre_browser_bounds,
             commands::library::calibre_browser_set_visible,
-            commands::library::calibre_browser_close
+            commands::library::calibre_browser_close,
+            commands::auth::auth_get_status,
+            commands::auth::auth_register,
+            commands::auth::auth_login,
+            commands::auth::auth_verify_totp,
+            commands::auth::auth_logout,
+            commands::auth::auth_totp_begin,
+            commands::auth::auth_totp_confirm,
+            commands::auth::auth_totp_disable,
+            commands::auth::auth_list_devices,
+            commands::auth::auth_revoke_device,
+            commands::auth::auth_create_invite,
+            commands::auth::local_lock_enable,
+            commands::auth::local_lock_change_passphrase,
+            commands::auth::local_lock_update_timeout,
+            commands::auth::local_lock_disable,
+            commands::auth::local_lock_lock_now,
+            commands::auth::local_lock_unlock,
+            commands::auth::sync_get_status,
+            commands::auth::sync_generate_recovery_key,
+            commands::auth::sync_import_recovery_key,
+            commands::auth::sync_now,
+            commands::auth::onboarding_get_state,
+            commands::auth::onboarding_complete,
+            commands::auth::onboarding_reset
         ])
         .run(tauri::generate_context!())
 }

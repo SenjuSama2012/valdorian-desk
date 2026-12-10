@@ -1,14 +1,22 @@
 mod agents;
+mod auth;
 mod boards;
 mod calendar;
 mod cards;
 mod focus;
+mod onboarding;
 mod platform;
 mod reader;
 mod schema;
+mod sync;
 mod writer;
 
+pub use auth::{LocalAppLockRow, SyncAccountState, is_valid_idle_timeout};
 pub use cards::{diablo_calendar_body, diablo_calendar_message};
+pub use onboarding::OnboardingStateRow;
+pub use sync::{
+    ApplyOutcome, DecryptedRemoteDelta, OutboxDelta, SyncCursorState, clamp_remote_hlc, next_hlc,
+};
 
 use std::path::Path;
 

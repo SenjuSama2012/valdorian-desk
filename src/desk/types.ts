@@ -412,3 +412,79 @@ export type LibraryExportResult = {
   jsonPath: string | null;
   bytesWritten: number;
 };
+
+// Phase 4: Sync Account Auth, TOTP 2FA, Local App Lock, E2EE Sync & Onboarding
+export type AuthStatusDto = {
+  signed_in: boolean;
+  needs_reauth: boolean;
+  server_url: string;
+  account_id: string;
+  username: string;
+  is_owner: boolean;
+  totp_enabled: boolean;
+  device_id: string;
+  device_name: string;
+  using_local_http: boolean;
+  keychain_available: boolean;
+  local_lock_enabled: boolean;
+  local_lock_timeout_secs: number;
+  is_locked: boolean;
+};
+
+export type LoginOutcomeDto =
+  | { status: "authenticated"; auth: AuthStatusDto }
+  | { status: "mfa_required"; challenge_id: string };
+
+export type TotpSetupDto = {
+  otpauth_uri: string;
+  secret_base32: string;
+  qr_png_base64: string;
+};
+
+export type TotpConfirmDto = {
+  totp_enabled: boolean;
+  backup_codes: string[];
+};
+
+export type DeviceSessionDto = {
+  id: string;
+  device_name: string;
+  platform: string;
+  created_at: number;
+  last_seen_at: number;
+  is_current: boolean;
+};
+
+export type InviteDto = {
+  invite_code: string;
+  expires_at: number;
+};
+
+export type UnlockOutcomeDto = {
+  unlocked: boolean;
+  attempts_remaining: number;
+  cooldown_secs_remaining: number;
+};
+
+export type RecoveryKeyDto = {
+  formatted_key: string;
+  qr_png_base64: string;
+};
+
+export type SyncStatusDto = {
+  enabled: boolean;
+  key_loaded: boolean;
+  server_key_check_initialized: boolean | null;
+  syncing: boolean;
+  last_synced_at: string | null;
+  pending_outbox_count: number;
+  last_error: string | null;
+  account_bytes: number | null;
+  quota_bytes: number | null;
+};
+
+export type OnboardingStateDto = {
+  completed: boolean;
+  completed_at: string | null;
+  local_hermes_detected: boolean;
+};

@@ -56,10 +56,16 @@ const PLAIN_AUTH_HEADER_RE =
 // 5c. Standalone Bearer tokens & sensitive env vars (quoted or unquoted)
 const BEARER_TOKEN_RE = /\b(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}(?![A-Za-z0-9._~+/=-])/g;
 const ENV_SECRET_RE =
-  /(\b(?:API_SERVER_KEY|FORGEJO_TOKEN|GH_TOKEN|GITHUB_TOKEN)=["']?)[^\s"';\r\n]+/g;
+  /(\b(?:API_SERVER_KEY|FORGEJO_TOKEN|GH_TOKEN|GITHUB_TOKEN|VALDORIAN_TOTP_ENCRYPTION_KEY|VALDORIAN_BOOTSTRAP_TOKEN)=["']?)[^\s"';\r\n]+/g;
 
-// 6. Known token prefixes (word-bounded + minimum length so normal identifiers like desk-settings are untouched)
+// 5d. JSON auth / TOTP / recovery secret fields
+const JSON_AUTH_SECRET_RE =
+  /("(?:access_token|refresh_token|challenge_token|secret_base32|totp_secret|otpauth_uri|invite_code|bootstrap_token|current_password|passphrase|formatted_key|recovery_key)"\s*:\s*")[^"\r\n]+/gi;
+const JSON_BACKUP_CODES_RE = /("backup_codes"\s*:\s*\[)[^\]]*\]/gi;
+
+// 6. Known token prefixes & Valdorian Sync Recovery Keys (Crockford Base32)
 const KNOWN_TOKEN_RE = /\b(?:ghp_[A-Za-z0-9]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-[A-Za-z0-9_-]{16,})\b/g;
+const SYNC_RECOVERY_KEY_RE = /\bVALD(?:[\s-][0-9A-Z]{5}){10}[\s-][0-9A-Z]{3}\b/gi;
 
 export function sanitizeDiagnosticsText(input: string): string {
   return input
@@ -75,7 +81,10 @@ export function sanitizeDiagnosticsText(input: string): string {
     .replace(PLAIN_AUTH_HEADER_RE, "$1<REDACTED>")
     .replace(BEARER_TOKEN_RE, "$1<REDACTED>")
     .replace(ENV_SECRET_RE, "$1<REDACTED>")
-    .replace(KNOWN_TOKEN_RE, "<REDACTED>");
+    .replace(JSON_AUTH_SECRET_RE, "$1<REDACTED>")
+    .replace(JSON_BACKUP_CODES_RE, "$1\"<REDACTED>\"]")
+    .replace(KNOWN_TOKEN_RE, "<REDACTED>")
+    .replace(SYNC_RECOVERY_KEY_RE, "<REDACTED>");
 }
 
 export function safeFence(text: string): string {

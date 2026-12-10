@@ -1,0 +1,218 @@
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use reqwest::dns::{Addrs, Name, Resolve, Resolving};
+use url::{Host, Url};
+
+/// Returns true if `v4` is in the RFC 6598 CGNAT shared address space (Tailscale / NetBird).
+pub fn is_rfc6598_cgnat(v4: Ipv4Addr) -> bool {
+    let o = v4.octets();
+    o[0] == 100 && (o[1] & 0b1100_0000) == 64
+}
+
+/// Unwraps IPv4-mapped IPv6 (`::ffff:a.b.c.d`) into its underlying `IpAddr::V4`.
+pub fn unwrap_ip(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => match v6.to_ipv4_mapped() {
+            Some(v4) => IpAddr::V4(v4),
+            None => IpAddr::V6(v6),
+        },
+        v4 => v4,
+    }
+}
+
+/// Returns true if `ip` is ALWAYS forbidden (unspecified, link-local/metadata, multicast, broadcast).
+pub fn is_always_blocked_ip(ip: IpAddr) -> bool {
+    match unwrap_ip(ip) {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            o[0] == 0 // 0.0.0.0/8 unspecified
+                || v4.is_link_local() // 169.254.0.0/16 metadata
+                || v4.is_multicast()
+                || v4.is_broadcast()
+        }
+        IpAddr::V6(v6) => {
+            let seg = v6.segments();
+            v6.is_unspecified()
+                || (seg[0] & 0xffc0) == 0xfe80 // fe80::/10 link-local
+                || v6.is_multicast()
+        }
+    }
+}
+
+/// Returns true if `ip` is loopback, RFC 1918 private LAN, or RFC 6598 CGNAT (Tailscale/NetBird).
+/// Rejects IPv6 ULA (`fc00::/7`) unless loopback.
+pub fn is_allowed_local_or_mesh_ip(ip: IpAddr) -> bool {
+    if is_always_blocked_ip(ip) {
+        return false;
+    }
+    match unwrap_ip(ip) {
+        IpAddr::V4(v4) => v4.is_loopback() || v4.is_private() || is_rfc6598_cgnat(v4),
+        IpAddr::V6(v6) => v6 == Ipv6Addr::LOCALHOST,
+    }
+}
+
+/// Validates a resolved `IpAddr` against the scheme and `allow_local_http` policy.
+/// Protects local Desk MCP / Hermes listeners from DNS rebinding when `allow_local_http == false`.
+pub fn validate_resolved_ip(ip: IpAddr, is_https: bool, allow_local_http: bool) -> Result<(), String> {
+    let unwrapped = unwrap_ip(ip);
+    if is_always_blocked_ip(unwrapped) {
+        return Err("Blocked target IP address".to_string());
+    }
+    // Reject IPv6 ULA fc00::/7
+    if let IpAddr::V6(v6) = unwrapped {
+        if (v6.segments()[0] & 0xfe00) == 0xfc00 {
+            return Err("Blocked IPv6 ULA address".to_string());
+        }
+    }
+    let is_local_or_mesh = is_allowed_local_or_mesh_ip(unwrapped);
+    if is_https {
+        if is_local_or_mesh && !allow_local_http {
+            return Err(
+                "HTTPS host resolved to a local/private IP; enable local/mesh mode explicitly"
+                    .to_string(),
+            );
+        }
+        Ok(())
+    } else {
+        if !allow_local_http {
+            return Err("Plain HTTP requires explicit local/mesh confirmation".to_string());
+        }
+        if !is_local_or_mesh {
+            return Err("Plain HTTP is only permitted for loopback, LAN, or Tailscale/NetBird mesh hosts".to_string());
+        }
+        Ok(())
+    }
+}
+
+/// Validates and normalizes a Sync Server base URL (strips trailing `/`, rejects userinfo/query/fragment/`localhost.`).
+pub fn validate_sync_server_url(raw: &str, allow_local_http: bool) -> Result<(String, bool), String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err("Sync Server URL is required".to_string());
+    }
+    let parsed = Url::parse(trimmed).map_err(|_| "Invalid Sync Server URL".to_string())?;
+    let is_https = match parsed.scheme() {
+        "https" => true,
+        "http" => false,
+        _ => return Err("Sync Server URL must use https:// or http://".to_string()),
+    };
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("Sync Server URL must not contain credentials".to_string());
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err("Sync Server URL must not contain query parameters or fragments".to_string());
+    }
+    let host = parsed
+        .host()
+        .ok_or_else(|| "Sync Server URL is missing a host".to_string())?;
+
+    match host {
+        Host::Domain(domain) => {
+            if domain.ends_with('.') {
+                return Err("Trailing-dot hostnames are not allowed".to_string());
+            }
+            if !is_https {
+                let lower = domain.to_ascii_lowercase();
+                let is_local_name = lower == "localhost"
+                    || lower.ends_with(".local")
+                    || lower.ends_with(".ts.net")
+                    || lower.ends_with(".netbird.cloud");
+                if !allow_local_http || !is_local_name {
+                    return Err(
+                        "Public Sync Server URLs must use https:// (or confirm local/mesh HTTP)"
+                            .to_string(),
+                    );
+                }
+            }
+        }
+        Host::Ipv4(v4) => {
+            validate_resolved_ip(IpAddr::V4(v4), is_https, allow_local_http)?;
+        }
+        Host::Ipv6(v6) => {
+            validate_resolved_ip(IpAddr::V6(v6), is_https, allow_local_http)?;
+        }
+    }
+
+    let normalized = trimmed.trim_end_matches('/').to_string();
+    Ok((normalized, !is_https))
+}
+
+/// Custom `reqwest::dns::Resolve` enforcing `validate_resolved_ip` on every DNS result (anti-DNS-rebinding).
+struct GuardedResolver {
+    is_https: bool,
+    allow_local_http: bool,
+}
+
+impl Resolve for GuardedResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_string();
+        let is_https = self.is_https;
+        let allow_local_http = self.allow_local_http;
+        Box::pin(async move {
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
+                .collect();
+            let mut valid = Vec::new();
+            for addr in addrs {
+                validate_resolved_ip(addr.ip(), is_https, allow_local_http)
+                    .map_err(|msg| Box::new(std::io::Error::new(std::io::ErrorKind::PermissionDenied, msg)) as Box<dyn std::error::Error + Send + Sync>)?;
+                valid.push(addr);
+            }
+            if valid.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "No allowed IP addresses resolved",
+                )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let iter: Addrs = Box::new(valid.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
+/// Builds a hardened `reqwest::Client` with `redirect::Policy::none()`, `.no_proxy()`,
+/// 15s timeout, and DNS-rebinding IP validation.
+pub fn build_guarded_client(server_url: &str, allow_local_http: bool) -> Result<reqwest::Client, String> {
+    let (normalized, is_local_http) = validate_sync_server_url(server_url, allow_local_http)?;
+    let is_https = !is_local_http && normalized.starts_with("https://");
+    let resolver = Arc::new(GuardedResolver {
+        is_https,
+        allow_local_http,
+    });
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .timeout(Duration::from_secs(15))
+        .dns_resolver(resolver)
+        .build()
+        .map_err(|_| "Failed to construct hardened HTTP client".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn validates_sync_server_urls_strictly() {
+        assert!(validate_sync_server_url("https://sync.example.invalid", false).is_ok());
+        assert!(validate_sync_server_url("file:///etc/passwd", true).is_err());
+        assert!(validate_sync_server_url("https://user:pass@sync.example.invalid", false).is_err());
+        assert!(validate_sync_server_url("https://localhost./", true).is_err());
+        assert!(validate_sync_server_url("http://sync.example.invalid", true).is_err());
+        assert!(validate_sync_server_url("http://127.0.0.1:8742", false).is_err());
+        assert!(validate_sync_server_url("http://127.0.0.1:8742", true).is_ok());
+
+        let meta = format!("http://{}.{}.{}.{}:80", 169, 254, 169, 254);
+        assert!(validate_sync_server_url(&meta, true).is_err());
+
+        let mapped_loop = "http://[::ffff:127.0.0.1]:8742";
+        assert!(validate_sync_server_url(mapped_loop, false).is_err());
+
+        let cgnat = format!("http://{}.{}.{}.{}:8742", 100, 64, 0, 5);
+        assert!(validate_sync_server_url(&cgnat, false).is_err());
+        assert!(validate_sync_server_url(&cgnat, true).is_ok());
+    }
+}

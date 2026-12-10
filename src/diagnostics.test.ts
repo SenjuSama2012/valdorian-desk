@@ -104,6 +104,20 @@ describe("sanitizeDiagnosticsText", () => {
     expect(sanitizeDiagnosticsText("desk-settings ask-diablo token expired")).toBe(
       "desk-settings ask-diablo token expired",
     );
+
+    // Phase 4 auth, TOTP, and recovery key patterns are scrubbed
+    expect(
+      sanitizeDiagnosticsText(
+        '{"access_token":"abc.def.ghi","refresh_token":"rt_secret","totp_secret":"JBSWY3DPEHPK3PXP","backup_codes":["1234-5678"],"bootstrap_token":"boot123"}',
+      ),
+    ).toBe(
+      '{"access_token":"<REDACTED>","refresh_token":"<REDACTED>","totp_secret":"<REDACTED>","backup_codes":["<REDACTED>"],"bootstrap_token":"<REDACTED>"}',
+    );
+    expect(
+      sanitizeDiagnosticsText(
+        "Key: VALD-01234-56789-ABCDE-FGHJK-MNPQR-STVWX-YZ012-34567-89ABC-DEFGH-JKL",
+      ),
+    ).toBe("Key: <REDACTED>");
   });
 });
 

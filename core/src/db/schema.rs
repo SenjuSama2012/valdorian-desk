@@ -420,6 +420,190 @@ impl Store {
                 .map_err(|err| err.to_string())?;
         }
 
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 31 {
+            self.migrate_v31()?;
+            self.conn
+                .pragma_update(None, "user_version", 31)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 32 {
+            self.migrate_v32()?;
+            self.conn
+                .pragma_update(None, "user_version", 32)
+                .map_err(|err| err.to_string())?;
+        }
+
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 33 {
+            self.migrate_v33()?;
+            self.conn
+                .pragma_update(None, "user_version", 33)
+                .map_err(|err| err.to_string())?;
+        }
+
+        Ok(())
+    }
+
+    /// Track 4.1: Local Sync Account non-secret state & optional Local App Lock verifier.
+    fn migrate_v31(&self) -> Result<(), String> {
+        self.conn
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS sync_account_state (
+                    id               INTEGER PRIMARY KEY CHECK (id = 1),
+                    server_url       TEXT NOT NULL,
+                    account_id       TEXT NOT NULL,
+                    username         TEXT NOT NULL,
+                    device_id        TEXT NOT NULL,
+                    device_name      TEXT NOT NULL,
+                    is_owner         INTEGER NOT NULL DEFAULT 0,
+                    totp_enabled     INTEGER NOT NULL DEFAULT 0,
+                    using_local_http INTEGER NOT NULL DEFAULT 0,
+                    signed_in_at     TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS local_app_lock (
+                    id                INTEGER PRIMARY KEY CHECK (id = 1),
+                    passphrase_hash   TEXT NOT NULL,
+                    idle_timeout_secs INTEGER NOT NULL DEFAULT 900,
+                    updated_at        TEXT NOT NULL
+                );",
+            )
+            .map_err(|err| err.to_string())
+    }
+
+    /// Track 4.2: Additive sync_id / sync_hlc / deleted_at columns across 13 active synced tables + sync bookkeeping tables.
+    fn migrate_v32(&self) -> Result<(), String> {
+        for table in super::sync::SYNCED_TABLES {
+            if !self.table_exists(table) {
+                continue;
+            }
+            if !self.column_exists(table, "sync_id") {
+                self.conn
+                    .execute(&format!("ALTER TABLE {table} ADD COLUMN sync_id TEXT"), [])
+                    .map_err(|err| err.to_string())?;
+            }
+            if !self.column_exists(table, "sync_hlc") {
+                self.conn
+                    .execute(&format!("ALTER TABLE {table} ADD COLUMN sync_hlc TEXT"), [])
+                    .map_err(|err| err.to_string())?;
+            }
+            if !self.column_exists(table, "deleted_at") {
+                self.conn
+                    .execute(&format!("ALTER TABLE {table} ADD COLUMN deleted_at TEXT"), [])
+                    .map_err(|err| err.to_string())?;
+            }
+            self.conn
+                .execute(
+                    &format!(
+                        "CREATE UNIQUE INDEX IF NOT EXISTS idx_{table}_sync_id ON {table}(sync_id) WHERE sync_id IS NOT NULL"
+                    ),
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+
+        self.conn
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS sync_cursor_state (
+                    id               INTEGER PRIMARY KEY CHECK (id = 1),
+                    last_pulled_seq  INTEGER NOT NULL DEFAULT 0,
+                    last_synced_at   TEXT,
+                    initial_backfill INTEGER NOT NULL DEFAULT 0,
+                    last_hlc         TEXT NOT NULL DEFAULT ''
+                );
+                CREATE TABLE IF NOT EXISTS sync_outbox (
+                    delta_id       TEXT PRIMARY KEY,
+                    topo_tier      INTEGER NOT NULL,
+                    entity_type    TEXT NOT NULL,
+                    entity_sync_id TEXT NOT NULL,
+                    op             TEXT NOT NULL,
+                    hlc            TEXT NOT NULL,
+                    base_hlc       TEXT,
+                    payload_json   TEXT,
+                    created_at     TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_sync_outbox_order ON sync_outbox(topo_tier, created_at);
+                CREATE TABLE IF NOT EXISTS sync_deferred (
+                    delta_id       TEXT PRIMARY KEY,
+                    entity_type    TEXT NOT NULL,
+                    entity_sync_id TEXT NOT NULL,
+                    op             TEXT NOT NULL,
+                    hlc            TEXT NOT NULL,
+                    base_hlc       TEXT,
+                    device_name    TEXT NOT NULL,
+                    payload_json   TEXT,
+                    deferred_at    TEXT NOT NULL
+                );",
+            )
+            .map_err(|err| err.to_string())
+    }
+
+    /// Track 4.3: First-Run Onboarding state with existing-install auto-complete.
+    fn migrate_v33(&self) -> Result<(), String> {
+        self.conn
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS onboarding_state (
+                    id           INTEGER PRIMARY KEY CHECK (id = 1),
+                    completed    INTEGER NOT NULL DEFAULT 0,
+                    completed_at TEXT
+                );",
+            )
+            .map_err(|err| err.to_string())?;
+
+        let count_of = |table: &str| -> i64 {
+            if !self.table_exists(table) {
+                return 0;
+            }
+            self.conn
+                .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .unwrap_or(0)
+        };
+
+        let has_existing_user_data = count_of("boards") > 1
+            || count_of("board_cards") > 0
+            || count_of("drafts") > 0
+            || count_of("books") > 0
+            || count_of("notes") > 0
+            || count_of("highlights") > 0
+            || count_of("calendar_events") > 0
+            || count_of("focus_lines") > 0
+            || count_of("agents") > 0
+            || count_of("rooms") > 0
+            || count_of("chat_threads") > 0
+            || count_of("sync_account_state") > 0
+            || count_of("local_app_lock") > 0;
+
+        if has_existing_user_data {
+            self.conn
+                .execute(
+                    "INSERT OR IGNORE INTO onboarding_state (id, completed, completed_at)
+                     VALUES (1, 1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+        } else {
+            self.conn
+                .execute(
+                    "INSERT OR IGNORE INTO onboarding_state (id, completed, completed_at)
+                     VALUES (1, 0, NULL)",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+        }
         Ok(())
     }
 

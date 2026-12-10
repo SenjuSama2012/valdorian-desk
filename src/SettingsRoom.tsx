@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { Palette } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router";
+import { AccountSecuritySection } from "./settings/AccountSecuritySection";
 import { DiagnosticsSection } from "./settings/DiagnosticsSection";
 import { HermesHomelabSection } from "./settings/HermesHomelabSection";
 import { McpSection } from "./settings/McpSection";
@@ -86,6 +87,7 @@ export function SettingsRoom() {
 
         <div className="min-w-0 flex-1">
           {section === "preferences" ? <PreferencesSection /> : null}
+          {section === "account" ? <AccountSecuritySection /> : null}
           {section === "updates" ? <UpdateSection /> : null}
           {section === "hermes" ? <HermesHomelabSection /> : null}
           {section === "mcp" ? <McpSection /> : null}

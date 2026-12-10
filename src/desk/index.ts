@@ -8,6 +8,7 @@ export type {
   AgentMessage,
   AgentStreamPayload,
   AgentSummary,
+  AuthStatusDto,
   BoardCard,
   BoardColumn,
   BoardGroup,
@@ -65,6 +66,15 @@ export type {
   VaultFileEntry,
   VaultNoteContent,
   VaultSearchHit,
+  DeviceSessionDto,
+  InviteDto,
+  LoginOutcomeDto,
+  OnboardingStateDto,
+  RecoveryKeyDto,
+  SyncStatusDto,
+  TotpConfirmDto,
+  TotpSetupDto,
+  UnlockOutcomeDto,
 } from "./types";
 
 export function deskBridge(): boolean {

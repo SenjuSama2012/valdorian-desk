@@ -43,6 +43,16 @@ import type {
   VaultFileEntry,
   VaultNoteContent,
   VaultSearchHit,
+  AuthStatusDto,
+  DeviceSessionDto,
+  InviteDto,
+  LoginOutcomeDto,
+  OnboardingStateDto,
+  RecoveryKeyDto,
+  SyncStatusDto,
+  TotpConfirmDto,
+  TotpSetupDto,
+  UnlockOutcomeDto,
 } from "./types";
 
 const UNLOGGED_DIAGNOSTICS_COMMANDS: ReadonlySet<string> = new Set([
@@ -420,5 +430,67 @@ export function createTauriDeskClient(): DeskClient {
     calibreBrowserSetVisible: (visible) =>
       invoke<void>("calibre_browser_set_visible", { visible }),
     calibreBrowserClose: () => invoke<void>("calibre_browser_close"),
+
+    authGetStatus: () => invoke<AuthStatusDto>("auth_get_status"),
+    authRegister: (
+      serverUrl,
+      allowLocalHttp,
+      username,
+      password,
+      deviceName,
+      bootstrapToken,
+      inviteCode,
+    ) =>
+      invoke<AuthStatusDto>("auth_register", {
+        serverUrl,
+        allowLocalHttp,
+        username,
+        password,
+        deviceName,
+        bootstrapToken: bootstrapToken ?? null,
+        inviteCode: inviteCode ?? null,
+      }),
+    authLogin: (serverUrl, allowLocalHttp, username, password, deviceName) =>
+      invoke<LoginOutcomeDto>("auth_login", {
+        serverUrl,
+        allowLocalHttp,
+        username,
+        password,
+        deviceName,
+      }),
+    authVerifyTotp: (challengeId, code) =>
+      invoke<AuthStatusDto>("auth_verify_totp", { challengeId, code }),
+    authLogout: () => invoke<void>("auth_logout"),
+    authTotpBegin: (currentPassword) =>
+      invoke<TotpSetupDto>("auth_totp_begin", { currentPassword }),
+    authTotpConfirm: (code) => invoke<TotpConfirmDto>("auth_totp_confirm", { code }),
+    authTotpDisable: (currentPassword, code) =>
+      invoke<AuthStatusDto>("auth_totp_disable", { currentPassword, code }),
+    authListDevices: () => invoke<DeviceSessionDto[]>("auth_list_devices"),
+    authRevokeDevice: (deviceId) =>
+      invoke<AuthStatusDto>("auth_revoke_device", { deviceId }),
+    authCreateInvite: (ttlHours) =>
+      invoke<InviteDto>("auth_create_invite", { ttlHours: ttlHours ?? null }),
+    localLockEnable: (passphrase, idleTimeoutSecs) =>
+      invoke<AuthStatusDto>("local_lock_enable", { passphrase, idleTimeoutSecs }),
+    localLockChangePassphrase: (currentPassphrase, newPassphrase) =>
+      invoke<AuthStatusDto>("local_lock_change_passphrase", { currentPassphrase, newPassphrase }),
+    localLockUpdateTimeout: (idleTimeoutSecs) =>
+      invoke<AuthStatusDto>("local_lock_update_timeout", { idleTimeoutSecs }),
+    localLockDisable: (currentPassphrase) =>
+      invoke<AuthStatusDto>("local_lock_disable", { currentPassphrase }),
+    localLockLockNow: () => invoke<void>("local_lock_lock_now"),
+    localLockUnlock: (passphrase) =>
+      invoke<UnlockOutcomeDto>("local_lock_unlock", { passphrase }),
+
+    syncGetStatus: () => invoke<SyncStatusDto>("sync_get_status"),
+    syncGenerateRecoveryKey: () => invoke<RecoveryKeyDto>("sync_generate_recovery_key"),
+    syncImportRecoveryKey: (formattedKey) =>
+      invoke<SyncStatusDto>("sync_import_recovery_key", { formattedKey }),
+    syncNow: () => invoke<SyncStatusDto>("sync_now"),
+
+    onboardingGetState: () => invoke<OnboardingStateDto>("onboarding_get_state"),
+    onboardingComplete: () => invoke<OnboardingStateDto>("onboarding_complete"),
+    onboardingReset: () => invoke<OnboardingStateDto>("onboarding_reset"),
   };
 }

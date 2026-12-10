@@ -3,6 +3,7 @@ import { useEffect, useRef } from "react";
 export type StatusWidgetId =
   | "hermes"
   | "mcp"
+  | "sync"
   | "focus-timer"
   | "focus-sheet"
   | "media"
@@ -15,6 +16,7 @@ export const WIDGET_ORDER_KEY = "desk-status-bar-order";
 export const DEFAULT_ORDER: readonly StatusWidgetId[] = [
   "hermes",
   "mcp",
+  "sync",
   "focus-timer",
   "focus-sheet",
   "media",
@@ -25,6 +27,7 @@ export function isStatusWidgetId(value: unknown): value is StatusWidgetId {
   return (
     value === "hermes" ||
     value === "mcp" ||
+    value === "sync" ||
     value === "focus-timer" ||
     value === "focus-sheet" ||
     value === "media" ||

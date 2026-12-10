@@ -42,7 +42,8 @@ impl DiagnosticsLog {
         }
         let clean_level = sanitize_tag(level, "INFO");
         let clean_source = sanitize_tag(source, "desk");
-        let clean_msg: String = message
+        let redacted = redact_recovery_keys(message);
+        let clean_msg: String = redacted
             .trim()
             .replace('\r', "")
             .chars()
@@ -146,7 +147,53 @@ fn sanitize_tag(raw: &str, fallback: &str) -> String {
     }
 }
 
-fn utc_stamp() -> String {
+pub(crate) fn redact_recovery_keys(input: &str) -> String {
+    let bytes = input.as_bytes();
+    let mut out = String::with_capacity(input.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i..].len() >= 68
+            && bytes[i..i + 4].eq_ignore_ascii_case(b"VALD")
+            && (bytes[i + 4] == b'-' || bytes[i + 4] == b' ')
+        {
+            let mut end = i + 4;
+            let mut groups = 0usize;
+            while groups < 11 && end < bytes.len() {
+                let sep = bytes[end];
+                if sep != b'-' && sep != b' ' {
+                    break;
+                }
+                let expected = if groups < 10 { 5 } else { 3 };
+                if end + 1 + expected > bytes.len() {
+                    break;
+                }
+                if bytes[end + 1..end + 1 + expected]
+                    .iter()
+                    .all(|b| b.is_ascii_alphanumeric())
+                {
+                    end += 1 + expected;
+                    groups += 1;
+                } else {
+                    break;
+                }
+            }
+            if groups == 11 {
+                out.push_str("<REDACTED>");
+                i = end;
+                continue;
+            }
+        }
+        if let Some(ch) = input[i..].chars().next() {
+            out.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+    out
+}
+
+pub(crate) fn utc_stamp() -> String {
     let secs = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_secs())

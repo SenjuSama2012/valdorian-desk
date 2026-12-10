@@ -1,8 +1,13 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Navigate, Route, Routes } from "react-router";
 import "./App.css";
+import { AppLockOverlay } from "./components/AppLockOverlay";
+import { desk, deskBridge, type AuthStatusDto, type OnboardingStateDto } from "./desk";
+import { sanitizeDiagnosticsText } from "./diagnosticsFormat";
 import { Home } from "./Home";
 import { McpApprovalHost } from "./McpApprovalHost";
+import { OnboardingWizard } from "./onboarding/OnboardingWizard";
+import { shouldTriggerIdleLock } from "./settings/accountSecurityModel";
 import { Shell } from "./Shell";
 
 const FocusRoom = lazy(() =>
@@ -61,12 +66,191 @@ function RoomRoute({ id }: { id: string }) {
   );
 }
 
+type BootPhase =
+  | { kind: "loading" }
+  | { kind: "error"; message: string }
+  | { kind: "locked"; auth: AuthStatusDto }
+  | { kind: "onboarding"; auth: AuthStatusDto; onboarding: OnboardingStateDto }
+  | { kind: "ready"; auth: AuthStatusDto };
+
 export default function App() {
+  const [boot, setBoot] = useState<BootPhase>({ kind: "loading" });
+  const lastActivityRef = useRef<number>(Date.now());
+
+  const loadBootState = useCallback(async () => {
+    try {
+      const auth = await desk.authGetStatus();
+      if (auth.is_locked) {
+        setBoot({ kind: "locked", auth });
+        return;
+      }
+      const onboarding = await desk.onboardingGetState();
+      if (!onboarding.completed) {
+        setBoot({ kind: "onboarding", auth, onboarding });
+        return;
+      }
+      setBoot({ kind: "ready", auth });
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
+      setBoot({
+        kind: "error",
+        message: sanitizeDiagnosticsText(raw) || "Unable to verify Desk startup state.",
+      });
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadBootState();
+  }, [loadBootState]);
+
+  // Listen for onboarding reset ("Re-run Setup Wizard") and auth status updates
+  useEffect(() => {
+    const onRefresh = () => {
+      void loadBootState();
+    };
+    window.addEventListener("desk:onboarding-updated", onRefresh);
+    window.addEventListener("desk:auth-updated", onRefresh);
+
+    let unlistenTauri: (() => void) | null = null;
+    if (deskBridge()) {
+      void import("@tauri-apps/api/event")
+        .then(({ listen }) => listen("desk://onboarding-updated", onRefresh))
+        .then((fn) => {
+          unlistenTauri = fn;
+        })
+        .catch(() => undefined);
+    }
+
+    return () => {
+      window.removeEventListener("desk:onboarding-updated", onRefresh);
+      window.removeEventListener("desk:auth-updated", onRefresh);
+      if (unlistenTauri) {
+        unlistenTauri();
+      }
+    };
+  }, [loadBootState]);
+
+  const handleLockNow = useCallback(async () => {
+    try {
+      await desk.localLockLockNow();
+    } catch {
+      // Ignore lock errors
+    }
+    await loadBootState();
+  }, [loadBootState]);
+
+  // Wall-clock idle auto-lock monitor
+  const activeAuth = boot.kind === "ready" || boot.kind === "onboarding" ? boot.auth : null;
+  const localLockEnabled = activeAuth?.local_lock_enabled ?? false;
+  const idleTimeoutSecs = activeAuth?.local_lock_timeout_secs ?? 0;
+  const isLocked = boot.kind === "locked";
+
+  useEffect(() => {
+    if (!localLockEnabled || isLocked || idleTimeoutSecs <= 0) {
+      return;
+    }
+    lastActivityRef.current = Date.now();
+
+    const recordActivity = () => {
+      lastActivityRef.current = Date.now();
+    };
+    const checkIdle = () => {
+      if (
+        shouldTriggerIdleLock({
+          localLockEnabled,
+          isLocked,
+          idleTimeoutSecs,
+          lastActivityMs: lastActivityRef.current,
+          nowMs: Date.now(),
+        })
+      ) {
+        void handleLockNow();
+      }
+    };
+
+    const events: ReadonlyArray<keyof WindowEventMap> = [
+      "pointerdown",
+      "keydown",
+      "mousemove",
+      "touchstart",
+    ];
+    for (const evt of events) {
+      window.addEventListener(evt, recordActivity, { passive: true });
+    }
+    const onVisibility = () => {
+      if (!document.hidden) {
+        checkIdle();
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", checkIdle);
+    const interval = window.setInterval(checkIdle, 15_000);
+
+    return () => {
+      for (const evt of events) {
+        window.removeEventListener(evt, recordActivity);
+      }
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", checkIdle);
+      window.clearInterval(interval);
+    };
+  }, [localLockEnabled, isLocked, idleTimeoutSecs, handleLockNow]);
+
+  if (boot.kind === "loading") {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background text-xs text-muted-foreground">
+        Starting Valdorian Desk…
+      </div>
+    );
+  }
+
+  if (boot.kind === "error") {
+    return (
+      <main className="flex min-h-screen flex-col items-center justify-center gap-3 bg-background p-6 text-center">
+        <div role="alert" className="max-w-md space-y-2 rounded-lg border border-destructive/40 bg-destructive/10 p-4">
+          <h1 className="text-sm font-semibold text-foreground">Unable to start Valdorian Desk</h1>
+          <p className="text-xs text-destructive">{boot.message}</p>
+          <button
+            type="button"
+            onClick={() => {
+              setBoot({ kind: "loading" });
+              void loadBootState();
+            }}
+            className="mt-2 inline-flex items-center rounded-[var(--desk-radius)] border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent"
+          >
+            Retry
+          </button>
+        </div>
+      </main>
+    );
+  }
+
+  if (boot.kind === "locked") {
+    return <AppLockOverlay onUnlocked={() => void loadBootState()} />;
+  }
+
+  if (boot.kind === "onboarding") {
+    return (
+      <OnboardingWizard
+        initialAuth={boot.auth}
+        initialOnboarding={boot.onboarding}
+        onCompleted={() => void loadBootState()}
+      />
+    );
+  }
+
   return (
     <>
       <McpApprovalHost />
       <Routes>
-        <Route element={<Shell />}>
+        <Route
+          element={
+            <Shell
+              localLockEnabled={boot.auth.local_lock_enabled}
+              onLockNow={() => void handleLockNow()}
+            />
+          }
+        >
           <Route path="/" element={<RoomRoute id="home" />} />
           <Route path="/focus" element={<RoomRoute id="focus" />} />
           <Route path="/boards" element={<RoomRoute id="boards" />} />

@@ -26,6 +26,7 @@ describe("loadWidgetOrder", () => {
       "media",
       "hermes",
       "mcp",
+      "sync",
       "focus-timer",
       "focus-sheet",
       "reminders",
@@ -39,12 +40,14 @@ describe("reorderWidgets", () => {
       "reminders",
       "hermes",
       "mcp",
+      "sync",
       "focus-timer",
       "focus-sheet",
       "media",
     ]);
     expect(reorderWidgets(DEFAULT_ORDER, "hermes", "focus-timer", "right")).toEqual([
       "mcp",
+      "sync",
       "focus-timer",
       "hermes",
       "focus-sheet",
