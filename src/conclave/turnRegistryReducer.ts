@@ -71,6 +71,8 @@ export type TurnRegistryAction =
     }
   | { type: "HYDRATE_SNAPSHOTS"; snapshots: ActiveTurnSnapshot[] }
   | { type: "STREAM_EVENT"; payload: AgentStreamPayload }
+  | { type: "MARK_STOPPING"; targetKey: string; turnId?: string }
+  | { type: "FINISH_TURN"; targetKey: string; turnId: string }
   | { type: "MARK_TURN_ERROR"; targetKey: string; turnId?: string; message: string }
   | { type: "CLEAR_TURN_ERROR"; targetKey: string }
   | { type: "ENQUEUE_PROMPT"; targetKey: string; prompt: QueuedPrompt }
@@ -317,6 +319,53 @@ export function turnRegistryReducer(
           [targetKey]: nextTurn,
         },
         revisionByTarget: nextRevisions,
+      };
+    }
+
+    case "MARK_STOPPING": {
+      const current = state.turnsByTarget[action.targetKey];
+      if (!current || !current.busy) {
+        return state;
+      }
+      if (action.turnId && current.turnId !== action.turnId) {
+        return state;
+      }
+      return {
+        ...state,
+        turnsByTarget: {
+          ...state.turnsByTarget,
+          [action.targetKey]: {
+            ...current,
+            statusText: "Stopping…",
+            pendingApproval: null,
+          },
+        },
+      };
+    }
+
+    case "FINISH_TURN": {
+      const current = state.turnsByTarget[action.targetKey];
+      if (!current || !current.busy || current.turnId !== action.turnId) {
+        return state;
+      }
+      return {
+        ...state,
+        turnsByTarget: {
+          ...state.turnsByTarget,
+          [action.targetKey]: {
+            ...current,
+            busy: false,
+            live: "",
+            reasoning: "",
+            tools: [],
+            statusText: null,
+            pendingApproval: null,
+          },
+        },
+        revisionByTarget: {
+          ...state.revisionByTarget,
+          [action.targetKey]: (state.revisionByTarget[action.targetKey] ?? 0) + 1,
+        },
       };
     }
 

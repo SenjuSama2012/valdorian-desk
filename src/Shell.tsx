@@ -185,6 +185,7 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
     .filter((room) => room !== undefined);
 
   const closeAgentDrawer = useCallback(() => setAgentDrawerOpen(false), []);
+  const handleOpenDrawer = useCallback(() => setAgentDrawerOpen(true), []);
   useDismissLayer("agent-drawer", DISMISS_PRIORITY.agentDrawer, agentDrawerOpen, closeAgentDrawer);
 
   const shortcutHandlers = useMemo(
@@ -204,7 +205,7 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
       <TurnRegistryProvider
         drawerOpen={agentDrawerOpen}
         pathname={location.pathname}
-        onOpenDrawer={() => setAgentDrawerOpen(true)}
+        onOpenDrawer={handleOpenDrawer}
       >
       <Sidebar collapsible="icon">
         <SidebarHeader>

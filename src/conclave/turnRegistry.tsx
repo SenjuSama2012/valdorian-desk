@@ -253,6 +253,8 @@ export function TurnRegistryProvider({
           args.midnight,
           { skipUserAppend: args.skipUserAppend },
         );
+        dismissApprovalToast(targetKey);
+        dispatch({ type: "FINISH_TURN", targetKey, turnId });
         return lines;
       } catch (err: unknown) {
         dismissApprovalToast(targetKey);
@@ -293,9 +295,12 @@ export function TurnRegistryProvider({
         startedAt: Date.now(),
       });
       try {
-        return await desk.streamAgentChat(args.agentId, args.content, turnId, NOOP_EVENT, {
+        const lines = await desk.streamAgentChat(args.agentId, args.content, turnId, NOOP_EVENT, {
           skipUserAppend: args.skipUserAppend,
         });
+        dismissApprovalToast(targetKey);
+        dispatch({ type: "FINISH_TURN", targetKey, turnId });
+        return lines;
       } catch (err: unknown) {
         dismissApprovalToast(targetKey);
         dispatch({
@@ -337,7 +342,7 @@ export function TurnRegistryProvider({
         startedAt: Date.now(),
       });
       try {
-        return await desk.roomSay({
+        const result = await desk.roomSay({
           roomId: args.roomId,
           content: args.content,
           agentIds: args.agentIds,
@@ -346,6 +351,9 @@ export function TurnRegistryProvider({
           onEvent: NOOP_EVENT,
           skipUserAppend: args.skipUserAppend,
         });
+        dismissApprovalToast(targetKey);
+        dispatch({ type: "FINISH_TURN", targetKey, turnId });
+        return result;
       } catch (err: unknown) {
         dismissApprovalToast(targetKey);
         dispatch({
@@ -475,6 +483,9 @@ export function TurnRegistryProvider({
     [dismissApprovalToast, dispatchNextQueued, focusTarget, pushToast],
   );
 
+  const handleStreamPayloadRef = useRef(handleStreamPayload);
+  handleStreamPayloadRef.current = handleStreamPayload;
+
   // Re-hydrate any still-running turns or pending Approval Cards on mount / after App Lock unlock.
   useEffect(() => {
     let cancelled = false;
@@ -494,6 +505,8 @@ export function TurnRegistryProvider({
   }, []);
 
   // Sole consumer of desk://agent-stream (Tauri) + desk:preview-agent-stream (browser preview).
+  // Subscribes once on mount via handleStreamPayloadRef so room navigation / drawer toggles never
+  // churn the Tauri listener and drop terminal `done` / `error` events.
   useEffect(() => {
     let cancelled = false;
     let unlistenTauri: (() => void) | null = null;
@@ -503,7 +516,7 @@ export function TurnRegistryProvider({
         .then(({ listen }) =>
           listen<AgentStreamPayload>("desk://agent-stream", (event) => {
             if (!cancelled && isAgentStreamPayload(event.payload)) {
-              handleStreamPayload(event.payload);
+              handleStreamPayloadRef.current(event.payload);
             }
           }),
         )
@@ -522,7 +535,7 @@ export function TurnRegistryProvider({
         return;
       }
       if (isAgentStreamPayload(event.detail)) {
-        handleStreamPayload(event.detail);
+        handleStreamPayloadRef.current(event.detail);
       }
     };
     window.addEventListener("desk:preview-agent-stream", onPreviewEvent);
@@ -534,7 +547,7 @@ export function TurnRegistryProvider({
       }
       window.removeEventListener("desk:preview-agent-stream", onPreviewEvent);
     };
-  }, [handleStreamPayload]);
+  }, []);
 
   const cancelTurn = useCallback(
     async (targetKey: string) => {
@@ -542,10 +555,26 @@ export function TurnRegistryProvider({
       if (!active || !active.busy) {
         return;
       }
+      const { turnId } = active;
       dismissApprovalToast(targetKey);
-      await desk.cancelAgentTurn(active.turnId);
+      dispatch({ type: "MARK_STOPPING", targetKey, turnId });
+      try {
+        await desk.cancelAgentTurn(turnId);
+      } catch (err: unknown) {
+        pushToast(errorMessage(err), "error");
+      }
+      // Reconcile against the host registry so a turn whose `done` event was missed or already
+      // exited on the backend can never stay stuck spinning in the UI.
+      try {
+        const running = await desk.listActiveTurns();
+        if (!running.some((item) => item.turn_id === turnId)) {
+          dispatch({ type: "FINISH_TURN", targetKey, turnId });
+        }
+      } catch {
+        // Ignore if locked or unavailable.
+      }
     },
-    [dismissApprovalToast],
+    [dismissApprovalToast, pushToast],
   );
 
   const respondApproval = useCallback(

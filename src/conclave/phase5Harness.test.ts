@@ -270,4 +270,40 @@ describe("Phase 5 Markdown callouts, highlight cap, think blocks, slash & recall
     expect(down2?.draft).toBe("");
     expect(down2?.state.index).toBe(-1);
   });
+
+  test("MARK_STOPPING updates status immediately and FINISH_TURN settles idempotently", () => {
+    let state = turnRegistryReducer(INITIAL_TURN_REGISTRY_STATE, {
+      type: "START_TURN",
+      turnId: "t-stop-1",
+      targetKey: "drawer:42",
+      label: "Zero-Two · Home",
+      speaker: "Zero-Two",
+      startedAt: 1_000,
+    });
+    state = turnRegistryReducer(state, {
+      type: "MARK_STOPPING",
+      targetKey: "drawer:42",
+      turnId: "t-stop-1",
+    });
+    expect(state.turnsByTarget["drawer:42"]?.busy).toBe(true);
+    expect(state.turnsByTarget["drawer:42"]?.statusText).toBe("Stopping…");
+
+    const settled = turnRegistryReducer(state, {
+      type: "FINISH_TURN",
+      targetKey: "drawer:42",
+      turnId: "t-stop-1",
+    });
+    expect(settled.turnsByTarget["drawer:42"]?.busy).toBe(false);
+    expect(settled.turnsByTarget["drawer:42"]?.statusText).toBeNull();
+    expect(settled.revisionByTarget["drawer:42"]).toBe(1);
+
+    // Second FINISH_TURN (e.g., fallback after `done` event already settled) is a pure no-op.
+    const again = turnRegistryReducer(settled, {
+      type: "FINISH_TURN",
+      targetKey: "drawer:42",
+      turnId: "t-stop-1",
+    });
+    expect(again).toBe(settled);
+    expect(again.revisionByTarget["drawer:42"]).toBe(1);
+  });
 });

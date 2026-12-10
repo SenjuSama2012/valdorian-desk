@@ -892,7 +892,23 @@ impl HermesClient {
             .and_then(|value| value.to_str().ok())
             .is_some_and(|value| value.to_ascii_lowercase().contains("text/event-stream"));
         if !is_sse {
-            let text = read_capped_body_async(response, MAX_CONTENT_BYTES).await?;
+            let text = tokio::select! {
+                biased;
+                () = async {
+                    while !*cancel.borrow() {
+                        if cancel.changed().await.is_err() {
+                            break;
+                        }
+                    }
+                } => {
+                    return Ok(TurnText {
+                        stopped: true,
+                        elapsed_ms: elapsed_ms_since(started),
+                        ..TurnText::default()
+                    });
+                }
+                body = read_capped_body_async(response, MAX_CONTENT_BYTES) => body?,
+            };
             let mut turn = finish_json(&text, on_event)?;
             turn.elapsed_ms = elapsed_ms_since(started);
             return Ok(turn);

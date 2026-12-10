@@ -764,6 +764,7 @@ pub(crate) fn local_lock_lock_now(
 
 #[tauri::command]
 pub(crate) async fn local_lock_unlock(
+    app: AppHandle,
     passphrase: String,
     host: tauri::State<'_, HostState>,
     lock: tauri::State<'_, Arc<AppLockState>>,
@@ -771,7 +772,28 @@ pub(crate) async fn local_lock_unlock(
     let existing = host
         .with_store_bypass_lock(|s| s.get_local_app_lock())?
         .ok_or_else(|| "Local App Lock is not enabled".to_string())?;
-    Ok(lock.try_unlock(passphrase, existing.passphrase_hash).await)
+    let outcome = lock.try_unlock(passphrase, existing.passphrase_hash).await;
+    if outcome.unlocked {
+        if let Some(runtime) = app.try_state::<crate::mcp::McpRuntime>() {
+            if !runtime.is_running() {
+                if let Err(err) = crate::mcp::start(&app) {
+                    app.state::<crate::diagnostics::DiagnosticsLog>().record(
+                        "ERROR",
+                        "mcp",
+                        &format!("MCP listener did not start after unlock: {err}"),
+                    );
+                    crate::mcp::emit_listener_error(&app, &err);
+                } else {
+                    app.state::<crate::diagnostics::DiagnosticsLog>().record(
+                        "INFO",
+                        "mcp",
+                        "Embedded Desk MCP listener started after unlock.",
+                    );
+                }
+            }
+        }
+    }
+    Ok(outcome)
 }
 
 // --- Track 4.2 Sync IPC Commands ---

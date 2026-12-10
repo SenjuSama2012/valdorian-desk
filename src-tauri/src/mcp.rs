@@ -608,19 +608,33 @@ enum DeskHandle {
     Memory {
         store: Arc<Mutex<Store>>,
         queue: Arc<Mutex<ProposalQueue>>,
+        lock: Arc<crate::auth::AppLockState>,
     },
     Host(AppHandle),
 }
 
 impl DeskHandle {
+    fn is_locked(&self) -> bool {
+        match self {
+            #[cfg(test)]
+            Self::Memory { lock, .. } => lock.is_locked(),
+            Self::Host(app) => app.state::<crate::HostState>().is_locked(),
+        }
+    }
+
     fn with_store<T>(&self, f: impl FnOnce(&Store) -> T) -> Result<T, String> {
         match self {
             #[cfg(test)]
-            Self::Memory { store, .. } => {
+            Self::Memory { store, lock, .. } => {
+                lock.require_unlocked()?;
                 let guard = store.lock().map_err(|err| err.to_string())?;
                 Ok(f(&guard))
             }
-            Self::Host(app) => app.state::<crate::HostState>().lock_store(f),
+            Self::Host(app) => {
+                let host = app.state::<crate::HostState>();
+                host.require_unlocked()?;
+                host.lock_store(f)
+            }
         }
     }
 
@@ -920,9 +934,12 @@ struct PreparedListener {
 
 fn prepare_listener(app: &AppHandle) -> Result<PreparedListener, String> {
     let token = load_mcp_token(&default_token_path()?)?;
+    // Read only non-secret listener bind settings (port + mesh bind IP) so the embedded MCP
+    // server binds cleanly even when Local App Lock starts locked. All MCP tool requests and
+    // pairing claims remain strictly blocked with 423 Locked while App Lock is active.
     let settings = app
         .state::<crate::HostState>()
-        .with_store(|store| store.desk_settings())?;
+        .with_store_bypass_lock(|store| store.desk_settings())?;
     let addresses = bind_addresses(settings.netbird_bind_ip.as_deref())?;
     let port = tcp_port(settings.mcp_port)?;
     let pairing = app.state::<McpRuntime>().pairing_slot();
@@ -1068,6 +1085,11 @@ impl McpRuntime {
         }
     }
 
+    pub(crate) fn is_running(&self) -> bool {
+        let guard = self.tasks.lock().unwrap_or_else(|err| err.into_inner());
+        !guard.tasks.is_empty()
+    }
+
     fn take_tasks(&self) -> McpTasks {
         let mut guard = self.tasks.lock().unwrap_or_else(|err| err.into_inner());
         std::mem::take(&mut *guard)
@@ -1160,6 +1182,13 @@ async fn post_mcp_pair(
         return json_response(
             StatusCode::FORBIDDEN,
             &json!({"error": "Origin is not allowed."}),
+            None,
+        );
+    }
+    if state.desk.is_locked() {
+        return json_response(
+            StatusCode::LOCKED,
+            &json!({"error": "Valdorian Desk is locked. Unlock the app to claim a pairing code."}),
             None,
         );
     }
@@ -1279,6 +1308,17 @@ fn reject_transport(state: &McpState, headers: &HeaderMap) -> Option<Response> {
         return Some(json_response(
             StatusCode::UNAUTHORIZED,
             &rpc_error(None, -32001, "Bearer token was rejected.".to_string()),
+            None,
+        ));
+    }
+    if state.desk.is_locked() {
+        return Some(json_response(
+            StatusCode::LOCKED,
+            &rpc_error(
+                None,
+                -32002,
+                "Valdorian Desk is locked. Unlock the app to allow MCP access.".to_string(),
+            ),
             None,
         ));
     }
@@ -3694,6 +3734,7 @@ mod tests {
             desk: DeskHandle::Memory {
                 store: Arc::new(Mutex::new(store)),
                 queue: Arc::new(Mutex::new(ProposalQueue::new())),
+                lock: Arc::new(crate::auth::AppLockState::new(false)),
             },
             token: "ab".repeat(32),
             session_id: "cd".repeat(16),
@@ -3703,6 +3744,85 @@ mod tests {
         });
         let router = mcp_router(state.clone());
         (state, events, router)
+    }
+
+    #[tokio::test]
+    async fn mcp_and_pairing_reject_when_app_is_locked_and_resume_on_unlock() {
+        let (state, _events, router) = router_for("app-lock-gate");
+        let lock = match &state.desk {
+            DeskHandle::Memory { lock, .. } => Arc::clone(lock),
+            DeskHandle::Host(_) => panic!("expected memory handle"),
+        };
+        lock.set_locked(true);
+        {
+            let mut guard = state.pairing.lock().expect("lock");
+            *guard = Some(PairingSlot {
+                code: "654321".to_string(),
+                expires_at: SystemTime::now() + PAIRING_TTL,
+                failed_attempts: 0,
+            });
+        }
+
+        // Unauthenticated MCP still gets 401 (does not leak lock state).
+        let unauth_req = Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(
+                r#"{"jsonrpc":"2.0","id":1,"method":"initialize"}"#,
+            ))
+            .expect("req");
+        let unauth_resp = router.clone().oneshot(unauth_req).await.expect("resp");
+        assert_eq!(unauth_resp.status(), StatusCode::UNAUTHORIZED);
+
+        // Authenticated MCP gets 423 Locked while App Lock is active.
+        let (status, _headers, body) = rpc(
+            &router,
+            &state.token,
+            None,
+            None,
+            json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}),
+        )
+        .await;
+        assert_eq!(status, StatusCode::LOCKED);
+        assert!(
+            body["error"]["message"]
+                .as_str()
+                .unwrap_or("")
+                .contains("locked"),
+            "unexpected locked error body: {body}"
+        );
+
+        // Pairing claim also gets 423 Locked while App Lock is active.
+        let pair_req = Request::builder()
+            .method("POST")
+            .uri("/mcp/pair")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"code":"654321"}"#))
+            .expect("req");
+        let pair_resp = router.clone().oneshot(pair_req).await.expect("resp");
+        assert_eq!(pair_resp.status(), StatusCode::LOCKED);
+
+        // Unlocking resumes MCP and pairing immediately with zero rebind.
+        lock.set_locked(false);
+        let (ok_status, _headers, _body) = rpc(
+            &router,
+            &state.token,
+            None,
+            None,
+            json!({"jsonrpc": "2.0", "id": 2, "method": "initialize"}),
+        )
+        .await;
+        assert_eq!(ok_status, StatusCode::OK);
+
+        let pair_ok_req = Request::builder()
+            .method("POST")
+            .uri("/mcp/pair")
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(r#"{"code":"654321"}"#))
+            .expect("req");
+        let pair_ok_resp = router.clone().oneshot(pair_ok_req).await.expect("resp");
+        assert_eq!(pair_ok_resp.status(), StatusCode::OK);
     }
 
     #[tokio::test]
