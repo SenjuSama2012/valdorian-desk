@@ -19,8 +19,8 @@ pub use sync::{
     ApplyOutcome, DecryptedRemoteDelta, OutboxDelta, SyncCursorState, clamp_remote_hlc, next_hlc,
 };
 pub use sync_codec::{
-    BoardTemplatePayload, EntityType, SyncCodec, SyncOp, SyncPayload, derive_conflict_sync_id,
-    is_valid_source_url,
+    BoardAssigneePayload, BoardTemplatePayload, EntityType, SyncCodec, SyncOp, SyncPayload,
+    derive_conflict_sync_id, is_valid_source_url,
 };
 
 use std::path::Path;
@@ -295,6 +295,66 @@ pub struct BoardColumn {
     pub position: i64,
 }
 
+/// A user-created custom board assignee (person or role) synced across devices.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct BoardAssignee {
+    pub id: i64,
+    pub slug: String,
+    pub display_name: String,
+    pub kind: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+/// Unified assignee roster item merging registered Hermes agents with custom assignees.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct AssigneeOption {
+    pub slug: String,
+    pub display_name: String,
+    pub kind: String,
+    pub agent_id: Option<i64>,
+    pub custom_id: Option<i64>,
+}
+
+/// Tagged priority patch used by atomic card placement.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(tag = "mode", rename_all = "snake_case")]
+pub enum PriorityPatch {
+    Keep,
+    Clear,
+    Set { value: i64 },
+}
+
+/// Neighbor card priority shift applied atomically during priority drag-sync.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PriorityShift {
+    pub id: i64,
+    pub priority: i64,
+}
+
+/// One external task item mirrored into a Valdorian Desk board from Hermes.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct MirroredCardInput {
+    pub external_key: String,
+    pub column_name: String,
+    pub title: String,
+    pub description: Option<String>,
+    pub assignees: Option<Vec<String>>,
+    pub priority: Option<i64>,
+    pub agent_pulse: Option<String>,
+    pub pulse_note: Option<String>,
+}
+
+/// Summary returned by `Store::sync_kanban_snapshot`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct SnapshotSyncResult {
+    pub created: usize,
+    pub updated: usize,
+    pub archived: usize,
+    pub board_id: i64,
+    pub touched_card_ids: Vec<i64>,
+}
+
 /// One kanban card. It sits on one column of one board.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct BoardCard {
@@ -316,7 +376,13 @@ pub struct BoardCard {
     pub reminded_at: Option<String>,
     pub cadence: Option<String>,
     pub assignee: Option<String>,
+    pub assignees: Vec<String>,
     pub priority: Option<i64>,
+    pub external_source: Option<String>,
+    pub external_key: Option<String>,
+    pub agent_pulse: Option<String>,
+    pub pulse_note: Option<String>,
+    pub pulse_updated_at: Option<String>,
 }
 
 struct CardSnapshot {
@@ -335,6 +401,7 @@ struct CardSnapshot {
     reminded_at: Option<String>,
     cadence: Option<String>,
     assignee: Option<String>,
+    assignees_json: Option<String>,
     priority: Option<i64>,
 }
 
@@ -1983,11 +2050,10 @@ mod tests {
             .find(|card| card.id == second.id)
             .expect("second")
             .column_id;
-        assert_eq!(
+        assert!(
             store
-                .place_board_card(second.id, today.id, None, Some("someone"))
-                .expect_err("bad assignee"),
-            "Assignee is default, frey, or gabiru."
+                .place_board_card(second.id, today.id, None, Some("!!!"))
+                .is_err()
         );
         let after = store.list_board_cards(board.id).expect("after");
         assert_eq!(

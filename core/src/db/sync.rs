@@ -9,18 +9,20 @@ use uuid::Uuid;
 
 use super::Store;
 use super::sync_codec::{
-    BoardCardEventPayload, BoardCardPayload, BoardColumnPayload, BoardGroupPayload, BoardPayload,
-    BoardTemplatePayload, BookPayload, CANONICAL_FOCUS_SITTING_SYNC_ID, CalendarEventPayload,
-    CardDiabloLinePayload, DraftPayload, EntityType, FocusLinePayload, FocusSittingPayload,
-    HighlightPayload, NotePayload, SyncCodec, SyncOp, SyncPayload, derive_conflict_sync_id,
-    is_valid_source_url, normalize_assignee, normalize_cadence, normalize_card_type,
-    normalize_focus_sitting_sync_id, normalize_template_input, select_sync_meta,
-    soft_delete_sync_meta, stamp_sync_meta,
+    BoardAssigneePayload, BoardCardEventPayload, BoardCardPayload, BoardColumnPayload,
+    BoardGroupPayload, BoardPayload, BoardTemplatePayload, BookPayload,
+    CANONICAL_FOCUS_SITTING_SYNC_ID, CalendarEventPayload, CardDiabloLinePayload, DraftPayload,
+    EntityType, FocusLinePayload, FocusSittingPayload, HighlightPayload, MAX_BOARD_ASSIGNEES,
+    NotePayload, SyncCodec, SyncOp, SyncPayload, derive_conflict_sync_id, is_valid_source_url,
+    normalize_assignee_key, normalize_assignee_kind, normalize_assignees, normalize_cadence,
+    normalize_card_type, normalize_focus_sitting_sync_id, normalize_mirror_fields,
+    normalize_template_input, select_sync_meta, soft_delete_sync_meta, stamp_sync_meta,
 };
 
 pub const SYNCED_TABLES: &[&str] = &[
     "board_groups",
     "board_templates",
+    "board_assignees",
     "boards",
     "board_columns",
     "board_cards",
@@ -633,6 +635,9 @@ impl Store {
                     EntityType::BoardTemplate => {
                         "SELECT id, sync_id FROM board_templates WHERE deleted_at IS NULL ORDER BY id ASC"
                     }
+                    EntityType::BoardAssignee => {
+                        "SELECT id, sync_id FROM board_assignees WHERE deleted_at IS NULL ORDER BY id ASC"
+                    }
                     EntityType::BoardCard => {
                         "SELECT k.id, k.sync_id
                          FROM board_cards k
@@ -691,6 +696,9 @@ impl Store {
                 let update_sql = match entity_type {
                     EntityType::BoardTemplate => {
                         "UPDATE board_templates SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
+                    }
+                    EntityType::BoardAssignee => {
+                        "UPDATE board_assignees SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
                     }
                     EntityType::BoardCard => {
                         "UPDATE board_cards SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
@@ -964,6 +972,13 @@ impl Store {
                 };
                 self.apply_board_template(delta, op, typed.as_ref(), eff_hlc)
             }
+            (EntityType::BoardAssignee, p) => {
+                let typed = match p {
+                    Some(SyncPayload::BoardAssignee(v)) => Some(v),
+                    _ => None,
+                };
+                self.apply_board_assignee(delta, op, typed.as_ref(), eff_hlc)
+            }
             (EntityType::Board, p) => {
                 let typed = match p {
                     Some(SyncPayload::Board(v)) => Some(v),
@@ -1160,6 +1175,114 @@ impl Store {
                     params![clean_name, columns_json, created_at, updated_at, d.entity_sync_id, hlc],
                 )
                 .map_err(|_| "Failed to insert board_template".to_string())?;
+        }
+        Ok(ApplyOutcome::Applied)
+    }
+
+    fn apply_board_assignee(
+        &self,
+        d: &DecryptedRemoteDelta,
+        op: SyncOp,
+        payload: Option<&BoardAssigneePayload>,
+        hlc: &str,
+    ) -> Result<ApplyOutcome, String> {
+        let local: Option<(i64, Option<String>, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT id, sync_hlc, deleted_at FROM board_assignees WHERE sync_id = ?1",
+                params![d.entity_sync_id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|_| "Failed to look up board_assignee".to_string())?;
+        if let Some((_, Some(ref lhlc), _)) = local {
+            if hlc <= lhlc.as_str() {
+                return Ok(ApplyOutcome::IgnoredOlder);
+            }
+        }
+        if op == SyncOp::Tombstone {
+            if let Some((id, _, _)) = local {
+                self.conn
+                    .execute(
+                        "UPDATE board_assignees SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE id = ?2",
+                        params![hlc, id],
+                    )
+                    .map_err(|_| "Failed to tombstone board_assignee".to_string())?;
+            }
+            return Ok(ApplyOutcome::Applied);
+        }
+        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
+        let slug = normalize_assignee_key(&p.slug)?;
+        let display_name = p.display_name.trim();
+        let dn_len = display_name.chars().count();
+        if dn_len == 0 || dn_len > 64 || display_name.chars().any(|c| c.is_control()) {
+            return Err("Invalid board_assignee display_name".to_string());
+        }
+        let kind = normalize_assignee_kind(Some(p.kind.as_str()))?;
+        let now = utc_now_rfc3339(&self.conn);
+        let created_at = non_empty_ts(p.created_at.as_deref(), &now);
+        let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
+
+        let target = match local {
+            Some(row) => Some(row),
+            None => {
+                let by_slug: Option<(i64, Option<String>, Option<String>)> = self
+                    .conn
+                    .query_row(
+                        "SELECT id, sync_hlc, deleted_at FROM board_assignees
+                         WHERE LOWER(slug) = ?1
+                         ORDER BY CASE WHEN deleted_at IS NULL THEN 0 ELSE 1 END, id ASC
+                         LIMIT 1",
+                        params![slug],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                    )
+                    .optional()
+                    .map_err(|_| "Failed to check board_assignee slug".to_string())?;
+                if let Some((_, Some(ref lhlc), _)) = by_slug {
+                    if hlc <= lhlc.as_str() {
+                        return Ok(ApplyOutcome::IgnoredOlder);
+                    }
+                }
+                by_slug
+            }
+        };
+
+        let is_adding_active = match target {
+            None => true,
+            Some((_, _, ref deleted_at)) => deleted_at.is_some(),
+        };
+        if is_adding_active {
+            let active_count: i64 = self
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM board_assignees WHERE deleted_at IS NULL",
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|_| "Failed to count board_assignees".to_string())?;
+            if active_count >= MAX_BOARD_ASSIGNEES {
+                return Err("Rejected board_assignee: maximum 100 active custom assignees".to_string());
+            }
+        }
+
+        if let Some((id, _, _)) = target {
+            self.conn
+                .execute(
+                    "UPDATE board_assignees
+                     SET slug = ?1, display_name = ?2, kind = ?3, updated_at = ?4,
+                         sync_id = ?5, sync_hlc = ?6, deleted_at = NULL
+                     WHERE id = ?7",
+                    params![slug, display_name, kind, updated_at, d.entity_sync_id, hlc, id],
+                )
+                .map_err(|_| "Failed to update board_assignee".to_string())?;
+        } else {
+            self.conn
+                .execute(
+                    "INSERT INTO board_assignees (slug, display_name, kind, created_at, updated_at, sync_id, sync_hlc)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![slug, display_name, kind, created_at, updated_at, d.entity_sync_id, hlc],
+                )
+                .map_err(|_| "Failed to insert board_assignee".to_string())?;
         }
         Ok(ApplyOutcome::Applied)
     }
@@ -1366,7 +1489,29 @@ impl Store {
 
         let card_type = normalize_card_type(&p.card_type);
         let cadence = normalize_cadence(p.cadence.as_deref());
-        let assignee = normalize_assignee(p.assignee.as_deref());
+        let assignees = match p.assignees.as_deref() {
+            Some(list) => normalize_assignees(list)?,
+            None => match p.assignee.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                Some(raw_single) => vec![normalize_assignee_key(raw_single)?],
+                None => Vec::new(),
+            },
+        };
+        let assignee = assignees.first().cloned();
+        let assignees_json = if assignees.is_empty() {
+            None
+        } else {
+            Some(
+                serde_json::to_string(&assignees)
+                    .map_err(|_| "Failed to serialize board_card assignees".to_string())?,
+            )
+        };
+        let mirror = normalize_mirror_fields(
+            p.external_source.as_deref(),
+            p.external_key.as_deref(),
+            p.agent_pulse.as_deref(),
+            p.pulse_note.as_deref(),
+            p.pulse_updated_at.as_deref(),
+        )?;
         let priority = p.priority.filter(|v| (1..=99).contains(v));
         let now = utc_now_rfc3339(&self.conn);
         let created_at = non_empty_ts(p.created_at.as_deref(), &now);
@@ -1379,9 +1524,12 @@ impl Store {
                      SET board_id = ?1, column_id = ?2, title = ?3, description = ?4, position = ?5,
                          card_date = ?6, at_time = ?7, card_type = ?8, priority = ?9,
                          completed_at = ?10, archived_at = ?11, diablo_marked_at = ?12,
-                         cadence = ?13, assignee = ?14, lane = ?15, remind_minutes = ?16,
-                         reminded_at = ?17, updated_at = ?18, sync_hlc = ?19, deleted_at = NULL
-                     WHERE id = ?20",
+                         cadence = ?13, assignee = ?14, assignees_json = ?15, lane = ?16,
+                         remind_minutes = ?17, reminded_at = ?18,
+                         external_source = ?19, external_key = ?20, agent_pulse = ?21,
+                         pulse_note = ?22, pulse_updated_at = ?23,
+                         updated_at = ?24, sync_hlc = ?25, deleted_at = NULL
+                     WHERE id = ?26",
                     params![
                         bid,
                         cid,
@@ -1397,9 +1545,15 @@ impl Store {
                         p.diablo_marked_at,
                         cadence,
                         assignee,
+                        assignees_json,
                         p.lane,
                         p.remind_minutes,
                         p.reminded_at,
+                        mirror.external_source,
+                        mirror.external_key,
+                        mirror.agent_pulse,
+                        mirror.pulse_note,
+                        mirror.pulse_updated_at,
                         updated_at,
                         hlc,
                         id
@@ -1413,9 +1567,10 @@ impl Store {
                         board_id, column_id, title, description, position,
                         card_date, at_time, card_type, priority,
                         completed_at, archived_at, diablo_marked_at,
-                        cadence, assignee, lane, remind_minutes, reminded_at,
+                        cadence, assignee, assignees_json, lane, remind_minutes, reminded_at,
+                        external_source, external_key, agent_pulse, pulse_note, pulse_updated_at,
                         created_at, updated_at, sync_id, sync_hlc
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
                     params![
                         bid,
                         cid,
@@ -1431,9 +1586,15 @@ impl Store {
                         p.diablo_marked_at,
                         cadence,
                         assignee,
+                        assignees_json,
                         p.lane,
                         p.remind_minutes,
                         p.reminded_at,
+                        mirror.external_source,
+                        mirror.external_key,
+                        mirror.agent_pulse,
+                        mirror.pulse_note,
+                        mirror.pulse_updated_at,
                         created_at,
                         updated_at,
                         d.entity_sync_id,

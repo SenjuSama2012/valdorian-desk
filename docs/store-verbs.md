@@ -95,7 +95,7 @@ Each line is the method name, what it does in plain words, and the day it appear
 
 - `list_board_cards` — Lists the cards on a board. Landed 2026-12-01.
 - `add_board_card` — Adds a Simple card with a title and no date. Landed 2026-12-01.
-- `add_board_card_with_details` — Adds a Simple card with optional description and priority at position 0, shifting existing open cards in that column down by 1. Landed 2026-12-10.
+- `add_board_card_with_details` — Adds a Simple card with optional description, priority, and assignees at position 0, shifting existing open cards in that column down by 1. Landed 2026-12-10.
 - `update_board_card` — Renames a card. Landed 2026-12-01.
 - `move_board_card` — Moves a card to a column and an optional slot. Landed 2026-12-01.
 - `place_board_card` — Moves a card and sets its assignee in one save, so neither write lands alone. Landed 2026-12-03.
@@ -105,7 +105,18 @@ Each line is the method name, what it does in plain words, and the day it appear
 - `set_board_card_description` — Sets a card's description. Landed 2026-12-01.
 - `set_board_card_type` — Sets a card to Simple or Advanced. Landed 2026-12-01.
 - `set_board_card_cadence` — Sets a card to repeat each day, week, or month, or clears the repeat. Landed 2026-12-03.
-- `set_board_card_assignee` — Sets the assignee to default, frey, gabiru, or empty. Landed 2026-12-03.
+- `set_board_card_assignee` — Sets a single normalized assignee slug (dynamic agents or custom people/roles) or clears assignees. Landed 2026-12-03 (dynamic slugs 2026-12-10).
+- `set_board_card_assignees` — Sets up to 5 normalized co-assignees on a card and mirrors the primary assignee. Landed 2026-12-10.
+- `add_board_card_assignee` — Idempotently adds one normalized assignee slug to a card (up to 5). Landed 2026-12-10.
+- `remove_board_card_assignee` — Idempotently removes one normalized assignee slug from a card. Landed 2026-12-10.
+- `place_board_card_with_assignees` — Atomically moves a card, updates its multi-assignee list, applies a priority patch, and applies neighbor priority shifts in one transaction. Landed 2026-12-10.
+- `list_assigned_cards` — Lists up to 200 open cards assigned to a normalized assignee slug across all boards or one board. Landed 2026-12-10.
+- `list_board_assignees` — Lists up to 100 active custom board assignees (people and roles). Landed 2026-12-10.
+- `list_assignee_roster` — Merges active registered Hermes agents with custom board assignees into a deduplicated roster. Landed 2026-12-10.
+- `create_board_assignee` — Creates a custom person or role assignee with a validated slug (up to 100 active, rejecting agent collisions). Landed 2026-12-10.
+- `delete_board_assignee` — Deletes (or soft-deletes when synced) a custom board assignee by id. Landed 2026-12-10.
+- `upsert_mirrored_card` — Idempotently creates or updates one externally mirrored card keyed by `(board_id, external_source, external_key)` with agent pulse telemetry. Landed 2026-12-10.
+- `sync_kanban_snapshot` — Reconciles up to 50 externally mirrored tasks onto a board in one atomic transaction with O(N+M) per-column position shifting and safe archival of missing tasks. Landed 2026-12-10.
 - `set_board_card_priority` — Sets a card's priority to 1 through 99, or clears it. Landed 2026-12-04.
 - `set_board_card_completed` — Completes a card, or advances the same card when it repeats and has a date. Landed 2026-12-01.
 - `set_board_card_reminder` — Sets how many minutes before the card to remind, or clears the reminder. Landed 2026-12-01.

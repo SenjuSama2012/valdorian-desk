@@ -546,7 +546,7 @@ fn sync_codec_security_url_validation_deferred_drain_and_no_format_sql() {
                     "column_sync_id": col_sid,
                     "title": format!("Deferred Card {i}"),
                     "priority": "high",
-                    "assignee": "invalid_user",
+                    "assignee": "",
                     "lane": "Today"
                 })),
             })

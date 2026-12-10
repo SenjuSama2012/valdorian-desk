@@ -1,6 +1,9 @@
 use rusqlite::{params, OptionalExtension};
 
-use super::sync_codec::{normalize_template_columns, normalize_template_input};
+use super::sync_codec::{
+    MAX_BOARD_ASSIGNEES, derive_assignee_slug, normalize_assignee_kind, normalize_template_columns,
+    normalize_template_input,
+};
 use super::*;
 
 const MAX_BOARD_TEMPLATES: i64 = 100;
@@ -351,6 +354,194 @@ impl Store {
         self.list_board_templates()
     }
 
+    pub fn list_board_assignees(&self) -> Result<Vec<BoardAssignee>, String> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id, slug, display_name, kind, created_at, updated_at
+                 FROM board_assignees
+                 WHERE deleted_at IS NULL
+                 ORDER BY display_name COLLATE NOCASE, id
+                 LIMIT 100",
+            )
+            .map_err(db_board_err)?;
+        let rows = statement
+            .query_map([], |row| {
+                Ok(BoardAssignee {
+                    id: row.get(0)?,
+                    slug: row.get(1)?,
+                    display_name: row.get(2)?,
+                    kind: row.get(3)?,
+                    created_at: row.get(4)?,
+                    updated_at: row.get(5)?,
+                })
+            })
+            .map_err(db_board_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(db_board_err)
+    }
+
+    pub fn list_assignee_roster(&self) -> Result<Vec<AssigneeOption>, String> {
+        let mut roster = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        for agent in self.list_agents()? {
+            let source = agent
+                .profile
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .unwrap_or(agent.name.as_str());
+            if let Ok(slug) = derive_assignee_slug(source) {
+                if seen.insert(slug.clone()) {
+                    roster.push(AssigneeOption {
+                        slug,
+                        display_name: agent.name,
+                        kind: "agent".to_string(),
+                        agent_id: Some(agent.id),
+                        custom_id: None,
+                    });
+                }
+            }
+        }
+
+        let mut custom = self.list_board_assignees()?;
+        custom.sort_by_key(|a| a.id);
+        for item in custom {
+            let key = item.slug.to_ascii_lowercase();
+            if seen.insert(key) {
+                roster.push(AssigneeOption {
+                    slug: item.slug,
+                    display_name: item.display_name,
+                    kind: item.kind,
+                    agent_id: None,
+                    custom_id: Some(item.id),
+                });
+            }
+        }
+        Ok(roster)
+    }
+
+    pub fn create_board_assignee(
+        &self,
+        display_name: &str,
+        kind: Option<&str>,
+    ) -> Result<BoardAssignee, String> {
+        let clean_name = display_name.trim();
+        let name_len = clean_name.chars().count();
+        if name_len == 0 || name_len > 64 || clean_name.chars().any(|c| c.is_control()) {
+            return Err("Assignee name must be 1 to 64 characters.".to_string());
+        }
+        let clean_kind = normalize_assignee_kind(kind)?;
+        let slug = derive_assignee_slug(clean_name)?;
+
+        for agent in self.list_agents()? {
+            let source = agent
+                .profile
+                .as_deref()
+                .map(str::trim)
+                .filter(|p| !p.is_empty())
+                .unwrap_or(agent.name.as_str());
+            if let Ok(agent_slug) = derive_assignee_slug(source) {
+                if agent_slug == slug {
+                    return Err("An agent with that assignee slug already exists.".to_string());
+                }
+            }
+        }
+
+        let existing: Option<(i64, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT id, deleted_at FROM board_assignees
+                 WHERE LOWER(slug) = ?1
+                 ORDER BY CASE WHEN deleted_at IS NULL THEN 0 ELSE 1 END, id ASC
+                 LIMIT 1",
+                params![slug],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(db_board_err)?;
+
+        if let Some((_, None)) = existing {
+            return Err("An assignee with that slug already exists.".to_string());
+        }
+
+        let count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM board_assignees WHERE deleted_at IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(db_board_err)?;
+        if count >= MAX_BOARD_ASSIGNEES {
+            return Err("You can save at most 100 custom assignees.".to_string());
+        }
+
+        let id = if let Some((tomb_id, Some(_))) = existing {
+            self.conn
+                .execute(
+                    "UPDATE board_assignees
+                     SET display_name = ?1, kind = ?2, deleted_at = NULL,
+                         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                     WHERE id = ?3",
+                    params![clean_name, clean_kind, tomb_id],
+                )
+                .map_err(db_board_err)?;
+            tomb_id
+        } else {
+            self.conn
+                .execute(
+                    "INSERT INTO board_assignees (slug, display_name, kind, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                    params![slug, clean_name, clean_kind],
+                )
+                .map_err(db_board_err)?;
+            self.conn.last_insert_rowid()
+        };
+
+        self.maybe_enqueue_sync_upsert("board_assignee", id);
+        self.conn
+            .query_row(
+                "SELECT id, slug, display_name, kind, created_at, updated_at
+                 FROM board_assignees
+                 WHERE id = ?1",
+                [id],
+                |row| {
+                    Ok(BoardAssignee {
+                        id: row.get(0)?,
+                        slug: row.get(1)?,
+                        display_name: row.get(2)?,
+                        kind: row.get(3)?,
+                        created_at: row.get(4)?,
+                        updated_at: row.get(5)?,
+                    })
+                },
+            )
+            .map_err(db_board_err)
+    }
+
+    pub fn delete_board_assignee(&self, id: i64) -> Result<Vec<BoardAssignee>, String> {
+        let exists: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM board_assignees WHERE id = ?1 AND deleted_at IS NULL",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_board_err)?;
+        if exists.is_some() {
+            let soft_deleted =
+                self.maybe_soft_delete_sync_row("board_assignees", "board_assignee", id)?;
+            if !soft_deleted {
+                self.conn
+                    .execute("DELETE FROM board_assignees WHERE id = ?1", [id])
+                    .map_err(db_board_err)?;
+            }
+        }
+        self.list_board_assignees()
+    }
+
     pub fn rename_board(&self, id: i64, name: &str) -> Result<Board, String> {
         let name = name.trim();
         if name.is_empty() {
@@ -450,9 +641,9 @@ impl Store {
                         "INSERT INTO board_cards (
                             lane, title, position, board_id, column_id, card_date, at_time, description,
                             card_type, completed_at, archived_at, diablo_marked_at, remind_minutes,
-                            reminded_at, cadence, assignee, priority, created_at, updated_at
+                            reminded_at, cadence, assignee, assignees_json, priority, created_at, updated_at
                          ) VALUES (
-                            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17,
+                            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
                             strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
                          )",
                         params![
@@ -472,6 +663,7 @@ impl Store {
                             card.reminded_at,
                             card.cadence,
                             card.assignee,
+                            card.assignees_json,
                             card.priority,
                         ],
                     )
@@ -517,7 +709,8 @@ impl Store {
             .conn
             .prepare(
                 "SELECT column_id, lane, title, position, card_date, at_time, description, card_type,
-                        completed_at, archived_at, diablo_marked_at, remind_minutes, reminded_at, cadence, assignee, priority
+                        completed_at, archived_at, diablo_marked_at, remind_minutes, reminded_at,
+                        cadence, assignee, assignees_json, priority
                  FROM board_cards WHERE board_id = ?1 AND deleted_at IS NULL ORDER BY position, id",
             )
             .map_err(|err| err.to_string())?;
@@ -539,7 +732,8 @@ impl Store {
                     reminded_at: row.get(12)?,
                     cadence: row.get(13)?,
                     assignee: row.get(14)?,
-                    priority: row.get(15)?,
+                    assignees_json: row.get(15)?,
+                    priority: row.get(16)?,
                 })
             })
             .map_err(|err| err.to_string())?;

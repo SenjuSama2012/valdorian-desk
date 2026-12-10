@@ -470,6 +470,141 @@ impl Store {
                 .map_err(|err| err.to_string())?;
         }
 
+        if version < 36 {
+            self.migrate_v36()?;
+            self.conn
+                .pragma_update(None, "user_version", 36)
+                .map_err(|err| err.to_string())?;
+        }
+
+        Ok(())
+    }
+
+    /// Phase 8: Custom board assignees table + atomic board_cards rebuild dropping legacy
+    /// 3-name assignee CHECK while adding multi-assignee and Hermes Kanban live mirror columns.
+    pub(crate) fn migrate_v36(&self) -> Result<(), String> {
+        self.conn
+            .execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS board_assignees (
+                    id INTEGER PRIMARY KEY,
+                    slug TEXT NOT NULL,
+                    display_name TEXT NOT NULL,
+                    kind TEXT NOT NULL DEFAULT 'person',
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    sync_id TEXT,
+                    sync_hlc TEXT,
+                    deleted_at TEXT
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_board_assignees_sync_id
+                    ON board_assignees(sync_id) WHERE sync_id IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS idx_board_assignees_slug
+                    ON board_assignees(LOWER(slug)) WHERE deleted_at IS NULL;
+                ",
+            )
+            .map_err(|err| err.to_string())?;
+
+        if !self.table_exists("board_cards") {
+            return Ok(());
+        }
+
+        // Always disable FKs outside the rebuild tx and restore unconditionally afterward.
+        self.conn
+            .execute_batch("PRAGMA foreign_keys = OFF;")
+            .map_err(|err| err.to_string())?;
+
+        let rebuild_result: Result<(), String> = (|| {
+            let tx = self
+                .conn
+                .unchecked_transaction()
+                .map_err(|err| err.to_string())?;
+            tx.execute_batch(
+                "
+                CREATE TABLE board_cards_new (
+                    id INTEGER PRIMARY KEY,
+                    lane TEXT NOT NULL,
+                    title TEXT NOT NULL,
+                    position INTEGER NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    card_date TEXT,
+                    board_id INTEGER,
+                    column_id INTEGER,
+                    at_time TEXT,
+                    description TEXT,
+                    card_type TEXT NOT NULL DEFAULT 'simple',
+                    completed_at TEXT,
+                    archived_at TEXT,
+                    diablo_marked_at TEXT,
+                    remind_minutes INTEGER,
+                    reminded_at TEXT,
+                    cadence TEXT CHECK (cadence IN ('day', 'week', 'month')),
+                    assignee TEXT,
+                    priority INTEGER CHECK (priority IS NULL OR (priority >= 1 AND priority <= 99)),
+                    diablo_synced_at TEXT,
+                    sync_id TEXT,
+                    sync_hlc TEXT,
+                    deleted_at TEXT,
+                    assignees_json TEXT,
+                    external_source TEXT,
+                    external_key TEXT,
+                    agent_pulse TEXT,
+                    pulse_note TEXT,
+                    pulse_updated_at TEXT
+                );
+
+                INSERT INTO board_cards_new (
+                    id, lane, title, position, created_at, updated_at, card_date, board_id,
+                    column_id, at_time, description, card_type, completed_at, archived_at,
+                    diablo_marked_at, remind_minutes, reminded_at, cadence, assignee, priority,
+                    diablo_synced_at, sync_id, sync_hlc, deleted_at, assignees_json,
+                    external_source, external_key, agent_pulse, pulse_note, pulse_updated_at
+                )
+                SELECT
+                    id, lane, title, position, created_at, updated_at, card_date, board_id,
+                    column_id, at_time, description, card_type, completed_at, archived_at,
+                    diablo_marked_at, remind_minutes, reminded_at, cadence,
+                    CASE WHEN assignee IS NOT NULL AND TRIM(assignee) != '' THEN LOWER(TRIM(assignee)) ELSE NULL END,
+                    priority, diablo_synced_at, sync_id, sync_hlc, deleted_at,
+                    CASE WHEN assignee IS NOT NULL AND TRIM(assignee) != '' THEN json_array(LOWER(TRIM(assignee))) ELSE NULL END,
+                    NULL, NULL, NULL, NULL, NULL
+                FROM board_cards;
+
+                DROP TABLE board_cards;
+                ALTER TABLE board_cards_new RENAME TO board_cards;
+
+                CREATE INDEX IF NOT EXISTS board_cards_lane ON board_cards(lane, position, id);
+                CREATE INDEX IF NOT EXISTS board_cards_column ON board_cards(column_id);
+                CREATE INDEX IF NOT EXISTS board_cards_date ON board_cards(card_date);
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_board_cards_sync_id
+                    ON board_cards(sync_id) WHERE sync_id IS NOT NULL;
+                CREATE INDEX IF NOT EXISTS idx_board_cards_mirror_key
+                    ON board_cards(board_id, external_source, external_key)
+                    WHERE external_source IS NOT NULL AND external_key IS NOT NULL AND deleted_at IS NULL;
+                ",
+            )
+            .map_err(|err| err.to_string())?;
+            tx.commit().map_err(|err| err.to_string())?;
+            Ok(())
+        })();
+
+        let restore_fk = self
+            .conn
+            .execute_batch("PRAGMA foreign_keys = ON;")
+            .map_err(|err| err.to_string());
+        rebuild_result?;
+        restore_fk?;
+
+        let fk_violations: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM pragma_foreign_key_check", [], |r| {
+                r.get(0)
+            })
+            .unwrap_or(0);
+        if fk_violations > 0 {
+            return Err("Foreign key integrity check failed after v36 board_cards rebuild.".to_string());
+        }
         Ok(())
     }
 
