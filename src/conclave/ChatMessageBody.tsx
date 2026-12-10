@@ -8,11 +8,21 @@ import {
   ChevronRight,
   Copy,
   Eye,
+  HelpCircle,
   Info,
   Lightbulb,
   MessageSquareWarning,
+  Quote,
 } from "lucide-react";
-import { parseMessageBlocks, type CalloutKind } from "./homelabModel";
+import { useDesk } from "@/desk";
+import {
+  isSafeHttpUrl,
+  parseMarkdownBlocks,
+  tokenizeInline,
+  type CalloutKind,
+} from "@/markdown/parser";
+
+export { isSafeHttpUrl };
 
 export type SplitThinkResult = {
   thoughts: string[];
@@ -179,106 +189,71 @@ function ThoughtDisclosure({
   );
 }
 
-import { isSafeHttpUrl, normalizeSafeHttpUrl } from "@/desk";
-export { isSafeHttpUrl };
-
 function renderInline(
   text: string,
   onLinkClick: ((href: string, event: MouseEvent<HTMLAnchorElement>) => void) | undefined,
+  openExternal: (href: string) => void,
   highlightQuery: string | undefined,
   budget: { remaining: number },
 ): ReactNode[] {
-  const out: ReactNode[] = [];
-  let i = 0;
-  let key = 0;
-
-  while (i < text.length) {
-    if (text[i] === "`") {
-      const end = text.indexOf("`", i + 1);
-      if (end > i + 1) {
-        out.push(
+  const tokens = tokenizeInline(text, { wikilinks: false });
+  return tokens.map((token, key) => {
+    switch (token.kind) {
+      case "code":
+        return (
           <code
             key={key}
             className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground"
           >
-            {renderHighlightedText(text.slice(i + 1, end), highlightQuery, budget, `c-${key}`)}
-          </code>,
+            {renderHighlightedText(token.text, highlightQuery, budget, `c-${key}`)}
+          </code>
         );
-        key += 1;
-        i = end + 1;
-        continue;
-      }
-    }
-    if (text[i] === "*" && text[i + 1] === "*") {
-      const end = text.indexOf("**", i + 2);
-      if (end > i + 2) {
-        out.push(
+      case "bold":
+        return (
           <strong key={key} className="font-semibold">
-            {renderHighlightedText(text.slice(i + 2, end), highlightQuery, budget, `b-${key}`)}
-          </strong>,
+            {renderHighlightedText(token.text, highlightQuery, budget, `b-${key}`)}
+          </strong>
         );
-        key += 1;
-        i = end + 2;
-        continue;
-      }
+      case "italic":
+        return (
+          <em key={key} className="italic">
+            {renderHighlightedText(token.text, highlightQuery, budget, `i-${key}`)}
+          </em>
+        );
+      case "link":
+        return (
+          <a
+            key={key}
+            href={token.href}
+            target="_blank"
+            rel="noopener noreferrer"
+            onClick={(event) => {
+              if (onLinkClick) {
+                onLinkClick(token.href, event);
+              } else {
+                event.preventDefault();
+                openExternal(token.href);
+              }
+            }}
+            className="underline underline-offset-2 hover:opacity-80"
+          >
+            {renderHighlightedText(token.label, highlightQuery, budget, `a-${key}`)}
+          </a>
+        );
+      case "wikilink":
+        return (
+          <Fragment key={key}>
+            {renderHighlightedText(token.label, highlightQuery, budget, `w-${key}`)}
+          </Fragment>
+        );
+      case "text":
+        return (
+          <Fragment key={key}>
+            {renderHighlightedText(token.text, highlightQuery, budget, `p-${key}`)}
+          </Fragment>
+        );
     }
-    if (text[i] === "[") {
-      const closeLabel = text.indexOf("](", i + 1);
-      if (closeLabel > i + 1) {
-        const closeHref = text.indexOf(")", closeLabel + 2);
-        if (closeHref > closeLabel + 2) {
-          const label = text.slice(i + 1, closeLabel);
-          const href = text.slice(closeLabel + 2, closeHref).trim();
-          const safeHref = normalizeSafeHttpUrl(href);
-          if (safeHref) {
-            out.push(
-              <a
-                key={key}
-                href={safeHref}
-                target="_blank"
-                rel="noopener noreferrer"
-                onClick={
-                  onLinkClick
-                    ? (event) => {
-                        onLinkClick(safeHref, event);
-                      }
-                    : undefined
-                }
-                className="underline underline-offset-2 hover:opacity-80"
-              >
-                {renderHighlightedText(label, highlightQuery, budget, `a-${key}`)}
-              </a>,
-            );
-            key += 1;
-            i = closeHref + 1;
-            continue;
-          }
-        }
-      }
-    }
-
-    let nextSpecial = text.length;
-    const nextTick = text.indexOf("`", i + 1);
-    const nextBold = text.indexOf("**", i + 1);
-    const nextLink = text.indexOf("[", i + 1);
-    if (nextTick > i && nextTick < nextSpecial) {
-      nextSpecial = nextTick;
-    }
-    if (nextBold > i && nextBold < nextSpecial) {
-      nextSpecial = nextBold;
-    }
-    if (nextLink > i && nextLink < nextSpecial) {
-      nextSpecial = nextLink;
-    }
-    out.push(
-      <Fragment key={key}>
-        {renderHighlightedText(text.slice(i, nextSpecial), highlightQuery, budget, `p-${key}`)}
-      </Fragment>,
-    );
-    key += 1;
-    i = nextSpecial;
-  }
-  return out;
+  });
 }
 
 function calloutMeta(kind: CalloutKind): {
@@ -315,6 +290,20 @@ function calloutMeta(kind: CalloutKind): {
         containerClass: "border-destructive/60 bg-destructive/10",
         titleClass: "text-destructive",
         icon: <AlertOctagon size={12} aria-hidden="true" />,
+      };
+    case "QUOTE":
+      return {
+        label: "Quote",
+        containerClass: "border-muted-foreground/50 bg-muted/40",
+        titleClass: "text-muted-foreground",
+        icon: <Quote size={12} aria-hidden="true" />,
+      };
+    case "QUESTION":
+      return {
+        label: "Question",
+        containerClass: "border-sky-500/50 bg-sky-500/8",
+        titleClass: "text-sky-700 dark:text-sky-300",
+        icon: <HelpCircle size={12} aria-hidden="true" />,
       };
     default:
       return {
@@ -393,15 +382,21 @@ export function ChatMessageBody({
   onPreview,
   onLinkClick,
   highlightQuery,
+  maxHighlightMarks = MAX_HIGHLIGHT_MARKS,
 }: {
   content: string;
   onPreview?: (lang: string, content: string) => void;
   onLinkClick?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void;
   highlightQuery?: string;
+  maxHighlightMarks?: number;
 }) {
+  const desk = useDesk();
+  const openExternal = (href: string) => {
+    void desk.openExternalUrl(href);
+  };
   const { thoughts, answer, thinkingOpen } = splitThinkBlocks(content);
-  const blocks = parseMessageBlocks(answer);
-  const budget = { remaining: MAX_HIGHLIGHT_MARKS };
+  const blocks = parseMarkdownBlocks(answer);
+  const budget = { remaining: Math.max(0, maxHighlightMarks) };
   if (blocks.length === 0 && thoughts.length === 0) {
     return null;
   }
@@ -418,7 +413,7 @@ export function ChatMessageBody({
                 : "text-xs font-semibold";
           return (
             <p key={`h-${index}`} className={sizeClass}>
-              {renderInline(block.text, onLinkClick, highlightQuery, budget)}
+              {renderInline(block.text, onLinkClick, openExternal, highlightQuery, budget)}
             </p>
           );
         }
@@ -426,8 +421,8 @@ export function ChatMessageBody({
           return (
             <CodeBlock
               key={`code-${index}`}
-              lang={block.lang}
-              text={block.text}
+              lang={block.language}
+              text={block.code}
               onPreview={onPreview}
               highlightQuery={highlightQuery}
               budget={budget}
@@ -448,7 +443,7 @@ export function ChatMessageBody({
                         key={`th-${hIdx}`}
                         className="border-b border-border px-2.5 py-1.5 font-semibold"
                       >
-                        {renderInline(header, onLinkClick, highlightQuery, budget)}
+                        {renderInline(header, onLinkClick, openExternal, highlightQuery, budget)}
                       </th>
                     ))}
                   </tr>
@@ -458,7 +453,13 @@ export function ChatMessageBody({
                     <tr key={`tr-${rIdx}`} className="border-b border-border/50 last:border-b-0">
                       {block.headers.map((_, cIdx) => (
                         <td key={`td-${cIdx}`} className="px-2.5 py-1.5">
-                          {renderInline(row[cIdx] ?? "", onLinkClick, highlightQuery, budget)}
+                          {renderInline(
+                            row[cIdx] ?? "",
+                            onLinkClick,
+                            openExternal,
+                            highlightQuery,
+                            budget,
+                          )}
                         </td>
                       ))}
                     </tr>
@@ -477,11 +478,11 @@ export function ChatMessageBody({
             >
               <div className={`mb-1 flex items-center gap-1.5 text-[11px] font-semibold ${meta.titleClass}`}>
                 {meta.icon}
-                <span>{meta.label}</span>
+                <span>{block.title ?? meta.label}</span>
               </div>
-              {block.text.length > 0 ? (
+              {block.body.length > 0 ? (
                 <div className="whitespace-pre-wrap break-words text-xs text-foreground">
-                  {renderInline(block.text, onLinkClick, highlightQuery, budget)}
+                  {renderInline(block.body, onLinkClick, openExternal, highlightQuery, budget)}
                 </div>
               ) : null}
             </div>
@@ -493,30 +494,30 @@ export function ChatMessageBody({
               key={`q-${index}`}
               className="border-l-2 border-primary/50 pl-2.5 italic opacity-90"
             >
-              {renderInline(block.text, onLinkClick, highlightQuery, budget)}
+              {renderInline(block.lines.join("\n"), onLinkClick, openExternal, highlightQuery, budget)}
             </blockquote>
           );
         }
         if (block.kind === "hr") {
           return <hr key={`hr-${index}`} className="border-border/70" />;
         }
-        if (block.kind === "olist") {
-          return (
-            <ol key={`ol-${index}`} className="list-decimal space-y-0.5 pl-4">
-              {block.items.map((item, itemIdx) => (
-                <li key={`ol-item-${itemIdx}`} className="break-words">
-                  {renderInline(item, onLinkClick, highlightQuery, budget)}
-                </li>
-              ))}
-            </ol>
-          );
-        }
         if (block.kind === "list") {
+          if (block.ordered) {
+            return (
+              <ol key={`ol-${index}`} className="list-decimal space-y-0.5 pl-4">
+                {block.items.map((item) => (
+                  <li key={`ol-item-${item.lineIndex}`} className="break-words">
+                    {renderInline(item.text, onLinkClick, openExternal, highlightQuery, budget)}
+                  </li>
+                ))}
+              </ol>
+            );
+          }
           return (
             <ul key={`list-${index}`} className="list-disc space-y-0.5 pl-4">
-              {block.items.map((item, itemIdx) => (
-                <li key={`item-${itemIdx}`} className="break-words">
-                  {renderInline(item, onLinkClick, highlightQuery, budget)}
+              {block.items.map((item) => (
+                <li key={`item-${item.lineIndex}`} className="break-words">
+                  {renderInline(item.text, onLinkClick, openExternal, highlightQuery, budget)}
                 </li>
               ))}
             </ul>
@@ -524,7 +525,7 @@ export function ChatMessageBody({
         }
         return (
           <p key={`p-${index}`} className="whitespace-pre-wrap break-words">
-            {renderInline(block.text, onLinkClick, highlightQuery, budget)}
+            {renderInline(block.lines.join("\n"), onLinkClick, openExternal, highlightQuery, budget)}
           </p>
         );
       })}

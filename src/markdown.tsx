@@ -1,5 +1,10 @@
 import { useState, type MouseEvent, type ReactNode } from "react";
-import { normalizeSafeHttpUrl } from "./desk";
+import { useDesk } from "./desk";
+import {
+  parseMarkdownBlocks,
+  tokenizeInline,
+  type CalloutKind,
+} from "./markdown/parser";
 
 const CHOICES = [
   "bash",
@@ -51,73 +56,56 @@ type InlineHandlers = {
   onLinkClick?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void;
 };
 
-function inline(source: string, key: string, handlers?: InlineHandlers): ReactNode[] {
-  const nodes: ReactNode[] = [];
-  const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[\[[^[\]]+\]\]|\[[^\]]+\]\([^)]+\))/g;
-  let last = 0;
-  let match: RegExpExecArray | null;
-  let index = 0;
-  while ((match = pattern.exec(source)) !== null) {
-    if (match.index > last) {
-      nodes.push(source.slice(last, match.index));
-    }
-    const token = match[0];
-    if (token.startsWith("`")) {
-      nodes.push(<code key={`${key}-c${index}`}>{token.slice(1, -1)}</code>);
-    } else if (token.startsWith("**")) {
-      nodes.push(<strong key={`${key}-b${index}`}>{token.slice(2, -2)}</strong>);
-    } else if (token.startsWith("[[")) {
-      const inner = token.slice(2, -2);
-      const pipe = inner.indexOf("|");
-      const target = (pipe >= 0 ? inner.slice(0, pipe) : inner).trim();
-      const label = (pipe >= 0 ? inner.slice(pipe + 1) : inner).trim();
-      nodes.push(
-        <button
-          key={`${key}-w${index}`}
-          type="button"
-          onClick={(event) => handlers?.onWikiLinkClick?.(target, event)}
-          className="inline rounded bg-primary/10 px-1 py-0.5 font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-        >
-          {label}
-        </button>,
-      );
-    } else if (token.startsWith("[")) {
-      const split = token.indexOf("](");
-      const label = token.slice(1, split);
-      const href = token.slice(split + 2, -1).trim();
-      const safeHref = normalizeSafeHttpUrl(href);
-      if (safeHref) {
-        nodes.push(
+function inline(
+  source: string,
+  key: string,
+  handlers: InlineHandlers | undefined,
+  openExternal: (href: string) => void,
+): ReactNode[] {
+  const tokens = tokenizeInline(source, { wikilinks: true });
+  return tokens.map((token, index) => {
+    switch (token.kind) {
+      case "text":
+        return token.text;
+      case "code":
+        return <code key={`${key}-c${index}`}>{token.text}</code>;
+      case "bold":
+        return <strong key={`${key}-b${index}`}>{token.text}</strong>;
+      case "italic":
+        return <em key={`${key}-i${index}`}>{token.text}</em>;
+      case "wikilink":
+        return (
+          <button
+            key={`${key}-w${index}`}
+            type="button"
+            onClick={(event) => handlers?.onWikiLinkClick?.(token.target, event)}
+            className="inline rounded bg-primary/10 px-1 py-0.5 font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            {token.label}
+          </button>
+        );
+      case "link":
+        return (
           <a
             key={`${key}-a${index}`}
-            href={safeHref}
+            href={token.href}
             target="_blank"
             rel="noopener noreferrer"
-            onClick={
-              handlers?.onLinkClick
-                ? (event) => {
-                    handlers.onLinkClick?.(safeHref, event);
-                  }
-                : undefined
-            }
+            onClick={(event) => {
+              if (handlers?.onLinkClick) {
+                handlers.onLinkClick(token.href, event);
+              } else {
+                event.preventDefault();
+                openExternal(token.href);
+              }
+            }}
             className="text-primary underline underline-offset-2 hover:opacity-80"
           >
-            {label}
-          </a>,
+            {token.label}
+          </a>
         );
-      } else {
-        nodes.push(token);
-      }
-    } else {
-      nodes.push(<em key={`${key}-i${index}`}>{token.slice(1, -1)}</em>);
     }
-    last = match.index + token.length;
-    index += 1;
-  }
-  if (last < source.length) {
-    nodes.push(source.slice(last));
-  }
-  return nodes;
+  });
 }
 
 function highlightMarkdown(code: string): ReactNode[] {
@@ -139,29 +127,32 @@ function highlightMarkdown(code: string): ReactNode[] {
     key += 1;
   };
   const pushInline = (text: string) => {
-    const pattern = /(`[^`]+`|\*\*[^*]+\*\*|\*[^*]+\*|\[[^\]]+\]\([^)]+\))/g;
-    let last = 0;
-    let match: RegExpExecArray | null;
-    while ((match = pattern.exec(text)) !== null) {
-      if (match.index > last) {
-        push("plain", text.slice(last, match.index));
+    for (const token of tokenizeInline(text, { wikilinks: true })) {
+      switch (token.kind) {
+        case "text":
+          push("plain", token.text);
+          break;
+        case "code":
+          push("string", `\`${token.text}\``);
+          break;
+        case "bold":
+          push("keyword", "**");
+          push("plain", token.text);
+          push("keyword", "**");
+          break;
+        case "italic":
+          push("keyword", "*");
+          push("plain", token.text);
+          push("keyword", "*");
+          break;
+        case "link":
+          push("keyword", `[${token.label}]`);
+          push("string", `(${token.href})`);
+          break;
+        case "wikilink":
+          push("keyword", `[[${token.label}]]`);
+          break;
       }
-      const token = match[0];
-      if (token.startsWith("`")) {
-        push("string", token);
-      } else if (token.startsWith("[")) {
-        const split = token.indexOf("](");
-        push("keyword", token.slice(0, split + 1));
-        push("string", token.slice(split + 1));
-      } else {
-        push("keyword", token.slice(0, token.startsWith("**") ? 2 : 1));
-        push("plain", token.slice(token.startsWith("**") ? 2 : 1, token.startsWith("**") ? -2 : -1));
-        push("keyword", token.slice(token.startsWith("**") ? -2 : -1));
-      }
-      last = match.index + token.length;
-    }
-    if (last < text.length) {
-      push("plain", text.slice(last));
     }
   };
   const lines = code.split("\n");
@@ -183,7 +174,12 @@ function highlightMarkdown(code: string): ReactNode[] {
   return nodes;
 }
 
+const MAX_HIGHLIGHT_CODE_BYTES = 50 * 1024;
+
 function highlight(code: string, language: string): ReactNode[] {
+  if (code.length > MAX_HIGHLIGHT_CODE_BYTES) {
+    return [code];
+  }
   const lang = canonical(language);
   if (lang === "markdown") {
     return highlightMarkdown(code);
@@ -291,10 +287,6 @@ function highlight(code: string, language: string): ReactNode[] {
   return nodes;
 }
 
-function fenceLanguage(line: string): string {
-  return line.slice(3).trim().split(/\s+/)[0] ?? "";
-}
-
 function CodeBlock({
   code,
   language,
@@ -306,7 +298,7 @@ function CodeBlock({
 }) {
   const [copied, setCopied] = useState(false);
   const selected = canonical(language);
-  const options = CHOICES.includes(selected as (typeof CHOICES)[number]) || selected.length === 0
+  const options = CHOICES.some((choice) => choice === selected) || selected.length === 0
     ? CHOICES
     : [selected, ...CHOICES];
 
@@ -366,31 +358,34 @@ function CodeBlock({
   );
 }
 
-function splitPipeRow(line: string): string[] {
-  return line
-    .trim()
-    .replace(/^\|/, "")
-    .replace(/\|$/, "")
-    .split("|")
-    .map((cell) => cell.trim());
-}
-
-function isPipeSeparator(line: string): boolean {
-  const trimmed = line.trim();
-  if (!trimmed.includes("|")) {
-    return false;
-  }
-  const cells = splitPipeRow(trimmed);
-  return cells.length > 0 && cells.every((c) => /^:?-{3,}:?$/.test(c));
-}
-
-const CALLOUT_LABELS: Record<string, string> = {
+const CALLOUT_LABELS: Record<CalloutKind, string> = {
   NOTE: "Note",
   TIP: "Tip",
+  IMPORTANT: "Important",
   WARNING: "Warning",
+  CAUTION: "Caution",
   QUOTE: "Quote",
   QUESTION: "Question",
 };
+
+function calloutAccentClass(kind: CalloutKind): string {
+  switch (kind) {
+    case "TIP":
+      return "border-emerald-500/60 bg-emerald-500/10";
+    case "IMPORTANT":
+      return "border-violet-500/60 bg-violet-500/10";
+    case "WARNING":
+      return "border-amber-500/60 bg-amber-500/10";
+    case "CAUTION":
+      return "border-destructive/60 bg-destructive/10";
+    case "QUOTE":
+      return "border-muted-foreground/50 bg-muted/40";
+    case "QUESTION":
+      return "border-sky-500/60 bg-sky-500/10";
+    default:
+      return "border-primary/60 bg-accent/40";
+  }
+}
 
 export function Markdown({
   source,
@@ -409,235 +404,168 @@ export function Markdown({
   headingIds?: boolean;
   focusDim?: boolean;
 }) {
+  const desk = useDesk();
+  const openExternal = (href: string) => {
+    void desk.openExternalUrl(href);
+  };
   const handlers: InlineHandlers = { onWikiLinkClick, onLinkClick };
-  const lines = source.replace(/\r\n/g, "\n").split("\n");
-  const blocks: ReactNode[] = [];
-  let index = 0;
-  while (index < lines.length) {
-    const line = lines[index] ?? "";
-    if (line.startsWith("```")) {
-      const fenceAt = index;
-      const language = fenceLanguage(line);
-      const code: string[] = [];
-      index += 1;
-      while (index < lines.length && !(lines[index] ?? "").startsWith("```")) {
-        code.push(lines[index] ?? "");
-        index += 1;
-      }
-      index += 1;
-      blocks.push(
-        <CodeBlock
-          key={`pre-${fenceAt}`}
-          code={code.join("\n")}
-          language={language}
-          onLanguage={(next) => onLanguage?.(fenceAt, next)}
-        />,
-      );
-      continue;
-    }
-    if (line.trim().length === 0) {
-      index += 1;
-      continue;
-    }
-    if (/^[-*_]{3,}\s*$/.test(line.trim())) {
-      blocks.push(<hr key={`hr-${index}`} className="my-3 border-border" />);
-      index += 1;
-      continue;
-    }
-    const heading = /^(#{1,4})\s+(.*)$/.exec(line);
-    if (heading) {
-      const text = inline(heading[2] ?? "", `h-${index}`, handlers);
-      const level = (heading[1] ?? "#").length;
-      const hid = headingIds ? `md-heading-${index}` : undefined;
-      if (level === 1) {
-        blocks.push(
-          <h1 key={`h-${index}`} id={hid}>
-            {text}
-          </h1>,
+  const parsed = parseMarkdownBlocks(source);
+  const blocks: ReactNode[] = parsed.map((block) => {
+    switch (block.kind) {
+      case "code":
+        return (
+          <CodeBlock
+            key={`pre-${block.fenceAt}`}
+            code={block.code}
+            language={block.language}
+            onLanguage={(next) => onLanguage?.(block.fenceAt, next)}
+          />
         );
-      } else if (level === 2) {
-        blocks.push(
-          <h2 key={`h-${index}`} id={hid}>
+      case "hr":
+        return <hr key={`hr-${block.lineIndex}`} className="my-3 border-border" />;
+      case "heading": {
+        const text = inline(block.text, `h-${block.lineIndex}`, handlers, openExternal);
+        const hid = headingIds ? `md-heading-${block.lineIndex}` : undefined;
+        if (block.level === 1) {
+          return (
+            <h1 key={`h-${block.lineIndex}`} id={hid}>
+              {text}
+            </h1>
+          );
+        }
+        if (block.level === 2) {
+          return (
+            <h2 key={`h-${block.lineIndex}`} id={hid}>
+              {text}
+            </h2>
+          );
+        }
+        if (block.level === 3) {
+          return (
+            <h3 key={`h-${block.lineIndex}`} id={hid}>
+              {text}
+            </h3>
+          );
+        }
+        return (
+          <h4 key={`h-${block.lineIndex}`} id={hid} className="text-sm font-semibold">
             {text}
-          </h2>,
-        );
-      } else if (level === 3) {
-        blocks.push(
-          <h3 key={`h-${index}`} id={hid}>
-            {text}
-          </h3>,
-        );
-      } else {
-        blocks.push(
-          <h4 key={`h-${index}`} id={hid} className="text-sm font-semibold">
-            {text}
-          </h4>,
+          </h4>
         );
       }
-      index += 1;
-      continue;
-    }
-    // GFM Pipe Table
-    if (line.includes("|") && index + 1 < lines.length && isPipeSeparator(lines[index + 1] ?? "")) {
-      const tableStart = index;
-      const headers = splitPipeRow(line);
-      index += 2;
-      const rows: string[][] = [];
-      while (index < lines.length && (lines[index] ?? "").includes("|")) {
-        rows.push(splitPipeRow(lines[index] ?? ""));
-        index += 1;
-      }
-      blocks.push(
-        <div
-          key={`tbl-${tableStart}`}
-          className="my-3 overflow-x-auto rounded-[var(--desk-radius)] border border-border"
-        >
-          <table className="w-full border-collapse text-left text-xs">
-            <thead className="bg-muted/60">
-              <tr>
-                {headers.map((header, hIdx) => (
-                  <th
-                    key={`th-${tableStart}-${hIdx}`}
-                    className="border-b border-border px-2.5 py-1.5 font-semibold"
-                  >
-                    {inline(header, `th-${tableStart}-${hIdx}`, handlers)}
-                  </th>
-                ))}
-              </tr>
-            </thead>
-            <tbody>
-              {rows.map((row, rIdx) => (
-                <tr key={`tr-${tableStart}-${rIdx}`} className="border-b border-border/50 last:border-b-0">
-                  {headers.map((_, cIdx) => (
-                    <td key={`td-${tableStart}-${rIdx}-${cIdx}`} className="px-2.5 py-1.5">
-                      {inline(row[cIdx] ?? "", `td-${tableStart}-${rIdx}-${cIdx}`, handlers)}
-                    </td>
+      case "table":
+        return (
+          <div
+            key={`tbl-${block.lineIndex}`}
+            className="my-3 overflow-x-auto rounded-[var(--desk-radius)] border border-border"
+          >
+            <table className="w-full border-collapse text-left text-xs">
+              <thead className="bg-muted/60">
+                <tr>
+                  {block.headers.map((header, hIdx) => (
+                    <th
+                      key={`th-${block.lineIndex}-${hIdx}`}
+                      className="border-b border-border px-2.5 py-1.5 font-semibold"
+                    >
+                      {inline(header, `th-${block.lineIndex}-${hIdx}`, handlers, openExternal)}
+                    </th>
                   ))}
                 </tr>
-              ))}
-            </tbody>
-          </table>
-        </div>,
-      );
-      continue;
-    }
-    // Obsidian Callout or Blockquote
-    if (line.startsWith(">")) {
-      const quoteStart = index;
-      const calloutMatch = /^>\s*\[!(NOTE|TIP|WARNING|QUOTE|QUESTION)\]\s*(.*)$/i.exec(line);
-      if (calloutMatch) {
-        const kind = (calloutMatch[1] ?? "NOTE").toUpperCase();
-        const calloutTitle = (calloutMatch[2] ?? "").trim() || CALLOUT_LABELS[kind] || kind;
-        const bodyLines: string[] = [];
-        index += 1;
-        while (index < lines.length && (lines[index] ?? "").startsWith(">")) {
-          bodyLines.push((lines[index] ?? "").replace(/^>\s?/, ""));
-          index += 1;
-        }
-        const accentClass =
-          kind === "WARNING"
-            ? "border-[var(--desk-warn)] bg-[var(--desk-warn)]/10"
-            : "border-primary/60 bg-accent/40";
-        blocks.push(
+              </thead>
+              <tbody>
+                {block.rows.map((row, rIdx) => (
+                  <tr
+                    key={`tr-${block.lineIndex}-${rIdx}`}
+                    className="border-b border-border/50 last:border-b-0"
+                  >
+                    {block.headers.map((_, cIdx) => (
+                      <td key={`td-${block.lineIndex}-${rIdx}-${cIdx}`} className="px-2.5 py-1.5">
+                        {inline(
+                          row[cIdx] ?? "",
+                          `td-${block.lineIndex}-${rIdx}-${cIdx}`,
+                          handlers,
+                          openExternal,
+                        )}
+                      </td>
+                    ))}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        );
+      case "callout":
+        return (
           <div
-            key={`co-${quoteStart}`}
-            className={`my-3 rounded-[var(--desk-radius)] border-l-4 px-3 py-2 text-sm ${accentClass}`}
+            key={`co-${block.lineIndex}`}
+            className={`my-3 rounded-[var(--desk-radius)] border-l-4 px-3 py-2 text-sm ${calloutAccentClass(block.callout)}`}
           >
             <div className="mb-1 text-xs font-semibold uppercase tracking-wider text-foreground">
-              {calloutTitle}
+              {block.title ?? CALLOUT_LABELS[block.callout]}
             </div>
-            {bodyLines.length > 0 ? (
+            {block.body.length > 0 ? (
               <p className="m-0 text-sm text-foreground/90">
-                {inline(bodyLines.join(" "), `co-b-${quoteStart}`, handlers)}
+                {inline(block.body, `co-b-${block.lineIndex}`, handlers, openExternal)}
               </p>
             ) : null}
-          </div>,
+          </div>
         );
-        continue;
-      }
-      const quoteLines: string[] = [];
-      while (index < lines.length && (lines[index] ?? "").startsWith(">")) {
-        quoteLines.push((lines[index] ?? "").replace(/^>\s?/, ""));
-        index += 1;
-      }
-      blocks.push(
-        <blockquote key={`q-${quoteStart}`}>
-          {inline(quoteLines.join(" "), `q-${quoteStart}`, handlers)}
-        </blockquote>,
-      );
-      continue;
-    }
-    // Unordered list / Task checklist
-    if (/^[-*]\s+/.test(line)) {
-      const items: ReactNode[] = [];
-      const start = index;
-      while (index < lines.length && /^[-*]\s+/.test(lines[index] ?? "")) {
-        const curLine = lines[index] ?? "";
-        const lineIdx = index;
-        const taskMatch = /^[-*]\s+\[([ xX])\]\s*(.*)$/.exec(curLine);
-        if (taskMatch) {
-          const checked = (taskMatch[1] ?? " ").toLowerCase() === "x";
-          const taskText = taskMatch[2] ?? "";
-          items.push(
-            <li key={`li-${lineIdx}`} className="flex list-none items-start gap-2 -ml-4">
-              <input
-                type="checkbox"
-                checked={checked}
-                disabled={!onToggleCheckbox}
-                aria-label={taskText || "Task item"}
-                onChange={(event) => onToggleCheckbox?.(lineIdx, event.currentTarget.checked)}
-                className="mt-1 h-3.5 w-3.5 rounded border-border accent-primary"
-              />
-              <span className={checked ? "text-muted-foreground line-through" : ""}>
-                {inline(taskText, `li-${lineIdx}`, handlers)}
-              </span>
-            </li>,
-          );
-        } else {
-          items.push(
-            <li key={`li-${lineIdx}`}>
-              {inline(curLine.replace(/^[-*]\s+/, ""), `li-${lineIdx}`, handlers)}
-            </li>,
+      case "blockquote":
+        return (
+          <blockquote key={`q-${block.lineIndex}`}>
+            {inline(block.lines.join(" "), `q-${block.lineIndex}`, handlers, openExternal)}
+          </blockquote>
+        );
+      case "list":
+        if (block.ordered) {
+          return (
+            <ol key={`ol-${block.lineIndex}`} className="list-decimal space-y-1 pl-5">
+              {block.items.map((item) => (
+                <li key={`oli-${item.lineIndex}`}>
+                  {inline(item.text, `oli-${item.lineIndex}`, handlers, openExternal)}
+                </li>
+              ))}
+            </ol>
           );
         }
-        index += 1;
-      }
-      blocks.push(<ul key={`ul-${start}`}>{items}</ul>);
-      continue;
-    }
-    // Ordered list
-    if (/^\d+\.\s+/.test(line)) {
-      const items: ReactNode[] = [];
-      const start = index;
-      while (index < lines.length && /^\d+\.\s+/.test(lines[index] ?? "")) {
-        const curLine = lines[index] ?? "";
-        items.push(
-          <li key={`oli-${index}`}>
-            {inline(curLine.replace(/^\d+\.\s+/, ""), `oli-${index}`, handlers)}
-          </li>,
+        return (
+          <ul key={`ul-${block.lineIndex}`}>
+            {block.items.map((item) =>
+              item.checked !== undefined ? (
+                <li
+                  key={`li-${item.lineIndex}`}
+                  className="flex list-none items-start gap-2 -ml-4"
+                >
+                  <input
+                    type="checkbox"
+                    checked={item.checked}
+                    disabled={!onToggleCheckbox}
+                    aria-label={item.text || "Task item"}
+                    onChange={(event) =>
+                      onToggleCheckbox?.(item.lineIndex, event.currentTarget.checked)
+                    }
+                    className="mt-1 h-3.5 w-3.5 rounded border-border accent-primary"
+                  />
+                  <span className={item.checked ? "text-muted-foreground line-through" : ""}>
+                    {inline(item.text, `li-${item.lineIndex}`, handlers, openExternal)}
+                  </span>
+                </li>
+              ) : (
+                <li key={`li-${item.lineIndex}`}>
+                  {inline(item.text, `li-${item.lineIndex}`, handlers, openExternal)}
+                </li>
+              ),
+            )}
+          </ul>
         );
-        index += 1;
-      }
-      blocks.push(
-        <ol key={`ol-${start}`} className="list-decimal space-y-1 pl-5">
-          {items}
-        </ol>,
-      );
-      continue;
+      case "paragraph":
+        return (
+          <p key={`p-${block.lineIndex}`}>
+            {inline(block.lines.join(" "), `p-${block.lineIndex}`, handlers, openExternal)}
+          </p>
+        );
     }
-    const paragraph = [line];
-    const start = index;
-    index += 1;
-    while (
-      index < lines.length &&
-      (lines[index] ?? "").trim().length > 0 &&
-      !/^(#{1,4}\s|[-*]\s|\d+\.\s|>|```|[-*_]{3,}\s*$)/.test(lines[index] ?? "")
-    ) {
-      paragraph.push(lines[index] ?? "");
-      index += 1;
-    }
-    blocks.push(<p key={`p-${start}`}>{inline(paragraph.join(" "), `p-${start}`, handlers)}</p>);
-  }
+  });
   if (blocks.length === 0) {
     return <p className="text-xs text-muted-foreground">The page is blank.</p>;
   }

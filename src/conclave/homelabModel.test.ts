@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { parseMarkdownBlocks } from "../markdown/parser";
 import {
   DEFAULT_HOMELAB_HOSTS,
   buildAgentEndpoint,
@@ -11,7 +12,6 @@ import {
   inferAgentCapabilities,
   inferHostLabel,
   isValidProfileSlug,
-  parseMessageBlocks,
   parseProfileSlugs,
   partitionGatewayDiscoveries,
   readHomelabHosts,
@@ -206,12 +206,20 @@ describe("homelabModel", () => {
     expect(formatMentionToken("Frey One")).toBe('@"Frey One"');
   });
 
-  test("parseMessageBlocks parses paragraphs, lists, closed and unclosed code fences safely", () => {
-    const blocks = parseMessageBlocks("Hello **world**\n\n- First\n- Second\n\n```ts\nconst x = 1;");
+  test("parseMarkdownBlocks parses paragraphs, lists, closed and unclosed code fences safely", () => {
+    const blocks = parseMarkdownBlocks("Hello **world**\n\n- First\n- Second\n\n```ts\nconst x = 1;");
     expect(blocks).toEqual([
-      { kind: "paragraph", text: "Hello **world**" },
-      { kind: "list", items: ["First", "Second"] },
-      { kind: "code", lang: "ts", text: "const x = 1;" },
+      { kind: "paragraph", lines: ["Hello **world**"], lineIndex: 0 },
+      {
+        kind: "list",
+        ordered: false,
+        items: [
+          { text: "First", lineIndex: 2 },
+          { text: "Second", lineIndex: 3 },
+        ],
+        lineIndex: 2,
+      },
+      { kind: "code", language: "ts", code: "const x = 1;", fenceAt: 5 },
     ]);
   });
 
@@ -221,14 +229,22 @@ describe("homelabModel", () => {
     expect(defaultCardTitleFromReply(long).length).toBeLessThanOrEqual(80);
   });
 
-  test("parseMessageBlocks handles headings, tables, blockquotes, and ordered lists", () => {
+  test("parseMarkdownBlocks handles headings, tables, blockquotes, and ordered lists", () => {
     const md = "## Summary\n\n| Host | Status |\n| --- | --- |\n| MainRig | Online |\n\n> Watch latency\n\n1. First\n2. Second";
-    const blocks = parseMessageBlocks(md);
+    const blocks = parseMarkdownBlocks(md);
     expect(blocks).toEqual([
-      { kind: "heading", level: 2, text: "Summary" },
-      { kind: "table", headers: ["Host", "Status"], rows: [["MainRig", "Online"]] },
-      { kind: "blockquote", text: "Watch latency" },
-      { kind: "olist", items: ["First", "Second"] },
+      { kind: "heading", level: 2, text: "Summary", lineIndex: 0 },
+      { kind: "table", headers: ["Host", "Status"], rows: [["MainRig", "Online"]], lineIndex: 2 },
+      { kind: "blockquote", lines: ["Watch latency"], lineIndex: 6 },
+      {
+        kind: "list",
+        ordered: true,
+        items: [
+          { text: "First", lineIndex: 8 },
+          { text: "Second", lineIndex: 9 },
+        ],
+        lineIndex: 8,
+      },
     ]);
   });
 
