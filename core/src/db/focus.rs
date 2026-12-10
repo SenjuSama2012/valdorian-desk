@@ -10,6 +10,7 @@ impl Store {
             .prepare(
                 "SELECT id, text, done, position, created_at, updated_at
                  FROM focus_lines
+                 WHERE deleted_at IS NULL
                  ORDER BY position ASC, id DESC",
             )
             .map_err(|err| err.to_string())?;
@@ -38,7 +39,7 @@ impl Store {
         }
         let min_pos: Option<i64> = self
             .conn
-            .query_row("SELECT MIN(position) FROM focus_lines", [], |row| row.get(0))
+            .query_row("SELECT MIN(position) FROM focus_lines WHERE deleted_at IS NULL", [], |row| row.get(0))
             .map_err(|err| err.to_string())?;
         let next_pos = min_pos.map_or(0, |pos| pos - 1);
         self.conn
@@ -49,7 +50,9 @@ impl Store {
                 params![trimmed, next_pos],
             )
             .map_err(|err| err.to_string())?;
-        self.focus_line(self.conn.last_insert_rowid())
+        let id = self.conn.last_insert_rowid();
+        self.maybe_enqueue_sync_upsert("focus_line", id);
+        self.focus_line(id)
     }
 
     /// Mark one Focus line open or done.
@@ -59,13 +62,14 @@ impl Store {
             .execute(
                 "UPDATE focus_lines
                  SET done = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                 WHERE id = ?2",
+                 WHERE id = ?2 AND deleted_at IS NULL",
                 params![i64::from(done), id],
             )
             .map_err(|err| err.to_string())?;
         if changed == 0 {
             return Err(format!("No Focus line with id {id}"));
         }
+        self.maybe_enqueue_sync_upsert("focus_line", id);
         self.focus_line(id)
     }
 
@@ -80,25 +84,26 @@ impl Store {
             .execute(
                 "UPDATE focus_lines
                  SET text = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                 WHERE id = ?2",
+                 WHERE id = ?2 AND deleted_at IS NULL",
                 params![trimmed, id],
             )
             .map_err(|err| err.to_string())?;
         if changed == 0 {
             return Err(format!("No Focus line with id {id}"));
         }
+        self.maybe_enqueue_sync_upsert("focus_line", id);
         self.focus_line(id)
     }
 
     /// Delete one Focus line.
     pub fn delete_focus_line(&self, id: i64) -> Result<(), String> {
-        let changed = self
-            .conn
+        let _ = self.focus_line(id)?;
+        if self.maybe_soft_delete_sync_row("focus_lines", "focus_line", id)? {
+            return Ok(());
+        }
+        self.conn
             .execute("DELETE FROM focus_lines WHERE id = ?1", [id])
             .map_err(|err| err.to_string())?;
-        if changed == 0 {
-            return Err(format!("No Focus line with id {id}"));
-        }
         Ok(())
     }
 
@@ -118,7 +123,7 @@ impl Store {
                 let active: i64 = self
                     .conn
                     .query_row(
-                        "SELECT COUNT(*) FROM board_cards WHERE id = ?1 AND archived_at IS NULL",
+                        "SELECT COUNT(*) FROM board_cards WHERE id = ?1 AND archived_at IS NULL AND deleted_at IS NULL",
                         [card_id],
                         |row| row.get(0),
                     )
@@ -156,6 +161,7 @@ impl Store {
                 [body],
             )
             .map_err(|err| err.to_string())?;
+        self.maybe_enqueue_focus_sitting();
         self.focus_sitting()
     }
 
@@ -183,6 +189,7 @@ impl Store {
                 [card_id],
             )
             .map_err(|err| err.to_string())?;
+        self.maybe_enqueue_focus_sitting();
         self.focus_sitting()
     }
 
@@ -244,7 +251,7 @@ impl Store {
         self.conn
             .query_row(
                 "SELECT id, text, done, position, created_at, updated_at
-                 FROM focus_lines WHERE id = ?1",
+                 FROM focus_lines WHERE id = ?1 AND deleted_at IS NULL",
                 [id],
                 |row| {
                     let done_int: i64 = row.get(2)?;

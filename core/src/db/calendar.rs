@@ -8,7 +8,7 @@ impl Store {
         let mut statement = self
             .conn
             .prepare(
-                "SELECT id, day, kind, text, at_time FROM calendar_events ORDER BY day, id",
+                "SELECT id, day, kind, text, at_time FROM calendar_events WHERE deleted_at IS NULL ORDER BY day, id",
             )
             .map_err(|err| err.to_string())?;
         let rows = statement
@@ -56,6 +56,7 @@ impl Store {
             )
             .map_err(|err| err.to_string())?;
         let id = self.conn.last_insert_rowid();
+        self.maybe_enqueue_sync_upsert("calendar_event", id);
         self.list_calendar_events()?
             .into_iter()
             .find(|event| event.id == id)
@@ -84,13 +85,14 @@ impl Store {
             .execute(
                 "UPDATE calendar_events
                  SET text = ?1, at_time = ?2, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                 WHERE id = ?3",
+                 WHERE id = ?3 AND deleted_at IS NULL",
                 params![text, at, id],
             )
             .map_err(|err| err.to_string())?;
         if changed == 0 {
             return Err(format!("No calendar entry with id {id}"));
         }
+        self.maybe_enqueue_sync_upsert("calendar_event", id);
         self.list_calendar_events()?
             .into_iter()
             .find(|event| event.id == id)
@@ -98,13 +100,23 @@ impl Store {
     }
 
     pub fn delete_calendar_event(&self, id: i64) -> Result<(), String> {
-        let changed = self
+        let exists: bool = self
             .conn
-            .execute("DELETE FROM calendar_events WHERE id = ?1", [id])
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM calendar_events WHERE id = ?1 AND deleted_at IS NULL)",
+                [id],
+                |r| r.get(0),
+            )
             .map_err(|err| err.to_string())?;
-        if changed == 0 {
+        if !exists {
             return Err(format!("No calendar entry with id {id}"));
         }
+        if self.maybe_soft_delete_sync_row("calendar_events", "calendar_event", id)? {
+            return Ok(());
+        }
+        self.conn
+            .execute("DELETE FROM calendar_events WHERE id = ?1", [id])
+            .map_err(|err| err.to_string())?;
         Ok(())
     }
 

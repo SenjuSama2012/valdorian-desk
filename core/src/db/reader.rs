@@ -33,9 +33,10 @@ impl Store {
             .conn
             .prepare(
                 "SELECT b.id, b.title, b.author, b.status,
-                        (SELECT COUNT(*) FROM notes n WHERE n.book_id = b.id) AS note_count,
+                        (SELECT COUNT(*) FROM notes n WHERE n.book_id = b.id AND n.deleted_at IS NULL) AS note_count,
                         b.source_kind, b.source_path, b.source_url, b.updated_at
                  FROM books b
+                 WHERE b.deleted_at IS NULL
                  ORDER BY b.updated_at DESC, b.id DESC",
             )
             .map_err(|err| err.to_string())?;
@@ -52,10 +53,10 @@ impl Store {
         self.conn
             .query_row(
                 "SELECT b.id, b.title, b.author, b.status,
-                        (SELECT COUNT(*) FROM notes n WHERE n.book_id = b.id) AS note_count,
+                        (SELECT COUNT(*) FROM notes n WHERE n.book_id = b.id AND n.deleted_at IS NULL) AS note_count,
                         b.source_kind, b.source_path, b.source_url, b.updated_at
                  FROM books b
-                 WHERE b.id = ?1",
+                 WHERE b.id = ?1 AND b.deleted_at IS NULL",
                 [id],
                 book_from_row,
             )
@@ -88,6 +89,7 @@ impl Store {
             )
             .map_err(|err| err.to_string())?;
         let id = self.conn.last_insert_rowid();
+        self.maybe_enqueue_sync_upsert("book", id);
         self.get_book(id)
     }
 
@@ -117,21 +119,22 @@ impl Store {
                 "UPDATE books
                  SET title = ?1, author = ?2, status = ?3, source_path = ?4, source_url = ?5,
                      updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                 WHERE id = ?6",
+                 WHERE id = ?6 AND deleted_at IS NULL",
                 params![title, author.trim(), next_status, next_path, next_url, id],
             )
             .map_err(|err| err.to_string())?;
+        self.maybe_enqueue_sync_upsert("book", id);
         self.get_book(id)
     }
 
     pub fn delete_book(&self, id: i64) -> Result<(), String> {
-        let changed = self
-            .conn
+        let _ = self.get_book(id)?;
+        if self.maybe_soft_delete_sync_row("books", "book", id)? {
+            return Ok(());
+        }
+        self.conn
             .execute("DELETE FROM books WHERE id = ?1", [id])
             .map_err(|err| err.to_string())?;
-        if changed == 0 {
-            return Err(format!("No book with id {id}"));
-        }
         Ok(())
     }
 
@@ -156,7 +159,7 @@ impl Store {
 
         let mut note_stmt = self
             .conn
-            .prepare("SELECT id, book_id, content, location FROM notes ORDER BY id DESC")
+            .prepare("SELECT id, book_id, content, location FROM notes WHERE deleted_at IS NULL ORDER BY id DESC")
             .map_err(|err| err.to_string())?;
         let note_rows = note_stmt
             .query_map([], |row| {
@@ -182,7 +185,7 @@ impl Store {
             .conn
             .prepare(
                 "SELECT id, book_id, text, location, COALESCE(updated_at, created_at)
-                 FROM highlights ORDER BY id DESC",
+                 FROM highlights WHERE deleted_at IS NULL ORDER BY id DESC",
             )
             .map_err(|err| err.to_string())?;
         let mark_rows = mark_stmt
@@ -218,7 +221,7 @@ impl Store {
             .conn
             .prepare(
                 "SELECT id, book_id, content, location FROM notes
-                 WHERE book_id = ?1 ORDER BY id",
+                 WHERE book_id = ?1 AND deleted_at IS NULL ORDER BY id",
             )
             .map_err(|err| err.to_string())?;
         let rows = statement
@@ -252,6 +255,7 @@ impl Store {
             )
             .map_err(|err| err.to_string())?;
         let id = self.conn.last_insert_rowid();
+        self.maybe_enqueue_sync_upsert("note", id);
         self.list_book_notes(book_id)?
             .into_iter()
             .find(|note| note.id == id)
@@ -277,16 +281,17 @@ impl Store {
             .execute(
                 "UPDATE notes
                  SET content = ?1, location = ?2, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                 WHERE id = ?3",
+                 WHERE id = ?3 AND deleted_at IS NULL",
                 params![content, location, id],
             )
             .map_err(|err| err.to_string())?;
         if changed == 0 {
             return Err(format!("No note with id {id}"));
         }
+        self.maybe_enqueue_sync_upsert("note", id);
         self.conn
             .query_row(
-                "SELECT id, book_id, content, location FROM notes WHERE id = ?1",
+                "SELECT id, book_id, content, location FROM notes WHERE id = ?1 AND deleted_at IS NULL",
                 [id],
                 |row| {
                     Ok(BookNote {
@@ -301,13 +306,23 @@ impl Store {
     }
 
     pub fn delete_book_note(&self, id: i64) -> Result<(), String> {
-        let changed = self
+        let exists: bool = self
             .conn
-            .execute("DELETE FROM notes WHERE id = ?1", [id])
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM notes WHERE id = ?1 AND deleted_at IS NULL)",
+                [id],
+                |r| r.get(0),
+            )
             .map_err(|err| err.to_string())?;
-        if changed == 0 {
+        if !exists {
             return Err(format!("No note with id {id}"));
         }
+        if self.maybe_soft_delete_sync_row("notes", "note", id)? {
+            return Ok(());
+        }
+        self.conn
+            .execute("DELETE FROM notes WHERE id = ?1", [id])
+            .map_err(|err| err.to_string())?;
         Ok(())
     }
 
@@ -317,7 +332,7 @@ impl Store {
             .prepare(
                 "SELECT id, book_id, text, location, COALESCE(updated_at, created_at)
                  FROM highlights
-                 WHERE book_id = ?1 ORDER BY id",
+                 WHERE book_id = ?1 AND deleted_at IS NULL ORDER BY id",
             )
             .map_err(|err| err.to_string())?;
         let rows = statement
@@ -358,6 +373,7 @@ impl Store {
             )
             .map_err(|err| err.to_string())?;
         let id = self.conn.last_insert_rowid();
+        self.maybe_enqueue_sync_upsert("highlight", id);
         self.list_book_highlights(book_id)?
             .into_iter()
             .find(|mark| mark.id == id)
@@ -383,17 +399,18 @@ impl Store {
             .execute(
                 "UPDATE highlights
                  SET text = ?1, location = ?2, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                 WHERE id = ?3",
+                 WHERE id = ?3 AND deleted_at IS NULL",
                 params![text, location, id],
             )
             .map_err(|err| err.to_string())?;
         if changed == 0 {
             return Err(format!("No highlight with id {id}"));
         }
+        self.maybe_enqueue_sync_upsert("highlight", id);
         self.conn
             .query_row(
                 "SELECT id, book_id, text, location, COALESCE(updated_at, created_at)
-                 FROM highlights WHERE id = ?1",
+                 FROM highlights WHERE id = ?1 AND deleted_at IS NULL",
                 [id],
                 |row| {
                     Ok(BookHighlight {
@@ -409,13 +426,23 @@ impl Store {
     }
 
     pub fn delete_book_highlight(&self, id: i64) -> Result<(), String> {
-        let changed = self
+        let exists: bool = self
             .conn
-            .execute("DELETE FROM highlights WHERE id = ?1", [id])
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM highlights WHERE id = ?1 AND deleted_at IS NULL)",
+                [id],
+                |r| r.get(0),
+            )
             .map_err(|err| err.to_string())?;
-        if changed == 0 {
+        if !exists {
             return Err(format!("No highlight with id {id}"));
         }
+        if self.maybe_soft_delete_sync_row("highlights", "highlight", id)? {
+            return Ok(());
+        }
+        self.conn
+            .execute("DELETE FROM highlights WHERE id = ?1", [id])
+            .map_err(|err| err.to_string())?;
         Ok(())
     }
 }
