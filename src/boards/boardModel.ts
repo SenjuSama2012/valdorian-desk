@@ -186,6 +186,9 @@ export function sortBoardCards(
     }
     if (sortAxis === "priority") {
       if (left.priority === right.priority) {
+        if (left.position !== right.position) {
+          return left.position - right.position;
+        }
         return left.title.localeCompare(right.title);
       }
       if (left.priority === null) {
@@ -247,4 +250,14 @@ export function pickCardAfterRemoval(
   }
   const prev = columnCardIds[idx - 1];
   return prev !== undefined ? prev : null;
+}
+
+export function beginColumnRenameCommit(
+  inFlightId: number | null,
+  targetId: number,
+): { allowed: boolean; nextInFlightId: number } {
+  if (inFlightId === targetId) {
+    return { allowed: false, nextInFlightId: targetId };
+  }
+  return { allowed: true, nextInFlightId: targetId };
 }

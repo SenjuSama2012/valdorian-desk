@@ -118,7 +118,7 @@ A persisted assistant message together with its collapsible reasoning trace, too
 _Avoid_: raw reply, log dump
 
 **SyncCodec**:
-The single typed Rust module inside `focus-core` that defines canonical `SyncOp` (`Upsert` | `Tombstone`) and `SyncPayload` across all 13 synced workspace entities for backfill, live capture, and remote apply.
+The single typed Rust module inside `focus-core` that defines canonical `SyncOp` (`Upsert` | `Tombstone`) and `SyncPayload` across all 14 synced workspace entities for backfill, live capture, and remote apply.
 _Avoid_: sync JSON helper, delta mapper
 
 **DeskHost**:
@@ -128,6 +128,14 @@ _Avoid_: Tauri wrapper, IPC client
 **ConversationThread**:
 The unified glass conversation module shared by `Chat` and `Agent Drawer` that owns transcript rendering, `Ctrl+F` search, scroll detachment, slash commands, prompt history, and optimistic send rollback.
 _Avoid_: chat widget, drawer list
+
+**Board Template**:
+A named, ordered list of column titles used to seed a new board in one click (either a built-in preset or a user-created template persisted in SQLite and synced via `SyncCodec`).
+_Avoid_: preset list, board layout
+
+**Vigil Studio**:
+The full-bleed 3-column desktop Focus room layout (`max-w-[1600px]`, `xl:grid-cols-12`) balancing Daily Vigil Sheet & Notes, Vigil Timer Studio & Pinned Board Queue, and System Media & Ambient Audio Deck.
+_Avoid_: focus dashboard
 
 **Iron Hands**:
 A paint. Home Medusa, Focus Gorgon, Boards Clan, Lyceum Father, Library Vault, Chat Signal, Calendar Council. Medusa is their world. The Gorgon is the primarch's emblem. Father is the Iron Father. Council is the Iron Council.

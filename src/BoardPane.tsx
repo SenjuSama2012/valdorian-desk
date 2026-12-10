@@ -4,6 +4,7 @@ import { ChevronRight, Plus, Trash2, X } from "lucide-react";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { ConfirmDialog } from "./ConfirmDialog";
+import { BoardTemplateModal } from "./boards/BoardTemplateModal";
 import { useDesk, errorMessage, type BoardGroup, type BoardRecord } from "./desk";
 
 type DropTarget = {
@@ -12,7 +13,13 @@ type DropTarget = {
   position: "before" | "after" | "end";
 };
 
+type GroupDropTarget = {
+  targetGroupId: number;
+  position: "before" | "after";
+};
+
 type DragGhost = {
+  kind: "board" | "group";
   id: number;
   name: string;
   x: number;
@@ -20,6 +27,7 @@ type DragGhost = {
 };
 
 type Drag = {
+  kind: "board" | "group";
   id: number;
   name: string;
   x: number;
@@ -149,8 +157,13 @@ export function BoardPane({
   const [deletedName, setDeletedName] = useState<string | null>(null);
   const [ask, setAsk] = useState<{ kind: "board" | "group"; id: number; name: string } | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
+  const [groupDropTarget, setGroupDropTarget] = useState<GroupDropTarget | null>(null);
   const [dragGhost, setDragGhost] = useState<DragGhost | null>(null);
-  const [draggingId, setDraggingId] = useState<number | null>(null);
+  const [dragging, setDragging] = useState<{ kind: "board" | "group"; id: number } | null>(null);
+  const [newBoardModal, setNewBoardModal] = useState<{
+    groupId: number | null;
+    triggerEl: HTMLElement | null;
+  } | null>(null);
   const [moveError, setMoveError] = useState<string | null>(null);
   const [menu, setMenu] = useState<PaneMenu | null>(null);
   const [clip, setClip] = useState<Clip | null>(null);
@@ -198,20 +211,24 @@ export function BoardPane({
     onBoardSelected?.();
   }
 
-  async function addBoard(targetGroupId?: number) {
-    const groupId = targetGroupId ?? homeGroupId() ?? groups[0]?.id;
-    const name = `Board ${boards.length + 1}`;
-    try {
-      const created = await desk.createBoard(name, groupId);
-      setClosed((current) => ({ ...current, [created.group_id]: false }));
-      setMoveError(null);
-      load();
-      openBoard(created.id);
-      beginEdit("board", created.id, created.name);
-    } catch (err: unknown) {
-      setMoveError(sanitizeDiagnosticsText(errorMessage(err)));
-      load();
+  function openNewBoardModal(targetGroupId?: number, triggerEl?: HTMLElement | null) {
+    const groupId = targetGroupId ?? homeGroupId() ?? groups[0]?.id ?? null;
+    setNewBoardModal({ groupId, triggerEl: triggerEl ?? null });
+  }
+
+  function closeNewBoardModal() {
+    const trigger = newBoardModal?.triggerEl ?? null;
+    setNewBoardModal(null);
+    if (trigger && trigger.isConnected) {
+      window.requestAnimationFrame(() => trigger.focus());
     }
+  }
+
+  function handleBoardCreated(created: BoardRecord) {
+    setClosed((current) => ({ ...current, [created.group_id]: false }));
+    setMoveError(null);
+    load();
+    openBoard(created.id);
   }
 
   function homeGroupId(): number | null {
@@ -462,7 +479,7 @@ export function BoardPane({
     setClosed((current) => ({ ...current, [target.groupId]: false }));
     if (slot === null) {
       setMoveError("That drop did not land on a board row.");
-      setDraggingId(null);
+      setDragging(null);
       setDropTarget(null);
       setDragGhost(null);
       return;
@@ -473,8 +490,56 @@ export function BoardPane({
     } catch (err: unknown) {
       setMoveError(sanitizeDiagnosticsText(errorMessage(err)));
     }
-    setDraggingId(null);
+    setDragging(null);
     setDropTarget(null);
+    setDragGhost(null);
+    load();
+  }
+
+  function readGroupDrop(
+    clientX: number,
+    clientY: number,
+    draggingGroupId: number,
+  ): GroupDropTarget | null {
+    const stack = document.elementsFromPoint(clientX, clientY);
+    for (const node of stack) {
+      if (!(node instanceof Element)) {
+        continue;
+      }
+      const headerNode = node.closest("[data-group-header]");
+      if (headerNode instanceof HTMLElement) {
+        const targetGroupId = Number(headerNode.dataset.groupHeader);
+        if (targetGroupId > 0 && targetGroupId !== draggingGroupId) {
+          const rect = headerNode.getBoundingClientRect();
+          const position = clientY >= rect.top + rect.height / 2 ? "after" : "before";
+          return { targetGroupId, position };
+        }
+      }
+    }
+    return null;
+  }
+
+  async function dropGroup(id: number, target: GroupDropTarget) {
+    const siblings = groups.filter((g) => g.id !== id);
+    const targetIdx = siblings.findIndex((g) => g.id === target.targetGroupId);
+    if (targetIdx < 0) {
+      setDragging(null);
+      setGroupDropTarget(null);
+      setDragGhost(null);
+      return;
+    }
+    const slot = target.position === "after" ? targetIdx + 1 : targetIdx;
+    try {
+      const updated = await desk.moveBoardGroup(id, slot);
+      if (!isControlled) {
+        setLocalGroups(updated);
+      }
+      setMoveError(null);
+    } catch (err: unknown) {
+      setMoveError(sanitizeDiagnosticsText(errorMessage(err)));
+    }
+    setDragging(null);
+    setGroupDropTarget(null);
     setDragGhost(null);
     load();
   }
@@ -487,7 +552,35 @@ export function BoardPane({
     if (target instanceof Element && target.closest("[data-no-drag]")) {
       return;
     }
-    drag.current = { id: board.id, name: board.name, x: event.clientX, y: event.clientY, active: false };
+    drag.current = {
+      kind: "board",
+      id: board.id,
+      name: board.name,
+      x: event.clientX,
+      y: event.clientY,
+      active: false,
+    };
+  }
+
+  function onGroupPointerDown(event: React.PointerEvent<HTMLDivElement>, group: BoardGroup) {
+    if (event.button !== 0) {
+      return;
+    }
+    if (editing?.kind === "group" && editing.id === group.id) {
+      return;
+    }
+    const target = event.target;
+    if (target instanceof Element && target.closest("[data-no-drag]")) {
+      return;
+    }
+    drag.current = {
+      kind: "group",
+      id: group.id,
+      name: group.name,
+      x: event.clientX,
+      y: event.clientY,
+      active: false,
+    };
   }
 
   function onPointerMove(event: PointerEvent) {
@@ -501,12 +594,27 @@ export function BoardPane({
     }
     if (!current.active) {
       current.active = true;
-      document.querySelector(`[data-board="${current.id}"]`)?.classList.add("is-dragging");
+      if (current.kind === "board") {
+        document.querySelector(`[data-board="${current.id}"]`)?.classList.add("is-dragging");
+      }
     }
-    setDraggingId(current.id);
-    setDragGhost({ id: current.id, name: current.name, x: event.clientX, y: event.clientY });
-    const landing = readRef.current(event.clientX, event.clientY, current.id);
-    setDropTarget(landing);
+    setDragging({ kind: current.kind, id: current.id });
+    setDragGhost({
+      kind: current.kind,
+      id: current.id,
+      name: current.name,
+      x: event.clientX,
+      y: event.clientY,
+    });
+    if (current.kind === "board") {
+      setGroupDropTarget(null);
+      const landing = readRef.current(event.clientX, event.clientY, current.id);
+      setDropTarget(landing);
+    } else {
+      setDropTarget(null);
+      const landing = readGroupRef.current(event.clientX, event.clientY, current.id);
+      setGroupDropTarget(landing);
+    }
   }
 
   function onPointerUp(event: PointerEvent) {
@@ -515,28 +623,44 @@ export function BoardPane({
       return;
     }
     drag.current = null;
-    document.querySelector(`[data-board="${current.id}"]`)?.classList.remove("is-dragging");
+    if (current.kind === "board") {
+      document.querySelector(`[data-board="${current.id}"]`)?.classList.remove("is-dragging");
+    }
     if (!current.active) {
-      setDraggingId(null);
+      setDragging(null);
       setDropTarget(null);
+      setGroupDropTarget(null);
       setDragGhost(null);
       return;
     }
     suppressClick.current = true;
-    const landing = readRef.current(event.clientX, event.clientY, current.id);
-    if (landing) {
-      void dropRef.current(current.id, landing);
-      return;
+    if (current.kind === "board") {
+      const landing = readRef.current(event.clientX, event.clientY, current.id);
+      if (landing) {
+        void dropRef.current(current.id, landing);
+        return;
+      }
+    } else {
+      const landing = readGroupRef.current(event.clientX, event.clientY, current.id);
+      if (landing) {
+        void dropGroupRef.current(current.id, landing);
+        return;
+      }
     }
-    setDraggingId(null);
+    setDragging(null);
     setDropTarget(null);
+    setGroupDropTarget(null);
     setDragGhost(null);
   }
 
   const readRef = useRef(readDrop);
   const dropRef = useRef(dropBoard);
+  const readGroupRef = useRef(readGroupDrop);
+  const dropGroupRef = useRef(dropGroup);
   readRef.current = readDrop;
   dropRef.current = dropBoard;
+  readGroupRef.current = readGroupDrop;
+  dropGroupRef.current = dropGroup;
 
   useEffect(() => {
     window.addEventListener("pointermove", onPointerMove);
@@ -554,7 +678,7 @@ export function BoardPane({
           <button
             type="button"
             className="inline-flex flex-1 items-center gap-1.5 rounded-[calc(var(--desk-radius)*0.6)] border border-border bg-background px-2.5 py-1.5 font-medium text-foreground hover:bg-accent"
-            onClick={() => void addBoard()}
+            onClick={(event) => openNewBoardModal(undefined, event.currentTarget)}
           >
             <Plus size={14} strokeWidth={1.5} aria-hidden="true" />
             New board
@@ -572,6 +696,11 @@ export function BoardPane({
         {groups.map((group) => {
           const nested = boardsIn(group.id);
           const isOpen = closed[group.id] !== true;
+          const showGroupBefore =
+            groupDropTarget?.targetGroupId === group.id && groupDropTarget.position === "before";
+          const showGroupAfter =
+            groupDropTarget?.targetGroupId === group.id && groupDropTarget.position === "after";
+          const isGroupDragging = dragging?.kind === "group" && dragging.id === group.id;
           return (
             <section
               key={group.id}
@@ -579,11 +708,18 @@ export function BoardPane({
               className={
                 dropTarget?.groupId === group.id
                   ? "rounded-[calc(var(--desk-radius)*0.6)] bg-primary/5 ring-1 ring-primary/40"
-                  : undefined
+                  : isGroupDragging
+                    ? "opacity-45"
+                    : undefined
               }
             >
+              {showGroupBefore ? (
+                <div className="mx-1.5 my-0.5 h-0.5 rounded bg-primary" aria-hidden="true" />
+              ) : null}
               <div
-                className="group flex items-center justify-between gap-1 rounded-[calc(var(--desk-radius)*0.6)] px-1.5 py-1 hover:bg-accent/50"
+                data-group-header={group.id}
+                className="group flex cursor-grab items-center justify-between gap-1 rounded-[calc(var(--desk-radius)*0.6)] px-1.5 py-1 hover:bg-accent/50 active:cursor-grabbing"
+                onPointerDown={(event) => onGroupPointerDown(event, group)}
                 onContextMenu={(event) => {
                   event.preventDefault();
                   setMenu({ x: event.clientX, y: event.clientY, kind: "group", id: group.id });
@@ -605,7 +741,13 @@ export function BoardPane({
                     type="button"
                     className="flex min-w-0 flex-1 items-center gap-1 text-left font-medium text-muted-foreground hover:text-foreground"
                     aria-expanded={isOpen}
-                    onClick={() => setClosed((current) => ({ ...current, [group.id]: isOpen }))}
+                    onClick={() => {
+                      if (suppressClick.current) {
+                        suppressClick.current = false;
+                        return;
+                      }
+                      setClosed((current) => ({ ...current, [group.id]: isOpen }));
+                    }}
                   >
                     <ChevronRight
                       className={isOpen ? "shrink-0 rotate-90 transition-transform" : "shrink-0 transition-transform"}
@@ -623,7 +765,7 @@ export function BoardPane({
                   title={`New board in ${group.name}`}
                   className="rounded p-1 text-muted-foreground opacity-0 hover:bg-accent hover:text-foreground group-hover:opacity-100"
                   aria-label={`Add board to ${group.name}`}
-                  onClick={() => void addBoard(group.id)}
+                  onClick={(event) => openNewBoardModal(group.id, event.currentTarget)}
                 >
                   <Plus size={12} strokeWidth={1.75} aria-hidden="true" />
                 </button>
@@ -667,7 +809,9 @@ export function BoardPane({
                             board.id === openId
                               ? "bg-accent font-medium text-accent-foreground"
                               : "text-foreground/85 hover:bg-accent/50",
-                            draggingId === board.id ? "scale-[0.98] opacity-35 ring-1 ring-primary/40" : "",
+                            dragging?.kind === "board" && dragging.id === board.id
+                              ? "scale-[0.98] opacity-35 ring-1 ring-primary/40"
+                              : "",
                           ]
                             .filter(Boolean)
                             .join(" ")}
@@ -753,6 +897,9 @@ export function BoardPane({
                   </div>
                 </div>
               ) : null}
+              {showGroupAfter ? (
+                <div className="mx-1.5 my-0.5 h-0.5 rounded bg-primary" aria-hidden="true" />
+              ) : null}
             </section>
           );
         })}
@@ -806,6 +953,15 @@ export function BoardPane({
         >
           {dragGhost.name}
         </div>
+      ) : null}
+      {newBoardModal ? (
+        <BoardTemplateModal
+          open
+          groups={groups}
+          initialGroupId={newBoardModal.groupId}
+          onClose={closeNewBoardModal}
+          onCreated={handleBoardCreated}
+        />
       ) : null}
       {deletedName ? (
         <div className="toaster" role="status">

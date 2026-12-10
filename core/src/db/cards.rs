@@ -63,6 +63,77 @@ impl Store {
         self.board_card(id)
     }
 
+    pub fn add_board_card_with_details(
+        &self,
+        board_id: i64,
+        column_id: i64,
+        title: &str,
+        description: Option<&str>,
+        priority: Option<i64>,
+    ) -> Result<BoardCard, String> {
+        let title = title.trim();
+        let title_len = title.chars().count();
+        if title_len == 0 {
+            return Err("A card needs a title.".to_string());
+        }
+        if title_len > 200 {
+            return Err("Card title must be 200 characters or fewer.".to_string());
+        }
+        let clean_description = description
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(desc) = clean_description {
+            if desc.chars().count() > 10_000 {
+                return Err("Card description must be 10,000 characters or fewer.".to_string());
+            }
+        }
+        if let Some(p) = priority {
+            if !(1..=99).contains(&p) {
+                return Err("Priority must be between 1 and 99.".to_string());
+            }
+        }
+        let column = self.column(column_id)?;
+        if column.board_id != board_id {
+            return Err("A card stays on its board.".to_string());
+        }
+
+        let tx = self.conn.unchecked_transaction().map_err(db_card_err)?;
+        let shifted_ids: Vec<i64> = {
+            let mut stmt = tx
+                .prepare(
+                    "SELECT id FROM board_cards
+                     WHERE column_id = ?1 AND archived_at IS NULL AND deleted_at IS NULL
+                     ORDER BY position, id",
+                )
+                .map_err(db_card_err)?;
+            let rows = stmt
+                .query_map([column_id], |r| r.get(0))
+                .map_err(db_card_err)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(db_card_err)?
+        };
+        tx.execute(
+            "UPDATE board_cards
+             SET position = position + 1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE column_id = ?1 AND archived_at IS NULL AND deleted_at IS NULL",
+            [column_id],
+        )
+        .map_err(db_card_err)?;
+        tx.execute(
+            "INSERT INTO board_cards (lane, title, description, priority, position, board_id, column_id, card_date, card_type, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6, NULL, 'simple', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+            params![column.name, title, clean_description, priority, board_id, column_id],
+        )
+        .map_err(db_card_err)?;
+        let id = tx.last_insert_rowid();
+        tx.commit().map_err(db_card_err)?;
+
+        self.maybe_enqueue_sync_upsert("board_card", id);
+        for shifted_id in shifted_ids {
+            self.maybe_enqueue_sync_upsert("board_card", shifted_id);
+        }
+        self.board_card(id)
+    }
+
     pub fn move_board_card(
         &self,
         id: i64,

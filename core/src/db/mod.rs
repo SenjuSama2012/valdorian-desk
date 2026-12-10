@@ -19,7 +19,8 @@ pub use sync::{
     ApplyOutcome, DecryptedRemoteDelta, OutboxDelta, SyncCursorState, clamp_remote_hlc, next_hlc,
 };
 pub use sync_codec::{
-    EntityType, SyncCodec, SyncOp, SyncPayload, derive_conflict_sync_id, is_valid_source_url,
+    BoardTemplatePayload, EntityType, SyncCodec, SyncOp, SyncPayload, derive_conflict_sync_id,
+    is_valid_source_url,
 };
 
 use std::path::Path;
@@ -264,6 +265,16 @@ pub struct BoardGroup {
     pub id: i64,
     pub name: String,
     pub position: i64,
+}
+
+/// A named, ordered list of column titles used to seed a new board in one click.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct BoardTemplate {
+    pub id: i64,
+    pub name: String,
+    pub columns: Vec<String>,
+    pub created_at: String,
+    pub updated_at: String,
 }
 
 /// One named board. Cards and columns belong to it.
@@ -2396,7 +2407,7 @@ mod tests {
             .conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("user_version");
-        assert_eq!(version, 34);
+        assert!(version >= 34);
 
         // Idempotent re-run of migrate_v34 succeeds without error.
         store.migrate_v34().expect("idempotent v34");

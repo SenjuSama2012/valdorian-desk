@@ -27,6 +27,7 @@ import type {
   BoardColumn,
   BoardGroup,
   BoardRecord,
+  BoardTemplate,
   BookAdlerState,
   CalibreConfig,
   CalendarEvent,
@@ -345,8 +346,15 @@ export function createTauriDeskClient(): DeskHost {
     createBoardGroup: (name) => invoke<BoardGroup>("create_board_group", { name }),
     renameBoardGroup: (id, name) => invoke<BoardGroup>("rename_board_group", { id, name }),
     deleteBoardGroup: (id) => invoke<BoardGroup[]>("delete_board_group", { id }),
+    moveBoardGroup: (id, index) => invoke<BoardGroup[]>("move_board_group", { id, index }),
+    listBoardTemplates: () => invoke<BoardTemplate[]>("list_board_templates"),
+    createBoardTemplate: (name, columns) =>
+      invoke<BoardTemplate>("create_board_template", { name, columns }),
+    deleteBoardTemplate: (id) => invoke<BoardTemplate[]>("delete_board_template", { id }),
     listBoards: () => invoke<BoardRecord[]>("list_boards"),
     createBoard: (name, groupId) => invoke<BoardRecord>("create_board", { name, groupId }),
+    createBoardWithColumns: (name, groupId, columns) =>
+      invoke<BoardRecord>("create_board_with_columns", { name, groupId, columns }),
     renameBoard: (id, name) => invoke<BoardRecord>("rename_board", { id, name }),
     copyBoard: (id, groupId) => invoke<BoardRecord>("copy_board", { id, groupId }),
     moveBoard: (id, groupId, index) => invoke<BoardRecord[]>("move_board", { id, groupId, index }),
@@ -363,6 +371,14 @@ export function createTauriDeskClient(): DeskHost {
       invoke<BoardCard[]>("list_archived_board_cards", { boardId }),
     addBoardCard: (boardId, columnId, title) =>
       invoke<BoardCard[]>("add_board_card", { boardId, columnId, title }),
+    addBoardCardWithDetails: (boardId, columnId, title, description, priority) =>
+      invoke<BoardCard[]>("add_board_card_with_details", {
+        boardId,
+        columnId,
+        title,
+        description,
+        priority,
+      }),
     updateBoardCard: (id, title) => invoke<BoardCard[]>("update_board_card", { id, title }),
     placeBoardCard: (id, columnId, index, assignee) =>
       invoke<BoardCard[]>("place_board_card", { id, columnId, index, assignee }),

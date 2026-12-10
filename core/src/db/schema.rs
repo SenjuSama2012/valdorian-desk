@@ -463,6 +463,36 @@ impl Store {
                 .map_err(|err| err.to_string())?;
         }
 
+        if version < 35 {
+            self.migrate_v35()?;
+            self.conn
+                .pragma_update(None, "user_version", 35)
+                .map_err(|err| err.to_string())?;
+        }
+
+        Ok(())
+    }
+
+    /// Phase 7: Custom board column templates table (synced via SyncCodec).
+    pub(crate) fn migrate_v35(&self) -> Result<(), String> {
+        self.conn
+            .execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS board_templates (
+                    id INTEGER PRIMARY KEY,
+                    name TEXT NOT NULL,
+                    columns_json TEXT NOT NULL,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL,
+                    sync_id TEXT,
+                    sync_hlc TEXT,
+                    deleted_at TEXT
+                );
+                CREATE UNIQUE INDEX IF NOT EXISTS idx_board_templates_sync_id
+                    ON board_templates(sync_id) WHERE sync_id IS NOT NULL;
+                ",
+            )
+            .map_err(|err| err.to_string())?;
         Ok(())
     }
 

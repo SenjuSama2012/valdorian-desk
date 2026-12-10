@@ -49,6 +49,8 @@ import {
 import { readDiabloDatePrompt } from "../diabloSync";
 import {
   adjacentColumnCardId,
+  beginColumnRenameCommit,
+  readPriority,
   cadenceLabel,
   cardMatches,
   historyLine,
@@ -147,10 +149,15 @@ export function BoardsRoom() {
   const [military] = useState(() => readMilitaryTime());
 
   // Inline column & card drafts
-  const [drafts, setDrafts] = useState<Record<number, string>>({});
-  const [columnTemplate, setColumnTemplate] = useState<Record<number, string>>({});
+  const [addingComposerKey, setAddingComposerKey] = useState<string | null>(null);
+  const [newCardTitle, setNewCardTitle] = useState("");
+  const [newCardDescription, setNewCardDescription] = useState("");
+  const [newCardPriority, setNewCardPriority] = useState("");
+  const [newCardTemplateId, setNewCardTemplateId] = useState("");
+  const [newCardSubmitting, setNewCardSubmitting] = useState(false);
   const [editingColumn, setEditingColumn] = useState<number | null>(null);
   const [columnDraft, setColumnDraft] = useState("");
+  const columnInputRef = useRef<HTMLInputElement>(null);
   const committingColumnRef = useRef<number | null>(null);
   const closeColumnRafRef = useRef<number | null>(null);
   useEffect(
@@ -377,27 +384,58 @@ export function BoardsRoom() {
     setNoteDraft(card.description ?? "");
   }
 
+  function openTopCardComposer(composerKey: string) {
+    if (addingComposerKey === composerKey) {
+      setAddingComposerKey(null);
+      return;
+    }
+    setAddingComposerKey(composerKey);
+    setNewCardTitle("");
+    setNewCardDescription("");
+    setNewCardPriority("");
+    setNewCardTemplateId("");
+  }
+
+  function closeTopCardComposer() {
+    setAddingComposerKey(null);
+    setNewCardTitle("");
+    setNewCardDescription("");
+    setNewCardPriority("");
+    setNewCardTemplateId("");
+  }
+
   async function addCard(columnId: number) {
-    if (boardId === null) return;
-    const title = (drafts[columnId] ?? "").trim();
+    if (boardId === null || newCardSubmitting) return;
+    const title = newCardTitle.trim();
     if (title.length === 0) return;
-    const templateId = columnTemplate[columnId] ?? "";
-    const template = cardTemplates.find((item) => item.id === templateId);
+    const parsedPriority = readPriority(newCardPriority);
+    if (parsedPriority === undefined) {
+      setError("Priority must be a whole number from 1 to 99.");
+      return;
+    }
+    const cleanDescription = newCardDescription.trim().length > 0 ? newCardDescription.trim() : null;
+    setNewCardSubmitting(true);
     setError(null);
     try {
-      const next = await desk.addBoardCard(boardId, columnId, title);
+      const next = await desk.addBoardCardWithDetails(
+        boardId,
+        columnId,
+        title,
+        cleanDescription,
+        parsedPriority,
+      );
       setCards(next);
-      setDrafts((current) => ({ ...current, [columnId]: "" }));
-      const created = [...next].reverse().find((c) => c.column_id === columnId && c.title === title);
+      closeTopCardComposer();
+      const created = next
+        .filter((c) => c.column_id === columnId)
+        .reduce<BoardCard | null>((best, card) => (!best || card.id > best.id ? card : best), null);
       if (created) {
         undoStack.current = { kind: "create", id: created.id };
-        if (template) {
-          const withDesc = await desk.setBoardCardDescription(created.id, template.description);
-          setCards(withDesc);
-        }
       }
     } catch (err: unknown) {
       setError(errorMessage(err));
+    } finally {
+      setNewCardSubmitting(false);
     }
   }
 
@@ -481,10 +519,12 @@ export function BoardsRoom() {
   }
 
   async function renameColumn(id: number) {
-    if (committingColumnRef.current === id) {
+    const gate = beginColumnRenameCommit(committingColumnRef.current, id);
+    if (!gate.allowed) {
       return;
     }
-    committingColumnRef.current = id;
+    committingColumnRef.current = gate.nextInFlightId;
+    columnInputRef.current?.blur();
     const name = columnDraft.trim();
     if (name.length === 0) {
       closeColumnEditorDeferred(id);
@@ -1195,7 +1235,13 @@ export function BoardsRoom() {
       ) : null}
 
       {/* Main Content Stage */}
-      <div className="min-h-0 flex-1 overflow-auto">
+      <div
+        className={
+          view === "active" && !swimlanesOpen
+            ? "flex min-h-0 flex-1 flex-col overflow-hidden"
+            : "min-h-0 flex-1 overflow-auto"
+        }
+      >
         {(workspaceLoading || cards === null) && error === null ? (
           <div className="flex h-48 items-center justify-center gap-2 text-sm text-muted-foreground">
             <Loader2 size={16} className="animate-spin" aria-hidden="true" />
@@ -1343,14 +1389,23 @@ export function BoardsRoom() {
             )}
           </section>
         ) : (
-          <div className="flex flex-col gap-5 p-4">
+          <div
+            className={
+              swimlanesOpen
+                ? "flex flex-col gap-5 p-4"
+                : "flex min-h-0 flex-1 flex-col p-4"
+            }
+          >
             {visibleSwimlanes.map((swim) => {
               const isAll = swim.id === "__all__";
               const swimCount = activeCards.filter(
                 (card) => matches(card) && (isAll || (card.assignee ?? "") === swim.id),
               ).length;
               return (
-                <section key={swim.id || "unassigned"} className="space-y-2">
+                <section
+                  key={swim.id || "unassigned"}
+                  className={isAll ? "flex min-h-0 flex-1 flex-col space-y-2" : "space-y-2"}
+                >
                   {!isAll ? (
                     <div className="flex items-center gap-2 text-xs font-semibold uppercase tracking-wider text-muted-foreground">
                       <span>{swim.label}</span>
@@ -1359,7 +1414,27 @@ export function BoardsRoom() {
                       </span>
                     </div>
                   ) : null}
-                  <div className="flex items-start gap-4 overflow-x-auto pb-2">
+                  <div
+                    className={
+                      isAll
+                        ? "flex min-h-0 flex-1 items-start gap-4 overflow-x-auto pb-5"
+                        : "flex items-start gap-4 overflow-x-auto pb-5"
+                    }
+                  >
+                    {sheet.length === 0 && isAll ? (
+                      <div className="flex w-[296px] shrink-0 flex-col items-start gap-2 rounded-[var(--desk-radius)] border border-dashed border-border bg-card/40 p-4 text-xs text-muted-foreground">
+                        <p className="font-medium text-foreground">Blank board</p>
+                        <p>Add your first column to start placing cards here.</p>
+                        <button
+                          type="button"
+                          onClick={() => setNewColumnOpen(true)}
+                          className="inline-flex items-center gap-1 rounded-[var(--desk-radius)] bg-primary px-2.5 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90"
+                        >
+                          <Plus size={13} aria-hidden="true" />
+                          Add first column
+                        </button>
+                      </div>
+                    ) : null}
                     {sheet.map((column) => {
                       const listed = orderedCards(
                         activeCards.filter(
@@ -1370,6 +1445,8 @@ export function BoardsRoom() {
                         ),
                       );
                       const showAdd = isAll || swim.id === "";
+                      const composerKey = `${swim.id}:${column.id}`;
+                      const composerOpen = showAdd && addingComposerKey === composerKey;
                       const isCollapsed = collapsedColumns[column.id] === true;
                       if (isCollapsed) {
                         return (
@@ -1448,6 +1525,7 @@ export function BoardsRoom() {
                           aria-label={column.name}
                           className={[
                             "relative flex w-[296px] shrink-0 flex-col rounded-[var(--desk-radius)] border border-border bg-card/70 p-2.5 transition-shadow",
+                            isAll ? "max-h-full" : "",
                             isCustodesSkin(paint) ? "custodes-framed" : "",
                             dropColumnId === column.id ? "ring-2 ring-primary/40" : "",
                           ].join(" ")}
@@ -1493,8 +1571,12 @@ export function BoardsRoom() {
                           <FactionCorners paint={paint} />
                           <div
                             className="mb-2 flex items-center justify-between gap-1 px-1"
-                            draggable
+                            draggable={editingColumn !== column.id}
                             onDragStart={(event) => {
+                              if (editingColumn === column.id) {
+                                event.preventDefault();
+                                return;
+                              }
                               event.stopPropagation();
                               event.dataTransfer.setData("text/plain", `column:${column.id}`);
                               event.dataTransfer.effectAllowed = "move";
@@ -1509,6 +1591,7 @@ export function BoardsRoom() {
                                 }}
                               >
                                 <input
+                                  ref={columnInputRef}
                                   autoFocus
                                   value={columnDraft}
                                   onChange={(event) => setColumnDraft(event.currentTarget.value)}
@@ -1516,6 +1599,7 @@ export function BoardsRoom() {
                                     if (event.key === "Escape") {
                                       event.preventDefault();
                                       committingColumnRef.current = column.id;
+                                      columnInputRef.current?.blur();
                                       closeColumnEditorDeferred(column.id);
                                     }
                                   }}
@@ -1551,6 +1635,22 @@ export function BoardsRoom() {
                               >
                                 <ChevronLeft size={13} strokeWidth={1.5} aria-hidden="true" />
                               </button>
+                              {showAdd ? (
+                                <button
+                                  type="button"
+                                  aria-label={`Add card to ${column.name}`}
+                                  aria-expanded={composerOpen}
+                                  title={`Add card to ${column.name}`}
+                                  className={
+                                    composerOpen
+                                      ? "rounded bg-primary/15 p-1 text-primary"
+                                      : "rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                                  }
+                                  onClick={() => openTopCardComposer(composerKey)}
+                                >
+                                  <Plus size={13} strokeWidth={1.75} aria-hidden="true" />
+                                </button>
+                              ) : null}
                               <button
                                 type="button"
                                 aria-label={`Remove ${column.name}`}
@@ -1562,7 +1662,116 @@ export function BoardsRoom() {
                             </div>
                           </div>
 
-                          <ul className="flex flex-col gap-2">
+                          {composerOpen ? (
+                            <form
+                              className="mb-2.5 flex flex-col gap-2 rounded-[calc(var(--desk-radius)*0.75)] border border-primary/40 bg-background/90 p-2.5 shadow-sm"
+                              onSubmit={(event) => {
+                                event.preventDefault();
+                                void addCard(column.id);
+                              }}
+                              onKeyDown={(event) => {
+                                if (event.key === "Escape") {
+                                  event.preventDefault();
+                                  event.stopPropagation();
+                                  closeTopCardComposer();
+                                }
+                              }}
+                            >
+                              <input
+                                autoFocus
+                                value={newCardTitle}
+                                maxLength={200}
+                                onChange={(event) => setNewCardTitle(event.currentTarget.value)}
+                                placeholder="Card title"
+                                aria-label={`New card title in ${column.name}`}
+                                className="w-full rounded border border-border bg-background px-2 py-1 text-xs font-medium text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                              />
+                              <textarea
+                                rows={2}
+                                value={newCardDescription}
+                                maxLength={10000}
+                                onChange={(event) => setNewCardDescription(event.currentTarget.value)}
+                                onKeyDown={(event) => {
+                                  if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
+                                    event.preventDefault();
+                                    void addCard(column.id);
+                                  }
+                                }}
+                                placeholder="Description (optional)"
+                                aria-label={`New card description in ${column.name}`}
+                                className="w-full resize-none rounded border border-border bg-background px-2 py-1 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                              />
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <input
+                                  type="number"
+                                  min={1}
+                                  max={99}
+                                  value={newCardPriority}
+                                  onChange={(event) => setNewCardPriority(event.currentTarget.value)}
+                                  placeholder="#Priority (1-99)"
+                                  aria-label={`New card priority in ${column.name}`}
+                                  className="w-28 rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                                />
+                                <div className="ml-auto flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      setNewCardTemplateId("");
+                                      setNewCardDescription("");
+                                    }}
+                                    className={
+                                      newCardTemplateId === ""
+                                        ? "rounded bg-accent px-1.5 py-0.5 text-[10px] font-medium text-accent-foreground"
+                                        : "rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-accent/50"
+                                    }
+                                  >
+                                    Plain
+                                  </button>
+                                  {cardTemplates.map((t) => (
+                                    <button
+                                      key={t.id}
+                                      type="button"
+                                      onClick={() => {
+                                        setNewCardTemplateId(t.id);
+                                        setNewCardDescription(t.description);
+                                      }}
+                                      className={
+                                        newCardTemplateId === t.id
+                                          ? "rounded bg-accent px-1.5 py-0.5 text-[10px] font-medium text-accent-foreground"
+                                          : "rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-accent/50"
+                                      }
+                                    >
+                                      {t.name}
+                                    </button>
+                                  ))}
+                                </div>
+                              </div>
+                              <div className="flex items-center justify-end gap-1.5 pt-0.5">
+                                <button
+                                  type="button"
+                                  onClick={closeTopCardComposer}
+                                  className="rounded px-2 py-1 text-[11px] text-muted-foreground hover:bg-accent"
+                                >
+                                  Cancel
+                                </button>
+                                <button
+                                  type="submit"
+                                  disabled={newCardSubmitting || newCardTitle.trim().length === 0}
+                                  className="rounded bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-45"
+                                >
+                                  {newCardSubmitting ? "Adding…" : "Add"}
+                                </button>
+                              </div>
+                            </form>
+                          ) : null}
+
+                          <ul
+                            className={
+                              isAll
+                                ? "flex min-h-0 flex-1 flex-col gap-2 overflow-y-auto pr-0.5"
+                                : "flex max-h-[420px] flex-col gap-2 overflow-y-auto pr-0.5"
+                            }
+                          >
                             {listed.length === 0 ? (
                               <li className="px-2 py-3 text-center text-[11px] text-muted-foreground/80">
                                 No cards in this column
@@ -1682,50 +1891,6 @@ export function BoardsRoom() {
                               })
                             )}
                           </ul>
-
-                          {showAdd ? (
-                            <form
-                              className="mt-2.5 flex flex-col gap-1 border-t border-border/60 pt-2"
-                              onSubmit={(event) => {
-                                event.preventDefault();
-                                void addCard(column.id);
-                              }}
-                            >
-                              <div className="flex items-center gap-1">
-                                <input
-                                  value={drafts[column.id] ?? ""}
-                                  onChange={(event) => {
-                                    const value = event.currentTarget.value;
-                                    setDrafts((cur) => ({ ...cur, [column.id]: value }));
-                                  }}
-                                  placeholder="Add a card"
-                                  aria-label={`Add a card to ${column.name}`}
-                                  className="min-w-0 flex-1 rounded-[calc(var(--desk-radius)*0.5)] border border-transparent bg-background/70 px-2 py-1 text-xs text-foreground placeholder:text-muted-foreground focus:border-border focus:bg-background focus:outline-none"
-                                />
-                                <select
-                                  aria-label={`Template for ${column.name}`}
-                                  value={columnTemplate[column.id] ?? ""}
-                                  onChange={(event) => {
-                                    const value = event.currentTarget.value;
-                                    setColumnTemplate((cur) => ({ ...cur, [column.id]: value }));
-                                  }}
-                                  className="w-16 rounded border border-transparent bg-transparent px-1 py-1 text-[10px] text-muted-foreground hover:border-border"
-                                >
-                                  <option value="">Plain</option>
-                                  {cardTemplates.map((t) => (
-                                    <option key={t.id} value={t.id}>
-                                      {t.name}
-                                    </option>
-                                  ))}
-                                </select>
-                              </div>
-                              {(drafts[column.id] ?? "").trim().length > 0 ? (
-                                <span className="px-1 text-[10px] text-muted-foreground">
-                                  Press Enter
-                                </span>
-                              ) : null}
-                            </form>
-                          ) : null}
                         </section>
                       );
                     })}
@@ -1823,10 +1988,15 @@ export function BoardsRoom() {
                     <button
                       type="button"
                       aria-label="Previous card in column"
-                      title="Previous card (← / ↑)"
-                      disabled={openColumnIndex <= 0}
+                      title={
+                        inspectorMode === "edit" && panelDirty
+                          ? "Save or discard edits before switching cards"
+                          : "Previous card (← / ↑)"
+                      }
+                      disabled={openColumnIndex <= 0 || (inspectorMode === "edit" && panelDirty)}
                       className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-35"
                       onClick={() => {
+                        if (inspectorMode === "edit" && panelDirty) return;
                         const prevId = adjacentColumnCardId(openColumnCardIds, openCard.id, -1);
                         if (prevId !== null) {
                           setPanelId(prevId);
@@ -1841,10 +2011,18 @@ export function BoardsRoom() {
                     <button
                       type="button"
                       aria-label="Next card in column"
-                      title="Next card (→ / ↓)"
-                      disabled={openColumnIndex >= openColumnCardIds.length - 1}
+                      title={
+                        inspectorMode === "edit" && panelDirty
+                          ? "Save or discard edits before switching cards"
+                          : "Next card (→ / ↓)"
+                      }
+                      disabled={
+                        openColumnIndex >= openColumnCardIds.length - 1 ||
+                        (inspectorMode === "edit" && panelDirty)
+                      }
                       className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-35"
                       onClick={() => {
+                        if (inspectorMode === "edit" && panelDirty) return;
                         const nextId = adjacentColumnCardId(openColumnCardIds, openCard.id, 1);
                         if (nextId !== null) {
                           setPanelId(nextId);

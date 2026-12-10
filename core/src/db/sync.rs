@@ -10,15 +10,17 @@ use uuid::Uuid;
 use super::Store;
 use super::sync_codec::{
     BoardCardEventPayload, BoardCardPayload, BoardColumnPayload, BoardGroupPayload, BoardPayload,
-    BookPayload, CANONICAL_FOCUS_SITTING_SYNC_ID, CalendarEventPayload, CardDiabloLinePayload,
-    DraftPayload, EntityType, FocusLinePayload, FocusSittingPayload, HighlightPayload, NotePayload,
-    SyncCodec, SyncOp, SyncPayload, derive_conflict_sync_id, is_valid_source_url,
-    normalize_assignee, normalize_cadence, normalize_card_type, normalize_focus_sitting_sync_id,
-    select_sync_meta, soft_delete_sync_meta, stamp_sync_meta,
+    BoardTemplatePayload, BookPayload, CANONICAL_FOCUS_SITTING_SYNC_ID, CalendarEventPayload,
+    CardDiabloLinePayload, DraftPayload, EntityType, FocusLinePayload, FocusSittingPayload,
+    HighlightPayload, NotePayload, SyncCodec, SyncOp, SyncPayload, derive_conflict_sync_id,
+    is_valid_source_url, normalize_assignee, normalize_cadence, normalize_card_type,
+    normalize_focus_sitting_sync_id, normalize_template_input, select_sync_meta,
+    soft_delete_sync_meta, stamp_sync_meta,
 };
 
 pub const SYNCED_TABLES: &[&str] = &[
     "board_groups",
+    "board_templates",
     "boards",
     "board_columns",
     "board_cards",
@@ -628,6 +630,9 @@ impl Store {
 
             _ => {
                 let select_sql = match entity_type {
+                    EntityType::BoardTemplate => {
+                        "SELECT id, sync_id FROM board_templates WHERE deleted_at IS NULL ORDER BY id ASC"
+                    }
                     EntityType::BoardCard => {
                         "SELECT k.id, k.sync_id
                          FROM board_cards k
@@ -684,6 +689,9 @@ impl Store {
                     | EntityType::FocusSitting => unreachable!(),
                 };
                 let update_sql = match entity_type {
+                    EntityType::BoardTemplate => {
+                        "UPDATE board_templates SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
+                    }
                     EntityType::BoardCard => {
                         "UPDATE board_cards SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
                     }
@@ -949,6 +957,13 @@ impl Store {
                 };
                 self.apply_board_group(delta, op, typed.as_ref(), eff_hlc)
             }
+            (EntityType::BoardTemplate, p) => {
+                let typed = match p {
+                    Some(SyncPayload::BoardTemplate(v)) => Some(v),
+                    _ => None,
+                };
+                self.apply_board_template(delta, op, typed.as_ref(), eff_hlc)
+            }
             (EntityType::Board, p) => {
                 let typed = match p {
                     Some(SyncPayload::Board(v)) => Some(v),
@@ -1087,6 +1102,64 @@ impl Store {
                     params![p.name, p.position, created_at, updated_at, d.entity_sync_id, hlc],
                 )
                 .map_err(|_| "Failed to insert board_group".to_string())?;
+        }
+        Ok(ApplyOutcome::Applied)
+    }
+
+    fn apply_board_template(
+        &self,
+        d: &DecryptedRemoteDelta,
+        op: SyncOp,
+        payload: Option<&BoardTemplatePayload>,
+        hlc: &str,
+    ) -> Result<ApplyOutcome, String> {
+        let local: Option<(i64, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT id, sync_hlc FROM board_templates WHERE sync_id = ?1",
+                params![d.entity_sync_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|_| "Failed to look up board_template".to_string())?;
+        if let Some((_, Some(ref lhlc))) = local {
+            if hlc <= lhlc.as_str() {
+                return Ok(ApplyOutcome::IgnoredOlder);
+            }
+        }
+        if op == SyncOp::Tombstone {
+            if let Some((id, _)) = local {
+                self.conn
+                    .execute(
+                        "UPDATE board_templates SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE id = ?2",
+                        params![hlc, id],
+                    )
+                    .map_err(|_| "Failed to tombstone board_template".to_string())?;
+            }
+            return Ok(ApplyOutcome::Applied);
+        }
+        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
+        let (clean_name, clean_columns) = normalize_template_input(&p.name, &p.columns)?;
+        let columns_json = serde_json::to_string(&clean_columns)
+            .map_err(|_| "Failed to serialize board_template columns".to_string())?;
+        let now = utc_now_rfc3339(&self.conn);
+        let created_at = non_empty_ts(p.created_at.as_deref(), &now);
+        let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
+        if let Some((id, _)) = local {
+            self.conn
+                .execute(
+                    "UPDATE board_templates SET name = ?1, columns_json = ?2, updated_at = ?3, sync_hlc = ?4, deleted_at = NULL WHERE id = ?5",
+                    params![clean_name, columns_json, updated_at, hlc, id],
+                )
+                .map_err(|_| "Failed to update board_template".to_string())?;
+        } else {
+            self.conn
+                .execute(
+                    "INSERT INTO board_templates (name, columns_json, created_at, updated_at, sync_id, sync_hlc)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![clean_name, columns_json, created_at, updated_at, d.entity_sync_id, hlc],
+                )
+                .map_err(|_| "Failed to insert board_template".to_string())?;
         }
         Ok(ApplyOutcome::Applied)
     }
