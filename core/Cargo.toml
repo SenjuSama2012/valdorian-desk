@@ -2,6 +2,7 @@
 name = "focus-core"
 version = "0.2.3"
 edition = "2024"
+license = "MIT"
 publish = false
 description = "Rust core for the Focus desk. Holds the SQLite schema."
 

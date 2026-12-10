@@ -3,9 +3,11 @@ import { sanitizeDiagnosticsText } from "../diagnosticsFormat";
 
 import type { DeskClient } from "./client";
 import type {
+  ActiveTurnSnapshot,
   AgentMessage,
   AgentStreamPayload,
   AgentSummary,
+  ApprovalDecisionResult,
   BoardCard,
   BoardColumn,
   BoardGroup,
@@ -247,8 +249,17 @@ export function createTauriDeskClient(): DeskClient {
     setAgentSession: (agentId, sessionId) =>
       invoke<AgentSummary>("set_agent_session", { agentId, sessionId }),
     agentThread: (agentId) => invoke<AgentMessage[]>("agent_thread", { agentId }),
-    streamAgentChat: (agentId, content, turnId, onEvent) =>
-      withEvents<AgentMessage[]>("stream_agent_chat", { agentId, content, turnId }, onEvent),
+    streamAgentChat: (agentId, content, turnId, onEvent, options) =>
+      withEvents<AgentMessage[]>(
+        "stream_agent_chat",
+        {
+          agentId,
+          content,
+          turnId,
+          skipUserAppend: options?.skipUserAppend ?? false,
+        },
+        onEvent,
+      ),
     listRooms: () => invoke<RoomSummary[]>("list_rooms"),
     createRoom: (name, description) => invoke<RoomSummary>("create_room", { name, description }),
     renameRoom: (roomId, name) => invoke<RoomSummary>("rename_room", { roomId, name }),
@@ -262,10 +273,17 @@ export function createTauriDeskClient(): DeskClient {
     setRoomAgentSession: (roomId, agentId, sessionId) =>
       invoke<void>("set_room_agent_session", { roomId, agentId, sessionId }),
     roomThread: (roomId) => invoke<RoomMessage[]>("room_thread", { roomId }),
-    roomSay: ({ roomId, content, agentIds, fromAgentId, turnId, onEvent }) =>
+    roomSay: ({ roomId, content, agentIds, fromAgentId, turnId, onEvent, skipUserAppend }) =>
       withEvents<RoomSayResult>(
         "room_say",
-        { roomId, content, agentIds, fromAgentId, turnId },
+        {
+          roomId,
+          content,
+          agentIds,
+          fromAgentId,
+          turnId,
+          skipUserAppend: skipUserAppend ?? false,
+        },
         onEvent,
       ),
     openScopedThread: (scopeType, scopeId, agentId) =>
@@ -274,14 +292,19 @@ export function createTauriDeskClient(): DeskClient {
     scopedMessages: (threadId) => invoke<ScopedMessage[]>("scoped_messages", { threadId }),
     setScopedSession: (threadId, sessionId) =>
       invoke<ScopedThread>("set_scoped_session", { threadId, sessionId }),
-    streamScopedTurn: (threadId, content, turnId, onEvent, midnight) =>
-      withEvents<ScopedMessage[]>("stream_scoped_turn", {
-        threadId,
-        content,
-        turnId,
-        midnightOptIn: midnight?.optIn ?? false,
-        tzOffsetSeconds: midnight?.offsetEastSeconds ?? 0,
-      }, onEvent),
+    streamScopedTurn: (threadId, content, turnId, onEvent, midnight, options) =>
+      withEvents<ScopedMessage[]>(
+        "stream_scoped_turn",
+        {
+          threadId,
+          content,
+          turnId,
+          midnightOptIn: midnight?.optIn ?? false,
+          tzOffsetSeconds: midnight?.offsetEastSeconds ?? 0,
+          skipUserAppend: options?.skipUserAppend ?? false,
+        },
+        onEvent,
+      ),
     settleTalkMidnight: (threadId, optIn, offsetEastSeconds) =>
       invoke<ScopedMessage[]>("settle_talk_midnight", {
         threadId,
@@ -289,6 +312,17 @@ export function createTauriDeskClient(): DeskClient {
         tzOffsetSeconds: offsetEastSeconds,
       }),
     cancelAgentTurn: (turnId) => invoke<void>("cancel_agent_turn", { turnId }),
+    hermesRespondApproval: (turnId, runId, approvalId, decision) =>
+      invoke<ApprovalDecisionResult>("hermes_respond_approval", {
+        turnId,
+        runId,
+        approvalId,
+        decision,
+      }),
+    listActiveTurns: () => invoke<ActiveTurnSnapshot[]>("list_active_turns"),
+    clearScopedMessages: (threadId) => invoke<void>("clear_scoped_messages", { threadId }),
+    clearAgentMessages: (agentId) => invoke<void>("clear_agent_messages", { agentId }),
+    clearRoomMessages: (roomId) => invoke<void>("clear_room_messages", { roomId }),
 
     updateStatus: () => invoke<UpdateStatusInfo>("update_status"),
     checkForUpdate: (url) => invoke<UpdateOffer | null>("check_for_update", { url }),

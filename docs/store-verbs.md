@@ -197,3 +197,12 @@ Each line is the method name, what it does in plain words, and the day it appear
 
 - `get_onboarding_state` — Reads whether First-Run Onboarding has been completed. Landed 2026-12-09.
 - `set_onboarding_completed` — Marks First-Run Onboarding completed or resets it for re-run. Landed 2026-12-09.
+
+## Turn Records & Thread Clearing (Phase 5)
+
+- `append_agent_message_with_meta` — Appends a direct agent message with Turn Record metadata (reasoning, tool calls, tokens, elapsed time, and stopped flag). Landed 2026-12-09.
+- `append_room_message_with_meta` — Appends a Conclave room message with Turn Record metadata and returns the room thread. Landed 2026-12-09.
+- `append_scoped_message_with_meta` — Appends a drawer scoped message with Turn Record metadata and returns the inserted message. Landed 2026-12-09.
+- `clear_agent_messages` — Deletes local messages in one agent's direct thread while preserving its Hermes session id. Landed 2026-12-09.
+- `clear_room_messages` — Deletes local messages in one room while preserving seated agents and their Hermes sessions. Landed 2026-12-09.
+- `clear_scoped_thread_messages` — Deletes local messages in one scoped drawer thread while preserving its Hermes session id. Landed 2026-12-09.

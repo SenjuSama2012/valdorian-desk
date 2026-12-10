@@ -178,6 +178,7 @@ export default function App() {
       "pointerdown",
       "keydown",
       "mousemove",
+      "wheel",
       "touchstart",
     ];
     for (const evt of events) {

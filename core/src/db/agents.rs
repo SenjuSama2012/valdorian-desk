@@ -99,7 +99,8 @@ impl Store {
         let mut statement = self
             .conn
             .prepare(
-                "SELECT id, agent_id, role, content, created_at
+                "SELECT id, agent_id, role, content, created_at,
+                        reasoning, tool_calls_json, prompt_tokens, completion_tokens, elapsed_ms, stopped
                  FROM agent_messages
                  WHERE agent_id = ?1
                  ORDER BY id",
@@ -107,12 +108,20 @@ impl Store {
             .map_err(|err| err.to_string())?;
         let rows = statement
             .query_map([agent_id], |row| {
+                let raw_tools: Option<String> = row.get(6)?;
+                let stopped: i64 = row.get(10)?;
                 Ok(AgentMessage {
                     id: row.get(0)?,
                     agent_id: row.get(1)?,
                     role: row.get(2)?,
                     content: row.get(3)?,
                     created_at: row.get(4)?,
+                    reasoning: row.get(5)?,
+                    tool_calls: super::parse_tool_calls_json(raw_tools),
+                    prompt_tokens: row.get(7)?,
+                    completion_tokens: row.get(8)?,
+                    elapsed_ms: row.get(9)?,
+                    stopped: stopped != 0,
                 })
             })
             .map_err(|err| err.to_string())?;
@@ -126,12 +135,64 @@ impl Store {
         role: &str,
         content: &str,
     ) -> Result<(), String> {
+        self.append_agent_message_with_meta(agent_id, role, content, &super::TurnMetadata::default())
+    }
+
+    fn ensure_agent_exists(&self, agent_id: i64) -> Result<(), String> {
+        let exists: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM agents WHERE id = ?1",
+                [agent_id],
+                |row| row.get(0),
+            )
+            .map_err(|err| err.to_string())?;
+        if exists == 0 {
+            return Err(format!("No agent with id {agent_id}"));
+        }
+        Ok(())
+    }
+
+    pub fn append_agent_message_with_meta(
+        &self,
+        agent_id: i64,
+        role: &str,
+        content: &str,
+        meta: &super::TurnMetadata,
+    ) -> Result<(), String> {
+        super::validate_message_role(role)?;
+        super::validate_message_content(role, content, meta)?;
+        self.ensure_agent_exists(agent_id)?;
+        let (reasoning, tool_calls_json, prompt_tokens, completion_tokens, elapsed_ms, stopped) =
+            super::normalize_turn_metadata(meta);
         self.conn
             .execute(
-                "INSERT INTO agent_messages (agent_id, role, content, created_at)
-                 VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-                params![agent_id, role, content],
+                "INSERT INTO agent_messages (
+                    agent_id, role, content, created_at,
+                    reasoning, tool_calls_json, prompt_tokens, completion_tokens, elapsed_ms, stopped
+                 )
+                 VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?4, ?5, ?6, ?7, ?8, ?9)",
+                params![
+                    agent_id,
+                    role,
+                    content,
+                    reasoning,
+                    tool_calls_json,
+                    prompt_tokens,
+                    completion_tokens,
+                    elapsed_ms,
+                    stopped
+                ],
             )
+            .map_err(|err| err.to_string())?;
+        Ok(())
+    }
+
+    /// Clear local direct-chat history for one agent while preserving its Hermes session id.
+    pub fn clear_agent_messages(&self, agent_id: i64) -> Result<(), String> {
+        self.ensure_agent_exists(agent_id)?;
+        self.conn
+            .execute("DELETE FROM agent_messages WHERE agent_id = ?1", [agent_id])
             .map_err(|err| err.to_string())?;
         Ok(())
     }
@@ -407,12 +468,15 @@ impl Store {
         let mut statement = self
             .conn
             .prepare(
-                "SELECT id, room_id, role, speaker, content, created_at
+                "SELECT id, room_id, role, speaker, content, created_at,
+                        reasoning, tool_calls_json, prompt_tokens, completion_tokens, elapsed_ms, stopped
                  FROM room_messages WHERE room_id = ?1 ORDER BY id",
             )
             .map_err(|err| err.to_string())?;
         let rows = statement
             .query_map([room_id], |row| {
+                let raw_tools: Option<String> = row.get(7)?;
+                let stopped: i64 = row.get(11)?;
                 Ok(RoomMessage {
                     id: row.get(0)?,
                     room_id: row.get(1)?,
@@ -420,6 +484,12 @@ impl Store {
                     speaker: row.get(3)?,
                     content: row.get(4)?,
                     created_at: row.get(5)?,
+                    reasoning: row.get(6)?,
+                    tool_calls: super::parse_tool_calls_json(raw_tools),
+                    prompt_tokens: row.get(8)?,
+                    completion_tokens: row.get(9)?,
+                    elapsed_ms: row.get(10)?,
+                    stopped: stopped != 0,
                 })
             })
             .map_err(|err| err.to_string())?;
@@ -435,15 +505,62 @@ impl Store {
         speaker: &str,
         content: &str,
     ) -> Result<Vec<RoomMessage>, String> {
+        self.append_room_message_with_meta(
+            room_id,
+            role,
+            speaker,
+            content,
+            &super::TurnMetadata::default(),
+        )
+    }
+
+    /// Store a room message along with its Turn Record metadata.
+    pub fn append_room_message_with_meta(
+        &self,
+        room_id: i64,
+        role: &str,
+        speaker: &str,
+        content: &str,
+        meta: &super::TurnMetadata,
+    ) -> Result<Vec<RoomMessage>, String> {
+        super::validate_message_role(role)?;
+        super::validate_message_content(role, content, meta)?;
+        self.room(room_id)?;
+        let (reasoning, tool_calls_json, prompt_tokens, completion_tokens, elapsed_ms, stopped) =
+            super::normalize_turn_metadata(meta);
         self.conn
             .execute(
-                "INSERT INTO room_messages (room_id, role, speaker, content, created_at)
-                 VALUES (?1, ?2, ?3, ?4, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-                params![room_id, role, speaker, content],
+                "INSERT INTO room_messages (
+                    room_id, role, speaker, content, created_at,
+                    reasoning, tool_calls_json, prompt_tokens, completion_tokens, elapsed_ms, stopped
+                 )
+                 VALUES (?1, ?2, ?3, ?4, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?5, ?6, ?7, ?8, ?9, ?10)",
+                params![
+                    room_id,
+                    role,
+                    speaker,
+                    content,
+                    reasoning,
+                    tool_calls_json,
+                    prompt_tokens,
+                    completion_tokens,
+                    elapsed_ms,
+                    stopped
+                ],
             )
             .map_err(|err| err.to_string())?;
         self.touch_room(room_id)?;
         self.room_thread(room_id)
+    }
+
+    /// Clear local room transcript messages while preserving seated agents and Hermes sessions.
+    pub fn clear_room_messages(&self, room_id: i64) -> Result<(), String> {
+        self.room(room_id)?;
+        self.conn
+            .execute("DELETE FROM room_messages WHERE room_id = ?1", [room_id])
+            .map_err(|err| err.to_string())?;
+        self.touch_room(room_id)?;
+        Ok(())
     }
 
     fn touch_room(&self, room_id: i64) -> Result<(), String> {

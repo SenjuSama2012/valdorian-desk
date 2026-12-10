@@ -70,7 +70,7 @@ jobs:
       matrix:
         include:
           - label: macOS Apple Silicon (aarch64)
-            platform: macos-14
+            platform: macos-15
             args: "--target aarch64-apple-darwin --bundles dmg,app"
           - label: Windows 10/11 (x64)
             platform: windows-latest
@@ -91,7 +91,7 @@ jobs:
       - name: Setup Rust stable
         uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
         with:
-          targets: ${{ matrix.platform == 'macos-14' && 'aarch64-apple-darwin' || '' }}
+          targets: ${{ matrix.platform == 'macos-15' && 'aarch64-apple-darwin' || '' }}
 
       - name: Cache Cargo artifacts
         uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
@@ -130,6 +130,7 @@ jobs:
   finalize-release:
     name: Generate SHA256SUMS.txt & Publish Release
     needs: [prepare-release, publish-tauri]
+    if: ${{ always() && needs.prepare-release.result == 'success' && (needs.publish-tauri.result == 'success' || needs.publish-tauri.result == 'failure') }}
     runs-on: ubuntu-22.04
     permissions:
       contents: write
@@ -141,6 +142,10 @@ jobs:
         run: |
           mkdir -p release-assets
           gh release download "$TAG" --dir release-assets
+          if [ -z "$(ls -A release-assets)" ]; then
+            echo "No release artifacts were uploaded; keeping draft unpublished." >&2
+            exit 1
+          fi
           cd release-assets
           rm -f SHA256SUMS.txt
           sha256sum * > SHA256SUMS.txt

@@ -145,7 +145,9 @@ describe("createPreviewDeskClient", () => {
 
     await client.cancelAgentTurn("turn-stop");
     const stopped = await client.streamScopedTurn(thread.id, "Wait", "turn-stop", () => {});
-    expect(stopped[stopped.length - 1]?.content).toBe("Preview reply. [stopped]");
+    const lastStopped = stopped[stopped.length - 1];
+    expect(lastStopped?.content).toBe("Preview reply.");
+    expect(lastStopped?.stopped).toBe(true);
 
     const room = await client.createRoom("War Room", "Planning");
     const agents = await client.listAgents();
@@ -174,14 +176,16 @@ describe("createPreviewDeskClient", () => {
       fromAgentId: null,
       turnId: "room-2",
       onEvent: () => {
-        second = client.roomSay({
-          roomId: room.id,
-          content: "Overlap",
-          agentIds: null,
-          fromAgentId: null,
-          turnId: "room-3",
-          onEvent: () => {},
-        });
+        if (!second) {
+          second = client.roomSay({
+            roomId: room.id,
+            content: "Overlap",
+            agentIds: null,
+            fromAgentId: null,
+            turnId: "room-3",
+            onEvent: () => {},
+          });
+        }
       },
     });
     await held;

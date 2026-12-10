@@ -3,6 +3,7 @@ name = "valdorian-desk"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.85"
+license = "MIT"
 description = "The brain of Valdorian Desk."
 
 [dependencies]

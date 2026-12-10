@@ -1,6 +1,18 @@
 import { Fragment, useState, type MouseEvent, type ReactNode } from "react";
-import { Brain, Check, ChevronDown, ChevronRight, Copy, Eye } from "lucide-react";
-import { parseMessageBlocks } from "./homelabModel";
+import {
+  AlertOctagon,
+  AlertTriangle,
+  Brain,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Copy,
+  Eye,
+  Info,
+  Lightbulb,
+  MessageSquareWarning,
+} from "lucide-react";
+import { parseMessageBlocks, type CalloutKind } from "./homelabModel";
 
 export type SplitThinkResult = {
   thoughts: string[];
@@ -8,40 +20,45 @@ export type SplitThinkResult = {
   thinkingOpen: boolean;
 };
 
-/** Extracts `<think>...</think>` or `<thinking>...</thinking>` blocks (closed or still streaming). */
+const MAX_HIGHLIGHT_MARKS = 200;
+
+/** Extracts `<think>...</think>` or `<thinking>...</thinking>` blocks in linear $O(N)$ time. */
 export function splitThinkBlocks(raw: string): SplitThinkResult {
   const thoughts: string[] = [];
   let answer = "";
   let thinkingOpen = false;
+  const lower = raw.toLowerCase();
+  // Guard against rare Unicode case-folding length shifts so offsets stay exact.
+  const canUseLowerIndex = lower.length === raw.length;
   let cursor = 0;
 
   while (cursor < raw.length) {
-    const lower = raw.slice(cursor).toLowerCase();
-    const openThink = lower.indexOf("<think>");
-    const openThinking = lower.indexOf("<thinking>");
-    let openOffset = -1;
+    const haystack = canUseLowerIndex ? lower : raw;
+    const openThink = haystack.indexOf("<think>", cursor);
+    const openThinking = haystack.indexOf("<thinking>", cursor);
+    let openIdx = -1;
     let openLen = 0;
     let closeTag = "";
 
     if (openThink !== -1 && (openThinking === -1 || openThink < openThinking)) {
-      openOffset = openThink;
+      openIdx = openThink;
       openLen = "<think>".length;
       closeTag = "</think>";
     } else if (openThinking !== -1) {
-      openOffset = openThinking;
+      openIdx = openThinking;
       openLen = "<thinking>".length;
       closeTag = "</thinking>";
     }
 
-    if (openOffset === -1) {
+    if (openIdx === -1) {
       answer += raw.slice(cursor);
       break;
     }
 
-    answer += raw.slice(cursor, cursor + openOffset);
-    const bodyStart = cursor + openOffset + openLen;
-    const closeRel = raw.slice(bodyStart).toLowerCase().indexOf(closeTag);
-    if (closeRel === -1) {
+    answer += raw.slice(cursor, openIdx);
+    const bodyStart = openIdx + openLen;
+    const closeIdx = haystack.indexOf(closeTag, bodyStart);
+    if (closeIdx === -1) {
       const body = raw.slice(bodyStart).trim();
       if (body.length > 0) {
         thoughts.push(body);
@@ -49,14 +66,81 @@ export function splitThinkBlocks(raw: string): SplitThinkResult {
       thinkingOpen = true;
       break;
     }
-    const body = raw.slice(bodyStart, bodyStart + closeRel).trim();
+    const body = raw.slice(bodyStart, closeIdx).trim();
     if (body.length > 0) {
       thoughts.push(body);
     }
-    cursor = bodyStart + closeRel + closeTag.length;
+    cursor = closeIdx + closeTag.length;
   }
 
   return { thoughts, answer: answer.trim(), thinkingOpen };
+}
+
+export type HighlightSegment = {
+  text: string;
+  matched: boolean;
+};
+
+/** Literal case-insensitive split capped to `maxMarks` matches (zero regex ReDoS, Unicode-safe). */
+export function splitHighlightSegments(
+  text: string,
+  query: string,
+  budget: { remaining: number },
+): HighlightSegment[] {
+  const needle = query.trim().toLowerCase();
+  if (needle.length === 0 || budget.remaining <= 0 || text.length === 0) {
+    return [{ text, matched: false }];
+  }
+  const lower = text.toLowerCase();
+  // If Unicode case-folding changed string length, fall back safely without misaligned offsets.
+  if (lower.length !== text.length) {
+    return [{ text, matched: false }];
+  }
+  const segments: HighlightSegment[] = [];
+  let cursor = 0;
+  while (cursor < text.length && budget.remaining > 0) {
+    const hit = lower.indexOf(needle, cursor);
+    if (hit === -1) {
+      break;
+    }
+    if (hit > cursor) {
+      segments.push({ text: text.slice(cursor, hit), matched: false });
+    }
+    segments.push({ text: text.slice(hit, hit + needle.length), matched: true });
+    budget.remaining -= 1;
+    cursor = hit + needle.length;
+  }
+  if (cursor < text.length) {
+    segments.push({ text: text.slice(cursor), matched: false });
+  }
+  return segments;
+}
+
+function renderHighlightedText(
+  text: string,
+  highlightQuery: string | undefined,
+  budget: { remaining: number },
+  keyPrefix: string,
+): ReactNode {
+  if (!highlightQuery || highlightQuery.trim().length === 0 || budget.remaining <= 0) {
+    return text;
+  }
+  const parts = splitHighlightSegments(text, highlightQuery, budget);
+  if (parts.length === 1 && !parts[0]?.matched) {
+    return text;
+  }
+  return parts.map((part, idx) =>
+    part.matched ? (
+      <mark
+        key={`${keyPrefix}-m-${idx}`}
+        className="rounded-xs bg-amber-300/70 px-0.5 text-foreground dark:bg-amber-500/40"
+      >
+        {part.text}
+      </mark>
+    ) : (
+      <Fragment key={`${keyPrefix}-t-${idx}`}>{part.text}</Fragment>
+    ),
+  );
 }
 
 function ThoughtDisclosure({
@@ -106,7 +190,9 @@ export function isSafeHttpUrl(raw: string): boolean {
 
 function renderInline(
   text: string,
-  onLinkClick?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void,
+  onLinkClick: ((href: string, event: MouseEvent<HTMLAnchorElement>) => void) | undefined,
+  highlightQuery: string | undefined,
+  budget: { remaining: number },
 ): ReactNode[] {
   const out: ReactNode[] = [];
   let i = 0;
@@ -121,7 +207,7 @@ function renderInline(
             key={key}
             className="rounded bg-muted px-1 py-0.5 font-mono text-[11px] text-foreground"
           >
-            {text.slice(i + 1, end)}
+            {renderHighlightedText(text.slice(i + 1, end), highlightQuery, budget, `c-${key}`)}
           </code>,
         );
         key += 1;
@@ -134,7 +220,7 @@ function renderInline(
       if (end > i + 2) {
         out.push(
           <strong key={key} className="font-semibold">
-            {text.slice(i + 2, end)}
+            {renderHighlightedText(text.slice(i + 2, end), highlightQuery, budget, `b-${key}`)}
           </strong>,
         );
         key += 1;
@@ -165,7 +251,7 @@ function renderInline(
                 }
                 className="underline underline-offset-2 hover:opacity-80"
               >
-                {label}
+                {renderHighlightedText(label, highlightQuery, budget, `a-${key}`)}
               </a>,
             );
             key += 1;
@@ -189,11 +275,60 @@ function renderInline(
     if (nextLink > i && nextLink < nextSpecial) {
       nextSpecial = nextLink;
     }
-    out.push(<Fragment key={key}>{text.slice(i, nextSpecial)}</Fragment>);
+    out.push(
+      <Fragment key={key}>
+        {renderHighlightedText(text.slice(i, nextSpecial), highlightQuery, budget, `p-${key}`)}
+      </Fragment>,
+    );
     key += 1;
     i = nextSpecial;
   }
   return out;
+}
+
+function calloutMeta(kind: CalloutKind): {
+  label: string;
+  containerClass: string;
+  titleClass: string;
+  icon: ReactNode;
+} {
+  switch (kind) {
+    case "TIP":
+      return {
+        label: "Tip",
+        containerClass: "border-emerald-500/50 bg-emerald-500/8",
+        titleClass: "text-emerald-700 dark:text-emerald-300",
+        icon: <Lightbulb size={12} aria-hidden="true" />,
+      };
+    case "IMPORTANT":
+      return {
+        label: "Important",
+        containerClass: "border-violet-500/50 bg-violet-500/8",
+        titleClass: "text-violet-700 dark:text-violet-300",
+        icon: <MessageSquareWarning size={12} aria-hidden="true" />,
+      };
+    case "WARNING":
+      return {
+        label: "Warning",
+        containerClass: "border-amber-500/60 bg-amber-500/10",
+        titleClass: "text-amber-700 dark:text-amber-300",
+        icon: <AlertTriangle size={12} aria-hidden="true" />,
+      };
+    case "CAUTION":
+      return {
+        label: "Caution",
+        containerClass: "border-destructive/60 bg-destructive/10",
+        titleClass: "text-destructive",
+        icon: <AlertOctagon size={12} aria-hidden="true" />,
+      };
+    default:
+      return {
+        label: "Note",
+        containerClass: "border-sky-500/50 bg-sky-500/8",
+        titleClass: "text-sky-700 dark:text-sky-300",
+        icon: <Info size={12} aria-hidden="true" />,
+      };
+  }
 }
 
 function isPreviewableLang(lang: string): boolean {
@@ -205,10 +340,14 @@ function CodeBlock({
   lang,
   text,
   onPreview,
+  highlightQuery,
+  budget,
 }: {
   lang: string;
   text: string;
   onPreview?: (lang: string, content: string) => void;
+  highlightQuery?: string;
+  budget: { remaining: number };
 }) {
   const [copied, setCopied] = useState(false);
 
@@ -248,7 +387,7 @@ function CodeBlock({
         </div>
       </div>
       <pre className="overflow-x-auto p-2.5 font-mono text-[11px] leading-relaxed text-foreground">
-        <code>{text}</code>
+        <code>{renderHighlightedText(text, highlightQuery, budget, "code")}</code>
       </pre>
     </div>
   );
@@ -258,13 +397,16 @@ export function ChatMessageBody({
   content,
   onPreview,
   onLinkClick,
+  highlightQuery,
 }: {
   content: string;
   onPreview?: (lang: string, content: string) => void;
   onLinkClick?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void;
+  highlightQuery?: string;
 }) {
   const { thoughts, answer, thinkingOpen } = splitThinkBlocks(content);
   const blocks = parseMessageBlocks(answer);
+  const budget = { remaining: MAX_HIGHLIGHT_MARKS };
   if (blocks.length === 0 && thoughts.length === 0) {
     return null;
   }
@@ -281,7 +423,7 @@ export function ChatMessageBody({
                 : "text-xs font-semibold";
           return (
             <p key={`h-${index}`} className={sizeClass}>
-              {renderInline(block.text, onLinkClick)}
+              {renderInline(block.text, onLinkClick, highlightQuery, budget)}
             </p>
           );
         }
@@ -292,6 +434,8 @@ export function ChatMessageBody({
               lang={block.lang}
               text={block.text}
               onPreview={onPreview}
+              highlightQuery={highlightQuery}
+              budget={budget}
             />
           );
         }
@@ -309,7 +453,7 @@ export function ChatMessageBody({
                         key={`th-${hIdx}`}
                         className="border-b border-border px-2.5 py-1.5 font-semibold"
                       >
-                        {renderInline(header, onLinkClick)}
+                        {renderInline(header, onLinkClick, highlightQuery, budget)}
                       </th>
                     ))}
                   </tr>
@@ -319,7 +463,7 @@ export function ChatMessageBody({
                     <tr key={`tr-${rIdx}`} className="border-b border-border/50 last:border-b-0">
                       {block.headers.map((_, cIdx) => (
                         <td key={`td-${cIdx}`} className="px-2.5 py-1.5">
-                          {renderInline(row[cIdx] ?? "", onLinkClick)}
+                          {renderInline(row[cIdx] ?? "", onLinkClick, highlightQuery, budget)}
                         </td>
                       ))}
                     </tr>
@@ -329,13 +473,32 @@ export function ChatMessageBody({
             </div>
           );
         }
+        if (block.kind === "callout") {
+          const meta = calloutMeta(block.callout);
+          return (
+            <div
+              key={`callout-${index}`}
+              className={`rounded-[var(--desk-radius)] border border-l-4 px-3 py-2 ${meta.containerClass}`}
+            >
+              <div className={`mb-1 flex items-center gap-1.5 text-[11px] font-semibold ${meta.titleClass}`}>
+                {meta.icon}
+                <span>{meta.label}</span>
+              </div>
+              {block.text.length > 0 ? (
+                <div className="whitespace-pre-wrap break-words text-xs text-foreground">
+                  {renderInline(block.text, onLinkClick, highlightQuery, budget)}
+                </div>
+              ) : null}
+            </div>
+          );
+        }
         if (block.kind === "blockquote") {
           return (
             <blockquote
               key={`q-${index}`}
               className="border-l-2 border-primary/50 pl-2.5 italic opacity-90"
             >
-              {renderInline(block.text, onLinkClick)}
+              {renderInline(block.text, onLinkClick, highlightQuery, budget)}
             </blockquote>
           );
         }
@@ -347,7 +510,7 @@ export function ChatMessageBody({
             <ol key={`ol-${index}`} className="list-decimal space-y-0.5 pl-4">
               {block.items.map((item, itemIdx) => (
                 <li key={`ol-item-${itemIdx}`} className="break-words">
-                  {renderInline(item, onLinkClick)}
+                  {renderInline(item, onLinkClick, highlightQuery, budget)}
                 </li>
               ))}
             </ol>
@@ -358,7 +521,7 @@ export function ChatMessageBody({
             <ul key={`list-${index}`} className="list-disc space-y-0.5 pl-4">
               {block.items.map((item, itemIdx) => (
                 <li key={`item-${itemIdx}`} className="break-words">
-                  {renderInline(item, onLinkClick)}
+                  {renderInline(item, onLinkClick, highlightQuery, budget)}
                 </li>
               ))}
             </ul>
@@ -366,7 +529,7 @@ export function ChatMessageBody({
         }
         return (
           <p key={`p-${index}`} className="whitespace-pre-wrap break-words">
-            {renderInline(block.text)}
+            {renderInline(block.text, onLinkClick, highlightQuery, budget)}
           </p>
         );
       })}

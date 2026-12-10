@@ -88,7 +88,8 @@ impl Store {
         let mut statement = self
             .conn
             .prepare(
-                "SELECT id, thread_id, role, content, created_at
+                "SELECT id, thread_id, role, content, created_at,
+                        reasoning, tool_calls_json, prompt_tokens, completion_tokens, elapsed_ms, stopped
                  FROM scoped_messages
                  WHERE thread_id = ?1
                  ORDER BY id",
@@ -96,12 +97,20 @@ impl Store {
             .map_err(|err| err.to_string())?;
         let rows = statement
             .query_map([thread_id], |row| {
+                let raw_tools: Option<String> = row.get(6)?;
+                let stopped: i64 = row.get(10)?;
                 Ok(ScopedMessage {
                     id: row.get(0)?,
                     thread_id: row.get(1)?,
                     role: row.get(2)?,
                     content: row.get(3)?,
                     created_at: row.get(4)?,
+                    reasoning: row.get(5)?,
+                    tool_calls: super::parse_tool_calls_json(raw_tools),
+                    prompt_tokens: row.get(7)?,
+                    completion_tokens: row.get(8)?,
+                    elapsed_ms: row.get(9)?,
+                    stopped: stopped != 0,
                 })
             })
             .map_err(|err| err.to_string())?;
@@ -116,15 +125,99 @@ impl Store {
         role: &str,
         content: &str,
     ) -> Result<(), String> {
+        self.append_scoped_message_with_meta(
+            thread_id,
+            role,
+            content,
+            &super::TurnMetadata::default(),
+        )
+        .map(|_| ())
+    }
+
+    /// Append one scoped message along with its Turn Record metadata.
+    pub fn append_scoped_message_with_meta(
+        &self,
+        thread_id: i64,
+        role: &str,
+        content: &str,
+        meta: &super::TurnMetadata,
+    ) -> Result<ScopedMessage, String> {
+        super::validate_message_role(role)?;
+        super::validate_message_content(role, content, meta)?;
+        self.scoped_thread(thread_id)?;
+        let (reasoning, tool_calls_json, prompt_tokens, completion_tokens, elapsed_ms, stopped) =
+            super::normalize_turn_metadata(meta);
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|err| err.to_string())?;
+        tx.execute(
+            "INSERT INTO scoped_messages (
+                thread_id, role, content, created_at,
+                reasoning, tool_calls_json, prompt_tokens, completion_tokens, elapsed_ms, stopped
+             )
+             VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                thread_id,
+                role,
+                content,
+                reasoning,
+                tool_calls_json,
+                prompt_tokens,
+                completion_tokens,
+                elapsed_ms,
+                stopped
+            ],
+        )
+        .map_err(|err| err.to_string())?;
+        let inserted_id = tx.last_insert_rowid();
+        tx.execute(
+            "UPDATE scoped_threads
+             SET updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+             WHERE id = ?1",
+            [thread_id],
+        )
+        .map_err(|err| err.to_string())?;
+        tx.commit().map_err(|err| err.to_string())?;
+
+        self.conn
+            .query_row(
+                "SELECT id, thread_id, role, content, created_at,
+                        reasoning, tool_calls_json, prompt_tokens, completion_tokens, elapsed_ms, stopped
+                 FROM scoped_messages
+                 WHERE id = ?1",
+                [inserted_id],
+                |row| {
+                    let raw_tools: Option<String> = row.get(6)?;
+                    let stopped: i64 = row.get(10)?;
+                    Ok(ScopedMessage {
+                        id: row.get(0)?,
+                        thread_id: row.get(1)?,
+                        role: row.get(2)?,
+                        content: row.get(3)?,
+                        created_at: row.get(4)?,
+                        reasoning: row.get(5)?,
+                        tool_calls: super::parse_tool_calls_json(raw_tools),
+                        prompt_tokens: row.get(7)?,
+                        completion_tokens: row.get(8)?,
+                        elapsed_ms: row.get(9)?,
+                        stopped: stopped != 0,
+                    })
+                },
+            )
+            .map_err(|err| err.to_string())
+    }
+
+    /// Clear local messages on a scoped drawer thread while preserving its Hermes session id.
+    pub fn clear_scoped_thread_messages(&self, thread_id: i64) -> Result<(), String> {
         self.scoped_thread(thread_id)?;
         let tx = self
             .conn
             .unchecked_transaction()
             .map_err(|err| err.to_string())?;
         tx.execute(
-            "INSERT INTO scoped_messages (thread_id, role, content, created_at)
-             VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-            params![thread_id, role, content],
+            "DELETE FROM scoped_messages WHERE thread_id = ?1",
+            [thread_id],
         )
         .map_err(|err| err.to_string())?;
         tx.execute(

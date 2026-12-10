@@ -1,7 +1,9 @@
 import type {
+  ActiveTurnSnapshot,
   AgentMessage,
   AgentStreamPayload,
   AgentSummary,
+  ApprovalDecisionResult,
   BoardCard,
   BoardColumn,
   BoardGroup,
@@ -235,6 +237,7 @@ export interface DeskClient {
     content: string,
     turnId: string,
     onEvent: (event: AgentStreamPayload) => void,
+    options?: { skipUserAppend?: boolean },
   ): Promise<AgentMessage[]>;
   listRooms(): Promise<RoomSummary[]>;
   createRoom(name: string, description: string): Promise<RoomSummary>;
@@ -254,6 +257,7 @@ export interface DeskClient {
     fromAgentId: number | null;
     turnId: string;
     onEvent: (event: AgentStreamPayload) => void;
+    skipUserAppend?: boolean;
   }): Promise<RoomSayResult>;
   openScopedThread(scopeType: ScopeType, scopeId: string, agentId: number): Promise<ScopedThread>;
   scopedThread(threadId: number): Promise<ScopedThread>;
@@ -265,6 +269,7 @@ export interface DeskClient {
     turnId: string,
     onEvent: (event: AgentStreamPayload) => void,
     midnight?: { optIn: boolean; offsetEastSeconds: number },
+    options?: { skipUserAppend?: boolean },
   ): Promise<ScopedMessage[]>;
   settleTalkMidnight(
     threadId: number,
@@ -272,6 +277,16 @@ export interface DeskClient {
     offsetEastSeconds: number,
   ): Promise<ScopedMessage[]>;
   cancelAgentTurn(turnId: string): Promise<void>;
+  hermesRespondApproval(
+    turnId: string,
+    runId: string,
+    approvalId: string,
+    decision: "once" | "deny",
+  ): Promise<ApprovalDecisionResult>;
+  listActiveTurns(): Promise<ActiveTurnSnapshot[]>;
+  clearScopedMessages(threadId: number): Promise<void>;
+  clearAgentMessages(agentId: number): Promise<void>;
+  clearRoomMessages(roomId: number): Promise<void>;
 
   // Updater
   updateStatus(): Promise<UpdateStatusInfo>;

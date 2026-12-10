@@ -166,12 +166,57 @@ export type HermesProfileProbe = {
   error: string | null;
 };
 
+export type PersistedToolCall = {
+  id: string;
+  name: string;
+  status: "running" | "ok" | "error";
+  summary: string | null;
+  duration_ms: number | null;
+};
+
+export type ApprovalRequestPayload = {
+  approval_id: string;
+  run_id: string;
+  agent_name: string;
+  host_label: string;
+  tool: string;
+  risk: string;
+  command: string;
+  description: string;
+  choices: ("once" | "deny")[];
+  expires_at_ms: number;
+};
+
+export type ApprovalDecisionResult = {
+  status: "applied" | "expired";
+  choice: "once" | "deny" | "expired";
+  message: string | null;
+};
+
+export type ActiveTurnSnapshot = {
+  turn_id: string;
+  target_key: string;
+  agent_id: number;
+  agent_name: string;
+  started_at_ms: number;
+  content: string;
+  reasoning: string;
+  tool_calls: PersistedToolCall[];
+  pending_approval: ApprovalRequestPayload | null;
+};
+
 export type AgentMessage = {
   id: number;
   agent_id: number;
   role: string;
   content: string;
   created_at: string;
+  reasoning?: string | null;
+  tool_calls?: PersistedToolCall[];
+  prompt_tokens?: number | null;
+  completion_tokens?: number | null;
+  elapsed_ms?: number | null;
+  stopped?: boolean;
 };
 
 export type RoomSummary = {
@@ -198,6 +243,12 @@ export type RoomMessage = {
   speaker: string;
   content: string;
   created_at: string;
+  reasoning?: string | null;
+  tool_calls?: PersistedToolCall[];
+  prompt_tokens?: number | null;
+  completion_tokens?: number | null;
+  elapsed_ms?: number | null;
+  stopped?: boolean;
 };
 
 export type RoomSayResult = {
@@ -225,14 +276,28 @@ export type ScopedMessage = {
   role: string;
   content: string;
   created_at: string;
+  reasoning?: string | null;
+  tool_calls?: PersistedToolCall[];
+  prompt_tokens?: number | null;
+  completion_tokens?: number | null;
+  elapsed_ms?: number | null;
+  stopped?: boolean;
 };
 
 export type AgentStreamPayload = {
   turn_id: string;
+  target_key?: string;
+  seq?: number;
+  agent_name?: string | null;
   kind: string;
   text: string;
   prompt_tokens: number;
   completion_tokens: number;
+  tool_call?: PersistedToolCall | null;
+  approval?: ApprovalRequestPayload | null;
+  approval_id?: string | null;
+  approval_choice?: "once" | "deny" | "expired" | null;
+  stopped?: boolean | null;
 };
 
 export type BookSourceKind = "manual" | "url" | "pdf" | "epub" | "md";

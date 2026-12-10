@@ -1477,50 +1477,70 @@ export function createPreviewDeskClient(): DeskClient {
         .map((line) => ({ ...line }));
     },
 
-    async streamAgentChat(agentId, content, turnId, onEvent) {
+    async streamAgentChat(agentId, content, turnId, onEvent, options) {
       const agent = requireAgent(agentId);
+      const skipUserAppend = options?.skipUserAppend === true;
       const text = content.trim();
-      if (text.length === 0) {
+      if (!skipUserAppend && text.length === 0) {
         throw new Error("Say something.");
       }
-      try {
-      const user: AgentMessage = {
-        id: nextAgentLineId,
-        agent_id: agentId,
-        role: "user",
-        content: text,
-        created_at: nowStamp(),
+      const targetKey = `agent:${agentId}`;
+      let seq = 0;
+      const emit = (payload: Parameters<typeof onEvent>[0]) => {
+        seq += 1;
+        const stamped = payload.seq === undefined ? { ...payload, seq } : payload;
+        onEvent(stamped);
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("desk:preview-agent-stream", { detail: stamped }));
+        }
       };
-      nextAgentLineId += 1;
-      agentLines = [...agentLines, user];
-      const reply = cancelledTurns.has(turnId) ? "[stopped]" : `Reply from ${agent.name}`;
-      if (!cancelledTurns.has(turnId)) {
-        onEvent({
+      try {
+        if (!skipUserAppend) {
+          const user: AgentMessage = {
+            id: nextAgentLineId,
+            agent_id: agentId,
+            role: "user",
+            content: text,
+            created_at: nowStamp(),
+          };
+          nextAgentLineId += 1;
+          agentLines = [...agentLines, user];
+        }
+        const stopped = cancelledTurns.has(turnId);
+        const reply = `Reply from ${agent.name}`;
+        if (!stopped) {
+          emit({
+            turn_id: turnId,
+            target_key: targetKey,
+            agent_name: agent.name,
+            kind: "delta",
+            text: reply,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+          });
+        }
+        const assistant: AgentMessage = {
+          id: nextAgentLineId,
+          agent_id: agentId,
+          role: "assistant",
+          content: reply,
+          created_at: nowStamp(),
+          stopped,
+        };
+        nextAgentLineId += 1;
+        agentLines = [...agentLines, assistant];
+        emit({
           turn_id: turnId,
-          kind: "delta",
-          text: reply,
+          target_key: targetKey,
+          kind: "done",
+          text: "",
           prompt_tokens: 0,
           completion_tokens: 0,
+          stopped,
         });
-      }
-      const stored = cancelledTurns.has(turnId) ? `${reply === "[stopped]" ? "" : reply}`.trimEnd() : reply;
-      const assistantText = cancelledTurns.has(turnId)
-        ? stored.length === 0
-          ? "[stopped]"
-          : `${stored} [stopped]`
-        : reply;
-      const assistant: AgentMessage = {
-        id: nextAgentLineId,
-        agent_id: agentId,
-        role: "assistant",
-        content: assistantText,
-        created_at: nowStamp(),
-      };
-      nextAgentLineId += 1;
-      agentLines = [...agentLines, assistant];
-      return agentLines
-        .filter((line) => line.agent_id === agentId)
-        .map((line) => ({ ...line }));
+        return agentLines
+          .filter((line) => line.agent_id === agentId)
+          .map((line) => ({ ...line }));
       } finally {
         cancelledTurns.delete(turnId);
       }
@@ -1659,9 +1679,19 @@ export function createPreviewDeskClient(): DeskClient {
       if (!rooms.some((room) => room.id === input.roomId)) {
         throw new Error(`No room with id ${input.roomId}`);
       }
+      const targetKey = `room:${input.roomId}`;
+      let seq = 0;
+      const emit = (payload: Parameters<typeof input.onEvent>[0]) => {
+        seq += 1;
+        const stamped = payload.seq === undefined ? { ...payload, seq } : payload;
+        input.onEvent(stamped);
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("desk:preview-agent-stream", { detail: stamped }));
+        }
+      };
       roomLocks.add(input.roomId);
       try {
-        if (input.fromAgentId === null) {
+        if (input.fromAgentId === null && input.skipUserAppend !== true) {
           const text = input.content.trim();
           if (text.length === 0) {
             throw new Error("Say something.");
@@ -1704,15 +1734,25 @@ export function createPreviewDeskClient(): DeskClient {
             stopped = true;
             break;
           }
-          const reply = `Reply from ${agent.name}`;
-          input.onEvent({
+          emit({
             turn_id: input.turnId,
+            target_key: targetKey,
+            agent_name: agent.name,
+            kind: "speaker_start",
+            text: "",
+            prompt_tokens: 0,
+            completion_tokens: 0,
+          });
+          const reply = `Reply from ${agent.name}`;
+          emit({
+            turn_id: input.turnId,
+            target_key: targetKey,
+            agent_name: agent.name,
             kind: "delta",
             text: reply,
             prompt_tokens: 0,
             completion_tokens: 0,
           });
-          const content = cancelledTurns.has(input.turnId) ? `${reply} [stopped]` : reply;
           if (cancelledTurns.has(input.turnId)) {
             stopped = true;
           }
@@ -1723,21 +1763,43 @@ export function createPreviewDeskClient(): DeskClient {
               room_id: input.roomId,
               role: "assistant",
               speaker: agent.name,
-              content,
+              content: reply,
               created_at: nowStamp(),
+              stopped,
             },
           ];
           nextRoomLineId += 1;
+          emit({
+            turn_id: input.turnId,
+            target_key: targetKey,
+            agent_name: agent.name,
+            kind: "step_done",
+            text: "",
+            prompt_tokens: 0,
+            completion_tokens: 0,
+          });
           if (stopped) {
             break;
           }
         }
-        return {
+        const outcome = {
           messages: roomThreadSync(input.roomId),
           failed_agent_id: null,
           error: null,
           stopped,
         };
+        roomLocks.delete(input.roomId);
+        cancelledTurns.delete(input.turnId);
+        emit({
+          turn_id: input.turnId,
+          target_key: targetKey,
+          kind: "done",
+          text: "",
+          prompt_tokens: 0,
+          completion_tokens: 0,
+          stopped,
+        });
+        return outcome;
       } finally {
         roomLocks.delete(input.roomId);
         cancelledTurns.delete(input.turnId);
@@ -1823,56 +1885,80 @@ export function createPreviewDeskClient(): DeskClient {
         .map((line) => ({ ...line }));
     },
 
-    async streamScopedTurn(threadId, content, turnId, onEvent, midnight) {
+    async streamScopedTurn(threadId, content, turnId, onEvent, midnight, options) {
       const thread = threads.find((item) => item.id === threadId);
       if (!thread) {
         throw new Error(`No scoped thread with id ${threadId}`);
       }
+      const skipUserAppend = options?.skipUserAppend === true;
       const text = content.trim();
-      if (text.length === 0) {
+      if (!skipUserAppend && text.length === 0) {
         throw new Error("Say something.");
       }
+      const targetKey = `drawer:${threadId}`;
+      let seq = 0;
+      const emit = (payload: Parameters<typeof onEvent>[0]) => {
+        seq += 1;
+        const stamped = payload.seq === undefined ? { ...payload, seq } : payload;
+        onEvent(stamped);
+        if (typeof window !== "undefined") {
+          window.dispatchEvent(new CustomEvent("desk:preview-agent-stream", { detail: stamped }));
+        }
+      };
       try {
-      notePreviewDivider(threadId, midnight);
-      scopedLines = [
-        ...scopedLines,
-        {
-          id: nextScopedLineId,
-          thread_id: threadId,
-          role: "user",
-          content: text,
-          created_at: nowStamp(),
-        },
-      ];
-      nextScopedLineId += 1;
-      const reply = "Preview reply.";
-      if (!cancelledTurns.has(turnId)) {
-        onEvent({
+        notePreviewDivider(threadId, midnight);
+        if (!skipUserAppend) {
+          scopedLines = [
+            ...scopedLines,
+            {
+              id: nextScopedLineId,
+              thread_id: threadId,
+              role: "user",
+              content: text,
+              created_at: nowStamp(),
+            },
+          ];
+          nextScopedLineId += 1;
+        }
+        const stopped = cancelledTurns.has(turnId);
+        const reply = "Preview reply.";
+        if (!stopped) {
+          emit({
+            turn_id: turnId,
+            target_key: targetKey,
+            kind: "delta",
+            text: reply,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+          });
+        }
+        scopedLines = [
+          ...scopedLines,
+          {
+            id: nextScopedLineId,
+            thread_id: threadId,
+            role: "assistant",
+            content: reply,
+            created_at: nowStamp(),
+            stopped,
+          },
+        ];
+        nextScopedLineId += 1;
+        threads = threads.map((item) =>
+          item.id === threadId ? { ...item, updated_at: nowStamp() } : item,
+        );
+        emit({
           turn_id: turnId,
-          kind: "delta",
-          text: reply,
+          target_key: targetKey,
+          kind: "done",
+          text: "",
           prompt_tokens: 0,
           completion_tokens: 0,
+          stopped,
         });
-      }
-      const assistantText = cancelledTurns.has(turnId) ? `${reply} [stopped]` : reply;
-      scopedLines = [
-        ...scopedLines,
-        {
-          id: nextScopedLineId,
-          thread_id: threadId,
-          role: "assistant",
-          content: cancelledTurns.has(turnId) && reply.length === 0 ? "[stopped]" : assistantText,
-          created_at: nowStamp(),
-        },
-      ];
-      nextScopedLineId += 1;
-      threads = threads.map((item) =>
-        item.id === threadId ? { ...item, updated_at: nowStamp() } : item,
-      );
-      return scopedLines
-        .filter((line) => line.thread_id === threadId)
-        .map((line) => ({ ...line }));
+        return scopedLines
+          .filter((line) => line.thread_id === threadId)
+          .map((line) => ({ ...line }));
       } finally {
         cancelledTurns.delete(turnId);
       }
@@ -1880,6 +1966,38 @@ export function createPreviewDeskClient(): DeskClient {
 
     async cancelAgentTurn(turnId) {
       cancelledTurns.add(turnId);
+    },
+
+    async hermesRespondApproval(_turnId, _runId, _approvalId, decision) {
+      return {
+        status: "applied",
+        choice: decision,
+        message: null,
+      };
+    },
+
+    async listActiveTurns() {
+      return [];
+    },
+
+    async clearScopedMessages(threadId) {
+      const thread = threads.find((item) => item.id === threadId);
+      if (!thread) {
+        throw new Error(`No scoped thread with id ${threadId}`);
+      }
+      scopedLines = scopedLines.filter((line) => line.thread_id !== threadId);
+    },
+
+    async clearAgentMessages(agentId) {
+      requireAgent(agentId);
+      agentLines = agentLines.filter((line) => line.agent_id !== agentId);
+    },
+
+    async clearRoomMessages(roomId) {
+      if (!rooms.some((room) => room.id === roomId)) {
+        throw new Error(`No room with id ${roomId}`);
+      }
+      roomLines = roomLines.filter((line) => line.room_id !== roomId);
     },
 
     async updateStatus() {
