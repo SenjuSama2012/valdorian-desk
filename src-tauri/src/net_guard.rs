@@ -5,7 +5,7 @@ use std::time::Duration;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use url::{Host, Url};
 
-/// Returns true if `v4` is in RFC 6598 CGNAT (`100.64.0.0/10` — Tailscale / NetBird).
+/// Returns true if `v4` is in the RFC 6598 CGNAT shared address space (Tailscale / NetBird).
 pub fn is_rfc6598_cgnat(v4: Ipv4Addr) -> bool {
     let o = v4.octets();
     o[0] == 100 && (o[1] & 0b1100_0000) == 64

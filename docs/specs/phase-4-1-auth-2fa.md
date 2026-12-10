@@ -221,7 +221,7 @@ Consolidate URL/IP validation in `src-tauri/src/net_guard.rs` (avoiding a 5th du
 - **DNS-rebinding defense:** Implement a custom `reqwest::dns::Resolve` that resolves the host, unwraps IPv4-mapped IPv6 (`::ffff:0:0/96`), and validates **every resolved `IpAddr`** before connecting:
   - Always reject unspecified (`0.0.0.0/8`, `::`), link-local/metadata (`169.254.0.0/16`, `fe80::/10`), multicast, and broadcast.
   - Require `https://` for any public IP/domain (and reject `https://` DNS resolutions that land on loopback/private IPs unless `allow_local_http` is set, protecting local Desk MCP / Hermes listeners from DNS rebinding!).
-  - Allow `http://` **only** when `allow_local_http == true` AND every resolved IP is loopback (`127.0.0.0/8`, `::1`), RFC 6598 CGNAT (`100.64.0.0/10` — Tailscale & NetBird), or RFC 1918 LAN (`10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`) (reject IPv6 ULA `fc00::/7` unless explicitly loopback).
+  - Allow `http://` **only** when `allow_local_http == true` AND every resolved IP is loopback (`127.0.0.0/8`, `::1`), RFC 6598 CGNAT (Tailscale & NetBird shared address space), or RFC 1918 private LAN space (reject IPv6 ULA `fc00::/7` unless explicitly loopback).
 - Construct `reqwest::Client` with `redirect::Policy::none()` and `.no_proxy()` (preventing ambient `HTTP_PROXY`/`HTTPS_PROXY` env vars from bypassing `net_guard.rs` or diverting `Authorization` headers).
 
 ### 4.2 Token Custody, Keychain & Single-Flight Refresh (`src-tauri/src/auth.rs`)

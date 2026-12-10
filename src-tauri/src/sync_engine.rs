@@ -408,7 +408,7 @@ impl SyncEngineState {
                 }
 
                 cur_seq = page.next_cursor;
-                let now_iso = chrono_like_utc_now();
+                let now_iso = crate::diagnostics::utc_stamp();
                 with_store(&mut |store| store.set_sync_cursor(cur_seq, &now_iso, &last_hlc))?;
                 if !page.has_more {
                     break;
@@ -534,7 +534,7 @@ impl SyncEngineState {
                 }
             }
 
-            let now_iso = chrono_like_utc_now();
+            let now_iso = crate::diagnostics::utc_stamp();
             with_store(&mut |store| store.set_sync_cursor(cur_seq, &now_iso, &last_hlc))?;
             Ok(changed)
         })()
@@ -548,9 +548,4 @@ impl SyncEngineState {
         }
         result
     }
-}
-
-fn chrono_like_utc_now() -> String {
-    let secs = crate::auth::now_unix();
-    format!("{secs}")
 }

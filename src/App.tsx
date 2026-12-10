@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from "react-router";
 import "./App.css";
 import { AppLockOverlay } from "./components/AppLockOverlay";
 import { desk, deskBridge, type AuthStatusDto, type OnboardingStateDto } from "./desk";
+import { sanitizeDiagnosticsText } from "./diagnosticsFormat";
 import { Home } from "./Home";
 import { McpApprovalHost } from "./McpApprovalHost";
 import { OnboardingWizard } from "./onboarding/OnboardingWizard";
@@ -67,6 +68,7 @@ function RoomRoute({ id }: { id: string }) {
 
 type BootPhase =
   | { kind: "loading" }
+  | { kind: "error"; message: string }
   | { kind: "locked"; auth: AuthStatusDto }
   | { kind: "onboarding"; auth: AuthStatusDto; onboarding: OnboardingStateDto }
   | { kind: "ready"; auth: AuthStatusDto };
@@ -88,26 +90,11 @@ export default function App() {
         return;
       }
       setBoot({ kind: "ready", auth });
-    } catch {
-      // Fallback safely to ready local-only if preview/bootstrap fails unexpectedly
+    } catch (err) {
+      const raw = err instanceof Error ? err.message : String(err);
       setBoot({
-        kind: "ready",
-        auth: {
-          signed_in: false,
-          needs_reauth: false,
-          server_url: "",
-          account_id: "",
-          username: "",
-          is_owner: false,
-          totp_enabled: false,
-          device_id: "",
-          device_name: "",
-          using_local_http: false,
-          keychain_available: true,
-          local_lock_enabled: false,
-          local_lock_timeout_secs: 0,
-          is_locked: false,
-        },
+        kind: "error",
+        message: sanitizeDiagnosticsText(raw) || "Unable to verify Desk startup state.",
       });
     }
   }, []);
@@ -196,6 +183,7 @@ export default function App() {
       }
     };
     document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("focus", checkIdle);
     const interval = window.setInterval(checkIdle, 15_000);
 
     return () => {
@@ -203,6 +191,7 @@ export default function App() {
         window.removeEventListener(evt, recordActivity);
       }
       document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("focus", checkIdle);
       window.clearInterval(interval);
     };
   }, [localLockEnabled, isLocked, idleTimeoutSecs, handleLockNow]);
@@ -212,6 +201,27 @@ export default function App() {
       <div className="flex min-h-screen items-center justify-center bg-background text-xs text-muted-foreground">
         Starting Valdorian Desk…
       </div>
+    );
+  }
+
+  if (boot.kind === "error") {
+    return (
+      <main className="flex min-h-screen flex-col items-center justify-center gap-3 bg-background p-6 text-center">
+        <div role="alert" className="max-w-md space-y-2 rounded-lg border border-destructive/40 bg-destructive/10 p-4">
+          <h1 className="text-sm font-semibold text-foreground">Unable to start Valdorian Desk</h1>
+          <p className="text-xs text-destructive">{boot.message}</p>
+          <button
+            type="button"
+            onClick={() => {
+              setBoot({ kind: "loading" });
+              void loadBootState();
+            }}
+            className="mt-2 inline-flex items-center rounded-[var(--desk-radius)] border border-border bg-card px-3 py-1.5 text-xs font-medium text-foreground hover:bg-accent"
+          >
+            Retry
+          </button>
+        </div>
+      </main>
     );
   }
 

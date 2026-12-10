@@ -62,36 +62,25 @@ export function OnboardingWizard({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  // Move focus to active step heading on step change
+  // Move focus to active step heading on step change (DOM side-effect only)
   useEffect(() => {
     headingRef.current?.focus();
+  }, [step]);
+
+  function goToStep(next: OnboardingStep) {
     setError(null);
-  }, [step]);
-
-  // Scrub secrets on step leave or unmount
-  useEffect(() => {
-    if (step !== 2) {
+    if (next !== 2) {
       setRecoveryKey(null);
       setSpotInput("");
       setImportKeyInput("");
     }
-    if (step !== 3) {
+    if (next !== 3) {
       setRemoteApiKey("");
       setPairingCode(null);
       setPairingPrompt(null);
     }
-  }, [step]);
-
-  useEffect(() => {
-    return () => {
-      setRecoveryKey(null);
-      setSpotInput("");
-      setImportKeyInput("");
-      setRemoteApiKey("");
-      setPairingCode(null);
-      setPairingPrompt(null);
-    };
-  }, []);
+    setStep(next);
+  }
 
   async function refreshSyncStatus() {
     try {
@@ -105,7 +94,7 @@ export function OnboardingWizard({
   async function handleSignedIn(nextAuth: AuthStatusDto) {
     setAuth(nextAuth);
     await refreshSyncStatus();
-    setStep(nextStepAfterAccount(nextAuth.signed_in));
+    goToStep(nextStepAfterAccount(nextAuth.signed_in));
   }
 
   async function handleGenerateKey() {
@@ -132,7 +121,7 @@ export function OnboardingWizard({
       const st = await desk.syncImportRecoveryKey(importKeyInput);
       setSyncStatus(st);
       setImportKeyInput("");
-      setStep(3);
+      goToStep(3);
     } catch (err) {
       setError(sanitizeDiagnosticsText(err instanceof Error ? err.message : String(err)));
     } finally {
@@ -296,7 +285,7 @@ export function OnboardingWizard({
                   </p>
                   <Button
                     onClick={() => {
-                      void refreshSyncStatus().then(() => setStep(2));
+                      void refreshSyncStatus().then(() => goToStep(2));
                     }}
                   >
                     Continue
@@ -305,7 +294,7 @@ export function OnboardingWizard({
               ) : (
                 <div className="space-y-4">
                   <div className="flex flex-wrap gap-2">
-                    <Button onClick={() => setStep(3)}>Start Local Only (Offline)</Button>
+                    <Button onClick={() => goToStep(3)}>Start Local Only (Offline)</Button>
                   </div>
                   <div className="border-t border-border pt-4">
                     <p className="mb-3 text-xs font-medium text-muted-foreground">
@@ -334,10 +323,10 @@ export function OnboardingWizard({
                     Your E2EE Sync Recovery Key is already loaded on this device.
                   </p>
                   <div className="flex gap-2">
-                    <Button variant="ghost" onClick={() => setStep(1)}>
+                    <Button variant="ghost" onClick={() => goToStep(1)}>
                       Back
                     </Button>
-                    <Button onClick={() => setStep(3)}>Continue</Button>
+                    <Button onClick={() => goToStep(3)}>Continue</Button>
                   </div>
                 </div>
               )}
@@ -351,7 +340,7 @@ export function OnboardingWizard({
                     <Button onClick={() => void handleGenerateKey()} disabled={busy}>
                       {busy ? "Generating…" : "Generate Sync Recovery Key"}
                     </Button>
-                    <Button variant="ghost" onClick={() => setStep(3)}>
+                    <Button variant="ghost" onClick={() => goToStep(3)}>
                       Skip for now
                     </Button>
                   </div>
@@ -398,7 +387,7 @@ export function OnboardingWizard({
                     />
                   </div>
                   <div className="flex justify-end">
-                    <Button disabled={!spotMatched} onClick={() => setStep(3)}>
+                    <Button disabled={!spotMatched} onClick={() => goToStep(3)}>
                       Continue
                     </Button>
                   </div>
@@ -423,7 +412,7 @@ export function OnboardingWizard({
                     <Button type="submit" disabled={busy}>
                       {busy ? "Verifying…" : "Verify & Sync"}
                     </Button>
-                    <Button type="button" variant="ghost" onClick={() => setStep(3)}>
+                    <Button type="button" variant="ghost" onClick={() => goToStep(3)}>
                       Skip for now
                     </Button>
                   </div>
@@ -439,7 +428,7 @@ export function OnboardingWizard({
                     <Button variant="outline" onClick={() => void refreshSyncStatus()}>
                       Retry
                     </Button>
-                    <Button variant="ghost" onClick={() => setStep(3)}>
+                    <Button variant="ghost" onClick={() => goToStep(3)}>
                       Skip for now
                     </Button>
                   </div>
@@ -458,7 +447,7 @@ export function OnboardingWizard({
                     Connect Hermes AI (Optional)
                   </h1>
                 </div>
-                <Button variant="ghost" size="sm" onClick={() => setStep(4)}>
+                <Button variant="ghost" size="sm" onClick={() => goToStep(4)}>
                   Skip — Use Standalone
                 </Button>
               </div>
@@ -557,10 +546,10 @@ export function OnboardingWizard({
               )}
 
               <div className="flex justify-between pt-2">
-                <Button variant="ghost" onClick={() => setStep(auth.signed_in ? 2 : 1)}>
+                <Button variant="ghost" onClick={() => goToStep(auth.signed_in ? 2 : 1)}>
                   Back
                 </Button>
-                <Button onClick={() => setStep(4)}>
+                <Button onClick={() => goToStep(4)}>
                   {hermesConnected ? "Continue" : "Skip — Use Standalone"}
                 </Button>
               </div>

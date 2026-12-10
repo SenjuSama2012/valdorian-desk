@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { KeyRound, Lock, RefreshCw, ShieldCheck, Smartphone, UserPlus } from "lucide-react";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { SyncAuthForm } from "../components/SyncAuthForm";
@@ -118,27 +118,37 @@ export function AccountSecuritySection() {
     setGeneratedKey(null);
   }, []);
 
+  const triggerFocusRef = useRef<HTMLElement | null>(null);
+  const activeModalRef = useRef<HTMLDivElement | null>(null);
+  const anyModalOpen =
+    totpStep !== "closed" ||
+    disable2faOpen ||
+    inviteResult !== null ||
+    importKeyOpen ||
+    generatedKey !== null;
+
+  useEffect(() => {
+    if (anyModalOpen) {
+      if (!triggerFocusRef.current && document.activeElement instanceof HTMLElement) {
+        triggerFocusRef.current = document.activeElement;
+      }
+      const focusable = activeModalRef.current?.querySelector<HTMLElement>(
+        "input, button, [tabindex]:not([tabindex='-1'])",
+      );
+      (focusable ?? activeModalRef.current)?.focus();
+      return;
+    }
+    if (triggerFocusRef.current) {
+      triggerFocusRef.current.focus();
+      triggerFocusRef.current = null;
+    }
+  }, [anyModalOpen]);
+
   useDismissLayer("totp-enroll-modal", DISMISS_PRIORITY.blockingModal, totpStep !== "closed", closeTotpModal);
   useDismissLayer("totp-disable-modal", DISMISS_PRIORITY.blockingModal, disable2faOpen, closeDisable2fa);
   useDismissLayer("invite-modal", DISMISS_PRIORITY.blockingModal, inviteResult !== null, () => setInviteResult(null));
   useDismissLayer("sync-import-modal", DISMISS_PRIORITY.blockingModal, importKeyOpen, closeImportKey);
   useDismissLayer("sync-gen-modal", DISMISS_PRIORITY.blockingModal, generatedKey !== null, closeGeneratedKey);
-
-  // Scrub secrets on unmount
-  useEffect(() => {
-    return () => {
-      setTotpPassword("");
-      setTotpSetup(null);
-      setTotpCode("");
-      setTotpBackup(null);
-      setDisable2faPassword("");
-      setDisable2faCode("");
-      setGeneratedKey(null);
-      setImportKeyText("");
-      setLockPass1("");
-      setLockPass2("");
-    };
-  }, []);
 
   async function handleSignOut() {
     setBusy(true);
@@ -564,7 +574,11 @@ export function AccountSecuritySection() {
                     <>
                       <Button
                         size="sm"
-                        onClick={() => void desk.localLockLockNow().then(() => window.location.reload())}
+                        onClick={() =>
+                          void desk
+                            .localLockLockNow()
+                            .then(() => window.dispatchEvent(new CustomEvent("desk:auth-updated")))
+                        }
                       >
                         Lock Now
                       </Button>
@@ -709,6 +723,8 @@ export function AccountSecuritySection() {
       {/* TOTP Enrollment Modal */}
       {totpStep !== "closed" && (
         <div
+          ref={activeModalRef}
+          tabIndex={-1}
           role="dialog"
           aria-modal="true"
           aria-labelledby="totp-modal-title"
@@ -823,6 +839,8 @@ export function AccountSecuritySection() {
       {/* Dedicated Disable 2FA Form Modal */}
       {disable2faOpen && (
         <div
+          ref={activeModalRef}
+          tabIndex={-1}
           role="dialog"
           aria-modal="true"
           aria-labelledby="disable-2fa-title"
@@ -870,6 +888,8 @@ export function AccountSecuritySection() {
       {/* Owner Invite Modal */}
       {inviteResult && (
         <div
+          ref={activeModalRef}
+          tabIndex={-1}
           role="dialog"
           aria-modal="true"
           aria-labelledby="invite-modal-title"
@@ -904,6 +924,8 @@ export function AccountSecuritySection() {
       {/* Generated Sync Recovery Key Modal (One-Time Display) */}
       {generatedKey && (
         <div
+          ref={activeModalRef}
+          tabIndex={-1}
           role="dialog"
           aria-modal="true"
           aria-labelledby="gen-key-title"
@@ -945,6 +967,8 @@ export function AccountSecuritySection() {
       {/* Import Sync Recovery Key Modal */}
       {importKeyOpen && (
         <div
+          ref={activeModalRef}
+          tabIndex={-1}
           role="dialog"
           aria-modal="true"
           aria-labelledby="import-key-title"
