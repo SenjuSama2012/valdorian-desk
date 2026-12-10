@@ -5,6 +5,8 @@ import { normalizeSafeHttpUrl } from "./urlGuard";
 import type {
   AgentMessage,
   AgentSummary,
+  AssigneeOption,
+  BoardAssignee,
   BoardCard,
   BoardColumn,
   BoardGroup,
@@ -124,6 +126,8 @@ export function createPreviewDeskClient(): DeskHost {
   let nextColumnId = 4;
   let nextTemplateId = 1;
   let boardTemplates: BoardTemplate[] = [];
+  let nextAssigneeId = 1;
+  let boardAssignees: BoardAssignee[] = [];
   let cards: BoardCard[] = [];
   let drafts: DraftRecord[] = [];
   let focusLines: FocusLineRecord[] = [];
@@ -397,10 +401,51 @@ export function createPreviewDeskClient(): DeskHost {
     return listBoardCardsSync(card.board_id);
   }
 
-  function setAssigneeSync(id: number, assignee: BoardCard["assignee"]): BoardCard[] {
+  function normalizePreviewAssigneeKey(raw: string): string {
+    const trimmed = raw.trim();
+    if (trimmed.length === 0) {
+      throw new Error("Assignee key cannot be empty.");
+    }
+    const slug = trimmed
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]+/g, "-")
+      .replace(/^[-_]+|[-_]+$/g, "");
+    if (slug.length === 0 || slug.length > 64) {
+      throw new Error("Assignee key must contain at least one letter or digit.");
+    }
+    return slug;
+  }
+
+  function normalizePreviewAssignees(raw: readonly string[]): string[] {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const item of raw) {
+      const slug = normalizePreviewAssigneeKey(item);
+      if (!seen.has(slug)) {
+        if (out.length >= 5) {
+          throw new Error("A card can have at most 5 assignees.");
+        }
+        seen.add(slug);
+        out.push(slug);
+      }
+    }
+    return out;
+  }
+
+  function setAssigneesSync(id: number, raw: readonly string[]): BoardCard[] {
+    const clean = normalizePreviewAssignees(raw);
     const card = cards.find((item) => item.id === id);
-    cards = cards.map((item) => (item.id === id ? { ...item, assignee } : item));
+    cards = cards.map((item) =>
+      item.id === id
+        ? { ...item, assignee: clean[0] ?? null, assignees: clean }
+        : item,
+    );
     return listBoardCardsSync(card?.board_id ?? 1);
+  }
+
+  function setAssigneeSync(id: number, assignee: BoardCard["assignee"]): BoardCard[] {
+    const list = assignee && assignee.trim().length > 0 ? [assignee] : [];
+    return setAssigneesSync(id, list);
   }
 
   function listBooksSync(): ReaderBook[] {
@@ -600,6 +645,81 @@ export function createPreviewDeskClient(): DeskHost {
       return board;
     },
 
+    async listBoardAssignees() {
+      return [...boardAssignees].sort(
+        (a, b) => a.display_name.localeCompare(b.display_name) || a.id - b.id,
+      );
+    },
+
+    async listAssigneeRoster() {
+      const seen = new Set<string>();
+      const roster: AssigneeOption[] = [];
+      for (const agent of agents) {
+        const source =
+          agent.profile && agent.profile.trim().length > 0 ? agent.profile.trim() : agent.name;
+        try {
+          const slug = normalizePreviewAssigneeKey(source);
+          if (!seen.has(slug)) {
+            seen.add(slug);
+            roster.push({
+              slug,
+              display_name: agent.name,
+              kind: "agent",
+              agent_id: agent.id,
+              custom_id: null,
+            });
+          }
+        } catch {
+          // Skip unsluggable agent names
+        }
+      }
+      for (const custom of [...boardAssignees].sort((a, b) => a.id - b.id)) {
+        if (!seen.has(custom.slug)) {
+          seen.add(custom.slug);
+          roster.push({
+            slug: custom.slug,
+            display_name: custom.display_name,
+            kind: custom.kind,
+            agent_id: null,
+            custom_id: custom.id,
+          });
+        }
+      }
+      return roster;
+    },
+
+    async createBoardAssignee(displayName, kind) {
+      const cleanName = displayName.trim();
+      if (cleanName.length === 0 || cleanName.length > 64) {
+        throw new Error("Assignee name must be 1 to 64 characters.");
+      }
+      const cleanKind: "person" | "role" = kind === "role" ? "role" : "person";
+      const slug = normalizePreviewAssigneeKey(cleanName);
+      if (boardAssignees.some((a) => a.slug === slug)) {
+        throw new Error("An assignee with that slug already exists.");
+      }
+      if (boardAssignees.length >= 100) {
+        throw new Error("You can save at most 100 custom assignees.");
+      }
+      const now = new Date().toISOString();
+      const created: BoardAssignee = {
+        id: nextAssigneeId,
+        slug,
+        display_name: cleanName,
+        kind: cleanKind,
+        created_at: now,
+        updated_at: now,
+      };
+      nextAssigneeId += 1;
+      boardAssignees = [...boardAssignees, created];
+      return { ...created };
+    },
+
+    async deleteBoardAssignee(id) {
+      boardAssignees = boardAssignees.filter((a) => a.id !== id);
+      return [...boardAssignees];
+    },
+
     async renameBoard(id, name) {
       const trimmed = name.trim();
       if (trimmed.length === 0) {
@@ -648,6 +768,12 @@ export function createPreviewDeskClient(): DeskHost {
             column_id: columnId,
             board_id: board.id,
             board_name: board.name,
+            assignees: [...card.assignees],
+            external_source: null,
+            external_key: null,
+            agent_pulse: null,
+            pulse_note: null,
+            pulse_updated_at: null,
           },
         ];
         nextCardId += 1;
@@ -773,14 +899,20 @@ export function createPreviewDeskClient(): DeskHost {
           reminded_at: null,
           cadence: null,
           assignee: null,
+          assignees: [],
           priority: null,
+          external_source: null,
+          external_key: null,
+          agent_pulse: null,
+          pulse_note: null,
+          pulse_updated_at: null,
         },
       ];
       nextCardId += 1;
       return listBoardCardsSync(boardId);
     },
 
-    async addBoardCardWithDetails(boardId, columnId, title, description, priority) {
+    async addBoardCardWithDetails(boardId, columnId, title, description, priority, assignees) {
       const cleanTitle = title.trim();
       if (cleanTitle.length === 0) {
         throw new Error("A card needs a title.");
@@ -788,6 +920,7 @@ export function createPreviewDeskClient(): DeskHost {
       if (priority !== null && (priority < 1 || priority > 99)) {
         throw new Error("Priority must be between 1 and 99.");
       }
+      const cleanAssignees = assignees ? normalizePreviewAssignees(assignees) : [];
       const board = boards.find((item) => item.id === boardId);
       const col = columns.find((item) => item.id === columnId);
       cards = cards.map((card) =>
@@ -816,8 +949,14 @@ export function createPreviewDeskClient(): DeskHost {
           remind_minutes: null,
           reminded_at: null,
           cadence: null,
-          assignee: null,
+          assignee: cleanAssignees[0] ?? null,
+          assignees: cleanAssignees,
           priority,
+          external_source: null,
+          external_key: null,
+          agent_pulse: null,
+          pulse_note: null,
+          pulse_updated_at: null,
         },
       ];
       nextCardId += 1;
@@ -840,6 +979,85 @@ export function createPreviewDeskClient(): DeskHost {
     async placeBoardCard(id, columnId, index, assignee) {
       moveCardSync(id, columnId, index);
       return setAssigneeSync(id, assignee);
+    },
+
+    async setBoardCardAssignees(id, assignees) {
+      return setAssigneesSync(id, assignees);
+    },
+
+    async addBoardCardAssignee(id, assignee) {
+      const card = cards.find((item) => item.id === id);
+      const slug = normalizePreviewAssigneeKey(assignee);
+      if (!card || card.assignees.includes(slug)) {
+        return listBoardCardsSync(card?.board_id ?? 1);
+      }
+      return setAssigneesSync(id, [...card.assignees, slug]);
+    },
+
+    async removeBoardCardAssignee(id, assignee) {
+      const card = cards.find((item) => item.id === id);
+      const slug = normalizePreviewAssigneeKey(assignee);
+      if (!card) {
+        return listBoardCardsSync(1);
+      }
+      return setAssigneesSync(
+        id,
+        card.assignees.filter((item) => item !== slug),
+      );
+    },
+
+    async placeBoardCardWithAssignees(
+      id,
+      columnId,
+      index,
+      assignees,
+      priority,
+      shiftedPriorities,
+    ) {
+      const card = cards.find((item) => item.id === id);
+      if (!card) {
+        throw new Error(`No card with id ${id}`);
+      }
+      moveCardSync(id, columnId, index);
+      setAssigneesSync(id, assignees);
+      const shiftMap = new Map<number, number>();
+      for (const shift of shiftedPriorities) {
+        if (shift.priority >= 1 && shift.priority <= 99) {
+          shiftMap.set(shift.id, shift.priority);
+        }
+      }
+      cards = cards.map((item) => {
+        if (item.id === id) {
+          if (priority.mode === "clear") {
+            return { ...item, priority: null };
+          }
+          if (priority.mode === "set") {
+            return { ...item, priority: priority.value };
+          }
+          return item;
+        }
+        const shifted = shiftMap.get(item.id);
+        return shifted !== undefined ? { ...item, priority: shifted } : item;
+      });
+      return listBoardCardsSync(card.board_id);
+    },
+
+    async listAssignedCards(assignee, boardId, includeCompleted) {
+      const slug = normalizePreviewAssigneeKey(assignee);
+      return cards
+        .filter((card) => {
+          if (card.archived_at !== null) {
+            return false;
+          }
+          if (boardId !== undefined && boardId !== null && card.board_id !== boardId) {
+            return false;
+          }
+          if (!includeCompleted && card.completed_at !== null) {
+            return false;
+          }
+          return card.assignees.includes(slug);
+        })
+        .slice(0, 200);
     },
 
     async deleteBoardCard(id) {
@@ -1311,7 +1529,13 @@ export function createPreviewDeskClient(): DeskHost {
           reminded_at: null,
           cadence: null,
           assignee: null,
+          assignees: [],
           priority: null,
+          external_source: null,
+          external_key: null,
+          agent_pulse: null,
+          pulse_note: null,
+          pulse_updated_at: null,
         },
       ];
       nextCardId += 1;
@@ -1347,7 +1571,13 @@ export function createPreviewDeskClient(): DeskHost {
         reminded_at: null,
         cadence: null,
         assignee: null,
+        assignees: [],
         priority: null,
+        external_source: null,
+        external_key: null,
+        agent_pulse: null,
+        pulse_note: null,
+        pulse_updated_at: null,
       };
       nextCardId += 1;
       cards = [...cards, created];
@@ -1471,7 +1701,13 @@ export function createPreviewDeskClient(): DeskHost {
         reminded_at: null,
         cadence: null,
         assignee: null,
+        assignees: [],
         priority: null,
+        external_source: null,
+        external_key: null,
+        agent_pulse: null,
+        pulse_note: null,
+        pulse_updated_at: null,
       };
       nextCardId += 1;
       cards = [...cards, created];

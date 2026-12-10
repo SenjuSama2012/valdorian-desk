@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import {
+  Activity,
   Archive,
   ArrowDown,
   ArrowUp,
@@ -8,13 +9,17 @@ import {
   Bot,
   Calendar,
   Check,
+  CheckSquare,
   ChevronLeft,
   ChevronRight,
   Columns3,
+  Copy,
+  Focus,
   Loader2,
   PanelLeft,
   PanelLeftClose,
   Pencil,
+  Pin,
   Plus,
   Repeat,
   RotateCcw,
@@ -24,7 +29,9 @@ import {
   X,
 } from "lucide-react";
 import { DISMISS_PRIORITY, useDismissLayer, useHasBlockingModal } from "@/hooks/use-global-shortcuts";
+import { useDeskToast } from "@/components/ui/toast";
 import { isEditableKeyboardEvent } from "@/home/homeModel";
+import { Markdown } from "../markdown";
 import { BoardPalette, ShortcutOverlay, cardTemplates, type PaletteEntry } from "../BoardKeys";
 import { BoardPane } from "../BoardPane";
 import { ConfirmDialog } from "../ConfirmDialog";
@@ -41,15 +48,26 @@ import {
 import {
   useDesk,
   errorMessage,
+  type AgentPulse,
+  type AssigneeOption,
   type BoardCard,
   type BoardColumn,
   type CardDiabloLine,
   type CardEventRecord,
+  type PriorityPatch,
+  type PriorityShift,
 } from "../desk";
 import { readDiabloDatePrompt } from "../diabloSync";
 import {
+  UNASSIGNED_FILTER_VALUE,
   adjacentColumnCardId,
   beginColumnRenameCommit,
+  buildCardAgentPrompt,
+  buildHermesMirrorPrompt,
+  computeDroppedPriority,
+  computeSwimlaneSwap,
+  countMarkdownChecklists,
+  formatRelativeAgo,
   readPriority,
   cadenceLabel,
   cardMatches,
@@ -57,21 +75,67 @@ import {
   parseDateFilterMode,
   pickCardAfterRemoval,
   sortBoardCards,
+  toggleMarkdownCheckboxAtLine,
   type BoardDateFilterMode,
   type BoardSort,
   type BoardSortDir,
 } from "./boardModel";
+import { AssigneePicker } from "./AssigneePicker";
 import { CardDate, CardTime, PriorityEntry } from "./CardPickers";
 import { useBoardsWorkspace } from "./useBoardsWorkspace";
 
 type BoardView = "active" | "completed" | "archive";
 
-const SWIMLANES = [
-  { id: "", label: "Unassigned" },
-  { id: "default", label: "default" },
-  { id: "frey", label: "frey" },
-  { id: "gabiru", label: "gabiru" },
-] as const;
+const PULSE_META: Record<AgentPulse, { label: string; badgeClass: string; dotClass: string }> = {
+  running: {
+    label: "Running",
+    badgeClass: "bg-primary/15 text-primary border-primary/30",
+    dotClass: "bg-primary animate-pulse",
+  },
+  blocked: {
+    label: "Blocked",
+    badgeClass: "bg-destructive/15 text-destructive border-destructive/30",
+    dotClass: "bg-destructive",
+  },
+  needs_review: {
+    label: "Needs Review",
+    badgeClass: "bg-accent text-accent-foreground border-border",
+    dotClass: "bg-foreground",
+  },
+  done: {
+    label: "Done",
+    badgeClass: "bg-muted text-foreground border-border",
+    dotClass: "bg-primary",
+  },
+  idle: {
+    label: "Idle",
+    badgeClass: "bg-muted text-muted-foreground border-border",
+    dotClass: "bg-muted-foreground",
+  },
+};
+
+function parseCardDragPayload(raw: string): { cardId: number; sourceSwimId: string } | null {
+  if (raw.startsWith("card:")) {
+    const rest = raw.slice(5);
+    const sep = rest.indexOf(":");
+    if (sep < 0) {
+      const cardId = Number(rest);
+      return cardId > 0 ? { cardId, sourceSwimId: "" } : null;
+    }
+    const cardId = Number(rest.slice(0, sep));
+    const sourceSwimId = rest.slice(sep + 1);
+    return cardId > 0 ? { cardId, sourceSwimId } : null;
+  }
+  const cardId = Number(raw);
+  return cardId > 0 ? { cardId, sourceSwimId: "" } : null;
+}
+
+function cardAssigneesList(card: BoardCard): string[] {
+  if (card.assignees.length > 0) {
+    return card.assignees;
+  }
+  return card.assignee ? [card.assignee] : [];
+}
 
 function parseSortAxis(value: string): BoardSort {
   if (value === "priority" || value === "date" || value === "title") {
@@ -91,6 +155,7 @@ function localNow(): string {
 
 export function BoardsRoom() {
   const desk = useDesk();
+  const { pushToast } = useDeskToast();
   const { paint } = useLook();
   const location = useLocation();
   const navigate = useNavigate();
@@ -139,11 +204,17 @@ export function BoardsRoom() {
     setView(urlArchive ? "archive" : "active");
   }, [location.search]);
   const [titleQuery, setTitleQuery] = useState("");
+  const [assigneeFilter, setAssigneeFilter] = useState("");
+  const [roster, setRoster] = useState<AssigneeOption[]>([]);
   const [sortAxis, setSortAxis] = useState<BoardSort>("priority");
   const [sortDirection, setSortDirection] = useState<BoardSortDir>("asc");
   const [dateMode, setDateMode] = useState<BoardDateFilterMode>("any");
   const [dateDay, setDateDay] = useState("");
   const [swimlanesOpen, setSwimlanesOpen] = useState(false);
+  const [focusedColumnId, setFocusedColumnId] = useState<number | null>(null);
+  const [draggingCardId, setDraggingCardId] = useState<number | null>(null);
+  const [externalUpdatePending, setExternalUpdatePending] = useState(false);
+  const [askAgentMenuOpen, setAskAgentMenuOpen] = useState(false);
 
   const [dateStyle] = useState<DateStyle>(() => readDateStyle());
   const [military] = useState(() => readMilitaryTime());
@@ -153,6 +224,7 @@ export function BoardsRoom() {
   const [newCardTitle, setNewCardTitle] = useState("");
   const [newCardDescription, setNewCardDescription] = useState("");
   const [newCardPriority, setNewCardPriority] = useState("");
+  const [newCardAssignees, setNewCardAssignees] = useState<string[]>([]);
   const [newCardTemplateId, setNewCardTemplateId] = useState("");
   const [newCardSubmitting, setNewCardSubmitting] = useState(false);
   const [editingColumn, setEditingColumn] = useState<number | null>(null);
@@ -255,15 +327,60 @@ export function BoardsRoom() {
   const panelDirty =
     openCard !== null &&
     (editTitle.trim() !== openCard.title || noteDraft !== (openCard.description ?? ""));
+  const lastSyncedCardIdRef = useRef<number | null>(null);
+  const checkboxQueueRef = useRef<Promise<void>>(Promise.resolve());
+  const openCardDescRef = useRef<string>("");
+  openCardDescRef.current = openCard?.description ?? "";
 
-  // Sync Card Inspector drafts whenever openCard identity changes (including deep-links & store refresh)
+  // Load assignee roster (agents + custom people/roles) and keep fresh on store-changed
+  const refreshRoster = useCallback(() => {
+    desk
+      .listAssigneeRoster()
+      .then((rows) => setRoster(rows))
+      .catch(() => undefined);
+  }, [desk]);
+
+  useEffect(() => {
+    refreshRoster();
+    return desk.subscribe("store-changed", () => {
+      refreshRoster();
+    });
+  }, [desk, refreshRoster]);
+
+  // Derive focused column on the active board without a state-resetting useEffect
+  const activeFocusedColumnId =
+    focusedColumnId !== null && sheet.some((col) => col.id === focusedColumnId)
+      ? focusedColumnId
+      : null;
+
+  // Sync Card Inspector drafts without clobbering active dirty edits on background refresh
   useEffect(() => {
     if (!openCard) {
+      if (panelId !== null && cards !== null) {
+        pushToast("This card was removed externally.", "info");
+        setPanelId(null);
+        setExternalUpdatePending(false);
+      }
+      lastSyncedCardIdRef.current = null;
+      return;
+    }
+    const switchedCard = lastSyncedCardIdRef.current !== openCard.id;
+    if (switchedCard) {
+      lastSyncedCardIdRef.current = openCard.id;
+      setEditTitle(openCard.title);
+      setNoteDraft(openCard.description ?? "");
+      setExternalUpdatePending(false);
+      setAskAgentMenuOpen(false);
+      return;
+    }
+    if (inspectorMode === "edit" && panelDirty) {
+      setExternalUpdatePending(true);
       return;
     }
     setEditTitle(openCard.title);
     setNoteDraft(openCard.description ?? "");
-  }, [openCard?.id, openCard?.title, openCard?.description]);
+    setExternalUpdatePending(false);
+  }, [openCard?.id, openCard?.title, openCard?.description, panelId, cards, pushToast]);
 
   // Reset to Preview when opening a card; focus title when entering Edit; restore card focus on close
   const closePanel = useCallback(() => {
@@ -296,11 +413,13 @@ export function BoardsRoom() {
   // Register overlays on Shell's deterministic Esc dismiss stack
   const closePalette = useCallback(() => setPaletteOpen(false), []);
   const closeHelp = useCallback(() => setHelpOpen(false), []);
+  const closeAskAgentMenu = useCallback(() => setAskAgentMenuOpen(false), []);
   useDismissLayer("board-palette", DISMISS_PRIORITY.boardOverlay, paletteOpen, closePalette);
   useDismissLayer("board-help", DISMISS_PRIORITY.boardOverlay, helpOpen, closeHelp);
+  useDismissLayer("ask-agent-menu", DISMISS_PRIORITY.contextMenu, askAgentMenuOpen, closeAskAgentMenu);
   useDismissLayer("card-inspector", DISMISS_PRIORITY.cardDetailPane, panelId !== null, closePanel);
 
-  // Publish active card scope to Agent Drawer
+  // Publish active card scope to Agent Drawer (dirty: false so shell doesn't duplicate inspector banner)
   usePublishScope(
     openCard === null
       ? null
@@ -308,7 +427,7 @@ export function BoardsRoom() {
           scopeType: "card",
           scopeId: String(openCard.id),
           label: openCard.title,
-          dirty: panelDirty,
+          dirty: false,
         },
   );
 
@@ -371,7 +490,13 @@ export function BoardsRoom() {
   }
 
   function matches(card: BoardCard): boolean {
-    return cardMatches(card, { title: titleQuery, dateMode, day: dateDay, done: "any" });
+    return cardMatches(card, {
+      title: titleQuery,
+      dateMode,
+      day: dateDay,
+      done: "any",
+      assignee: assigneeFilter || undefined,
+    });
   }
 
   function orderedCards(list: BoardCard[]): BoardCard[] {
@@ -382,6 +507,8 @@ export function BoardsRoom() {
     setPanelId(card.id);
     setEditTitle(card.title);
     setNoteDraft(card.description ?? "");
+    setExternalUpdatePending(false);
+    setAskAgentMenuOpen(false);
   }
 
   function openTopCardComposer(composerKey: string) {
@@ -393,6 +520,7 @@ export function BoardsRoom() {
     setNewCardTitle("");
     setNewCardDescription("");
     setNewCardPriority("");
+    setNewCardAssignees([]);
     setNewCardTemplateId("");
   }
 
@@ -401,6 +529,7 @@ export function BoardsRoom() {
     setNewCardTitle("");
     setNewCardDescription("");
     setNewCardPriority("");
+    setNewCardAssignees([]);
     setNewCardTemplateId("");
   }
 
@@ -423,6 +552,7 @@ export function BoardsRoom() {
         title,
         cleanDescription,
         parsedPriority,
+        newCardAssignees.length > 0 ? newCardAssignees : null,
       );
       setCards(next);
       closeTopCardComposer();
@@ -468,15 +598,121 @@ export function BoardsRoom() {
     }
   }
 
-  async function place(
-    id: number,
+  async function placeCardWithDrop(
+    cardId: number,
+    sourceSwimId: string,
     columnId: number,
-    index: number | null,
-    assignee: BoardCard["assignee"],
+    dropIndex: number | null,
+    targetSwimId: string,
+    isAll: boolean,
   ) {
+    const movingCard = (cards ?? []).find((item) => item.id === cardId);
+    if (!movingCard) {
+      return;
+    }
+    const currentAssignees = cardAssigneesList(movingCard);
+    const nextAssignees = isAll
+      ? currentAssignees
+      : computeSwimlaneSwap(currentAssignees, sourceSwimId, targetSwimId);
+
+    const colWithoutDragged = orderedCards(
+      (cards ?? []).filter(
+        (item) =>
+          item.column_id === columnId &&
+          item.completed_at === null &&
+          item.id !== cardId,
+      ),
+    );
+    const prioResult = computeDroppedPriority(
+      colWithoutDragged,
+      dropIndex,
+      sortAxis,
+      sortDirection,
+      movingCard.priority,
+    );
+    const priorityPatch: PriorityPatch = prioResult ? prioResult.priority : { mode: "keep" };
+    const shiftedPriorities: PriorityShift[] = prioResult ? prioResult.shifted : [];
+
     setError(null);
     try {
-      setCards(await desk.placeBoardCard(id, columnId, index, assignee));
+      setCards(
+        await desk.placeBoardCardWithAssignees(
+          cardId,
+          columnId,
+          dropIndex,
+          nextAssignees,
+          priorityPatch,
+          shiftedPriorities,
+        ),
+      );
+    } catch (err: unknown) {
+      setError(errorMessage(err));
+    }
+  }
+
+  async function setCardAssignees(id: number, assignees: string[]) {
+    setError(null);
+    try {
+      setCards(await desk.setBoardCardAssignees(id, assignees));
+    } catch (err: unknown) {
+      setError(errorMessage(err));
+    }
+  }
+
+  async function handleCreateCustomAssignee(
+    displayName: string,
+    kind: "person" | "role",
+  ): Promise<AssigneeOption | null> {
+    const created = await desk.createBoardAssignee(displayName, kind);
+    const nextRoster = await desk.listAssigneeRoster();
+    setRoster(nextRoster);
+    return (
+      nextRoster.find((opt) => opt.slug.toLowerCase() === created.slug.toLowerCase()) ?? {
+        slug: created.slug,
+        display_name: created.display_name,
+        kind: created.kind,
+        agent_id: null,
+        custom_id: created.id,
+      }
+    );
+  }
+
+  async function handleDeleteCustomAssignee(customId: number) {
+    setError(null);
+    try {
+      await desk.deleteBoardAssignee(customId);
+      refreshRoster();
+    } catch (err: unknown) {
+      setError(errorMessage(err));
+    }
+  }
+
+  function handleToggleChecklist(lineIndex: number, checked: boolean) {
+    if (!openCard) {
+      return;
+    }
+    const targetCardId = openCard.id;
+    checkboxQueueRef.current = checkboxQueueRef.current
+      .then(async () => {
+        const currentMd = openCardDescRef.current;
+        const nextMd = toggleMarkdownCheckboxAtLine(currentMd, lineIndex, checked);
+        if (nextMd === currentMd) {
+          return;
+        }
+        openCardDescRef.current = nextMd;
+        const nextCards = await desk.setBoardCardDescription(targetCardId, nextMd);
+        setCards(nextCards);
+      })
+      .catch((err: unknown) => {
+        setError(errorMessage(err));
+      });
+  }
+
+  async function handlePinToFocus(cardId: number) {
+    setError(null);
+    try {
+      await desk.setFocusPinnedCard(cardId);
+      pushToast("Pinned to Focus.", "success");
     } catch (err: unknown) {
       setError(errorMessage(err));
     }
@@ -686,15 +922,6 @@ export function BoardsRoom() {
     setError(null);
     try {
       setCards(await desk.setBoardCardPriority(id, priority));
-    } catch (err: unknown) {
-      setError(errorMessage(err));
-    }
-  }
-
-  async function setAssignee(id: number, assignee: BoardCard["assignee"]) {
-    setError(null);
-    try {
-      setCards(await desk.setBoardCardAssignee(id, assignee));
     } catch (err: unknown) {
       setError(errorMessage(err));
     }
@@ -928,13 +1155,56 @@ export function BoardsRoom() {
   const panelThinking = openCard !== null && diabloBusy === openCard.id;
   const panelArchived = openCard !== null && openCard.archived_at !== null;
 
-  const visibleSwimlanes = swimlanesOpen
-    ? SWIMLANES.filter(
-        (swim) =>
-          swim.id === "" ||
-          activeCards.some((card) => matches(card) && (card.assignee ?? "") === swim.id),
-      )
-    : ([{ id: "__all__", label: "" }] as const);
+  const rosterBySlug = new Map(roster.map((opt) => [opt.slug.toLowerCase(), opt]));
+  const activeBoard = boardList.find((b) => b.id === boardId) ?? null;
+
+  const latestPulseIso = activeCards.reduce<string | null>((latest, card) => {
+    if (!card.pulse_updated_at) {
+      return latest;
+    }
+    if (!latest || card.pulse_updated_at > latest) {
+      return card.pulse_updated_at;
+    }
+    return latest;
+  }, null);
+
+  const dynamicSwimlanes: Array<{ id: string; label: string }> = (() => {
+    const lanes: Array<{ id: string; label: string }> = [{ id: "", label: "Unassigned" }];
+    const seen = new Set<string>([""]);
+    for (const opt of roster) {
+      const slug = opt.slug.toLowerCase();
+      if (!seen.has(slug)) {
+        seen.add(slug);
+        lanes.push({ id: slug, label: opt.display_name });
+      }
+    }
+    for (const card of activeCards) {
+      for (const rawSlug of cardAssigneesList(card)) {
+        const slug = rawSlug.toLowerCase();
+        if (!seen.has(slug)) {
+          seen.add(slug);
+          lanes.push({ id: slug, label: rawSlug });
+        }
+      }
+    }
+    return lanes;
+  })();
+
+  const visibleSwimlanes: Array<{ id: string; label: string }> = swimlanesOpen
+    ? dynamicSwimlanes.filter((swim) => {
+        if (swim.id === "") {
+          return true;
+        }
+        const hasCards = activeCards.some(
+          (card) => matches(card) && cardAssigneesList(card).includes(swim.id),
+        );
+        if (hasCards) {
+          return true;
+        }
+        // Reveal empty roster swimlanes as drop targets only while dragging a card
+        return draggingCardId !== null && rosterBySlug.has(swim.id);
+      })
+    : [{ id: "__all__", label: "" }];
 
   const openColumnCardIds: number[] = (() => {
     if (view !== "active" || openCard === null || openCard.archived_at !== null) {
@@ -945,12 +1215,20 @@ export function BoardsRoom() {
     );
     if (swimlanesOpen) {
       const ids: number[] = [];
+      const seenIds = new Set<number>();
       for (const swim of visibleSwimlanes) {
         const laneCards = orderedCards(
-          colCards.filter((card) => (card.assignee ?? "") === swim.id),
+          colCards.filter((card) =>
+            swim.id === ""
+              ? cardAssigneesList(card).length === 0
+              : cardAssigneesList(card).includes(swim.id),
+          ),
         );
         for (const card of laneCards) {
-          ids.push(card.id);
+          if (!seenIds.has(card.id)) {
+            seenIds.add(card.id);
+            ids.push(card.id);
+          }
         }
       }
       return ids;
@@ -1164,6 +1442,21 @@ export function BoardsRoom() {
             </div>
           ) : null}
 
+          <select
+            aria-label="Filter by assignee"
+            value={assigneeFilter}
+            onChange={(event) => setAssigneeFilter(event.currentTarget.value)}
+            className="max-w-[150px] rounded-[calc(var(--desk-radius)*0.6)] border border-border bg-background px-2 py-1 text-xs text-foreground"
+          >
+            <option value="">All assignees</option>
+            <option value={UNASSIGNED_FILTER_VALUE}>Unassigned</option>
+            {roster.map((opt) => (
+              <option key={opt.slug} value={opt.slug}>
+                {opt.kind === "agent" ? `Agent: ${opt.display_name}` : opt.display_name}
+              </option>
+            ))}
+          </select>
+
           <button
             type="button"
             aria-pressed={swimlanesOpen}
@@ -1177,6 +1470,47 @@ export function BoardsRoom() {
             <Columns3 size={13} strokeWidth={1.5} aria-hidden="true" />
             Swimlanes
           </button>
+
+          {latestPulseIso ? (
+            <span
+              className="inline-flex items-center gap-1.5 rounded-[calc(var(--desk-radius)*0.6)] border border-primary/30 bg-primary/10 px-2 py-1 text-[11px] font-medium text-primary"
+              title={`Last agent pulse: ${latestPulseIso}`}
+            >
+              <Activity size={12} aria-hidden="true" />
+              Live Mirror · {formatRelativeAgo(latestPulseIso)}
+            </span>
+          ) : null}
+
+          {activeBoard ? (
+            <div className="inline-flex items-center overflow-hidden rounded-[calc(var(--desk-radius)*0.6)] border border-border bg-background">
+              <button
+                type="button"
+                title="Ask Hermes to mirror its live Kanban workflow onto this board"
+                onClick={() =>
+                  openAgentDrawer(buildHermesMirrorPrompt(activeBoard, sheet))
+                }
+                className="inline-flex items-center gap-1 px-2 py-1 text-xs text-foreground hover:bg-accent"
+              >
+                <Bot size={13} strokeWidth={1.5} aria-hidden="true" />
+                Mirror
+              </button>
+              <button
+                type="button"
+                aria-label="Copy Hermes mirror prompt"
+                title="Copy Hermes mirror prompt"
+                onClick={() => {
+                  const prompt = buildHermesMirrorPrompt(activeBoard, sheet);
+                  void navigator.clipboard
+                    .writeText(prompt)
+                    .then(() => pushToast("Mirror prompt copied.", "success"))
+                    .catch(() => setError("Could not copy mirror prompt."));
+                }}
+                className="border-l border-border px-1.5 py-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <Copy size={12} strokeWidth={1.5} aria-hidden="true" />
+              </button>
+            </div>
+          ) : null}
 
           {view === "active" ? (
             <button
@@ -1398,8 +1732,13 @@ export function BoardsRoom() {
           >
             {visibleSwimlanes.map((swim) => {
               const isAll = swim.id === "__all__";
+              const cardInSwim = (card: BoardCard) => {
+                if (isAll) return true;
+                const list = cardAssigneesList(card);
+                return swim.id === "" ? list.length === 0 : list.includes(swim.id);
+              };
               const swimCount = activeCards.filter(
-                (card) => matches(card) && (isAll || (card.assignee ?? "") === swim.id),
+                (card) => matches(card) && cardInSwim(card),
               ).length;
               return (
                 <section
@@ -1441,21 +1780,24 @@ export function BoardsRoom() {
                           (card) =>
                             card.column_id === column.id &&
                             matches(card) &&
-                            (isAll || (card.assignee ?? "") === swim.id),
+                            cardInSwim(card),
                         ),
                       );
                       const showAdd = isAll || swim.id === "";
                       const composerKey = `${swim.id}:${column.id}`;
                       const composerOpen = showAdd && addingComposerKey === composerKey;
                       const isCollapsed = collapsedColumns[column.id] === true;
+                      const isDimmed =
+                        activeFocusedColumnId !== null && activeFocusedColumnId !== column.id;
                       if (isCollapsed) {
                         return (
                           <section
                             key={column.id}
                             aria-label={`${column.name} (collapsed)`}
                             className={[
-                              "flex w-11 shrink-0 flex-col items-center gap-2 rounded-[var(--desk-radius)] border border-border bg-card/50 py-2.5 transition-shadow",
+                              "flex w-11 shrink-0 flex-col items-center gap-2 rounded-[var(--desk-radius)] border border-border bg-card/50 py-2.5 transition-all",
                               dropColumnId === column.id ? "ring-2 ring-primary/40" : "",
+                              isDimmed ? "opacity-45 hover:opacity-85" : "",
                             ].join(" ")}
                             onDragOver={(event) => {
                               event.preventDefault();
@@ -1475,6 +1817,7 @@ export function BoardsRoom() {
                             onDrop={(event) => {
                               event.preventDefault();
                               setDropColumnId(null);
+                              setDraggingCardId(null);
                               const raw = event.dataTransfer.getData("text/plain");
                               if (raw.startsWith("column:")) {
                                 const moving = Number(raw.slice(7));
@@ -1484,15 +1827,16 @@ export function BoardsRoom() {
                                 }
                                 return;
                               }
-                              const id = Number(raw);
-                              if (id > 0) {
-                                const movingCard = (cards ?? []).find((item) => item.id === id);
-                                const nextAssignee = isAll
-                                  ? (movingCard?.assignee ?? null)
-                                  : swim.id === ""
-                                    ? null
-                                    : swim.id;
-                                void place(id, column.id, null, nextAssignee);
+                              const parsed = parseCardDragPayload(raw);
+                              if (parsed) {
+                                void placeCardWithDrop(
+                                  parsed.cardId,
+                                  parsed.sourceSwimId,
+                                  column.id,
+                                  null,
+                                  swim.id,
+                                  isAll,
+                                );
                               }
                             }}
                           >
@@ -1524,10 +1868,11 @@ export function BoardsRoom() {
                           key={column.id}
                           aria-label={column.name}
                           className={[
-                            "relative flex w-[296px] shrink-0 flex-col rounded-[var(--desk-radius)] border border-border bg-card/70 p-2.5 transition-shadow",
+                            "relative flex w-[296px] shrink-0 flex-col rounded-[var(--desk-radius)] border border-border bg-card/70 p-2.5 transition-all",
                             isAll ? "max-h-full" : "",
                             isCustodesSkin(paint) ? "custodes-framed" : "",
                             dropColumnId === column.id ? "ring-2 ring-primary/40" : "",
+                            isDimmed ? "opacity-45 hover:opacity-85" : "",
                           ].join(" ")}
                           onDragOver={(event) => {
                             event.preventDefault();
@@ -1547,6 +1892,7 @@ export function BoardsRoom() {
                           onDrop={(event) => {
                             event.preventDefault();
                             setDropColumnId(null);
+                            setDraggingCardId(null);
                             const raw = event.dataTransfer.getData("text/plain");
                             if (raw.startsWith("column:")) {
                               const moving = Number(raw.slice(7));
@@ -1556,15 +1902,16 @@ export function BoardsRoom() {
                               }
                               return;
                             }
-                            const id = Number(raw);
-                            if (id > 0) {
-                              const movingCard = (cards ?? []).find((item) => item.id === id);
-                              const nextAssignee = isAll
-                                ? (movingCard?.assignee ?? null)
-                                : swim.id === ""
-                                  ? null
-                                  : swim.id;
-                              void place(id, column.id, null, nextAssignee);
+                            const parsed = parseCardDragPayload(raw);
+                            if (parsed) {
+                              void placeCardWithDrop(
+                                parsed.cardId,
+                                parsed.sourceSwimId,
+                                column.id,
+                                null,
+                                swim.id,
+                                isAll,
+                              );
                             }
                           }}
                         >
@@ -1624,6 +1971,30 @@ export function BoardsRoom() {
                               </button>
                             )}
                             <div className="flex shrink-0 items-center gap-0.5">
+                              <button
+                                type="button"
+                                aria-pressed={activeFocusedColumnId === column.id}
+                                aria-label={
+                                  activeFocusedColumnId === column.id
+                                    ? `Unfocus ${column.name}`
+                                    : `Focus ${column.name}`
+                                }
+                                title={
+                                  activeFocusedColumnId === column.id
+                                    ? `Unfocus ${column.name}`
+                                    : `Focus ${column.name}`
+                                }
+                                className={
+                                  activeFocusedColumnId === column.id
+                                    ? "rounded bg-primary/15 p-1 text-primary"
+                                    : "rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                                }
+                                onClick={() =>
+                                  setFocusedColumnId((cur) => (cur === column.id ? null : column.id))
+                                }
+                              >
+                                <Focus size={13} strokeWidth={1.5} aria-hidden="true" />
+                              </button>
                               <button
                                 type="button"
                                 aria-label={`Collapse ${column.name}`}
@@ -1712,6 +2083,14 @@ export function BoardsRoom() {
                                   aria-label={`New card priority in ${column.name}`}
                                   className="w-28 rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
                                 />
+                                <AssigneePicker
+                                  compact
+                                  roster={roster}
+                                  selected={newCardAssignees}
+                                  onChange={setNewCardAssignees}
+                                  onCreateCustom={handleCreateCustomAssignee}
+                                  onDeleteCustom={handleDeleteCustomAssignee}
+                                />
                                 <div className="ml-auto flex items-center gap-1">
                                   <button
                                     type="button"
@@ -1781,6 +2160,13 @@ export function BoardsRoom() {
                                 const cardDispatched =
                                   dispatchedIds[card.id] || (diabloThreads[card.id]?.length ?? 0) > 0;
                                 const cardQueued = card.diablo_marked_at !== null;
+                                const cardAssignees = cardAssigneesList(card);
+                                const checklistStats = card.description
+                                  ? countMarkdownChecklists(card.description)
+                                  : { done: 0, total: 0 };
+                                const pulseMeta = card.agent_pulse
+                                  ? PULSE_META[card.agent_pulse]
+                                  : null;
                                 return (
                                   <li
                                     key={card.id}
@@ -1804,9 +2190,14 @@ export function BoardsRoom() {
                                       }
                                     }}
                                     onDragStart={(event) => {
-                                      event.dataTransfer.setData("text/plain", String(card.id));
+                                      setDraggingCardId(card.id);
+                                      event.dataTransfer.setData(
+                                        "text/plain",
+                                        `card:${card.id}:${isAll ? "" : swim.id}`,
+                                      );
                                       event.dataTransfer.effectAllowed = "move";
                                     }}
+                                    onDragEnd={() => setDraggingCardId(null)}
                                     onDragOver={(event) => event.preventDefault()}
                                     onDrop={(event) => {
                                       const raw = event.dataTransfer.getData("text/plain");
@@ -1816,18 +2207,21 @@ export function BoardsRoom() {
                                       event.preventDefault();
                                       event.stopPropagation();
                                       setDropColumnId(null);
-                                      const moving = Number(raw);
-                                      const slot = openSlot(column.id, card.id, moving);
-                                      if (moving > 0 && slot >= 0) {
-                                        const movingCard = (cards ?? []).find(
-                                          (item) => item.id === moving,
+                                      setDraggingCardId(null);
+                                      const parsed = parseCardDragPayload(raw);
+                                      if (!parsed) {
+                                        return;
+                                      }
+                                      const slot = openSlot(column.id, card.id, parsed.cardId);
+                                      if (slot >= 0) {
+                                        void placeCardWithDrop(
+                                          parsed.cardId,
+                                          parsed.sourceSwimId,
+                                          column.id,
+                                          slot,
+                                          swim.id,
+                                          isAll,
                                         );
-                                        const nextAssignee = isAll
-                                          ? (movingCard?.assignee ?? null)
-                                          : swim.id === ""
-                                            ? null
-                                            : swim.id;
-                                        void place(moving, column.id, slot, nextAssignee);
                                       }
                                     }}
                                   >
@@ -1846,9 +2240,29 @@ export function BoardsRoom() {
                                       </div>
                                     </div>
 
+                                    {pulseMeta ? (
+                                      <div className="mt-1.5 flex items-center gap-1.5">
+                                        <span
+                                          className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${pulseMeta.badgeClass}`}
+                                        >
+                                          <span
+                                            className={`size-1.5 rounded-full ${pulseMeta.dotClass}`}
+                                            aria-hidden="true"
+                                          />
+                                          {pulseMeta.label}
+                                        </span>
+                                        {card.pulse_note ? (
+                                          <span className="min-w-0 truncate text-[11px] text-muted-foreground">
+                                            {card.pulse_note}
+                                          </span>
+                                        ) : null}
+                                      </div>
+                                    ) : null}
+
                                     {(card.card_type === "advanced" && card.card_date) ||
                                     card.cadence ||
-                                    (isAll && card.assignee) ||
+                                    checklistStats.total > 0 ||
+                                    (isAll && cardAssignees.length > 0) ||
                                     cardQueued ||
                                     cardDispatched ? (
                                       <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
@@ -1856,6 +2270,18 @@ export function BoardsRoom() {
                                           <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5">
                                             <Calendar size={11} aria-hidden="true" />
                                             {formatStoredDate(card.card_date, dateStyle)}
+                                          </span>
+                                        ) : null}
+                                        {checklistStats.total > 0 ? (
+                                          <span
+                                            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 ${
+                                              checklistStats.done === checklistStats.total
+                                                ? "bg-primary/15 text-primary"
+                                                : "bg-muted text-muted-foreground"
+                                            }`}
+                                          >
+                                            <CheckSquare size={11} aria-hidden="true" />
+                                            {checklistStats.done}/{checklistStats.total}
                                           </span>
                                         ) : null}
                                         {card.cadence ? (
@@ -1870,10 +2296,28 @@ export function BoardsRoom() {
                                             {card.cadence}
                                           </span>
                                         ) : null}
-                                        {isAll && card.assignee ? (
-                                          <span className="rounded bg-accent/60 px-1.5 py-0.5 text-accent-foreground">
-                                            @{card.assignee}
-                                          </span>
+                                        {isAll && cardAssignees.length > 0 ? (
+                                          <>
+                                            {cardAssignees.slice(0, 2).map((slug) => {
+                                              const opt = rosterBySlug.get(slug.toLowerCase());
+                                              return (
+                                                <span
+                                                  key={slug}
+                                                  className="inline-flex items-center gap-0.5 rounded bg-accent/60 px-1.5 py-0.5 text-accent-foreground"
+                                                >
+                                                  {opt?.kind === "agent" ? (
+                                                    <Bot size={10} aria-hidden="true" />
+                                                  ) : null}
+                                                  @{opt?.display_name ?? slug}
+                                                </span>
+                                              );
+                                            })}
+                                            {cardAssignees.length > 2 ? (
+                                              <span className="rounded bg-muted px-1.5 py-0.5 text-[10px]">
+                                                +{cardAssignees.length - 2}
+                                              </span>
+                                            ) : null}
+                                          </>
                                         ) : null}
                                         {cardDispatched ? (
                                           <span className="rounded bg-primary/15 px-1.5 py-0.5 text-primary">
@@ -1897,7 +2341,12 @@ export function BoardsRoom() {
 
                     {/* Ghost '+ Add column' card on the right edge */}
                     {isAll ? (
-                      <div className="w-[260px] shrink-0">
+                      <div
+                        className={[
+                          "w-[260px] shrink-0 transition-opacity",
+                          activeFocusedColumnId !== null ? "opacity-45 hover:opacity-85" : "",
+                        ].join(" ")}
+                      >
                         {newColumnOpen ? (
                           <form
                             className="flex flex-col gap-2 rounded-[var(--desk-radius)] border border-border bg-card p-3 text-xs"
@@ -2033,6 +2482,18 @@ export function BoardsRoom() {
                     </button>
                   </div>
                 ) : null}
+                {inspectorMode === "preview" && !panelArchived ? (
+                  <button
+                    type="button"
+                    title="Pin this card to Focus"
+                    aria-label="Pin to Focus"
+                    className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-xs font-medium text-foreground hover:bg-accent"
+                    onClick={() => void handlePinToFocus(openCard.id)}
+                  >
+                    <Pin size={12} strokeWidth={1.5} aria-hidden="true" />
+                    Focus
+                  </button>
+                ) : null}
                 {inspectorMode === "preview" ? (
                   <button
                     type="button"
@@ -2062,6 +2523,26 @@ export function BoardsRoom() {
                 </button>
               </div>
             </header>
+
+            {externalUpdatePending ? (
+              <div
+                role="status"
+                className="flex items-center justify-between gap-2 border-b border-primary/30 bg-primary/10 px-4 py-2 text-xs text-foreground"
+              >
+                <span>Updated externally while editing.</span>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditTitle(openCard.title);
+                    setNoteDraft(openCard.description ?? "");
+                    setExternalUpdatePending(false);
+                  }}
+                  className="rounded bg-primary px-2 py-0.5 text-[11px] font-medium text-primary-foreground hover:opacity-90"
+                >
+                  Reload
+                </button>
+              </div>
+            ) : null}
 
             <div className="flex-1 space-y-4 overflow-y-auto p-4 text-xs">
               {inspectorMode === "preview" ? (
@@ -2099,9 +2580,37 @@ export function BoardsRoom() {
                         Archived
                       </span>
                     ) : null}
-                    <span className="rounded bg-muted px-2 py-0.5 text-muted-foreground">
-                      {openCard.assignee ? `@${openCard.assignee}` : "Unassigned"}
-                    </span>
+                    {cardAssigneesList(openCard).length === 0 ? (
+                      <span className="rounded bg-muted px-2 py-0.5 text-muted-foreground">
+                        Unassigned
+                      </span>
+                    ) : (
+                      cardAssigneesList(openCard).map((slug) => {
+                        const opt = rosterBySlug.get(slug.toLowerCase());
+                        return (
+                          <span
+                            key={slug}
+                            className="inline-flex items-center gap-1 rounded bg-accent px-2 py-0.5 text-accent-foreground"
+                          >
+                            {opt?.kind === "agent" ? (
+                              <Bot size={11} aria-hidden="true" />
+                            ) : null}
+                            @{opt?.display_name ?? slug}
+                          </span>
+                        );
+                      })
+                    )}
+                    {openCard.agent_pulse ? (
+                      <span
+                        className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 font-medium ${PULSE_META[openCard.agent_pulse].badgeClass}`}
+                      >
+                        <span
+                          className={`size-1.5 rounded-full ${PULSE_META[openCard.agent_pulse].dotClass}`}
+                          aria-hidden="true"
+                        />
+                        {PULSE_META[openCard.agent_pulse].label}
+                      </span>
+                    ) : null}
                     <span className="rounded bg-muted px-2 py-0.5 text-muted-foreground">
                       {openCard.card_type === "advanced" ? "Advanced" : "Simple"}
                     </span>
@@ -2132,17 +2641,37 @@ export function BoardsRoom() {
                     ) : null}
                   </div>
 
+                  {openCard.pulse_note ? (
+                    <div className="rounded-[var(--desk-radius)] border border-border bg-background/60 px-3 py-2 text-[11px] text-muted-foreground">
+                      <span className="font-medium text-foreground">Agent note: </span>
+                      {openCard.pulse_note}
+                      {openCard.pulse_updated_at ? (
+                        <span className="ml-1.5 opacity-75">
+                          ({formatRelativeAgo(openCard.pulse_updated_at)})
+                        </span>
+                      ) : null}
+                    </div>
+                  ) : null}
+
                   {/* Preview: Description */}
                   <section
                     aria-label="Description"
                     title="Double-click to edit"
-                    onDoubleClick={() => setInspectorMode("edit")}
+                    onDoubleClick={(event) => {
+                      if (event.target instanceof HTMLInputElement) {
+                        return;
+                      }
+                      setInspectorMode("edit");
+                    }}
                     className="space-y-1.5"
                   >
                     <h4 className="font-medium text-muted-foreground">Description</h4>
                     {openCard.description && openCard.description.trim().length > 0 ? (
-                      <div className="cursor-text whitespace-pre-wrap break-words rounded-[var(--desk-radius)] border border-border/70 bg-background/60 p-3 text-xs leading-relaxed text-foreground select-text">
-                        {openCard.description}
+                      <div className="rounded-[var(--desk-radius)] border border-border/70 bg-background/60 p-3 text-xs leading-relaxed text-foreground select-text">
+                        <Markdown
+                          source={openCard.description}
+                          onToggleCheckbox={handleToggleChecklist}
+                        />
                       </div>
                     ) : (
                       <button
@@ -2258,26 +2787,16 @@ export function BoardsRoom() {
                       </div>
                     </div>
 
-                    <label className="space-y-1">
-                      <span className="block font-medium text-muted-foreground">Assignee</span>
-                      <select
-                        aria-label={`Assignee for ${openCard.title}`}
-                        value={openCard.assignee ?? ""}
-                        onChange={(event) => {
-                          const v = event.currentTarget.value;
-                          void setAssignee(
-                            openCard.id,
-                            v === "default" || v === "frey" || v === "gabiru" ? v : null,
-                          );
-                        }}
-                        className="w-full rounded border border-border bg-background px-2 py-1 text-xs"
-                      >
-                        <option value="">Unassigned</option>
-                        <option value="default">default</option>
-                        <option value="frey">frey</option>
-                        <option value="gabiru">gabiru</option>
-                      </select>
-                    </label>
+                    <div className="space-y-1">
+                      <span className="block font-medium text-muted-foreground">Assignees</span>
+                      <AssigneePicker
+                        roster={roster}
+                        selected={cardAssigneesList(openCard)}
+                        onChange={(next) => void setCardAssignees(openCard.id, next)}
+                        onCreateCustom={handleCreateCustomAssignee}
+                        onDeleteCustom={handleDeleteCustomAssignee}
+                      />
+                    </div>
                   </div>
 
                   {/* Edit: Advanced Scheduling & Diablo */}
@@ -2410,22 +2929,94 @@ export function BoardsRoom() {
 
             {/* Sticky Footer Actions */}
             <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border bg-card px-4 py-2.5 text-xs">
-              <button
-                type="button"
-                className="inline-flex items-center gap-1.5 rounded border border-border bg-background px-2.5 py-1.5 font-medium hover:bg-accent"
-                onClick={() => {
-                  const parts = [
-                    `Board card "${openCard.title}" (${openCard.board_name})`,
-                    openCard.priority !== null ? `Priority #${openCard.priority}` : null,
-                    openCard.card_date ? `Due ${openCard.card_date}` : null,
-                    openCard.description ? `\nNotes:\n${openCard.description.slice(0, 600)}` : null,
-                  ].filter(Boolean);
-                  openAgentDrawer(`${parts.join(" · ")}\n\nHow should we tackle this?`);
-                }}
-              >
-                <Bot size={14} strokeWidth={1.5} aria-hidden="true" />
-                Send to Hermes
-              </button>
+              {(() => {
+                const openColName =
+                  columns.find((col) => col.id === openCard.column_id)?.name ?? openCard.lane;
+                const assignedAgents = cardAssigneesList(openCard)
+                  .map((slug) => rosterBySlug.get(slug.toLowerCase()))
+                  .filter(
+                    (opt): opt is AssigneeOption =>
+                      opt !== undefined && opt.kind === "agent",
+                  );
+                if (assignedAgents.length === 1) {
+                  const agent = assignedAgents[0];
+                  if (!agent) return null;
+                  return (
+                    <button
+                      type="button"
+                      className="inline-flex items-center gap-1.5 rounded border border-primary/40 bg-primary/10 px-2.5 py-1.5 font-medium text-primary hover:bg-primary/15"
+                      onClick={() =>
+                        openAgentDrawer(
+                          buildCardAgentPrompt(openCard, openCard.board_name, openColName),
+                          { preferredAgentName: agent.display_name },
+                        )
+                      }
+                    >
+                      <Bot size={14} strokeWidth={1.5} aria-hidden="true" />
+                      Ask {agent.display_name}
+                    </button>
+                  );
+                }
+                if (assignedAgents.length > 1) {
+                  return (
+                    <div className="relative">
+                      <button
+                        type="button"
+                        aria-expanded={askAgentMenuOpen}
+                        aria-haspopup="menu"
+                        className="inline-flex items-center gap-1.5 rounded border border-primary/40 bg-primary/10 px-2.5 py-1.5 font-medium text-primary hover:bg-primary/15"
+                        onClick={() => setAskAgentMenuOpen((prev) => !prev)}
+                      >
+                        <Bot size={14} strokeWidth={1.5} aria-hidden="true" />
+                        Ask Agent ({assignedAgents.length})
+                      </button>
+                      {askAgentMenuOpen ? (
+                        <div
+                          role="menu"
+                          className="absolute bottom-full left-0 z-40 mb-1.5 w-48 rounded-[var(--desk-radius)] border border-border bg-card p-1 shadow-lg"
+                        >
+                          {assignedAgents.map((agent) => (
+                            <button
+                              key={agent.slug}
+                              type="button"
+                              role="menuitem"
+                              className="flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-left text-xs text-foreground hover:bg-accent"
+                              onClick={() => {
+                                setAskAgentMenuOpen(false);
+                                openAgentDrawer(
+                                  buildCardAgentPrompt(
+                                    openCard,
+                                    openCard.board_name,
+                                    openColName,
+                                  ),
+                                  { preferredAgentName: agent.display_name },
+                                );
+                              }}
+                            >
+                              <Bot size={13} className="text-primary" aria-hidden="true" />
+                              <span className="truncate">Ask {agent.display_name}</span>
+                            </button>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                }
+                return (
+                  <button
+                    type="button"
+                    className="inline-flex items-center gap-1.5 rounded border border-border bg-background px-2.5 py-1.5 font-medium hover:bg-accent"
+                    onClick={() =>
+                      openAgentDrawer(
+                        buildCardAgentPrompt(openCard, openCard.board_name, openColName),
+                      )
+                    }
+                  >
+                    <Bot size={14} strokeWidth={1.5} aria-hidden="true" />
+                    Send to Hermes
+                  </button>
+                );
+              })()}
               <div className="flex items-center gap-2">
                 {openCard.completed_at === null ? (
                   <button

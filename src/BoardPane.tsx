@@ -5,6 +5,7 @@ import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts"
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { BoardTemplateModal } from "./boards/BoardTemplateModal";
+import { findNearestGroupDropTarget } from "./boards/boardModel";
 import { useDesk, errorMessage, type BoardGroup, type BoardRecord } from "./desk";
 
 type DropTarget = {
@@ -516,7 +517,18 @@ export function BoardPane({
         }
       }
     }
-    return null;
+    const rects: Array<{ id: number; top: number; height: number }> = [];
+    for (const el of document.querySelectorAll("[data-group-header]")) {
+      if (!(el instanceof HTMLElement)) {
+        continue;
+      }
+      const id = Number(el.dataset.groupHeader);
+      if (id > 0) {
+        const rect = el.getBoundingClientRect();
+        rects.push({ id, top: rect.top, height: rect.height });
+      }
+    }
+    return findNearestGroupDropTarget(rects, clientY, draggingGroupId, 32);
   }
 
   async function dropGroup(id: number, target: GroupDropTarget) {

@@ -23,6 +23,8 @@ import type {
   AgentStreamPayload,
   AgentSummary,
   ApprovalDecisionResult,
+  AssigneeOption,
+  BoardAssignee,
   BoardCard,
   BoardColumn,
   BoardGroup,
@@ -351,6 +353,11 @@ export function createTauriDeskClient(): DeskHost {
     createBoardTemplate: (name, columns) =>
       invoke<BoardTemplate>("create_board_template", { name, columns }),
     deleteBoardTemplate: (id) => invoke<BoardTemplate[]>("delete_board_template", { id }),
+    listBoardAssignees: () => invoke<BoardAssignee[]>("list_board_assignees"),
+    listAssigneeRoster: () => invoke<AssigneeOption[]>("list_assignee_roster"),
+    createBoardAssignee: (displayName, kind) =>
+      invoke<BoardAssignee>("create_board_assignee", { displayName, kind: kind ?? null }),
+    deleteBoardAssignee: (id) => invoke<BoardAssignee[]>("delete_board_assignee", { id }),
     listBoards: () => invoke<BoardRecord[]>("list_boards"),
     createBoard: (name, groupId) => invoke<BoardRecord>("create_board", { name, groupId }),
     createBoardWithColumns: (name, groupId, columns) =>
@@ -371,17 +378,46 @@ export function createTauriDeskClient(): DeskHost {
       invoke<BoardCard[]>("list_archived_board_cards", { boardId }),
     addBoardCard: (boardId, columnId, title) =>
       invoke<BoardCard[]>("add_board_card", { boardId, columnId, title }),
-    addBoardCardWithDetails: (boardId, columnId, title, description, priority) =>
+    addBoardCardWithDetails: (boardId, columnId, title, description, priority, assignees) =>
       invoke<BoardCard[]>("add_board_card_with_details", {
         boardId,
         columnId,
         title,
         description,
         priority,
+        assignees: assignees ?? null,
       }),
     updateBoardCard: (id, title) => invoke<BoardCard[]>("update_board_card", { id, title }),
     placeBoardCard: (id, columnId, index, assignee) =>
       invoke<BoardCard[]>("place_board_card", { id, columnId, index, assignee }),
+    setBoardCardAssignees: (id, assignees) =>
+      invoke<BoardCard[]>("set_board_card_assignees", { id, assignees }),
+    addBoardCardAssignee: (id, assignee) =>
+      invoke<BoardCard[]>("add_board_card_assignee", { id, assignee }),
+    removeBoardCardAssignee: (id, assignee) =>
+      invoke<BoardCard[]>("remove_board_card_assignee", { id, assignee }),
+    placeBoardCardWithAssignees: (
+      id,
+      columnId,
+      index,
+      assignees,
+      priority,
+      shiftedPriorities,
+    ) =>
+      invoke<BoardCard[]>("place_board_card_with_assignees", {
+        id,
+        columnId,
+        index,
+        assignees,
+        priority,
+        shiftedPriorities,
+      }),
+    listAssignedCards: (assignee, boardId, includeCompleted) =>
+      invoke<BoardCard[]>("list_assigned_cards", {
+        assignee,
+        boardId: boardId ?? null,
+        includeCompleted: includeCompleted ?? false,
+      }),
     deleteBoardCard: (id) => invoke<BoardCard[]>("delete_board_card", { id }),
     setBoardCardDate: (id, day) => invoke<BoardCard[]>("set_board_card_date", { id, day }),
     setBoardCardTime: (id, at) => invoke<BoardCard[]>("set_board_card_time", { id, at }),
