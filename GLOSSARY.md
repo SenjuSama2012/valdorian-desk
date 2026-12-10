@@ -105,6 +105,18 @@ _Avoid_: diff, patch, row
 An automatically preserved sibling draft or note created when two offline devices concurrently edit the same long-form text body.
 _Avoid_: duplicate, backup
 
+**Turn Engine**:
+The shared Rust and shell-level streaming state manager that keeps in-flight Hermes agent turns, pending approvals, and queued follow-up prompts alive across room navigation and drawer toggles.
+_Avoid_: drawer state, chat loop
+
+**Approval Card**:
+An authenticated inline confirmation widget for Hermes tool execution requests (`Approve Once` / `Deny`) bound to an active run ID and immune to Markdown or prompt injection.
+_Avoid_: chat prompt, confirm popup
+
+**Turn Record**:
+A persisted assistant message together with its collapsible reasoning trace, tool-call timeline, token counts, elapsed duration, and interrupted flag.
+_Avoid_: raw reply, log dump
+
 **Iron Hands**:
 A paint. Home Medusa, Focus Gorgon, Boards Clan, Lyceum Father, Library Vault, Chat Signal, Calendar Council. Medusa is their world. The Gorgon is the primarch's emblem. Father is the Iron Father. Council is the Iron Council.
 
