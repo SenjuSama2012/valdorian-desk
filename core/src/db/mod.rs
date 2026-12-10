@@ -85,6 +85,149 @@ pub struct FocusSitting {
     pub updated_at: String,
 }
 
+/// One persisted tool call inside a completed Turn Record.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct PersistedToolCall {
+    pub id: String,
+    pub name: String,
+    pub status: String,
+    pub summary: Option<String>,
+    pub duration_ms: Option<i64>,
+}
+
+/// Optional Turn Record metadata saved alongside an assistant reply.
+#[derive(Debug, Clone, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+pub struct TurnMetadata {
+    pub reasoning: Option<String>,
+    pub tool_calls: Vec<PersistedToolCall>,
+    pub prompt_tokens: Option<i64>,
+    pub completion_tokens: Option<i64>,
+    pub elapsed_ms: Option<i64>,
+    pub stopped: bool,
+}
+
+pub(crate) const MAX_REASONING_BYTES: usize = 256 * 1024;
+pub(crate) const MAX_TOOL_CALLS: usize = 64;
+pub(crate) const MAX_TOOL_SUMMARY_BYTES: usize = 4 * 1024;
+pub(crate) const MAX_TOOL_CALLS_JSON_BYTES: usize = 64 * 1024;
+
+pub(crate) fn validate_message_role(role: &str) -> Result<(), String> {
+    match role {
+        "user" | "assistant" | "system" => Ok(()),
+        other => Err(format!("Invalid message role '{other}'.")),
+    }
+}
+
+pub(crate) fn validate_message_content(
+    role: &str,
+    content: &str,
+    meta: &TurnMetadata,
+) -> Result<(), String> {
+    if !content.trim().is_empty() {
+        return Ok(());
+    }
+    let has_meta = meta
+        .reasoning
+        .as_deref()
+        .is_some_and(|r| !r.trim().is_empty())
+        || !meta.tool_calls.is_empty();
+    if role == "assistant" && has_meta {
+        return Ok(());
+    }
+    Err("Message content cannot be empty.".to_string())
+}
+
+pub(crate) fn truncate_utf8_bytes(input: &str, max_bytes: usize) -> String {
+    if input.len() <= max_bytes {
+        return input.to_string();
+    }
+    let mut end = max_bytes;
+    while end > 0 && !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    input[..end].to_string()
+}
+
+pub(crate) fn normalize_turn_metadata(
+    meta: &TurnMetadata,
+) -> (Option<String>, Option<String>, Option<i64>, Option<i64>, Option<i64>, i64) {
+    let reasoning = meta
+        .reasoning
+        .as_deref()
+        .filter(|r| !r.trim().is_empty())
+        .map(|r| truncate_utf8_bytes(r, MAX_REASONING_BYTES));
+
+    let tool_calls_json = if meta.tool_calls.is_empty() {
+        None
+    } else {
+        let mut calls: Vec<PersistedToolCall> = meta
+            .tool_calls
+            .iter()
+            .take(MAX_TOOL_CALLS)
+            .map(|c| {
+                let status = match c.status.as_str() {
+                    "running" | "ok" | "error" => c.status.clone(),
+                    _ => "ok".to_string(),
+                };
+                PersistedToolCall {
+                    id: truncate_utf8_bytes(&c.id, 128),
+                    name: truncate_utf8_bytes(&c.name, 128),
+                    status,
+                    summary: c
+                        .summary
+                        .as_deref()
+                        .map(|s| truncate_utf8_bytes(s, MAX_TOOL_SUMMARY_BYTES)),
+                    duration_ms: c.duration_ms.filter(|d| *d >= 0),
+                }
+            })
+            .collect();
+
+        let mut serialized = serde_json::to_string(&calls).unwrap_or_else(|_| "[]".to_string());
+        if serialized.len() > MAX_TOOL_CALLS_JSON_BYTES {
+            for limit in [1024usize, 256, 64, 0] {
+                for call in &mut calls {
+                    call.summary = if limit == 0 {
+                        None
+                    } else {
+                        call.summary.as_deref().map(|s| truncate_utf8_bytes(s, limit))
+                    };
+                }
+                serialized = serde_json::to_string(&calls).unwrap_or_else(|_| "[]".to_string());
+                if serialized.len() <= MAX_TOOL_CALLS_JSON_BYTES {
+                    break;
+                }
+            }
+            while serialized.len() > MAX_TOOL_CALLS_JSON_BYTES && !calls.is_empty() {
+                calls.pop();
+                serialized = serde_json::to_string(&calls).unwrap_or_else(|_| "[]".to_string());
+            }
+        }
+        if calls.is_empty() {
+            None
+        } else {
+            Some(serialized)
+        }
+    };
+
+    let prompt_tokens = meta.prompt_tokens.filter(|v| *v >= 0);
+    let completion_tokens = meta.completion_tokens.filter(|v| *v >= 0);
+    let elapsed_ms = meta.elapsed_ms.filter(|v| *v >= 0);
+    let stopped = if meta.stopped { 1 } else { 0 };
+    (
+        reasoning,
+        tool_calls_json,
+        prompt_tokens,
+        completion_tokens,
+        elapsed_ms,
+        stopped,
+    )
+}
+
+pub(crate) fn parse_tool_calls_json(raw: Option<String>) -> Vec<PersistedToolCall> {
+    raw.and_then(|s| serde_json::from_str::<Vec<PersistedToolCall>>(&s).ok())
+        .unwrap_or_default()
+}
+
 /// One stored line in an agent thread. Keyed by `agent_id` (`agents.id`).
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct AgentMessage {
@@ -93,6 +236,12 @@ pub struct AgentMessage {
     pub role: String,
     pub content: String,
     pub created_at: String,
+    pub reasoning: Option<String>,
+    pub tool_calls: Vec<PersistedToolCall>,
+    pub prompt_tokens: Option<i64>,
+    pub completion_tokens: Option<i64>,
+    pub elapsed_ms: Option<i64>,
+    pub stopped: bool,
 }
 
 /// A shared room. Messages belong to the room, not to one agent.
@@ -257,6 +406,12 @@ pub struct RoomMessage {
     pub speaker: String,
     pub content: String,
     pub created_at: String,
+    pub reasoning: Option<String>,
+    pub tool_calls: Vec<PersistedToolCall>,
+    pub prompt_tokens: Option<i64>,
+    pub completion_tokens: Option<i64>,
+    pub elapsed_ms: Option<i64>,
+    pub stopped: bool,
 }
 
 /// Desk agent row, including the Hermes API base for that room.
@@ -361,6 +516,12 @@ pub struct ScopedMessage {
     pub role: String,
     pub content: String,
     pub created_at: String,
+    pub reasoning: Option<String>,
+    pub tool_calls: Vec<PersistedToolCall>,
+    pub prompt_tokens: Option<i64>,
+    pub completion_tokens: Option<i64>,
+    pub elapsed_ms: Option<i64>,
+    pub stopped: bool,
 }
 
 /// SQLite handle for the desk.
@@ -2216,6 +2377,183 @@ mod tests {
         store.delete_book_highlight(mark.id).expect("del mark");
         store.delete_book(book.id).expect("del book");
         assert!(store.get_book(book.id).is_err());
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn phase5_v34_migration_turn_metadata_and_clear_verbs() {
+        use super::{PersistedToolCall, TurnMetadata};
+
+        let path = std::env::temp_dir().join(format!("focus-phase5-v34-{}.db", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let store = Store::open(&path).expect("open");
+
+        let version: i64 = store
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("user_version");
+        assert_eq!(version, 34);
+
+        // Idempotent re-run of migrate_v34 succeeds without error.
+        store.migrate_v34().expect("idempotent v34");
+
+        let agent = store
+            .insert_agent(
+                "Zero-Two",
+                "pilot",
+                Some("http://127.0.0.1:8642/v1"),
+                Some(8642),
+                None,
+                None,
+                None,
+            )
+            .expect("agent");
+        store
+            .set_agent_session(agent.id, "sess-agent-1")
+            .expect("set agent session");
+
+        let room = store.create_room("Conclave", "Test room").expect("room");
+        store.add_room_agent(room.id, agent.id).expect("seat");
+        store
+            .set_room_agent_session(room.id, agent.id, "sess-room-1")
+            .expect("set room session");
+
+        let thread = store
+            .open_scoped_thread("home", "home", agent.id)
+            .expect("scoped thread");
+        store
+            .set_scoped_session(thread.id, "sess-scoped-1")
+            .expect("set scoped session");
+
+        // Role allowlist + empty content defense-in-depth.
+        assert!(store
+            .append_agent_message_with_meta(agent.id, "hacker", "nope", &TurnMetadata::default())
+            .is_err());
+        assert!(store
+            .append_agent_message_with_meta(agent.id, "user", "   ", &TurnMetadata::default())
+            .is_err());
+
+        // Empty content allowed for assistant when reasoning or tool_calls exist (partial stop).
+        let partial_meta = TurnMetadata {
+            reasoning: Some("Thinking through the deployment steps".to_string()),
+            tool_calls: vec![PersistedToolCall {
+                id: "call_1".to_string(),
+                name: "terminal".to_string(),
+                status: "error".to_string(),
+                summary: Some("Interrupted mid-command".to_string()),
+                duration_ms: Some(1250),
+            }],
+            prompt_tokens: Some(420),
+            completion_tokens: Some(88),
+            elapsed_ms: Some(1400),
+            stopped: true,
+        };
+
+        store
+            .append_agent_message_with_meta(agent.id, "assistant", "", &partial_meta)
+            .expect("append agent partial");
+        let agent_msgs = store.agent_thread(agent.id).expect("agent_thread");
+        assert_eq!(agent_msgs.len(), 1);
+        assert_eq!(agent_msgs[0].content, "");
+        assert_eq!(
+            agent_msgs[0].reasoning.as_deref(),
+            Some("Thinking through the deployment steps")
+        );
+        assert_eq!(agent_msgs[0].tool_calls.len(), 1);
+        assert_eq!(agent_msgs[0].tool_calls[0].name, "terminal");
+        assert_eq!(agent_msgs[0].prompt_tokens, Some(420));
+        assert_eq!(agent_msgs[0].completion_tokens, Some(88));
+        assert_eq!(agent_msgs[0].elapsed_ms, Some(1400));
+        assert!(agent_msgs[0].stopped);
+
+        // Room and Scoped metadata round-trip.
+        let room_msgs = store
+            .append_room_message_with_meta(room.id, "assistant", "Zero-Two", "", &partial_meta)
+            .expect("append room partial");
+        assert_eq!(room_msgs.len(), 1);
+        assert!(room_msgs[0].stopped);
+        assert_eq!(room_msgs[0].tool_calls.len(), 1);
+
+        let scoped_msg = store
+            .append_scoped_message_with_meta(thread.id, "assistant", "", &partial_meta)
+            .expect("append scoped partial");
+        assert!(scoped_msg.stopped);
+        assert_eq!(scoped_msg.tool_calls.len(), 1);
+
+        // Oversized tool_calls_json trims summaries to fit <= 64 KiB without failing insert.
+        let big_tools: Vec<PersistedToolCall> = (0..64)
+            .map(|i| PersistedToolCall {
+                id: format!("c{i}"),
+                name: "shell".to_string(),
+                status: "ok".to_string(),
+                summary: Some("x".repeat(4000)),
+                duration_ms: Some(10),
+            })
+            .collect();
+        let big_meta = TurnMetadata {
+            tool_calls: big_tools,
+            ..TurnMetadata::default()
+        };
+        store
+            .append_agent_message_with_meta(agent.id, "assistant", "done", &big_meta)
+            .expect("oversized tool_calls_json trimmed cleanly");
+        let raw_json: String = store
+            .conn
+            .query_row(
+                "SELECT tool_calls_json FROM agent_messages WHERE agent_id = ?1 ORDER BY id DESC LIMIT 1",
+                [agent.id],
+                |row| row.get(0),
+            )
+            .expect("raw tool_calls_json");
+        assert!(raw_json.len() <= 64 * 1024);
+
+        // Corrupted tool_calls_json fails open to empty Vec.
+        store
+            .conn
+            .execute(
+                "UPDATE agent_messages SET tool_calls_json = '{not valid json' WHERE agent_id = ?1",
+                [agent.id],
+            )
+            .expect("corrupt json");
+        let after_corrupt = store.agent_thread(agent.id).expect("fail-open read");
+        assert!(after_corrupt[0].tool_calls.is_empty());
+
+        // Clear verbs require valid parent and preserve hermes_session_id.
+        assert!(store.clear_agent_messages(999_999).is_err());
+        assert!(store.clear_room_messages(999_999).is_err());
+        assert!(store.clear_scoped_thread_messages(999_999).is_err());
+
+        store.clear_agent_messages(agent.id).expect("clear agent");
+        assert!(store.agent_thread(agent.id).expect("empty agent").is_empty());
+        let saved_agent = store
+            .list_agents()
+            .expect("list agents")
+            .into_iter()
+            .find(|a| a.id == agent.id)
+            .expect("saved agent");
+        assert_eq!(saved_agent.hermes_session_id.as_deref(), Some("sess-agent-1"));
+
+        store.clear_room_messages(room.id).expect("clear room");
+        assert!(store.room_thread(room.id).expect("empty room").is_empty());
+        let seats = store.room_seats(room.id).expect("seats");
+        assert_eq!(seats[0].hermes_session_id.as_deref(), Some("sess-room-1"));
+
+        store
+            .clear_scoped_thread_messages(thread.id)
+            .expect("clear scoped");
+        assert!(store
+            .scoped_messages(thread.id)
+            .expect("empty scoped")
+            .is_empty());
+        assert_eq!(
+            store
+                .scoped_thread(thread.id)
+                .expect("scoped")
+                .hermes_session_id
+                .as_deref(),
+            Some("sess-scoped-1")
+        );
+
         let _ = std::fs::remove_file(&path);
     }
 }

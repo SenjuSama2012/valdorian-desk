@@ -6,7 +6,7 @@ pub use db::{
     BookHighlight, BookNote, BookSummary, CalendarEvent, CardDiabloLine, CardEvent, ChatLine,
     ChatThread, DecryptedRemoteDelta, DeskSettings, Draft, FocusLine, FocusSitting,
     LibrarySearchResult, LocalAppLockRow, McpAuditEntry, McpGuard, McpGuardTarget,
-    OnboardingStateRow, OutboxDelta, RoomMessage, RoomSeat, RoomSummary, ScopedMessage,
-    ScopedThread, Store, SyncAccountState, SyncCursorState, DEFAULT_AKANE_BASE,
-    DEFAULT_MAINRIG_BASE, DEFAULT_OPTIPLEX_BASE,
+    OnboardingStateRow, OutboxDelta, PersistedToolCall, RoomMessage, RoomSeat, RoomSummary,
+    ScopedMessage, ScopedThread, Store, SyncAccountState, SyncCursorState, TurnMetadata,
+    DEFAULT_AKANE_BASE, DEFAULT_MAINRIG_BASE, DEFAULT_OPTIPLEX_BASE,
 };

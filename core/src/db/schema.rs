@@ -456,6 +456,43 @@ impl Store {
                 .map_err(|err| err.to_string())?;
         }
 
+        if version < 34 {
+            self.migrate_v34()?;
+            self.conn
+                .pragma_update(None, "user_version", 34)
+                .map_err(|err| err.to_string())?;
+        }
+
+        Ok(())
+    }
+
+    /// Phase 5: Persisted Turn Record metadata columns across agent, room, and scoped messages.
+    pub(crate) fn migrate_v34(&self) -> Result<(), String> {
+        const MESSAGE_TABLES: [&str; 3] = ["agent_messages", "room_messages", "scoped_messages"];
+        const NEW_COLUMNS: [(&str, &str); 6] = [
+            ("reasoning", "TEXT"),
+            ("tool_calls_json", "TEXT"),
+            ("prompt_tokens", "INTEGER"),
+            ("completion_tokens", "INTEGER"),
+            ("elapsed_ms", "INTEGER"),
+            ("stopped", "INTEGER NOT NULL DEFAULT 0"),
+        ];
+
+        for table in MESSAGE_TABLES {
+            if !self.table_exists(table) {
+                continue;
+            }
+            for (column, col_type) in NEW_COLUMNS {
+                if !self.column_exists(table, column) {
+                    self.conn
+                        .execute(
+                            &format!("ALTER TABLE {table} ADD COLUMN {column} {col_type}"),
+                            [],
+                        )
+                        .map_err(|err| err.to_string())?;
+                }
+            }
+        }
         Ok(())
     }
 
