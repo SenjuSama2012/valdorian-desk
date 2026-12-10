@@ -2,8 +2,9 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { Navigate, Route, Routes } from "react-router";
 import "./App.css";
 import { AppLockOverlay } from "./components/AppLockOverlay";
-import { desk, deskBridge, type AuthStatusDto, type OnboardingStateDto } from "./desk";
+import { useDesk, type AuthStatusDto, type OnboardingStateDto } from "./desk";
 import { sanitizeDiagnosticsText } from "./diagnosticsFormat";
+import { DismissStackProvider } from "./hooks/use-global-shortcuts";
 import { Home } from "./Home";
 import { McpApprovalHost } from "./McpApprovalHost";
 import { OnboardingWizard } from "./onboarding/OnboardingWizard";
@@ -74,6 +75,7 @@ type BootPhase =
   | { kind: "ready"; auth: AuthStatusDto };
 
 export default function App() {
+  const desk = useDesk();
   const [boot, setBoot] = useState<BootPhase>({ kind: "loading" });
   const lastActivityRef = useRef<number>(Date.now());
 
@@ -97,44 +99,24 @@ export default function App() {
         message: sanitizeDiagnosticsText(raw) || "Unable to verify Desk startup state.",
       });
     }
-  }, []);
+  }, [desk]);
 
   useEffect(() => {
     void loadBootState();
   }, [loadBootState]);
 
-  // Listen for onboarding reset ("Re-run Setup Wizard") and auth status updates
+  // Listen for onboarding reset ("Re-run Setup Wizard") and auth status updates via DeskHost
   useEffect(() => {
     const onRefresh = () => {
       void loadBootState();
     };
-    window.addEventListener("desk:onboarding-updated", onRefresh);
-    window.addEventListener("desk:auth-updated", onRefresh);
-
-    let cancelled = false;
-    let unlistenTauri: (() => void) | null = null;
-    if (deskBridge()) {
-      void import("@tauri-apps/api/event")
-        .then(({ listen }) => listen("desk://onboarding-updated", onRefresh))
-        .then((fn) => {
-          if (cancelled) {
-            fn();
-            return;
-          }
-          unlistenTauri = fn;
-        })
-        .catch(() => undefined);
-    }
-
+    const unsubOnboarding = desk.subscribe("onboarding-updated", onRefresh);
+    const unsubAuth = desk.subscribe("auth-updated", onRefresh);
     return () => {
-      cancelled = true;
-      window.removeEventListener("desk:onboarding-updated", onRefresh);
-      window.removeEventListener("desk:auth-updated", onRefresh);
-      if (unlistenTauri) {
-        unlistenTauri();
-      }
+      unsubOnboarding();
+      unsubAuth();
     };
-  }, [loadBootState]);
+  }, [desk, loadBootState]);
 
   const handleLockNow = useCallback(async () => {
     try {
@@ -142,8 +124,7 @@ export default function App() {
     } catch {
       // Ignore lock errors
     }
-    await loadBootState();
-  }, [loadBootState]);
+  }, [desk]);
 
   // Wall-clock idle auto-lock monitor
   const activeAuth = boot.kind === "ready" || boot.kind === "onboarding" ? boot.auth : null;
@@ -233,21 +214,27 @@ export default function App() {
   }
 
   if (boot.kind === "locked") {
-    return <AppLockOverlay onUnlocked={() => void loadBootState()} />;
+    return (
+      <DismissStackProvider>
+        <AppLockOverlay />
+      </DismissStackProvider>
+    );
   }
 
   if (boot.kind === "onboarding") {
     return (
-      <OnboardingWizard
-        initialAuth={boot.auth}
-        initialOnboarding={boot.onboarding}
-        onCompleted={() => void loadBootState()}
-      />
+      <DismissStackProvider>
+        <OnboardingWizard
+          initialAuth={boot.auth}
+          initialOnboarding={boot.onboarding}
+          onCompleted={() => void loadBootState()}
+        />
+      </DismissStackProvider>
     );
   }
 
   return (
-    <>
+    <DismissStackProvider>
       <McpApprovalHost />
       <Routes>
         <Route
@@ -270,6 +257,6 @@ export default function App() {
           <Route path="/themes" element={<RoomRoute id="themes" />} />
         </Route>
       </Routes>
-    </>
+    </DismissStackProvider>
   );
 }

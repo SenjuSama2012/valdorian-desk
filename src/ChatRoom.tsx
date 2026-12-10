@@ -54,7 +54,7 @@ import { useTurnRegistry } from "./conclave/turnRegistry";
 import { TurnRecordDisclosure } from "./conclave/TurnRecordDisclosure";
 import { useSmartAutoScroll } from "./conclave/useSmartAutoScroll";
 import {
-  desk,
+  useDesk,
   errorMessage,
   type AgentMessage,
   type AgentSummary,
@@ -73,6 +73,7 @@ type Selection =
 type Retry = { roomId: number; agentId: number; agentIds: number[] | null };
 
 export function ChatRoom() {
+  const desk = useDesk();
   const { paint } = useLook();
   const { pushToast } = useDeskToast();
   const {

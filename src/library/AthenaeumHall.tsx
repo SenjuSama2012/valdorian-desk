@@ -19,9 +19,9 @@ import {
 import { useNavigate } from "react-router";
 import { useDeskToast } from "@/components/ui/toast";
 import {
-  desk,
-  deskBridge,
+  useDesk,
   errorMessage,
+  normalizeSafeHttpUrl,
   type AdlerLevel,
   type BookAdlerState,
   type BookGenre,
@@ -98,6 +98,7 @@ export function AthenaeumHall({
   onOpenExport,
   onAskAgent,
 }: AthenaeumHallProps) {
+  const desk = useDesk();
   const { paint } = useLook();
   const custodes = isCustodesSkin(paint);
   const navigate = useNavigate();
@@ -172,17 +173,16 @@ export function AthenaeumHall({
   }
 
   function openExternalReference(url: string) {
-    if (!isValidHttpUrl(url)) {
-      pushToast("Only http:// and https:// reference URLs can be opened.", "error");
+    const canonical = normalizeSafeHttpUrl(url);
+    if (!canonical) {
+      pushToast("Only http:// and https:// reference URLs without embedded credentials can be opened.", "error");
       return;
     }
-    if (deskBridge()) {
-      void import("@tauri-apps/plugin-opener")
-        .then(({ openUrl }) => openUrl(url))
-        .catch(() => window.open(url, "_blank", "noopener,noreferrer"));
-    } else {
-      window.open(url, "_blank", "noopener,noreferrer");
-    }
+    void desk.openExternalUrl(canonical).then((opened) => {
+      if (!opened) {
+        pushToast("Could not open external reference URL.", "error");
+      }
+    });
   }
 
   const activeTopicGroup =

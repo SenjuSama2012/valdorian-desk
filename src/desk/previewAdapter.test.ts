@@ -1,11 +1,59 @@
 import { describe, expect, test } from "bun:test";
 
-import { deskBridge } from "./index";
+import { createDeskHost } from "./index";
 import { createPreviewDeskClient } from "./previewAdapter";
 
 describe("createPreviewDeskClient", () => {
-  test("deskBridge returns false in non-DOM Bun test environment", () => {
-    expect(deskBridge()).toBe(false);
+  test("createDeskHost resolves preview DeskHost in non-DOM Bun test environment", async () => {
+    const host = await createDeskHost();
+    expect(host.isDesktop).toBe(false);
+  });
+
+  test("DeskHost auto-emits focus-changed on Focus line mutations, not saveFocusSitting, and emits auth/onboarding events", async () => {
+    const host = createPreviewDeskClient();
+    let focusCount = 0;
+    let authCount = 0;
+    let onboardingCount = 0;
+    const unsubFocus = host.subscribe("focus-changed", () => {
+      focusCount += 1;
+    });
+    const unsubAuth = host.subscribe("auth-updated", () => {
+      authCount += 1;
+    });
+    const unsubOnboarding = host.subscribe("onboarding-updated", () => {
+      onboardingCount += 1;
+    });
+
+    const line = await host.addFocusLine("Ship Wave 2");
+    expect(focusCount).toBe(1);
+    await host.setFocusLineDone(line.id, true);
+    expect(focusCount).toBe(2);
+    await host.saveFocusSitting("Debounced scratchpad typing");
+    expect(focusCount).toBe(2);
+    await host.setFocusPinnedCard(null);
+    expect(focusCount).toBe(2);
+    await host.deleteFocusLine(line.id);
+    expect(focusCount).toBe(3);
+
+    await host.authLogout();
+    expect(authCount).toBe(1);
+    await host.localLockUnlock("demo");
+    expect(authCount).toBe(2);
+
+    await host.onboardingReset();
+    expect(onboardingCount).toBe(1);
+    await host.onboardingComplete();
+    expect(onboardingCount).toBe(2);
+
+    // Reject unsafe URLs in researchBrowserOpen / calibreBrowserOpen / openExternalUrl
+    expect(await host.openExternalUrl("javascript:alert(1)")).toBe(false);
+    expect(await host.openExternalUrl("https://user:pass@example.com")).toBe(false);
+    await expect(host.researchBrowserOpen("https://user:pass@example.com")).rejects.toThrow();
+    await expect(host.calibreBrowserOpen("javascript:alert(1)")).rejects.toThrow();
+
+    unsubFocus();
+    unsubAuth();
+    unsubOnboarding();
   });
 
   test("maintains isolated per-instance board, column, and card state", async () => {

@@ -57,9 +57,9 @@ import {
 } from "./conclave/deskScope";
 import { ConfirmDialog } from "./ConfirmDialog";
 import {
-  desk,
-  deskBridge,
+  useDesk,
   errorMessage,
+  normalizeSafeHttpUrl,
   type BoardColumn,
   type BoardRecord,
   type DraftRecord,
@@ -69,7 +69,6 @@ import {
   type VaultSearchHit,
 } from "./desk";
 import { FactionCorners, isCustodesSkin } from "./faction/FactionSeam";
-import { emitFocusChanged } from "./focus/focusModel";
 import { useLook, wornName } from "./look";
 import {
   CodeMirrorEditor,
@@ -185,6 +184,7 @@ function draftToBuffer(item: DraftRecord): DocBuffer {
 }
 
 export function Writer() {
+  const desk = useDesk();
   const { paint } = useLook();
   const custodes = isCustodesSkin(paint);
   const { pushToast } = useDeskToast();
@@ -678,25 +678,12 @@ export function Writer() {
   // Open Research Browser helper
   const openResearchUrl = useCallback(
     async (url: string, external?: boolean) => {
-      let safeUrl = "";
-      try {
-        const parsed = new URL(url.trim());
-        if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return;
-        safeUrl = parsed.toString();
-      } catch {
+      const safeUrl = normalizeSafeHttpUrl(url);
+      if (!safeUrl) {
         return;
       }
       if (external) {
-        if (deskBridge()) {
-          try {
-            const { openUrl } = await import("@tauri-apps/plugin-opener");
-            await openUrl(safeUrl);
-            return;
-          } catch {
-            // fall through
-          }
-        }
-        window.open(safeUrl, "_blank", "noopener,noreferrer");
+        void desk.openExternalUrl(safeUrl);
         return;
       }
       setResearchUrl(safeUrl);
@@ -764,29 +751,15 @@ export function Writer() {
 
   // Listen for live Research Browser URL updates from Rust
   useEffect(() => {
-    if (!deskBridge()) return;
-    let stop: (() => void) | undefined;
-    let cancelled = false;
-    void import("@tauri-apps/api/event")
-      .then(({ listen }) =>
-        listen<{ url?: string }>("desk://research-url", (event) => {
-          const next = event.payload?.url;
-          if (typeof next === "string" && next.length > 0) {
-            setResearchUrl(next);
-            setResearchInput(next);
-          }
-        }),
-      )
-      .then((unlisten) => {
-        if (cancelled) unlisten();
-        else stop = unlisten;
-      })
-      .catch(() => undefined);
-    return () => {
-      cancelled = true;
-      stop?.();
-    };
-  }, []);
+    if (!desk.isDesktop) return;
+    return desk.subscribe("research-url", (payload) => {
+      const next = payload.url;
+      if (typeof next === "string" && next.length > 0) {
+        setResearchUrl(next);
+        setResearchInput(next);
+      }
+    });
+  }, [desk]);
 
   // Listen for AgentDrawer co-authoring actions (Insert / Replace / Open Tab / Open Research)
   useEffect(() => {
@@ -1207,14 +1180,13 @@ export function Writer() {
   }
 
   async function pickVaultFolder() {
-    if (!deskBridge()) {
+    if (!desk.isDesktop) {
       pushToast("Folder picker requires the desktop app.", "info");
       return;
     }
     try {
-      const { open } = await import("@tauri-apps/plugin-dialog");
-      const chosen = await open({ directory: true, multiple: false, title: "Select Obsidian Vault Folder" });
-      if (typeof chosen === "string") {
+      const chosen = await desk.pickDirectory({ title: "Select Obsidian Vault Folder" });
+      if (chosen) {
         setMountPath(chosen);
         if (!mountName.trim()) {
           const leaf = chosen.split(/[\\/]/).filter(Boolean).pop() ?? "Vault";
@@ -1255,7 +1227,6 @@ export function Writer() {
     if (action === "focus") {
       try {
         await desk.addFocusLine(selectionText.slice(0, 180));
-        emitFocusChanged();
         pushToast("Added selection to Focus.", "success");
       } catch (err: unknown) {
         pushToast(errorMessage(err), "error");
@@ -2120,9 +2091,8 @@ export function Writer() {
                                   ? `# ${buf.title.trim()}\n\n${buf.body}`
                                   : buf.body;
                               const filename = slugFilename(buf.title);
-                              if (deskBridge()) {
-                                const { save } = await import("@tauri-apps/plugin-dialog");
-                                const target = await save({
+                              if (desk.isDesktop) {
+                                const target = await desk.saveFile({
                                   defaultPath: filename,
                                   filters: [{ name: "Markdown", extensions: ["md"] }],
                                 });

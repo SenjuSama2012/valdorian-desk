@@ -4,7 +4,7 @@ import { Button } from "@/components/ui/button";
 import { useDeskToast } from "@/components/ui/toast";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { useOpenAgentDrawer } from "../conclave/deskScope";
-import { desk } from "../desk";
+import { useDesk } from "../desk";
 import {
   filterDeskLogEntries,
   formatIssueReportMarkdown,
@@ -46,6 +46,7 @@ function filterButtonColorClass(id: LogLevelFilter, active: boolean): string {
 }
 
 export function DiagnosticsSection() {
+  const desk = useDesk();
   const { pushToast } = useDeskToast();
   const openAgentDrawer = useOpenAgentDrawer();
 

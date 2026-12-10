@@ -1,11 +1,7 @@
 import { expect, test } from "bun:test";
 import { createPreviewDeskClient } from "./desk/previewAdapter";
 
-import {
-  listenerErrorMessage,
-  readPendingListenerError,
-  watchMcpListenerErrors,
-} from "./mcpListenerError";
+import { listenerErrorMessage } from "./mcpListenerError";
 import { saveMcpSettings, type McpSettingsClient } from "./mcpSettings";
 import type { DeskSettings } from "./desk/types";
 
@@ -22,13 +18,14 @@ test("a taken MCP port is the toast text", () => {
 });
 
 test("browser preview does not throw when nothing is listening", async () => {
+  const preview = createPreviewDeskClient();
   let toasted = false;
-  const stop = await watchMcpListenerErrors(() => {
+  const stop = await preview.subscribeReady("mcp-listener-error", () => {
     toasted = true;
   });
   stop();
   expect(toasted).toBe(false);
-  expect(await readPendingListenerError()).toBeNull();
+  expect(await preview.mcpListenerError()).toBeNull();
 });
 
 test("saving a port or NetBird address stores settings and then rebinds", async () => {

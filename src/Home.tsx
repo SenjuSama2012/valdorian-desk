@@ -29,7 +29,7 @@ import {
 import { useOpenAgentDrawer, useStoreRefresh } from "./conclave/deskScope";
 import { formatStoredDate, formatStoredTime, readDateStyle, readMilitaryTime } from "./dates";
 import {
-  desk,
+  useDesk,
   errorMessage,
   type AgentSummary,
   type BoardCard,
@@ -70,6 +70,7 @@ const PRIORITY_LIMIT = 5;
 const SCHEDULE_PREVIEW_LIMIT = 6;
 
 export function Home() {
+  const desk = useDesk();
   const { paint, host } = useLook();
   const navigate = useNavigate();
   const { pushToast } = useDeskToast();

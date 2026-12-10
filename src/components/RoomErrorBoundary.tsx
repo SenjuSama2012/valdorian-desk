@@ -1,7 +1,10 @@
 import { Component, type ErrorInfo, type ReactNode } from "react";
+import type { DeskHost } from "../desk";
 import { reportDeskError } from "../diagnostics";
+import { sanitizeDiagnosticsText } from "../diagnosticsFormat";
 
 type Props = {
+  host: DeskHost;
   resetKey: string;
   children: ReactNode;
 };
@@ -19,7 +22,11 @@ export class RoomErrorBoundary extends Component<Props, State> {
 
   componentDidCatch(error: Error, info: ErrorInfo): void {
     const stack = [error.stack, info.componentStack].filter(Boolean).join("\n");
-    reportDeskError(`room:${this.props.resetKey}`, new Error(`${error.message}\n${stack}`));
+    reportDeskError(
+      this.props.host,
+      `room:${this.props.resetKey}`,
+      new Error(`${error.message}\n${stack}`),
+    );
   }
 
   componentDidUpdate(prevProps: Props): void {
@@ -34,7 +41,7 @@ export class RoomErrorBoundary extends Component<Props, State> {
         <main className="mx-auto flex max-w-xl flex-col gap-3 p-6">
           <h1 className="text-lg font-semibold text-destructive">This room hit an error</h1>
           <p className="rounded border border-border bg-card p-3 font-mono text-xs text-foreground">
-            {this.state.error.message}
+            {sanitizeDiagnosticsText(this.state.error.message)}
           </p>
           <p className="text-xs text-muted-foreground">
             The error was written to Valdorian Desk diagnostics (Settings → Diagnostics). You can

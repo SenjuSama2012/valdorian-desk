@@ -41,7 +41,6 @@ export type DailyFocusLog = {
 
 export const FOCUS_DAILY_LOG_KEY = "desk-focus-daily-log";
 export const FOCUS_TODAY_QUEUE_KEY = "desk-focus-today-queue";
-export const FOCUS_CHANGED_EVENT = "desk:focus-changed";
 
 const DEFAULT_GOAL_MINUTES = 120;
 const MIN_GOAL_MINUTES = 15;
@@ -282,11 +281,4 @@ export function filterFocusLines(
     return lines.filter((line) => line.done);
   }
   return lines.filter((line) => !line.done || (celebratingIds?.has(line.id) ?? false));
-}
-
-export function emitFocusChanged(): void {
-  if (typeof window === "undefined") {
-    return;
-  }
-  window.dispatchEvent(new CustomEvent(FOCUS_CHANGED_EVENT));
 }

@@ -132,6 +132,19 @@ export function DismissStackProvider({ children }: { children: ReactNode }) {
     return entriesRef.current.some((item) => item.priority >= DISMISS_PRIORITY.blockingModal);
   }, []);
 
+  useEffect(() => {
+    function onEscapeKeyDown(event: KeyboardEvent) {
+      if (event.key !== "Escape") {
+        return;
+      }
+      if (dismissTop()) {
+        event.preventDefault();
+      }
+    }
+    window.addEventListener("keydown", onEscapeKeyDown);
+    return () => window.removeEventListener("keydown", onEscapeKeyDown);
+  }, [dismissTop]);
+
   return (
     <DismissStackContext.Provider value={{ register, dismissTop, hasBlockingModal }}>
       {children}
@@ -174,13 +187,7 @@ export function useGlobalShortcuts(handlers: {
         editable: isEditableTarget(event.target),
         hasBlockingModal: dismissCtx ? dismissCtx.hasBlockingModal() : false,
       });
-      if (!intent) {
-        return;
-      }
-      if (intent.kind === "dismiss") {
-        if (dismissCtx && dismissCtx.dismissTop()) {
-          event.preventDefault();
-        }
+      if (!intent || intent.kind === "dismiss") {
         return;
       }
       event.preventDefault();

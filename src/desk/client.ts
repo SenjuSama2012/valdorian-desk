@@ -1,4 +1,8 @@
 import type {
+  DeskHostEventName,
+  DeskHostEvents,
+  FileDialogOptions,
+  SaveDialogOptions,
   ActiveTurnSnapshot,
   AgentMessage,
   AgentStreamPayload,
@@ -417,4 +421,32 @@ export interface DeskClient {
   onboardingGetState(): Promise<OnboardingStateDto>;
   onboardingComplete(): Promise<OnboardingStateDto>;
   onboardingReset(): Promise<OnboardingStateDto>;
+}
+
+/**
+ * Sealed host-to-glass seam. Every frontend module talks to Tauri (or preview)
+ * exclusively through an injected `DeskHost` instance.
+ */
+export interface DeskHost extends DeskClient {
+  readonly isDesktop: boolean;
+
+  subscribe<K extends DeskHostEventName>(
+    topic: K,
+    handler: (payload: DeskHostEvents[K]) => void,
+  ): () => void;
+
+  subscribeReady<K extends DeskHostEventName>(
+    topic: K,
+    handler: (payload: DeskHostEvents[K]) => void,
+  ): Promise<() => void>;
+
+  pickFile(options?: FileDialogOptions): Promise<string | null>;
+  pickDirectory(options?: FileDialogOptions): Promise<string | null>;
+  saveFile(options?: SaveDialogOptions): Promise<string | null>;
+  openExternalUrl(url: string): Promise<boolean>;
+  setWindowTheme(theme: "light" | "dark" | null): Promise<void>;
+
+  mcpApprove(proposalId: string): Promise<void>;
+  mcpDeny(proposalId: string): Promise<void>;
+  mcpListenerError(): Promise<string | null>;
 }

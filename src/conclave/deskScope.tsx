@@ -1,10 +1,9 @@
-import { listen } from "@tauri-apps/api/event";
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useDesk } from "../desk";
 import { scopeForPath, type DeskScope } from "./scope";
 import {
   coalesceNotesByDomain,
   domainMatchesScope,
-  readStoreNote,
   shouldRefreshForDomains,
   storeChangeEffect,
   type StoreNote,
@@ -48,6 +47,7 @@ export function DeskScopeProvider({
   onOpenAgentDrawer?: (initialPrompt?: string, options?: OpenAgentDrawerOptions) => void;
   children: ReactNode;
 }) {
+  const desk = useDesk();
   const [published, setPublished] = useState<PublishedScope | null>(null);
   const [refreshKey, setRefreshKey] = useState(0);
   const [globalReloadVersion, setGlobalReloadVersion] = useState(0);
@@ -62,8 +62,6 @@ export function DeskScopeProvider({
   activeRef.current = active;
 
   useEffect(() => {
-    let stop: (() => void) | undefined;
-    let cancelled = false;
     const pending: StoreNote[] = [];
     let timer: number | undefined;
     const flush = () => {
@@ -124,35 +122,26 @@ export function DeskScopeProvider({
       }
     };
 
-    void listen("desk://store-changed", (event) => {
-      const note = readStoreNote(event.payload, Date.now());
+    const unsubscribe = desk.subscribe("store-changed", (note) => {
       if (!note) {
+        // Unit () / null emit (e.g. background E2EE sync pull) triggers a global reload.
+        setGlobalReloadVersion((current) => current + 1);
+        setRefreshKey((current) => current + 1);
         return;
       }
       pending.push(note);
       if (timer === undefined) {
         timer = window.setTimeout(flush, 150);
       }
-    })
-      .then((unlisten) => {
-        if (cancelled) {
-          unlisten();
-          return;
-        }
-        stop = unlisten;
-      })
-      .catch(() => {
-        stop = undefined;
-      });
+    });
 
     return () => {
-      cancelled = true;
       if (timer !== undefined) {
         window.clearTimeout(timer);
       }
-      stop?.();
+      unsubscribe();
     };
-  }, []);
+  }, [desk]);
 
   const value = useMemo<DeskScopeValue>(
     () => ({

@@ -3,8 +3,7 @@ import { useDeskToast } from "@/components/ui/toast";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useOpenAgentDrawer, usePublishScope, useStoreRefresh } from "./conclave/deskScope";
 import {
-  desk,
-  deskBridge,
+  useDesk,
   errorMessage,
   type BoardRecord,
   type BookAdlerState,
@@ -45,6 +44,7 @@ function titleFromPath(path: string): string {
 }
 
 export function Reader() {
+  const desk = useDesk();
   const { pushToast } = useDeskToast();
   const openAgentDrawer = useOpenAgentDrawer();
 
@@ -210,18 +210,16 @@ export function Reader() {
   );
 
   async function handleImportLocalBook() {
-    if (!deskBridge()) {
+    if (!desk.isDesktop) {
       pushToast("Importing local .epub/.pdf/.md books requires the desktop app.", "info");
       return;
     }
     try {
-      const { open } = await import("@tauri-apps/plugin-dialog");
-      const picked = await open({
-        multiple: false,
+      const picked = await desk.pickFile({
         title: "Import Local Book (.epub, .pdf, .md)",
         filters: [{ name: "Books", extensions: ["epub", "pdf", "md"] }],
       });
-      if (typeof picked !== "string" || picked.trim().length === 0) {
+      if (!picked) {
         return;
       }
       const kind = inferKindFromPath(picked);
@@ -240,15 +238,13 @@ export function Reader() {
   }
 
   async function handleRelocateActiveBook() {
-    if (!activeBook || !deskBridge()) return;
+    if (!activeBook || !desk.isDesktop) return;
     try {
-      const { open } = await import("@tauri-apps/plugin-dialog");
-      const picked = await open({
-        multiple: false,
+      const picked = await desk.pickFile({
         title: `Relocate "${activeBook.title}"`,
         filters: [{ name: "Books", extensions: ["epub", "pdf", "md"] }],
       });
-      if (typeof picked !== "string" || picked.trim().length === 0) return;
+      if (!picked) return;
       const updated = await desk.updateBook(
         activeBook.id,
         activeBook.title,

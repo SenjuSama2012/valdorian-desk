@@ -11,8 +11,7 @@ import {
 import { useNavigate } from "react-router";
 import { useDeskToast } from "@/components/ui/toast";
 import {
-  desk,
-  deskBridge,
+  useDesk,
   errorMessage,
   type AgentMessage,
   type AgentStreamPayload,
@@ -148,6 +147,7 @@ export function TurnRegistryProvider({
   onOpenDrawer: () => void;
   children: ReactNode;
 }) {
+  const desk = useDesk();
   const navigate = useNavigate();
   const { pushToast, dismissToast } = useDeskToast();
   const [state, dispatch] = useReducer(turnRegistryReducer, INITIAL_TURN_REGISTRY_STATE);
@@ -520,56 +520,16 @@ export function TurnRegistryProvider({
     };
   }, []);
 
-  // Sole consumer of desk://agent-stream (Tauri) + desk:preview-agent-stream (browser preview).
+  // Sole consumer of DeskHost "agent-stream" events.
   // Subscribes once on mount via handleStreamPayloadRef so room navigation / drawer toggles never
-  // churn the Tauri listener and drop terminal `done` / `error` events.
+  // churn the listener and drop terminal `done` / `error` events.
   useEffect(() => {
-    let cancelled = false;
-    let unlistenTauri: (() => void) | null = null;
-
-    if (deskBridge()) {
-      void import("@tauri-apps/api/event")
-        .then(({ listen }) =>
-          listen<AgentStreamPayload>("desk://agent-stream", (event) => {
-            if (!cancelled && isAgentStreamPayload(event.payload)) {
-              handleStreamPayloadRef.current(event.payload);
-            }
-          }),
-        )
-        .then((unlisten) => {
-          if (cancelled) {
-            unlisten();
-          } else {
-            unlistenTauri = unlisten;
-          }
-        })
-        .catch((err: unknown) => {
-          void desk.logFrontendError(
-            "ERROR",
-            "turn_registry",
-            `desk://agent-stream listener failed: ${errorMessage(err)}`,
-          );
-        });
-    }
-
-    const onPreviewEvent = (event: Event) => {
-      if (cancelled || !(event instanceof CustomEvent)) {
-        return;
+    return desk.subscribe("agent-stream", (payload) => {
+      if (isAgentStreamPayload(payload)) {
+        handleStreamPayloadRef.current(payload);
       }
-      if (isAgentStreamPayload(event.detail)) {
-        handleStreamPayloadRef.current(event.detail);
-      }
-    };
-    window.addEventListener("desk:preview-agent-stream", onPreviewEvent);
-
-    return () => {
-      cancelled = true;
-      if (unlistenTauri) {
-        unlistenTauri();
-      }
-      window.removeEventListener("desk:preview-agent-stream", onPreviewEvent);
-    };
-  }, []);
+    });
+  }, [desk]);
 
   const cancelTurn = useCallback(
     async (targetKey: string) => {

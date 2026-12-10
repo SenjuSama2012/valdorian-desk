@@ -179,14 +179,8 @@ function ThoughtDisclosure({
   );
 }
 
-export function isSafeHttpUrl(raw: string): boolean {
-  try {
-    const parsed = new URL(raw);
-    return parsed.protocol === "https:" || parsed.protocol === "http:";
-  } catch {
-    return false;
-  }
-}
+import { isSafeHttpUrl, normalizeSafeHttpUrl } from "@/desk";
+export { isSafeHttpUrl };
 
 function renderInline(
   text: string,
@@ -235,17 +229,18 @@ function renderInline(
         if (closeHref > closeLabel + 2) {
           const label = text.slice(i + 1, closeLabel);
           const href = text.slice(closeLabel + 2, closeHref).trim();
-          if (isSafeHttpUrl(href)) {
+          const safeHref = normalizeSafeHttpUrl(href);
+          if (safeHref) {
             out.push(
               <a
                 key={key}
-                href={href}
+                href={safeHref}
                 target="_blank"
                 rel="noopener noreferrer"
                 onClick={
                   onLinkClick
                     ? (event) => {
-                        onLinkClick(href, event);
+                        onLinkClick(safeHref, event);
                       }
                     : undefined
                 }

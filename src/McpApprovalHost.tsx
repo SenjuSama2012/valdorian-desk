@@ -1,64 +1,66 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { ConfirmDialog } from "./ConfirmDialog";
-import {
-  enqueueProposal,
-  readProposal,
-  settleProposal,
-  type McpProposal,
-} from "./mcpApprovalQueue";
+import { useDesk } from "./desk";
+import { sanitizeDiagnosticsText } from "./diagnosticsFormat";
+import { enqueueProposal, settleProposal, type McpProposal } from "./mcpApprovalQueue";
 
 function errorText(err: unknown): string {
-  if (typeof err === "string" && err.length > 0) {
-    return err;
-  }
-  if (err instanceof Error && err.message.length > 0) {
-    return err.message;
-  }
-  return "The approval could not be saved.";
+  const raw =
+    typeof err === "string" && err.length > 0
+      ? err
+      : err instanceof Error && err.message.length > 0
+        ? err.message
+        : "The approval could not be saved.";
+  return sanitizeDiagnosticsText(raw);
+}
+
+function isExpiredOrMissingProposalError(message: string): boolean {
+  const lower = message.toLowerCase();
+  return (
+    lower.includes("expired") ||
+    lower.includes("not found") ||
+    lower.includes("unknown proposal") ||
+    lower.includes("already")
+  );
 }
 
 export function McpApprovalHost() {
+  const desk = useDesk();
   const [queue, setQueue] = useState<readonly McpProposal[]>([]);
   const [notice, setNotice] = useState<string | null>(null);
+  const inFlightRef = useRef<Set<string>>(new Set());
   const head = queue[0];
 
   useEffect(() => {
-    let stop: (() => void) | undefined;
-    let cancelled = false;
-    void import("@tauri-apps/api/event")
-      .then(({ listen }) =>
-        listen("desk://mcp-approval-requested", (event) => {
-          const proposal = readProposal(event.payload);
-          if (!proposal) {
-            return;
-          }
-          setQueue((current) => enqueueProposal(current, proposal));
-        }),
-      )
-      .then((unlisten) => {
-        if (cancelled) {
-          unlisten();
-          return;
-        }
-        stop = unlisten;
-      })
-      .catch(() => {
-        // The browser preview has no Tauri event bus.
-      });
-    return () => {
-      cancelled = true;
-      stop?.();
-    };
-  }, []);
+    return desk.subscribe("mcp-approval-requested", (proposal) => {
+      setQueue((current) => enqueueProposal(current, proposal));
+    });
+  }, [desk]);
 
-  async function decide(command: "mcp_approve" | "mcp_deny", proposalId: string) {
+  async function decide(kind: "approve" | "deny", proposalId: string) {
+    if (inFlightRef.current.has(proposalId)) {
+      return;
+    }
+    inFlightRef.current.add(proposalId);
     try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      await invoke(command, { proposalId });
+      if (kind === "approve") {
+        await desk.mcpApprove(proposalId);
+      } else {
+        await desk.mcpDeny(proposalId);
+      }
       setQueue((current) => settleProposal(current, proposalId));
       setNotice(null);
     } catch (err: unknown) {
-      setNotice(errorText(err));
+      const msg = errorText(err);
+      // Never trap the modal on deny or on an already-expired proposal.
+      if (kind === "deny" || isExpiredOrMissingProposalError(msg)) {
+        setQueue((current) => settleProposal(current, proposalId));
+        setNotice(null);
+      } else {
+        setNotice(msg);
+      }
+    } finally {
+      inFlightRef.current.delete(proposalId);
     }
   }
 
@@ -74,10 +76,10 @@ export function McpApprovalHost() {
       confirmLabel="Approve"
       queue={{ index: 1, total: queue.length }}
       onConfirm={() => {
-        void decide("mcp_approve", head.proposalId);
+        void decide("approve", head.proposalId);
       }}
       onCancel={() => {
-        void decide("mcp_deny", head.proposalId);
+        void decide("deny", head.proposalId);
       }}
     />
   );

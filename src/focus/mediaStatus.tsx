@@ -10,8 +10,7 @@ import {
 } from "react";
 import { useDeskToast } from "@/components/ui/toast";
 import {
-  desk,
-  deskBridge,
+  useDesk,
   errorMessage,
   type MediaAction,
   type MediaStatusSnapshot,
@@ -89,9 +88,10 @@ const MediaStatusContext = createContext<MediaStatusValue | null>(null);
 const FastPollContext = createContext<FastPollControl | null>(null);
 
 export function MediaStatusProvider({ children }: { children: ReactNode }) {
+  const desk = useDesk();
   const { pushToast } = useDeskToast();
   const [media, setMedia] = useState<MediaStatusSnapshot>(EMPTY_MEDIA);
-  const [mediaChecked, setMediaChecked] = useState<boolean>(() => !deskBridge());
+  const [mediaChecked, setMediaChecked] = useState<boolean>(() => !desk.isDesktop);
   const [preferredBus, setPreferredBusState] = useState<string | null>(() => readPreferredBus());
   const [fastPollActive, setFastPollActive] = useState(false);
 
@@ -99,7 +99,7 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
   preferredBusRef.current = preferredBus;
   const mediaSeqRef = useRef(0);
   const pollInFlightRef = useRef(false);
-  const pollingDisabledRef = useRef(!deskBridge());
+  const pollingDisabledRef = useRef(!desk.isDesktop);
   const fastCountRef = useRef(0);
 
   const applySnapshot = useCallback((snapshot: MediaStatusSnapshot) => {
@@ -108,7 +108,7 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
 
   const refreshMedia = useCallback(
     async (busOverride?: string | null) => {
-      if (!deskBridge() || pollingDisabledRef.current) {
+      if (!desk.isDesktop || pollingDisabledRef.current) {
         setMediaChecked(true);
         return;
       }
@@ -136,21 +136,21 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
         }
       }
     },
-    [applySnapshot],
+    [desk, applySnapshot],
   );
 
   // Initial check on mount (even if launched unfocused) so mediaChecked settles promptly
   useEffect(() => {
-    if (!deskBridge()) {
+    if (!desk.isDesktop) {
       setMediaChecked(true);
       return;
     }
     void refreshMedia();
-  }, [refreshMedia]);
+  }, [desk, refreshMedia]);
 
   // Visibility- and focus-gated polling loop
   useEffect(() => {
-    if (!deskBridge()) {
+    if (!desk.isDesktop) {
       return;
     }
     const cadenceMs = fastPollActive ? FAST_POLL_MS : IDLE_POLL_MS;

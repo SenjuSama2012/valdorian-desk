@@ -15,8 +15,8 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useOpenAgentDrawer } from "../conclave/deskScope";
-import { desk, errorMessage } from "../desk";
-import { readPendingListenerError } from "../mcpListenerError";
+import { useDesk, errorMessage } from "../desk";
+import { listenerErrorMessage } from "../mcpListenerError";
 import {
   buildQuickConnectPrompt,
   formatPairingCode,
@@ -60,6 +60,7 @@ function buildAgentSetupPrompt(url: string, target: SetupTarget): string {
 }
 
 export function McpSection() {
+  const desk = useDesk();
   const openAgentDrawer = useOpenAgentDrawer();
   const [port, setPort] = useState("14210");
   const [bind, setBind] = useState("");
@@ -98,7 +99,7 @@ export function McpSection() {
     let cancelled = false;
     void Promise.all([
       desk.deskSettings(),
-      readPendingListenerError(),
+      desk.mcpListenerError().then(listenerErrorMessage).catch(() => null),
       desk.detectMeshBindIps().catch(() => [] as string[]),
     ])
       .then(([settings, err, meshIps]) => {
@@ -139,7 +140,7 @@ export function McpSection() {
       if (b.trim().length > 0) {
         setSetupTarget("remote");
       }
-      const err = await readPendingListenerError();
+      const err = listenerErrorMessage(await desk.mcpListenerError().catch(() => null));
       setListenerError(err);
       setStatus(err ? `Saved, but listener reported: ${err}` : "MCP listener saved and rebound.");
     } catch (err: unknown) {

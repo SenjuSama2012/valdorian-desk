@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useState } from "react";
-import { listen } from "@tauri-apps/api/event";
 import { CheckCircle2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { ChatMessageBody } from "../conclave/ChatMessageBody";
-import { desk, type UpdateOffer, type UpdateStatusInfo } from "../desk";
+import {
+  useDesk,
+  type UpdateOffer,
+  type UpdateProgressPayload,
+  type UpdateStatusInfo,
+} from "../desk";
+import { sanitizeDiagnosticsText } from "../diagnosticsFormat";
 
 const DEFAULT_UPDATE_URL =
   "https://github.com/SenjuSama2012/valdorian-desk/releases/latest/download/latest.json";
@@ -57,14 +62,8 @@ function updateFailure(err: unknown): string {
   ) {
     return "Could not reach the update server.";
   }
-  return text;
+  return sanitizeDiagnosticsText(text);
 }
-
-type UpdateProgressPayload = {
-  stage: string;
-  downloaded: number;
-  total: number | null;
-};
 
 function formatBytes(bytes: number): string {
   if (bytes < 1024 * 1024) {
@@ -78,6 +77,7 @@ type UpdateStatus =
   | { kind: "error"; message: string };
 
 export function UpdateSection() {
+  const desk = useDesk();
   const [savedUrl, setSavedUrl] = useState<string | null>(readSavedUpdateUrl);
   const [info, setInfo] = useState<UpdateStatusInfo | null>(null);
   const [status, setStatus] = useState<UpdateStatus | null>(null);
@@ -115,26 +115,16 @@ export function UpdateSection() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [desk]);
 
   useEffect(() => {
     if (!offer) {
       return;
     }
-    let unlisten: (() => void) | null = null;
-    void listen<UpdateProgressPayload>("desk://update-progress", (event) => {
-      setProgress(event.payload);
-    })
-      .then((fn) => {
-        unlisten = fn;
-      })
-      .catch(() => undefined);
-    return () => {
-      if (unlisten) {
-        unlisten();
-      }
-    };
-  }, [offer]);
+    return desk.subscribe("update-progress", (payload) => {
+      setProgress(payload);
+    });
+  }, [desk, offer]);
 
   function storeUrl(next: string) {
     setSavedUrl(next);

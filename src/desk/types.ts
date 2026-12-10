@@ -553,3 +553,53 @@ export type OnboardingStateDto = {
   completed_at: string | null;
   local_hermes_detected: boolean;
 };
+
+export type UpdateProgressPayload = {
+  stage: string;
+  downloaded: number;
+  total: number | null;
+};
+
+export type FileDialogFilter = {
+  name: string;
+  extensions: string[];
+};
+
+export type FileDialogOptions = {
+  title?: string;
+  defaultPath?: string;
+  filters?: FileDialogFilter[];
+};
+
+export type SaveDialogOptions = {
+  title?: string;
+  defaultPath?: string;
+  filters?: FileDialogFilter[];
+};
+
+export type DeskStoreNote = {
+  domain: string;
+  action: string;
+  ids: string[];
+  at: number;
+};
+
+export type DeskMcpProposal = {
+  proposalId: string;
+  summary: string;
+  tool: string;
+};
+
+export type DeskHostEvents = {
+  "store-changed": DeskStoreNote | null;
+  "focus-changed": void;
+  "agent-stream": AgentStreamPayload;
+  "onboarding-updated": void;
+  "auth-updated": void;
+  "research-url": { url?: string };
+  "mcp-approval-requested": DeskMcpProposal;
+  "mcp-listener-error": string | null;
+  "update-progress": UpdateProgressPayload;
+};
+
+export type DeskHostEventName = keyof DeskHostEvents;

@@ -42,7 +42,7 @@ import { useTurnRegistry } from "./conclave/turnRegistry";
 import { TurnRecordDisclosure } from "./conclave/TurnRecordDisclosure";
 import { useSmartAutoScroll } from "./conclave/useSmartAutoScroll";
 import {
-  desk,
+  useDesk,
   errorMessage,
   type AgentSummary,
   type ScopedMessage,
@@ -71,6 +71,7 @@ export function AgentDrawer({
   onConsumePreferredAgent?: () => void;
   onClose: () => void;
 }) {
+  const desk = useDesk();
   const { paint } = useLook();
   const custodes = isCustodesSkin(paint);
   const inLyceum = pathname.startsWith("/lyceum");

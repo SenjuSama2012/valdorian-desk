@@ -1,15 +1,16 @@
 import { useEffect, useState } from "react";
 import { Lock } from "lucide-react";
-import { desk } from "../desk";
+import { useDesk } from "../desk";
 import { sanitizeDiagnosticsText } from "../diagnosticsFormat";
 import { Button } from "./ui/button";
 import { Input } from "./ui/input";
 
 type AppLockOverlayProps = {
-  onUnlocked: () => void;
+  onUnlocked?: () => void;
 };
 
-export function AppLockOverlay({ onUnlocked }: AppLockOverlayProps) {
+export function AppLockOverlay({ onUnlocked }: AppLockOverlayProps = {}) {
+  const desk = useDesk();
   const [passphrase, setPassphrase] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -37,7 +38,7 @@ export function AppLockOverlay({ onUnlocked }: AppLockOverlayProps) {
       const res = await desk.localLockUnlock(passphrase);
       setPassphrase("");
       if (res.unlocked) {
-        onUnlocked();
+        onUnlocked?.();
         return;
       }
       if (res.cooldown_secs_remaining > 0) {

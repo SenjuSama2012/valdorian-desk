@@ -18,7 +18,7 @@ import {
 import { ConfirmDialog } from "../ConfirmDialog";
 import { useOpenAgentDrawer } from "./deskScope";
 import {
-  desk,
+  useDesk,
   errorMessage,
   type AgentSummary,
   type HermesGatewayProbe,
@@ -68,6 +68,7 @@ export function HermesHomelabPanel({
   onAgentsChanged: (next: AgentSummary[], deletedId?: number) => void;
   onHostsChanged?: (hosts: HomelabHost[]) => void;
 }) {
+  const desk = useDesk();
   const [hosts, setHosts] = useState<HomelabHost[]>(() => readHomelabHosts(localStorage));
   const [probes, setProbes] = useState<Record<string, HermesGatewayProbe>>({});
   const [probingHostId, setProbingHostId] = useState<string | null>(null);

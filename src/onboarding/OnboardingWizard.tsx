@@ -10,7 +10,7 @@ import {
   readHomelabHosts,
   writeHomelabHosts,
 } from "../conclave/homelabModel";
-import { desk } from "../desk";
+import { useDesk } from "../desk";
 import type { AuthStatusDto, OnboardingStateDto, RecoveryKeyDto, SyncStatusDto } from "../desk/types";
 import { sanitizeDiagnosticsText } from "../diagnosticsFormat";
 import { buildQuickConnectPrompt, formatPairingCode, saveMcpSettings } from "../mcpSettings";
@@ -35,6 +35,7 @@ export function OnboardingWizard({
   initialOnboarding,
   onCompleted,
 }: OnboardingWizardProps) {
+  const desk = useDesk();
   const navigate = useNavigate();
   const headingRef = useRef<HTMLHeadingElement | null>(null);
 

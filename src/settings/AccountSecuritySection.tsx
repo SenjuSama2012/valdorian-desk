@@ -6,7 +6,7 @@ import { SyncAuthForm } from "../components/SyncAuthForm";
 import { SyncServerGuideModal } from "./SyncServerGuideModal";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
-import { desk } from "../desk";
+import { useDesk } from "../desk";
 import type {
   AuthStatusDto,
   DeviceSessionDto,
@@ -30,6 +30,7 @@ import {
 } from "./accountSecurityModel";
 
 export function AccountSecuritySection() {
+  const desk = useDesk();
   const openAgentDrawer = useOpenAgentDrawer();
   const [auth, setAuth] = useState<AuthStatusDto | null>(null);
   const [showDeployHelp, setShowDeployHelp] = useState(false);
@@ -316,7 +317,6 @@ export function AccountSecuritySection() {
       setLockPass1("");
       setLockPass2("");
       await loadAll();
-      window.dispatchEvent(new CustomEvent("desk:auth-updated"));
     } catch (err) {
       setError(sanitizeDiagnosticsText(err instanceof Error ? err.message : String(err)));
     } finally {
@@ -330,7 +330,6 @@ export function AccountSecuritySection() {
     try {
       const updated = await desk.localLockUpdateTimeout(secs);
       setAuth(updated);
-      window.dispatchEvent(new CustomEvent("desk:auth-updated"));
     } catch (err) {
       setError(sanitizeDiagnosticsText(err instanceof Error ? err.message : String(err)));
     }
@@ -341,7 +340,6 @@ export function AccountSecuritySection() {
     setBusy(true);
     try {
       await desk.onboardingReset();
-      window.dispatchEvent(new CustomEvent("desk:onboarding-updated"));
     } catch (err) {
       const msg = sanitizeDiagnosticsText(err instanceof Error ? err.message : String(err));
       setError(`Could not open Setup Wizard: ${msg}`);
@@ -692,11 +690,7 @@ export function AccountSecuritySection() {
                     <>
                       <Button
                         size="sm"
-                        onClick={() =>
-                          void desk
-                            .localLockLockNow()
-                            .then(() => window.dispatchEvent(new CustomEvent("desk:auth-updated")))
-                        }
+                        onClick={() => void desk.localLockLockNow()}
                       >
                         Lock Now
                       </Button>

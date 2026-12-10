@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { desk } from "../desk";
+import { useDesk } from "../desk";
 import type { AuthStatusDto } from "../desk/types";
 import { sanitizeDiagnosticsText } from "../diagnosticsFormat";
 import { isLocalHttpCandidate } from "../settings/accountSecurityModel";
@@ -17,6 +17,7 @@ export function SyncAuthForm({
   initialUsername = "",
   onAuthenticated,
 }: SyncAuthFormProps) {
+  const desk = useDesk();
   const [mode, setMode] = useState<"signin" | "register">("signin");
   const [serverUrl, setServerUrl] = useState(initialServerUrl);
   const [allowLocalHttp, setAllowLocalHttp] = useState(false);

@@ -1,8 +1,10 @@
-import type { DeskClient } from "./client";
+import type { DeskHost } from "./client";
 import { createTauriDeskClient } from "./tauriAdapter";
 
-export type { DeskClient } from "./client";
+export type { DeskClient, DeskHost } from "./client";
+export { DeskProvider, useDesk } from "./DeskProvider";
 export { createTauriDeskClient } from "./tauriAdapter";
+export { isSafeHttpUrl, normalizeSafeHttpUrl, validateHermesGatewayUrl } from "./urlGuard";
 export type {
   ActiveTurnSnapshot,
   AdlerLevel,
@@ -32,8 +34,14 @@ export type {
   ChatLine,
   ChatThread,
   CriticismCriterion,
+  DeskHostEventName,
+  DeskHostEvents,
+  DeskMcpProposal,
   DeskSettings,
+  DeskStoreNote,
   DraftRecord,
+  FileDialogFilter,
+  FileDialogOptions,
   FocusLineRecord,
   FocusSitting,
   FourQuestionsState,
@@ -62,10 +70,12 @@ export type {
   RoomSayResult,
   RoomSeat,
   RoomSummary,
+  SaveDialogOptions,
   ScopeType,
   ScopedMessage,
   ScopedThread,
   UpdateOffer,
+  UpdateProgressPayload,
   UpdateStatusInfo,
   VaultFileEntry,
   VaultNoteContent,
@@ -81,7 +91,7 @@ export type {
   UnlockOutcomeDto,
 } from "./types";
 
-export function deskBridge(): boolean {
+function hasTauriInternals(): boolean {
   return (
     typeof window !== "undefined" &&
     "__TAURI_INTERNALS__" in window &&
@@ -93,6 +103,10 @@ export function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
 }
 
-export const desk: DeskClient = deskBridge()
-  ? createTauriDeskClient()
-  : (await import("./previewAdapter")).createPreviewDeskClient();
+export async function createDeskHost(): Promise<DeskHost> {
+  if (hasTauriInternals()) {
+    return createTauriDeskClient();
+  }
+  const { createPreviewDeskClient } = await import("./previewAdapter");
+  return createPreviewDeskClient();
+}

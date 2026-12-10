@@ -16,11 +16,10 @@ import {
   X,
 } from "lucide-react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
-import { desk, deskBridge, errorMessage, type ReaderBook } from "../desk";
+import { useDesk, errorMessage, normalizeSafeHttpUrl, type ReaderBook } from "../desk";
 import { isEditableKeyboardEvent } from "../home/homeModel";
 import { Markdown } from "../markdown";
 import { resizeCanvasToCoverDataUrl, resizeImageSourceToCoverDataUrl } from "./coverUtils";
-import { isValidHttpUrl } from "./libraryModel";
 
 const MAX_MD_RENDER_BYTES = 5 * 1024 * 1024;
 const MAX_BACK_STACK = 20;
@@ -474,23 +473,29 @@ function sanitizeEpubDocument(doc: Document, onExternalLink: (href: string) => v
         continue;
       }
       if (lower === "href" || lower === "xlink:href" || lower === "src") {
-        const val = attr.value.trim();
-        if (/^(javascript|vbscript|data):/i.test(val)) {
+        const cleaned = attr.value.replace(/[\u0000-\u001F\u007F]/g, "").trim();
+        if (/^(javascript|vbscript|data):/i.test(cleaned) || cleaned.startsWith("//")) {
           el.removeAttribute(attr.name);
         }
       }
     }
   }
   for (const link of Array.from(doc.querySelectorAll("a[href], area[href]"))) {
-    const href = link.getAttribute("href") ?? "";
-    if (/^[a-z][a-z0-9+.-]*:/i.test(href)) {
-      if (!isValidHttpUrl(href)) {
+    const rawHref = link.getAttribute("href") ?? "";
+    const cleaned = rawHref.replace(/[\u0000-\u001F\u007F]/g, "").trim();
+    if (cleaned.startsWith("//")) {
+      link.removeAttribute("href");
+      continue;
+    }
+    if (/^[a-z][a-z0-9+.-]*:/i.test(cleaned)) {
+      const canonical = normalizeSafeHttpUrl(cleaned);
+      if (!canonical) {
         link.removeAttribute("href");
         continue;
       }
       link.addEventListener("click", (event) => {
         event.preventDefault();
-        onExternalLink(href);
+        onExternalLink(canonical);
       });
     }
   }
@@ -519,6 +524,7 @@ function EpubViewer({
   onCaptureTerm: (capture: ReaderSelectionCapture) => void;
   onAskAgent: (agentName: "Raphael" | "Luminous", capture: ReaderSelectionCapture) => void;
 }) {
+  const desk = useDesk();
   const hostRef = useRef<HTMLDivElement | null>(null);
   const renditionRef = useRef<{
     prev: () => Promise<void>;
@@ -545,15 +551,12 @@ function EpubViewer({
   const [selection, setSelection] = useState<ReaderSelectionCapture | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const openExternal = useCallback((href: string) => {
-    if (deskBridge()) {
-      void import("@tauri-apps/plugin-opener")
-        .then(({ openUrl }) => openUrl(href))
-        .catch(() => window.open(href, "_blank", "noopener,noreferrer"));
-    } else {
-      window.open(href, "_blank", "noopener,noreferrer");
-    }
-  }, []);
+  const openExternal = useCallback(
+    (href: string) => {
+      void desk.openExternalUrl(href);
+    },
+    [desk],
+  );
 
   const pushBackStack = useCallback(() => {
     const cur = lastCfiRef.current;
@@ -1087,6 +1090,7 @@ export function LocalBookViewer({
   onAskAgent,
   onRelocate,
 }: LocalBookViewerProps) {
+  const desk = useDesk();
   const [bytes, setBytes] = useState<Uint8Array | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);

@@ -1,7 +1,7 @@
 import { useCallback, useState } from "react";
 import { Cloud, CloudOff, RefreshCw } from "lucide-react";
 import { useNavigate } from "react-router";
-import { desk, errorMessage, type SyncStatusDto } from "@/desk";
+import { useDesk, errorMessage, type SyncStatusDto } from "@/desk";
 import type { SharedWidgetProps } from "./HermesWidget";
 import { useVisibilityPoll } from "./statusBarModel";
 import { WidgetPopover } from "./WidgetPopover";
@@ -40,6 +40,7 @@ export function SyncWidget({
   onDrop,
   onDragEnd,
 }: SharedWidgetProps) {
+  const desk = useDesk();
   const navigate = useNavigate();
   const [status, setStatus] = useState<SyncStatusDto | null>(null);
   const [busy, setBusy] = useState(false);
