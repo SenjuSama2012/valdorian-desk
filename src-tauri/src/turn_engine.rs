@@ -2085,4 +2085,293 @@ pub(crate) mod tests {
             .collect();
         assert_eq!(starts, vec!["Diablo", "Frey"]);
     }
+
+    #[tokio::test]
+    async fn idle_timeout_is_suspended_during_pending_approval_and_wakes_on_reply() {
+        let host = temp_host("approval-idle-suspend");
+        let agent = AgentSummary {
+            id: 1,
+            name: "Zero-Two".to_string(),
+            role: "chief".to_string(),
+            endpoint: Some("http://127.0.0.1:8642/v1".to_string()),
+            port: Some(8642),
+            model: Some("hermes-agent".to_string()),
+            profile: Some("default".to_string()),
+            env_path: None,
+            hermes_session_id: None,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            last_active: None,
+        };
+
+        struct ChannelGateway {
+            rx: Mutex<Option<mpsc::Receiver<GatewayEvent>>>,
+            polled: Mutex<Option<PolledRunStatus>>,
+            approval_calls: Mutex<Vec<(String, String)>>,
+        }
+
+        impl HermesGateway for ChannelGateway {
+            fn stream_turn<'a>(
+                &'a self,
+                _agent: &'a AgentSummary,
+                _turns: &'a [(String, String)],
+                _session_id: Option<&'a str>,
+            ) -> GatewayFuture<'a, Result<mpsc::Receiver<GatewayEvent>, String>> {
+                let rx = self.rx.lock().ok().and_then(|mut g| g.take());
+                Box::pin(async move { rx.ok_or_else(|| "no rx".to_string()) })
+            }
+
+            fn poll_run_status<'a>(
+                &'a self,
+                _endpoint: &'a str,
+                _profile: Option<&'a str>,
+                _env_path: Option<&'a str>,
+                _run_id: &'a str,
+            ) -> GatewayFuture<'a, Option<PolledRunStatus>> {
+                let p = self.polled.lock().ok().and_then(|g| g.clone());
+                Box::pin(async move { p })
+            }
+
+            fn respond_approval<'a>(
+                &'a self,
+                _endpoint: &'a str,
+                _profile: Option<&'a str>,
+                _env_path: Option<&'a str>,
+                run_id: &'a str,
+                choice: &'a str,
+                _request_id: Option<&'a str>,
+                _execution_generation: Option<i64>,
+            ) -> GatewayFuture<'a, Result<ApprovalDecisionResult, String>> {
+                if let Ok(mut g) = self.approval_calls.lock() {
+                    g.push((run_id.to_string(), choice.to_string()));
+                }
+                let c = choice.to_string();
+                Box::pin(async move {
+                    Ok(ApprovalDecisionResult {
+                        status: "applied".to_string(),
+                        choice: c,
+                        message: None,
+                    })
+                })
+            }
+
+            fn stop_run<'a>(
+                &'a self,
+                _endpoint: &'a str,
+                _profile: Option<&'a str>,
+                _env_path: Option<&'a str>,
+                _run_id: &'a str,
+            ) -> GatewayFuture<'a, ()> {
+                Box::pin(async {})
+            }
+
+            fn probe_gateway<'a>(
+                &'a self,
+                _endpoint: &'a str,
+                _env_path: Option<&'a str>,
+            ) -> GatewayFuture<'a, Result<HermesGatewayProbe, String>> {
+                Box::pin(async { Err("unused".to_string()) })
+            }
+
+            fn probe_profile<'a>(
+                &'a self,
+                _endpoint: &'a str,
+                _slug: &'a str,
+                _env_path: Option<&'a str>,
+            ) -> GatewayFuture<'a, Result<HermesProfileProbe, String>> {
+                Box::pin(async { Err("unused".to_string()) })
+            }
+
+            fn chat_with_agent<'a>(
+                &'a self,
+                _agent: &'a AgentSummary,
+                _turns: &'a [(String, String)],
+            ) -> GatewayFuture<'a, Result<String, String>> {
+                Box::pin(async { Ok("ok".to_string()) })
+            }
+
+            fn ask_diablo<'a>(
+                &'a self,
+                _agent: &'a AgentSummary,
+                _turns: &'a [(String, String)],
+            ) -> GatewayFuture<'a, Result<String, String>> {
+                Box::pin(async { Ok("ok".to_string()) })
+            }
+
+            fn send_message<'a>(
+                &'a self,
+                _desk_agents: &'a [AgentSummary],
+                _profile: &'a str,
+                _message: &'a str,
+            ) -> GatewayFuture<'a, Result<String, String>> {
+                Box::pin(async { Ok("ok".to_string()) })
+            }
+
+            fn list_agents<'a>(
+                &'a self,
+                _desk_agents: &'a [AgentSummary],
+            ) -> GatewayFuture<'a, Result<HermesAgentListing, String>> {
+                Box::pin(async { Err("unused".to_string()) })
+            }
+
+            fn dry_run_capabilities(&self) -> GatewayFuture<'_, Result<String, String>> {
+                Box::pin(async { Ok("ok".to_string()) })
+            }
+
+            fn discover_missing_models<'a>(
+                &'a self,
+                _desk_agents: &'a [AgentSummary],
+            ) -> GatewayFuture<'a, Vec<(i64, String)>> {
+                Box::pin(async { Vec::new() })
+            }
+        }
+
+        let (tx, rx) = mpsc::channel(16);
+        let payload = ApprovalRequestPayload {
+            approval_id: "app-dedup-1".to_string(),
+            run_id: "run-wait-1".to_string(),
+            agent_name: "Zero-Two".to_string(),
+            host_label: "127.0.0.1:8642".to_string(),
+            tool: "terminal".to_string(),
+            risk: "medium".to_string(),
+            command: "echo ok".to_string(),
+            description: "test".to_string(),
+            choices: vec!["once".to_string(), "deny".to_string()],
+            expires_at_ms: now_unix_ms() + 30_000,
+        };
+        // Also seed polled status with the SAME request_id to prove SSE + poll dedup
+        let polled = PolledRunStatus {
+            status: Some("waiting_for_approval".to_string()),
+            pending_approval: Some(crate::hermes::sse::PolledApprovalItem {
+                payload: payload.clone(),
+                hermes_request_id: Some("req-dup-1".to_string()),
+                execution_generation: Some(2),
+            }),
+        };
+        let gw: Arc<dyn HermesGateway> = Arc::new(ChannelGateway {
+            rx: Mutex::new(Some(rx)),
+            polled: Mutex::new(Some(polled)),
+            approval_calls: Mutex::new(Vec::new()),
+        });
+
+        let reg = host.active_runs();
+        let (_guard, mut cancel, wakeup) = reg
+            .begin_turn(
+                "turn-wait-1",
+                "agent:1",
+                1,
+                "Zero-Two".to_string(),
+                "http://127.0.0.1:8642/v1".to_string(),
+                Some("default".to_string()),
+                None,
+            )
+            .expect("begin");
+        let sink: Arc<dyn StreamSink> = Arc::new(VecStreamSink::default());
+        let sink_ref = Arc::new(VecStreamSink::default());
+        let sink_dyn: Arc<dyn StreamSink> = sink_ref.clone();
+        let _ = sink;
+        let seq = Arc::new(AtomicU64::new(1));
+
+        tx.send(GatewayEvent::RunStarted("run-wait-1".to_string()))
+            .await
+            .expect("send start");
+        tx.send(GatewayEvent::ApprovalRequested {
+            payload,
+            hermes_request_id: Some("req-dup-1".to_string()),
+            execution_generation: Some(2),
+        })
+        .await
+        .expect("send approval");
+
+        let host_clone = host.clone();
+        let gw_clone = gw.clone();
+        let responder = tokio::spawn(async move {
+            // Sleep 200ms — strictly LONGER than the 120ms idle_timeout and several 30ms poll ticks!
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let res = respond_approval(
+                &host_clone,
+                gw_clone,
+                "turn-wait-1",
+                "run-wait-1",
+                "app-dedup-1",
+                "once",
+                &|_, _, _| {},
+            )
+            .await
+            .expect("respond_approval");
+            assert_eq!(res.status, "applied");
+            tx.send(GatewayEvent::Delta("Approved and finished.".to_string()))
+                .await
+                .expect("send delta");
+            tx.send(GatewayEvent::Done).await.expect("send done");
+        });
+
+        let turns = vec![("user".to_string(), "run echo".to_string())];
+        let out = execute_gateway_stream(
+            &gw,
+            &agent,
+            &turns,
+            Some("sess-1"),
+            "turn-wait-1",
+            "agent:1",
+            &reg,
+            &wakeup,
+            &mut cancel,
+            &sink_dyn,
+            &seq,
+            Duration::from_millis(120),
+            Duration::from_millis(30),
+        )
+        .await
+        .expect("stream must survive past idle_timeout while awaiting approval");
+        responder.await.expect("responder join");
+
+        assert_eq!(out.content, "Approved and finished.");
+        let live = sink_ref.live.lock().expect("live");
+        let approval_events = live.iter().filter(|e| e.kind == "approval_request").count();
+        assert_eq!(
+            approval_events, 1,
+            "SSE + poll with identical request_id must emit exactly one approval_request"
+        );
+    }
+
+    #[tokio::test]
+    async fn locked_desk_rejects_turn_and_stops_multi_speaker_room_progression() {
+        let lock = Arc::new(crate::auth::AppLockState::new(false));
+        let host = temp_host("locked-desk-turn").with_app_lock(lock.clone());
+        let agent = host
+            .with_store(|s| {
+                s.insert_agent(
+                    "Zero-Two",
+                    "chief",
+                    Some("http://127.0.0.1:8642/v1"),
+                    Some(8642),
+                    Some("hermes-agent"),
+                    Some("default"),
+                    None,
+                )
+            })
+            .expect("agent");
+
+        // Lock the desk before starting a turn — must be rejected immediately.
+        lock.set_locked(true);
+        let gw = Arc::new(MockGateway::with_turns(vec![vec![
+            GatewayEvent::Delta("Should not stream".to_string()),
+            GatewayEvent::Done,
+        ]]));
+        let sink = Arc::new(VecStreamSink::default());
+        let err = run_agent_turn(
+            &host,
+            gw,
+            agent.id,
+            "Hello".to_string(),
+            "turn-locked-1".to_string(),
+            false,
+            sink.clone(),
+        )
+        .await
+        .expect_err("locked desk must reject run_agent_turn");
+        assert!(err.contains("locked"));
+        assert!(sink.live.lock().expect("live").is_empty());
+    }
 }

@@ -478,28 +478,14 @@ pub(crate) async fn auth_logout(
     host.require_unlocked()?;
     let acct = host.with_store(|s| s.get_sync_account_state())?;
     if let Some(ref st) = acct {
-        let (access_opt, mut refresh_opt) = auth
-            .ram
-            .lock()
-            .ok()
-            .map(|g| (g.access_token.clone(), g.refresh_token.clone()))
-            .unwrap_or((None, None));
-        // Fall back to OS keychain refresh token after restart so server session is revoked!
-        if refresh_opt.is_none() {
-            refresh_opt = crate::auth::keychain_load_refresh(&st.account_id, &st.device_id);
-        }
-        if let Ok(client) = build_guarded_client(&st.server_url, st.using_local_http) {
-            let url = format!("{}/v1/auth/logout", st.server_url.trim_end_matches('/'));
-            let mut req = client.post(&url);
-            if let Some(ref tok) = access_opt {
-                req = req.bearer_auth(&**tok);
-            }
-            let body = match refresh_opt {
-                Some(ref r) => serde_json::json!({ "refresh_token": &**r }),
-                None => serde_json::json!({}),
-            };
-            let _ = req.json(&body).send().await;
-        }
+        let _ = auth
+            .logout_remote(
+                &st.server_url,
+                st.using_local_http,
+                &st.account_id,
+                &st.device_id,
+            )
+            .await;
     }
     clear_local_session(&host, &auth, &sync)
 }
@@ -658,25 +644,10 @@ pub(crate) async fn auth_revoke_device(
     lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<AuthStatusDto, String> {
     host.require_unlocked()?;
-    let clean_device_id = Uuid::parse_str(device_id.trim())
-        .map_err(|_| "Invalid device ID.".to_string())?
-        .to_string();
     let (st, token) = require_authed_token(&host, &auth, &sync).await?;
-    let client = build_guarded_client(&st.server_url, st.using_local_http)?;
-    let url = format!(
-        "{}/v1/auth/devices/{clean_device_id}",
-        st.server_url.trim_end_matches('/'),
-    );
-    let resp = client
-        .delete(&url)
-        .bearer_auth(&*token)
-        .send()
-        .await
-        .map_err(|_| "Could not reach Sync Server".to_string())?;
-    if !resp.status().is_success() {
-        return Err(extract_server_error(resp, "Could not revoke device").await);
-    }
-    if clean_device_id == st.device_id {
+    auth.revoke_device(&st.server_url, st.using_local_http, &token, &device_id)
+        .await?;
+    if device_id.trim() == st.device_id {
         clear_local_session(&host, &auth, &sync)?;
     }
     build_auth_status(&host, &auth, &lock)

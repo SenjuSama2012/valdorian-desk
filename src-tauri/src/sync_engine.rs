@@ -888,6 +888,7 @@ impl SyncEngineState {
 pub(crate) mod test_doubles {
     use std::collections::HashMap;
     use std::sync::Mutex;
+    use zeroize::Zeroizing;
 
     use super::*;
 
@@ -918,14 +919,21 @@ pub(crate) mod test_doubles {
     #[derive(Default)]
     struct ServerData {
         tokens: HashMap<String, (String, String)>, // bearer -> (account_id, device_id)
+        refresh_tokens: HashMap<String, (String, String)>, // refresh -> (account_id, device_id)
+        revoked_refresh: std::collections::HashSet<String>,
+        logout_calls: Vec<(Option<String>, Option<String>)>,
+        revoked_devices: Vec<String>,
         key_checks: HashMap<String, KeyCheckBlob>, // account_id -> blob
         deltas: Vec<StoredDelta>,
         next_seq: i64,
+        refresh_counter: u64,
     }
 
     #[derive(Default)]
     pub(crate) struct InMemorySyncServer {
         data: Mutex<ServerData>,
+        pull_entered: Mutex<Option<Arc<tokio::sync::Notify>>>,
+        pull_release: Mutex<Option<Arc<tokio::sync::Notify>>>,
     }
 
     impl InMemorySyncServer {
@@ -939,6 +947,162 @@ pub(crate) mod test_doubles {
                     token.to_string(),
                     (account_id.to_string(), device_id.to_string()),
                 );
+            }
+        }
+
+        pub(crate) fn register_refresh_token(
+            &self,
+            refresh_token: &str,
+            account_id: &str,
+            device_id: &str,
+        ) {
+            if let Ok(mut g) = self.data.lock() {
+                g.refresh_tokens.insert(
+                    refresh_token.to_string(),
+                    (account_id.to_string(), device_id.to_string()),
+                );
+            }
+        }
+
+        pub(crate) fn revoke_refresh_token(&self, refresh_token: &str) {
+            if let Ok(mut g) = self.data.lock() {
+                g.refresh_tokens.remove(refresh_token);
+                g.revoked_refresh.insert(refresh_token.to_string());
+            }
+        }
+
+        pub(crate) fn set_pull_barrier(
+            &self,
+            entered: Arc<tokio::sync::Notify>,
+            release: Arc<tokio::sync::Notify>,
+        ) {
+            if let Ok(mut g) = self.pull_entered.lock() {
+                *g = Some(entered);
+            }
+            if let Ok(mut g) = self.pull_release.lock() {
+                *g = Some(release);
+            }
+        }
+
+        pub(crate) fn logout_calls(&self) -> Vec<(Option<String>, Option<String>)> {
+            self.data
+                .lock()
+                .map(|g| g.logout_calls.clone())
+                .unwrap_or_default()
+        }
+
+        pub(crate) fn revoked_devices(&self) -> Vec<String> {
+            self.data
+                .lock()
+                .map(|g| g.revoked_devices.clone())
+                .unwrap_or_default()
+        }
+    }
+
+    impl crate::auth::SyncAuthPort for InMemorySyncServer {
+        fn refresh_session<'a>(
+            &'a self,
+            _server_url: &'a str,
+            _allow_local_http: bool,
+            refresh_token: &'a str,
+        ) -> crate::auth::AuthFuture<'a, Result<crate::auth::RefreshedSession, AuthTokenError>> {
+            Box::pin(async move {
+                let mut g = self
+                    .data
+                    .lock()
+                    .map_err(|_| AuthTokenError::Network("lock".to_string()))?;
+                if g.revoked_refresh.contains(refresh_token) {
+                    return Err(AuthTokenError::SessionRevoked);
+                }
+                let Some((acct, dev)) = g.refresh_tokens.remove(refresh_token) else {
+                    return Err(AuthTokenError::SessionRevoked);
+                };
+                g.refresh_counter += 1;
+                let n = g.refresh_counter;
+                let new_access = format!("acc-rot-{n}");
+                let new_refresh = format!("ref-rot-{n}");
+                g.tokens
+                    .insert(new_access.clone(), (acct.clone(), dev.clone()));
+                g.refresh_tokens.insert(new_refresh.clone(), (acct, dev));
+                Ok(crate::auth::RefreshedSession {
+                    access_token: new_access,
+                    refresh_token: new_refresh,
+                    expires_in: 3600,
+                })
+            })
+        }
+
+        fn logout_session<'a>(
+            &'a self,
+            _server_url: &'a str,
+            _allow_local_http: bool,
+            access_token: Option<&'a str>,
+            refresh_token: Option<&'a str>,
+        ) -> crate::auth::AuthFuture<'a, Result<(), String>> {
+            Box::pin(async move {
+                let mut g = self.data.lock().map_err(|_| "lock".to_string())?;
+                g.logout_calls.push((
+                    access_token.map(str::to_string),
+                    refresh_token.map(str::to_string),
+                ));
+                if let Some(r) = refresh_token {
+                    g.refresh_tokens.remove(r);
+                    g.revoked_refresh.insert(r.to_string());
+                }
+                Ok(())
+            })
+        }
+
+        fn revoke_device_session<'a>(
+            &'a self,
+            _server_url: &'a str,
+            _allow_local_http: bool,
+            _access_token: &'a str,
+            device_id: &'a str,
+        ) -> crate::auth::AuthFuture<'a, Result<(), String>> {
+            Box::pin(async move {
+                let mut g = self.data.lock().map_err(|_| "lock".to_string())?;
+                g.revoked_devices.push(device_id.to_string());
+                Ok(())
+            })
+        }
+    }
+
+    #[derive(Default)]
+    pub(crate) struct InMemoryRefreshVault {
+        tokens: Mutex<HashMap<(String, String), Zeroizing<String>>>,
+    }
+
+    impl InMemoryRefreshVault {
+        pub(crate) fn new() -> Self {
+            Self::default()
+        }
+    }
+
+    impl crate::auth::RefreshTokenVault for InMemoryRefreshVault {
+        fn load_refresh(&self, account_id: &str, device_id: &str) -> Option<Zeroizing<String>> {
+            self.tokens
+                .lock()
+                .ok()?
+                .get(&(account_id.to_string(), device_id.to_string()))
+                .cloned()
+        }
+
+        fn store_refresh(&self, account_id: &str, device_id: &str, token: &str) -> bool {
+            if let Ok(mut g) = self.tokens.lock() {
+                g.insert(
+                    (account_id.to_string(), device_id.to_string()),
+                    Zeroizing::new(token.to_string()),
+                );
+                true
+            } else {
+                false
+            }
+        }
+
+        fn delete_refresh(&self, account_id: &str, device_id: &str) {
+            if let Ok(mut g) = self.tokens.lock() {
+                g.remove(&(account_id.to_string(), device_id.to_string()));
             }
         }
     }
@@ -992,6 +1156,15 @@ pub(crate) mod test_doubles {
             exclude_self: bool,
         ) -> SyncFuture<'a, PullDeltasResponse> {
             Box::pin(async move {
+                let barrier = {
+                    let entered = self.pull_entered.lock().ok().and_then(|mut g| g.take());
+                    let release = self.pull_release.lock().ok().and_then(|mut g| g.take());
+                    entered.zip(release)
+                };
+                if let Some((entered, release)) = barrier {
+                    entered.notify_one();
+                    release.notified().await;
+                }
                 let g = self.data.lock().map_err(|_| "lock".to_string())?;
                 let (acct, dev) = g
                     .tokens
@@ -1136,7 +1309,8 @@ mod tests {
 
     use focus_core::{Store, SyncAccountState};
 
-    use super::test_doubles::{InMemoryKeyVault, InMemorySyncServer};
+    use crate::auth::RefreshTokenVault;
+    use super::test_doubles::{InMemoryKeyVault, InMemoryRefreshVault, InMemorySyncServer};
     use super::*;
 
     fn temp_dir_for(name: &str) -> std::path::PathBuf {
@@ -1287,12 +1461,193 @@ mod tests {
 
     #[tokio::test]
     async fn clear_key_and_state_bumps_session_epoch_and_aborts_stale_sync() {
-        let engine = SyncEngineState::with_ports(
-            Arc::new(InMemorySyncServer::new()),
-            Arc::new(InMemoryKeyVault::new()),
+        let dir = temp_dir_for("mid-sync-epoch");
+        let store = Arc::new(StdMutex::new(
+            Store::open(&dir.join("focus.db")).expect("open"),
+        ));
+        setup_account(&store.lock().expect("lock"), "acct-epoch", "dev-1");
+
+        let server = Arc::new(InMemorySyncServer::new());
+        server.register_token("tok-epoch", "acct-epoch", "dev-1");
+        let vault = Arc::new(InMemoryKeyVault::new());
+        let refresh_vault = Arc::new(InMemoryRefreshVault::new());
+        let auth = Arc::new(AuthClientState::with_ports(server.clone(), refresh_vault));
+        auth.set_session_tokens(
+            "acct-epoch",
+            "dev-1",
+            "tok-epoch".to_string(),
+            "ref-epoch".to_string(),
+            3600,
         );
+
+        let engine = Arc::new(SyncEngineState::with_ports(server.clone(), vault));
+        engine
+            .generate_recovery_key(
+                &auth,
+                "https://sync.example.invalid",
+                false,
+                "acct-epoch",
+                "dev-1",
+            )
+            .await
+            .expect("key");
+
+        let entered = Arc::new(tokio::sync::Notify::new());
+        let release = Arc::new(tokio::sync::Notify::new());
+        server.set_pull_barrier(entered.clone(), release.clone());
+
+        let engine_bg = engine.clone();
+        let auth_bg = auth.clone();
+        let store_bg = store.clone();
+        let dir_bg = dir.clone();
+        let handle = tokio::spawn(async move {
+            engine_bg
+                .run_sync_cycle(
+                    &auth_bg,
+                    &|f| {
+                        let g = store_bg.lock().map_err(|_| "lock".to_string())?;
+                        f(&g)
+                    },
+                    &dir_bg,
+                    false,
+                )
+                .await
+        });
+
+        // Wait until pull_deltas is in-flight, then sign out (bumps session_epoch) and release
+        entered.notified().await;
         let before = engine.session_epoch();
-        engine.clear_key_and_state(Some("acct-1"));
+        engine.clear_key_and_state(Some("acct-epoch"));
         assert_eq!(engine.session_epoch(), before + 1);
+        release.notify_one();
+
+        let err = handle
+            .await
+            .expect("join")
+            .expect_err("mid-sync epoch bump must abort cleanly");
+        assert!(err.contains("session changed"), "unexpected error: {err}");
+        let ram = engine.ram.lock().expect("ram");
+        assert!(!ram.syncing);
+        assert!(
+            ram.last_error.is_none(),
+            "stale sync must not overwrite RAM last_error after sign-out"
+        );
+    }
+
+    #[tokio::test]
+    async fn token_refresh_rotation_session_revoked_teardown_uuid_check_and_vault_logout() {
+        let dir = temp_dir_for("auth-seams");
+        let store = StdMutex::new(Store::open(&dir.join("focus.db")).expect("open"));
+        setup_account(&store.lock().expect("lock"), "acct-auth", "dev-auth");
+
+        let server = Arc::new(InMemorySyncServer::new());
+        server.register_refresh_token("ref-initial", "acct-auth", "dev-auth");
+        let key_vault = Arc::new(InMemoryKeyVault::new());
+        let refresh_vault = Arc::new(InMemoryRefreshVault::new());
+        let auth = AuthClientState::with_ports(server.clone(), refresh_vault.clone());
+        auth.set_session_tokens(
+            "acct-auth",
+            "dev-auth",
+            "acc-initial".to_string(),
+            "ref-initial".to_string(),
+            3600,
+        );
+
+        // 1. Force refresh via SyncAuthPort rotates tokens and updates vault
+        let rotated = auth
+            .get_valid_access_token(
+                "https://sync.example.invalid",
+                false,
+                "acct-auth",
+                "dev-auth",
+                true,
+            )
+            .await
+            .expect("force refresh");
+        assert_eq!(rotated.as_str(), "acc-rot-1");
+        let stored_ref = refresh_vault
+            .load_refresh("acct-auth", "dev-auth")
+            .expect("rotated refresh in vault");
+        assert_eq!(stored_ref.as_str(), "ref-rot-1");
+
+        // 2. Device revocation rejects path traversal / non-UUID and forwards valid UUIDs
+        let bad_uuid = auth
+            .revoke_device(
+                "https://sync.example.invalid",
+                false,
+                rotated.as_str(),
+                "../admin",
+            )
+            .await
+            .expect_err("non-UUID must be rejected");
+        assert!(bad_uuid.contains("Invalid device ID"));
+
+        let valid_uuid = "550e8400-e29b-41d4-a716-446655440000";
+        auth.revoke_device(
+            "https://sync.example.invalid",
+            false,
+            rotated.as_str(),
+            valid_uuid,
+        )
+        .await
+        .expect("valid UUID");
+        assert_eq!(server.revoked_devices(), vec![valid_uuid.to_string()]);
+
+        // 3. Vault-backed logout works even when RAM tokens are empty (simulating app restart)
+        let restarted_auth = AuthClientState::with_ports(server.clone(), refresh_vault.clone());
+        restarted_auth
+            .logout_remote(
+                "https://sync.example.invalid",
+                false,
+                "acct-auth",
+                "dev-auth",
+            )
+            .await
+            .expect("logout_remote");
+        let calls = server.logout_calls();
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].0, None);
+        assert_eq!(calls[0].1.as_deref(), Some("ref-rot-1"));
+
+        // 4. SessionRevoked during run_sync_cycle clears local session cleanly without deadlocking sync_lock
+        let engine = SyncEngineState::with_ports(server.clone(), key_vault.clone());
+        let key = SyncRecoveryKey::generate().expect("key");
+        key_vault.store_key("acct-auth", &key);
+        server.revoke_refresh_token("ref-revoked");
+        let auth_revoked = AuthClientState::with_ports(server.clone(), Arc::new(InMemoryRefreshVault::new()));
+        // Expired access token forces refresh -> server returns SessionRevoked
+        auth_revoked.set_session_tokens(
+            "acct-auth",
+            "dev-auth",
+            "expired-acc".to_string(),
+            "ref-revoked".to_string(),
+            -10,
+        );
+        let err = engine
+            .run_sync_cycle(
+                &auth_revoked,
+                &|f| {
+                    let g = store.lock().map_err(|_| "lock".to_string())?;
+                    f(&g)
+                },
+                &dir,
+                false,
+            )
+            .await
+            .expect_err("revoked session must fail sync and clear local state");
+        assert!(err.contains("Session revoked"));
+        assert!(
+            store
+                .lock()
+                .expect("lock")
+                .get_sync_account_state()
+                .expect("get account")
+                .is_none(),
+            "SessionRevoked must clear sync_account_state"
+        );
+        assert!(
+            key_vault.load_key("acct-auth").is_none(),
+            "SessionRevoked must clear RecoveryKeyVault"
+        );
     }
 }

@@ -1,4 +1,6 @@
-use std::sync::Mutex as StdMutex;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::{Arc, Mutex as StdMutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use argon2::{Algorithm, Argon2, Params, PasswordHash, PasswordHasher, PasswordVerifier, Version};
@@ -215,19 +217,198 @@ pub struct AuthRamTokens {
     pub pending_mfa: Option<PendingMfaChallenge>,
 }
 
+const MAX_AUTH_PORT_JSON_BYTES: usize = 64 * 1024;
+
+pub type AuthFuture<'a, T> = Pin<Box<dyn Future<Output = T> + Send + 'a>>;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct RefreshedSession {
+    pub access_token: String,
+    pub refresh_token: String,
+    pub expires_in: i64,
+}
+
+/// Async transport seam for Sync Account auth/session operations (64 KiB bounded JSON reads).
+pub trait SyncAuthPort: Send + Sync {
+    fn refresh_session<'a>(
+        &'a self,
+        server_url: &'a str,
+        allow_local_http: bool,
+        refresh_token: &'a str,
+    ) -> AuthFuture<'a, Result<RefreshedSession, AuthTokenError>>;
+
+    fn logout_session<'a>(
+        &'a self,
+        server_url: &'a str,
+        allow_local_http: bool,
+        access_token: Option<&'a str>,
+        refresh_token: Option<&'a str>,
+    ) -> AuthFuture<'a, Result<(), String>>;
+
+    fn revoke_device_session<'a>(
+        &'a self,
+        server_url: &'a str,
+        allow_local_http: bool,
+        access_token: &'a str,
+        device_id: &'a str,
+    ) -> AuthFuture<'a, Result<(), String>>;
+}
+
+pub trait RefreshTokenVault: Send + Sync {
+    fn load_refresh(&self, account_id: &str, device_id: &str) -> Option<Zeroizing<String>>;
+    fn store_refresh(&self, account_id: &str, device_id: &str, token: &str) -> bool;
+    fn delete_refresh(&self, account_id: &str, device_id: &str);
+}
+
+#[derive(Default)]
+pub struct KeyringRefreshVault;
+
+impl RefreshTokenVault for KeyringRefreshVault {
+    fn load_refresh(&self, account_id: &str, device_id: &str) -> Option<Zeroizing<String>> {
+        keychain_load_refresh(account_id, device_id)
+    }
+
+    fn store_refresh(&self, account_id: &str, device_id: &str, token: &str) -> bool {
+        keychain_store_refresh(account_id, device_id, token).unwrap_or(false)
+    }
+
+    fn delete_refresh(&self, account_id: &str, device_id: &str) {
+        keychain_delete_refresh(account_id, device_id);
+    }
+}
+
+#[derive(Default)]
+pub struct HttpSyncAuthAdapter;
+
+async fn read_bounded_json_64k<T: serde::de::DeserializeOwned>(
+    mut resp: reqwest::Response,
+    err_msg: &str,
+) -> Result<T, String> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|_| err_msg.to_string())? {
+        if buf.len().saturating_add(chunk.len()) > MAX_AUTH_PORT_JSON_BYTES {
+            return Err("Sync Server response exceeded size limit".to_string());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&buf).map_err(|_| err_msg.to_string())
+}
+
+impl SyncAuthPort for HttpSyncAuthAdapter {
+    fn refresh_session<'a>(
+        &'a self,
+        server_url: &'a str,
+        allow_local_http: bool,
+        refresh_token: &'a str,
+    ) -> AuthFuture<'a, Result<RefreshedSession, AuthTokenError>> {
+        Box::pin(async move {
+            let client = build_guarded_client(server_url, allow_local_http)
+                .map_err(AuthTokenError::Network)?;
+            let url = format!("{}/v1/auth/refresh", server_url.trim_end_matches('/'));
+            let resp = client
+                .post(&url)
+                .json(&serde_json::json!({ "refresh_token": refresh_token }))
+                .send()
+                .await
+                .map_err(|_| AuthTokenError::Network("Could not reach Sync Server".to_string()))?;
+            if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
+                return Err(AuthTokenError::SessionRevoked);
+            }
+            if !resp.status().is_success() {
+                return Err(AuthTokenError::Network(format!(
+                    "Sync Server returned HTTP {}",
+                    resp.status().as_u16()
+                )));
+            }
+            read_bounded_json_64k(resp, "Invalid refresh response")
+                .await
+                .map_err(AuthTokenError::Network)
+        })
+    }
+
+    fn logout_session<'a>(
+        &'a self,
+        server_url: &'a str,
+        allow_local_http: bool,
+        access_token: Option<&'a str>,
+        refresh_token: Option<&'a str>,
+    ) -> AuthFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let client = build_guarded_client(server_url, allow_local_http)?;
+            let url = format!("{}/v1/auth/logout", server_url.trim_end_matches('/'));
+            let mut req = client.post(&url);
+            if let Some(tok) = access_token {
+                req = req.bearer_auth(tok);
+            }
+            let body = match refresh_token {
+                Some(r) => serde_json::json!({ "refresh_token": r }),
+                None => serde_json::json!({}),
+            };
+            let _ = req.json(&body).send().await;
+            Ok(())
+        })
+    }
+
+    fn revoke_device_session<'a>(
+        &'a self,
+        server_url: &'a str,
+        allow_local_http: bool,
+        access_token: &'a str,
+        device_id: &'a str,
+    ) -> AuthFuture<'a, Result<(), String>> {
+        Box::pin(async move {
+            let clean = uuid::Uuid::parse_str(device_id.trim())
+                .map_err(|_| "Invalid device ID.".to_string())?
+                .to_string();
+            let client = build_guarded_client(server_url, allow_local_http)?;
+            let url = format!(
+                "{}/v1/auth/devices/{clean}",
+                server_url.trim_end_matches('/')
+            );
+            let resp = client
+                .delete(&url)
+                .bearer_auth(access_token)
+                .send()
+                .await
+                .map_err(|_| "Could not reach Sync Server".to_string())?;
+            if !resp.status().is_success() {
+                return Err(format!(
+                    "Could not revoke device (HTTP {})",
+                    resp.status().as_u16()
+                ));
+            }
+            Ok(())
+        })
+    }
+}
+
 pub struct AuthClientState {
     pub ram: StdMutex<AuthRamTokens>,
     pub refresh_lock: AsyncMutex<()>,
+    port: Arc<dyn SyncAuthPort>,
+    vault: Arc<dyn RefreshTokenVault>,
 }
 
 impl AuthClientState {
     pub fn new() -> Self {
+        Self::with_ports(
+            Arc::new(HttpSyncAuthAdapter),
+            Arc::new(KeyringRefreshVault),
+        )
+    }
+
+    pub fn with_ports(
+        port: Arc<dyn SyncAuthPort>,
+        vault: Arc<dyn RefreshTokenVault>,
+    ) -> Self {
         Self {
             ram: StdMutex::new(AuthRamTokens {
                 keychain_available: true,
                 ..Default::default()
             }),
             refresh_lock: AsyncMutex::new(()),
+            port,
+            vault,
         }
     }
 
@@ -239,8 +420,7 @@ impl AuthClientState {
         refresh_token: String,
         expires_in: i64,
     ) -> bool {
-        let stored_in_keychain = keychain_store_refresh(account_id, device_id, &refresh_token)
-            .unwrap_or(false);
+        let stored_in_keychain = self.vault.store_refresh(account_id, device_id, &refresh_token);
         if let Ok(mut g) = self.ram.lock() {
             g.access_token = Some(Zeroizing::new(access_token));
             g.access_expires_at = now_unix() + expires_in;
@@ -253,7 +433,7 @@ impl AuthClientState {
 
     pub fn clear_ram_and_keychain(&self, account_id: Option<&str>, device_id: Option<&str>) {
         if let (Some(a), Some(d)) = (account_id, device_id) {
-            keychain_delete_refresh(a, d);
+            self.vault.delete_refresh(a, d);
         }
         if let Ok(mut g) = self.ram.lock() {
             g.access_token = None;
@@ -269,7 +449,7 @@ impl AuthClientState {
                 return true;
             }
         }
-        if let Some(tok) = keychain_load_refresh(account_id, device_id) {
+        if let Some(tok) = self.vault.load_refresh(account_id, device_id) {
             if let Ok(mut g) = self.ram.lock() {
                 g.refresh_token = Some(tok);
                 g.keychain_available = true;
@@ -277,6 +457,50 @@ impl AuthClientState {
             return true;
         }
         false
+    }
+
+    /// Keychain-backed logout: loads refresh token from vault when RAM is empty so the server
+    /// revokes the session even after an app restart.
+    pub async fn logout_remote(
+        &self,
+        server_url: &str,
+        allow_local_http: bool,
+        account_id: &str,
+        device_id: &str,
+    ) -> Result<(), String> {
+        let (access_opt, mut refresh_opt) = self
+            .ram
+            .lock()
+            .ok()
+            .map(|g| (g.access_token.clone(), g.refresh_token.clone()))
+            .unwrap_or((None, None));
+        if refresh_opt.is_none() {
+            refresh_opt = self.vault.load_refresh(account_id, device_id);
+        }
+        self.port
+            .logout_session(
+                server_url,
+                allow_local_http,
+                access_opt.as_deref().map(String::as_str),
+                refresh_opt.as_deref().map(String::as_str),
+            )
+            .await
+    }
+
+    /// Strict UUID-validated device revocation via `SyncAuthPort`.
+    pub async fn revoke_device(
+        &self,
+        server_url: &str,
+        allow_local_http: bool,
+        access_token: &str,
+        device_id: &str,
+    ) -> Result<(), String> {
+        let clean = uuid::Uuid::parse_str(device_id.trim())
+            .map_err(|_| "Invalid device ID.".to_string())?
+            .to_string();
+        self.port
+            .revoke_device_session(server_url, allow_local_http, access_token, &clean)
+            .await
     }
 
     /// Single-flight access token acquisition + refresh (serialized via `refresh_lock` to prevent self-revocation).
@@ -300,7 +524,6 @@ impl AuthClientState {
         }
 
         let _guard = self.refresh_lock.lock().await;
-        // Double-check after acquiring single-flight lock (another caller may have just refreshed!)
         let now2 = now_unix();
         if !force_refresh {
             if let Ok(g) = self.ram.lock() {
@@ -316,42 +539,25 @@ impl AuthClientState {
             let from_ram = self.ram.lock().ok().and_then(|g| g.refresh_token.clone());
             match from_ram {
                 Some(t) => t,
-                None => keychain_load_refresh(account_id, device_id)
+                None => self
+                    .vault
+                    .load_refresh(account_id, device_id)
                     .ok_or(AuthTokenError::NeedsReauth)?,
             }
         };
 
-        let client = build_guarded_client(server_url, allow_local_http)
-            .map_err(AuthTokenError::Network)?;
-        let url = format!("{}/v1/auth/refresh", server_url.trim_end_matches('/'));
-        let resp = client
-            .post(&url)
-            .json(&serde_json::json!({ "refresh_token": &*refresh_tok }))
-            .send()
+        let body = match self
+            .port
+            .refresh_session(server_url, allow_local_http, &refresh_tok)
             .await
-            .map_err(|_| AuthTokenError::Network("Could not reach Sync Server".to_string()))?;
-
-        if resp.status() == reqwest::StatusCode::UNAUTHORIZED {
-            self.clear_ram_and_keychain(Some(account_id), Some(device_id));
-            return Err(AuthTokenError::SessionRevoked);
-        }
-        if !resp.status().is_success() {
-            return Err(AuthTokenError::Network(format!(
-                "Sync Server returned HTTP {}",
-                resp.status().as_u16()
-            )));
-        }
-
-        #[derive(Deserialize)]
-        struct RefreshResp {
-            access_token: String,
-            refresh_token: String,
-            expires_in: i64,
-        }
-        let body: RefreshResp = resp
-            .json()
-            .await
-            .map_err(|_| AuthTokenError::Network("Invalid refresh response".to_string()))?;
+        {
+            Ok(b) => b,
+            Err(AuthTokenError::SessionRevoked) => {
+                self.clear_ram_and_keychain(Some(account_id), Some(device_id));
+                return Err(AuthTokenError::SessionRevoked);
+            }
+            Err(e) => return Err(e),
+        };
         let access_clone = Zeroizing::new(body.access_token.clone());
         self.set_session_tokens(
             account_id,
