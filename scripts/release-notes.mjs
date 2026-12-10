@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 /**
- * Generates clean, categorized Markdown release notes between the previous v* tag
- * and the target tag (or HEAD). Works identically for GitHub and Forgejo releases.
+ * Generates structured, Imperial/Valdorian-flavored Markdown release notes
+ * between the previous v* tag and the target tag (or HEAD).
+ * Works identically for GitHub and Forgejo releases.
  *
  * Usage: node scripts/release-notes.mjs [tag]
  */
@@ -38,11 +39,11 @@ function collectCommits(prevTag, tag) {
 }
 
 const CATEGORIES = [
-  { key: "feat", title: "### Features", match: /^feat(\([^)]*\))?!?:/i },
-  { key: "fix", title: "### Bug Fixes", match: /^fix(\([^)]*\))?!?:/i },
-  { key: "sec", title: "### Security & Hardening", match: /^(sec|security)(\([^)]*\))?!?:/i },
-  { key: "perf", title: "### Performance & Architecture", match: /^(perf|refactor)(\([^)]*\))?!?:/i },
-  { key: "other", title: "### Maintenance & Docs", match: /.*/ },
+  { key: "feat", title: "### ⚔️ New Capabilities & Rooms", match: /^feat(\([^)]*\))?!?:/i },
+  { key: "fix", title: "### 🛠️ Field Repairs & Bug Fixes", match: /^fix(\([^)]*\))?!?:/i },
+  { key: "sec", title: "### 🛡️ Sanctum Security & Hardening", match: /^(sec|security)(\([^)]*\))?!?:/i },
+  { key: "perf", title: "### ⚡ Cogitator Performance & Architecture", match: /^(perf|refactor)(\([^)]*\))?!?:/i },
+  { key: "other", title: "### 📜 Archive Maintenance & Docs", match: /.*/ },
 ];
 
 function cleanSubject(subject) {
@@ -60,19 +61,32 @@ for (const commit of commits) {
   if (/^chore\(release\):/i.test(commit.subject)) {
     continue;
   }
-  const cat = CATEGORIES.find((c) => c.match.test(commit.subject)) ?? CATEGORIES[CATEGORIES.length - 1];
+  const cat =
+    CATEGORIES.find((c) => c.match.test(commit.subject)) ?? CATEGORIES[CATEGORIES.length - 1];
   buckets.get(cat.key).push(`- ${cleanSubject(commit.subject)} (\`${commit.sha}\`)`);
 }
 
 const sections = [];
 const versionLabel = targetTag === "HEAD" ? "Unreleased" : targetTag;
-sections.push(`## Valdorian Desk ${versionLabel}`);
+
+sections.push(`# 🦅 Valdorian Desk ${versionLabel}`);
 sections.push("");
+sections.push('> *"By Will and Focus, Order Endures." — Imperial Dispatch from the Golden Desk*');
+sections.push("");
+
 if (prevTag) {
-  sections.push(`Changes since \`${prevTag}\`:`);
+  sections.push(
+    `A new sanctioned build of **Valdorian Desk** has been forged and verified (**${commits.length}** commits since \`${prevTag}\`). Installers for Linux, Windows, and macOS are attached below alongside signed checksums.`,
+  );
 } else {
-  sections.push("Initial public release of **Valdorian Desk** — a local-first desktop workspace built with Tauri v2, Rust, SQLite, React, and Tailwind CSS v4.");
+  sections.push(
+    "Initial public dispatch of **Valdorian Desk** — a local-first desktop command sanctuary built with Tauri v2, Rust, SQLite, React, and Tailwind CSS v4.",
+  );
 }
+sections.push("");
+sections.push("---");
+sections.push("");
+sections.push("## 📋 Battle Log — What Changed");
 sections.push("");
 
 let hasChanges = false;
@@ -87,15 +101,26 @@ for (const cat of CATEGORIES) {
 }
 
 if (!hasChanges) {
-  sections.push("### Highlights");
-  sections.push("- Maintenance and release packaging update.");
+  sections.push("### ✨ Highlights");
+  sections.push("- Maintenance, signing, and multi-platform installer packaging update.");
   sections.push("");
 }
 
-sections.push("### Downloads & Verification");
-sections.push("- **macOS (Apple Silicon):** `.dmg` installer (`.app.tar.gz` for auto-updater)");
-sections.push("- **Windows 10/11 (x64):** `.msi` or `-setup.exe` installer");
-sections.push("- **Linux (x64):** `.AppImage`");
-sections.push("- Verify installer integrity using the attached `SHA256SUMS.txt` and Ed25519 `.sig` files.");
+sections.push("---");
+sections.push("");
+sections.push("## 📦 Sanctum Installers & Verification");
+sections.push("");
+sections.push("| Platform | Installer Artifact | Notes |");
+sections.push("| --- | --- | --- |");
+sections.push("| **Linux (x64)** | `.AppImage` | Portable executable — `chmod +x` and launch (Omarchy / Arch / Ubuntu / Fedora) |");
+sections.push("| **Windows 10/11 (x64)** | `.msi` or `-setup.exe` | Standard desktop installer |");
+sections.push("| **macOS (Apple Silicon)** | `.dmg` | Drag **Valdorian Desk** into Applications (`.app.tar.gz` powers auto-updates) |");
+sections.push("");
+sections.push("### 🔐 Integrity & Auto-Updates");
+sections.push("- **Checksums:** Verify downloads against the attached `SHA256SUMS.txt` and Ed25519 `.sig` signatures.");
+sections.push("- **Already installed?** Open **Settings → Updates** inside Valdorian Desk to pull this signed release automatically.");
+if (prevTag && targetTag !== "HEAD") {
+  sections.push(`- **Full diff:** Compare \`${prevTag}...${targetTag}\``);
+}
 
 process.stdout.write(`${sections.join("\n")}\n`);
