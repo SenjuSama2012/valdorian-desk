@@ -998,6 +998,10 @@ export function ChatRoom() {
                 <ul className="space-y-0.5">
                   {rooms.map((room) => {
                     const active = selection?.kind === "room" && selection.id === room.id;
+                    const roomTurn = turnsByTarget[`room:${room.id}`];
+                    const roomBusy = roomTurn?.busy === true;
+                    const roomApproval =
+                      roomTurn?.pendingApproval !== null && roomTurn?.pendingApproval !== undefined;
                     return (
                       <li
                         key={room.id}
@@ -1012,7 +1016,13 @@ export function ChatRoom() {
                           className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                           onClick={() => setSelection({ kind: "room", id: room.id })}
                         >
-                          <Users size={13} strokeWidth={1.5} className="shrink-0 opacity-75" aria-hidden="true" />
+                          {roomApproval ? (
+                            <ShieldAlert size={13} className="shrink-0 text-amber-500" aria-hidden="true" />
+                          ) : roomBusy ? (
+                            <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-primary" />
+                          ) : (
+                            <Users size={13} strokeWidth={1.5} className="shrink-0 opacity-75" aria-hidden="true" />
+                          )}
                           <span className="truncate">{room.name}</span>
                         </button>
                         <button

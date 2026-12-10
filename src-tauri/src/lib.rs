@@ -255,10 +255,49 @@ pub fn run() -> Result<(), tauri::Error> {
             // open in companion windows on Linux.
             #[cfg(target_os = "linux")]
             {
-                tauri::WebviewWindowBuilder::new(app, "main", tauri::WebviewUrl::default())
-                    .title("Valdorian Desk")
-                    .inner_size(1440.0, 900.0)
-                    .build()?;
+                use webkit2gtk::WebViewExt;
+
+                let main_window = tauri::WebviewWindowBuilder::new(
+                    app,
+                    "main",
+                    tauri::WebviewUrl::default(),
+                )
+                .title("Valdorian Desk")
+                .inner_size(1440.0, 900.0)
+                .build()?;
+
+                let diag_handle = app.handle().clone();
+                let last_reload = Arc::new(Mutex::new(Option::<std::time::Instant>::None));
+                let _ = main_window.with_webview(move |platform_webview| {
+                    let webview = platform_webview.inner();
+                    webview.connect_web_process_terminated(move |wv, reason| {
+                        diag_handle.state::<diagnostics::DiagnosticsLog>().record(
+                            "ERROR",
+                            "webview",
+                            &format!(
+                                "WebKitWebProcess terminated ({reason:?}); reloading main webview."
+                            ),
+                        );
+                        let should_reload = if let Ok(mut guard) = last_reload.lock() {
+                            let now = std::time::Instant::now();
+                            let ok = guard
+                                .map(|prev| {
+                                    now.duration_since(prev)
+                                        >= std::time::Duration::from_secs(3)
+                                })
+                                .unwrap_or(true);
+                            if ok {
+                                *guard = Some(now);
+                            }
+                            ok
+                        } else {
+                            false
+                        };
+                        if should_reload {
+                            wv.reload();
+                        }
+                    });
+                });
             }
             #[cfg(not(target_os = "linux"))]
             {
