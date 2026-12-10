@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { KeyRound, Lock, RefreshCw, ShieldCheck, Smartphone, UserPlus } from "lucide-react";
+import { Check, Copy, KeyRound, Lock, MessageSquare, RefreshCw, Server, ShieldCheck, Smartphone, UserPlus } from "lucide-react";
+import { useOpenAgentDrawer } from "../conclave/deskScope";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { SyncAuthForm } from "../components/SyncAuthForm";
 import { Button } from "../components/ui/button";
@@ -18,6 +19,8 @@ import { sanitizeDiagnosticsText } from "../diagnosticsFormat";
 import { DISMISS_PRIORITY, useDismissLayer } from "../hooks/use-global-shortcuts";
 import {
   IDLE_TIMEOUT_OPTIONS,
+  buildSyncServerDockerSnippet,
+  buildSyncServerHermesPrompt,
   formatBytes,
   formatEpochSeconds,
   looksLikeRecoveryKey,
@@ -26,7 +29,10 @@ import {
 } from "./accountSecurityModel";
 
 export function AccountSecuritySection() {
+  const openAgentDrawer = useOpenAgentDrawer();
   const [auth, setAuth] = useState<AuthStatusDto | null>(null);
+  const [showDeployHelp, setShowDeployHelp] = useState(false);
+  const [copiedSnippet, setCopiedSnippet] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatusDto | null>(null);
   const [devices, setDevices] = useState<DeviceSessionDto[]>([]);
   const [loading, setLoading] = useState(true);
@@ -327,6 +333,31 @@ export function AccountSecuritySection() {
     }
   }
 
+  async function handleRerunWizard() {
+    setError(null);
+    setBusy(true);
+    try {
+      await desk.onboardingReset();
+      window.dispatchEvent(new CustomEvent("desk:onboarding-updated"));
+    } catch (err) {
+      const msg = sanitizeDiagnosticsText(err instanceof Error ? err.message : String(err));
+      setError(`Could not open Setup Wizard: ${msg}`);
+      void desk.logFrontendError("ERROR", "settings:account", `onboardingReset failed: ${msg}`).catch(() => undefined);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCopyDeploySnippet() {
+    try {
+      await navigator.clipboard.writeText(buildSyncServerDockerSnippet());
+      setCopiedSnippet(true);
+      window.setTimeout(() => setCopiedSnippet(false), 2000);
+    } catch {
+      setError("Could not copy deploy snippet to clipboard.");
+    }
+  }
+
   const pct = quotaPercent(syncStatus?.account_bytes ?? null, syncStatus?.quota_bytes ?? null);
 
   return (
@@ -346,7 +377,8 @@ export function AccountSecuritySection() {
           <Button
             variant="outline"
             size="sm"
-            onClick={() => void desk.onboardingReset()}
+            disabled={busy}
+            onClick={() => void handleRerunWizard()}
           >
             Re-run Setup Wizard
           </Button>
@@ -459,11 +491,71 @@ export function AccountSecuritySection() {
                 </div>
               ) : (
                 <div className="space-y-3">
-                  <p className="text-xs text-muted-foreground">
-                    {auth?.needs_reauth
-                      ? "Your saved session needs re-authentication. Sign in to resume syncing."
-                      : "Local-Only Mode — your desk works 100% offline. Connect a self-hosted Sync Server anytime to sync across devices."}
-                  </p>
+                  <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3 text-xs">
+                    <p className="font-medium text-foreground">
+                      {auth?.needs_reauth
+                        ? "Your saved session needs re-authentication."
+                        : "Local-Only Mode — no account or server required."}
+                    </p>
+                    <p className="text-muted-foreground">
+                      {auth?.needs_reauth
+                        ? "Sign back in to resume syncing with your Sync Server."
+                        : "Everything works 100% offline on this computer. Only connect a Sync Server if you want end-to-end encrypted sync across multiple devices (like a desktop + laptop)."}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setShowDeployHelp((open) => !open)}
+                      >
+                        <Server className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                        {showDeployHelp ? "Hide Sync Server Guide" : "How to Run a Sync Server"}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => openAgentDrawer(buildSyncServerHermesPrompt())}
+                      >
+                        <MessageSquare className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                        Ask Hermes to Deploy
+                      </Button>
+                    </div>
+                    {showDeployHelp && (
+                      <div className="space-y-2 border-t border-border pt-2.5 text-[11px] text-muted-foreground">
+                        <p>
+                          A <strong className="text-foreground">Sync Server</strong> (<code>valdorian-sync</code>) is a lightweight companion service you host once on your homelab (Proxmox, Linux server, or VPS). Paste its URL below once it is running.
+                        </p>
+                        <pre className="overflow-x-auto rounded border border-border bg-background p-2 font-mono text-[11px] text-foreground">
+                          {buildSyncServerDockerSnippet()}
+                        </pre>
+                        <div className="flex flex-wrap items-center gap-2">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => void handleCopyDeploySnippet()}
+                          >
+                            {copiedSnippet ? (
+                              <>
+                                <Check className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                                Copied
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                                Copy Deploy Commands
+                              </>
+                            )}
+                          </Button>
+                          <span>
+                            Prefer systemd / Proxmox LXC? See <code>sync-server/deploy/valdorian-sync.service</code>.
+                          </span>
+                        </div>
+                      </div>
+                    )}
+                  </div>
                   <SyncAuthForm
                     initialServerUrl={auth?.server_url ?? ""}
                     initialUsername={auth?.username ?? ""}
@@ -543,7 +635,7 @@ export function AccountSecuritySection() {
               </div>
 
               <p className="text-xs text-muted-foreground">
-                Optional passphrase overlay that locks this desktop window on demand or after idle timeout. Works 100% offline.
+                Choose a memorable password or PIN-phrase to lock Valdorian Desk on this computer when you step away. Stored locally only — no generator needed, and completely separate from your Sync Recovery Key.
               </p>
 
               <div className="flex flex-wrap items-center gap-2">

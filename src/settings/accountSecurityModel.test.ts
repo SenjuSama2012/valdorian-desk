@@ -1,6 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import type { SyncStatusDto } from "../desk/types";
 import {
+  buildSyncServerDockerSnippet,
+  buildSyncServerHermesPrompt,
   formatBytes,
   formatEpochSeconds,
   isLocalHttpCandidate,
@@ -117,5 +119,15 @@ describe("accountSecurityModel", () => {
     expect(formatEpochSeconds(0)).toBe("—");
     expect(formatEpochSeconds(-10)).toBe("—");
     expect(formatEpochSeconds(1_700_000_000).length).toBeGreaterThan(4);
+  });
+
+  test("builds safe Sync Server deploy snippet and Hermes prompt without secrets", () => {
+    const snippet = buildSyncServerDockerSnippet();
+    expect(snippet).toContain("docker compose up -d");
+    expect(snippet).toContain("umask 077");
+
+    const prompt = buildSyncServerHermesPrompt();
+    expect(prompt).toContain("valdorian-sync");
+    expect(prompt).toContain("do NOT print `JWT_SECRET` in chat");
   });
 });

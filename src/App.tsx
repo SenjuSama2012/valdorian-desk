@@ -111,17 +111,23 @@ export default function App() {
     window.addEventListener("desk:onboarding-updated", onRefresh);
     window.addEventListener("desk:auth-updated", onRefresh);
 
+    let cancelled = false;
     let unlistenTauri: (() => void) | null = null;
     if (deskBridge()) {
       void import("@tauri-apps/api/event")
         .then(({ listen }) => listen("desk://onboarding-updated", onRefresh))
         .then((fn) => {
+          if (cancelled) {
+            fn();
+            return;
+          }
           unlistenTauri = fn;
         })
         .catch(() => undefined);
     }
 
     return () => {
+      cancelled = true;
       window.removeEventListener("desk:onboarding-updated", onRefresh);
       window.removeEventListener("desk:auth-updated", onRefresh);
       if (unlistenTauri) {

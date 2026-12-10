@@ -60,3 +60,24 @@ export function formatEpochSeconds(epochSecs: number): string {
   if (!Number.isFinite(epochSecs) || epochSecs <= 0) return "—";
   return new Date(epochSecs * 1000).toLocaleString();
 }
+
+export function buildSyncServerDockerSnippet(): string {
+  return [
+    "# 1. Clone or copy sync-server/deploy from Valdorian Desk on your server/homelab",
+    "cd sync-server/deploy",
+    "# 2. Generate strong secrets (keep them out of shell history)",
+    "umask 077 && printf 'JWT_SECRET=%s\\nBOOTSTRAP_TOKEN=%s\\n' \"$(openssl rand -hex 32)\" \"$(openssl rand -hex 24)\" > .env",
+    "# 3. Start the hardened valdorian-sync container (listens on port 8787)",
+    "docker compose up -d",
+  ].join("\n");
+}
+
+export function buildSyncServerHermesPrompt(): string {
+  return [
+    "Deploy the standalone `valdorian-sync` server on this homelab host so my Valdorian Desk devices can sync end-to-end encrypted data:",
+    "1. Use `sync-server/deploy/compose.yml` (Docker) or `sync-server/deploy/valdorian-sync.service` (systemd on Linux/Proxmox LXC) from the Valdorian Desk repository.",
+    "2. Generate a strong random `JWT_SECRET` (64 hex chars) and one-time `BOOTSTRAP_TOKEN` (48 hex chars) inside a `chmod 600` env file (do NOT print `JWT_SECRET` in chat).",
+    "3. Start the service on port 8787 (behind HTTPS/Caddy or over our private mesh VPN) and confirm `GET /health` returns 200.",
+    "4. Reply with the exact Sync Server URL I should paste into Valdorian Desk (e.g. `https://sync.example.invalid` or our private mesh `http://<mesh-ip>:8787`) and tell me how to retrieve the one-time `BOOTSTRAP_TOKEN` safely to register the first owner account.",
+  ].join("\n");
+}

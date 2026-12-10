@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { useNavigate } from "react-router";
-import { CheckCircle2, KeyRound, ShieldCheck, Sparkles } from "lucide-react";
+import { Check, CheckCircle2, Copy, KeyRound, Server, ShieldCheck, Sparkles } from "lucide-react";
 import { SyncAuthForm } from "../components/SyncAuthForm";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
@@ -14,6 +14,7 @@ import { desk } from "../desk";
 import type { AuthStatusDto, OnboardingStateDto, RecoveryKeyDto, SyncStatusDto } from "../desk/types";
 import { sanitizeDiagnosticsText } from "../diagnosticsFormat";
 import { buildQuickConnectPrompt, formatPairingCode, saveMcpSettings } from "../mcpSettings";
+import { buildSyncServerDockerSnippet } from "../settings/accountSecurityModel";
 import {
   type OnboardingStep,
   matchesSpotCheckGroup,
@@ -39,6 +40,8 @@ export function OnboardingWizard({
   const [step, setStep] = useState<OnboardingStep>(1);
   const [auth, setAuth] = useState<AuthStatusDto>(initialAuth);
   const [syncStatus, setSyncStatus] = useState<SyncStatusDto | null>(null);
+  const [showDeployHelp, setShowDeployHelp] = useState(false);
+  const [copiedDeploy, setCopiedDeploy] = useState(false);
 
   // Step 2: Recovery Key ceremony
   const [recoveryKey, setRecoveryKey] = useState<RecoveryKeyDto | null>(null);
@@ -296,10 +299,57 @@ export function OnboardingWizard({
                   <div className="flex flex-wrap gap-2">
                     <Button onClick={() => goToStep(3)}>Start Local Only (Offline)</Button>
                   </div>
-                  <div className="border-t border-border pt-4">
-                    <p className="mb-3 text-xs font-medium text-muted-foreground">
-                      Or connect a self-hosted Sync Server:
-                    </p>
+                  <div className="space-y-3 border-t border-border pt-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-muted-foreground">
+                        Or connect a self-hosted Sync Server (optional, for multi-device sync):
+                      </p>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setShowDeployHelp((open) => !open)}
+                      >
+                        <Server className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                        {showDeployHelp ? "Hide guide" : "What is a Sync Server?"}
+                      </Button>
+                    </div>
+                    {showDeployHelp && (
+                      <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3 text-xs text-muted-foreground">
+                        <p>
+                          A <strong className="text-foreground">Sync Server</strong> (<code>valdorian-sync</code>) is a small companion service you host once on your homelab or VPS so your desktop and laptop can sync encrypted data. You can skip this now and set it up anytime in Settings → Account &amp; Security.
+                        </p>
+                        <pre className="overflow-x-auto rounded border border-border bg-background p-2 font-mono text-[11px] text-foreground">
+                          {buildSyncServerDockerSnippet()}
+                        </pre>
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() => {
+                            void navigator.clipboard
+                              .writeText(buildSyncServerDockerSnippet())
+                              .then(() => {
+                                setCopiedDeploy(true);
+                                window.setTimeout(() => setCopiedDeploy(false), 2000);
+                              })
+                              .catch(() => undefined);
+                          }}
+                        >
+                          {copiedDeploy ? (
+                            <>
+                              <Check className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                              Copied
+                            </>
+                          ) : (
+                            <>
+                              <Copy className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                              Copy Deploy Commands
+                            </>
+                          )}
+                        </Button>
+                      </div>
+                    )}
                     <SyncAuthForm onAuthenticated={(a) => void handleSignedIn(a)} />
                   </div>
                 </div>
