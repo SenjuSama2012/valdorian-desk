@@ -63,22 +63,22 @@ export function formatEpochSeconds(epochSecs: number): string {
 
 export function buildSyncServerDockerSnippet(): string {
   return [
-    "# 1. Clone or copy sync-server/deploy from Valdorian Desk on your server/homelab",
-    "cd sync-server/deploy",
-    "# 2. Generate strong secrets (keep them out of shell history)",
-    "umask 077 && printf 'JWT_SECRET=%s\\nBOOTSTRAP_TOKEN=%s\\n' \"$(openssl rand -hex 32)\" \"$(openssl rand -hex 24)\" > .env",
-    "# 3. Start the hardened valdorian-sync container (listens on port 8787)",
+    "# Prerequisite: Docker installed (Docker Desktop or Linux docker compose)",
+    "git clone https://github.com/SenjuSama2012/valdorian-desk.git",
+    "cd valdorian-desk/sync-server/deploy",
     "docker compose up -d",
+    "# Read your auto-generated one-time owner bootstrap token:",
+    "docker compose exec valdorian-sync cat /data/bootstrap.token",
   ].join("\n");
 }
 
 export function buildSyncServerHermesPrompt(): string {
   return [
     "Deploy the standalone `valdorian-sync` server on this host so my Valdorian Desk devices can sync end-to-end encrypted data:",
-    "1. Use `sync-server/deploy/compose.yml` (Docker) or `sync-server/deploy/valdorian-sync.service` (systemd on Linux/Proxmox LXC) from the Valdorian Desk repository.",
-    "2. Generate a strong random `JWT_SECRET` (64 hex chars) and one-time `BOOTSTRAP_TOKEN` (48 hex chars) inside a `chmod 600` env file (do NOT print `JWT_SECRET` in chat).",
-    "3. Start the service on port 8787 (behind HTTPS/Caddy or over our private mesh VPN) and confirm `GET /health` returns 200.",
-    "4. Reply with ONLY: (a) a fenced ```text code block containing the exact Sync Server URL by itself so I can one-click copy it, (b) a one-line reminder telling me to paste that URL into Valdorian Desk -> Settings -> Account & Security -> Sync Server URL, and (c) how to safely read the one-time `BOOTSTRAP_TOKEN` for registering the owner account.",
+    "1. Clone or pull `https://github.com/SenjuSama2012/valdorian-desk.git` and use `sync-server/deploy/compose.yml` (Docker) or `sync-server/deploy/valdorian-sync.service` (systemd on Linux/Proxmox LXC).",
+    "2. `valdorian-sync` listens on port 8742 and auto-generates its own `0600` secrets (`jwt.secret`, `totp.key`, `bootstrap.token`) in its data directory (do NOT print secrets in chat).",
+    "3. Start the service behind HTTPS/Caddy or over our private mesh VPN (Tailscale/NetBird) and confirm `GET /health` returns 200.",
+    "4. Reply with ONLY: (a) a fenced ```text code block containing the exact Sync Server URL by itself so I can one-click copy it, (b) a one-line reminder telling me to paste that URL into Valdorian Desk -> Settings -> Account & Security -> Sync Server URL, and (c) the one-line command to read the one-time `bootstrap.token` for registering the owner account.",
   ].join("\n");
 }
 
