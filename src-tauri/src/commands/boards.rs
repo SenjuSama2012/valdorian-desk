@@ -71,6 +71,37 @@ pub(crate) fn delete_board_template(
 }
 
 #[tauri::command]
+pub(crate) fn list_board_assignees(
+    state: tauri::State<'_, HostState>,
+) -> Result<Vec<focus_core::BoardAssignee>, String> {
+    state.with_store(|store| store.list_board_assignees())
+}
+
+#[tauri::command]
+pub(crate) fn list_assignee_roster(
+    state: tauri::State<'_, HostState>,
+) -> Result<Vec<focus_core::AssigneeOption>, String> {
+    state.with_store(|store| store.list_assignee_roster())
+}
+
+#[tauri::command]
+pub(crate) fn create_board_assignee(
+    state: tauri::State<'_, HostState>,
+    display_name: String,
+    kind: Option<String>,
+) -> Result<focus_core::BoardAssignee, String> {
+    state.with_store(|store| store.create_board_assignee(&display_name, kind.as_deref()))
+}
+
+#[tauri::command]
+pub(crate) fn delete_board_assignee(
+    state: tauri::State<'_, HostState>,
+    id: i64,
+) -> Result<Vec<focus_core::BoardAssignee>, String> {
+    state.with_store(|store| store.delete_board_assignee(id))
+}
+
+#[tauri::command]
 pub(crate) fn rename_board(
     state: tauri::State<'_, HostState>,
     id: i64,
@@ -188,6 +219,7 @@ pub(crate) fn add_board_card_with_details(
     title: String,
     description: Option<String>,
     priority: Option<i64>,
+    assignees: Option<Vec<String>>,
 ) -> Result<Vec<focus_core::BoardCard>, String> {
     state.with_store(|store| {
         store.add_board_card_with_details(
@@ -196,6 +228,7 @@ pub(crate) fn add_board_card_with_details(
             &title,
             description.as_deref(),
             priority,
+            assignees.as_deref(),
         )?;
         store.list_board_cards(board_id)
     })
@@ -225,6 +258,77 @@ pub(crate) fn place_board_card(
     state.with_store(|store| {
         let card = store.place_board_card(id, column_id, index, assignee.as_deref())?;
         store.list_board_cards(card.board_id)
+    })
+}
+
+#[tauri::command]
+pub(crate) fn set_board_card_assignees(
+    state: tauri::State<'_, HostState>,
+    id: i64,
+    assignees: Vec<String>,
+) -> Result<Vec<focus_core::BoardCard>, String> {
+    state.with_store(|store| {
+        let card = store.set_board_card_assignees(id, &assignees)?;
+        store.list_board_cards(card.board_id)
+    })
+}
+
+#[tauri::command]
+pub(crate) fn add_board_card_assignee(
+    state: tauri::State<'_, HostState>,
+    id: i64,
+    assignee: String,
+) -> Result<Vec<focus_core::BoardCard>, String> {
+    state.with_store(|store| {
+        let card = store.add_board_card_assignee(id, &assignee)?;
+        store.list_board_cards(card.board_id)
+    })
+}
+
+#[tauri::command]
+pub(crate) fn remove_board_card_assignee(
+    state: tauri::State<'_, HostState>,
+    id: i64,
+    assignee: String,
+) -> Result<Vec<focus_core::BoardCard>, String> {
+    state.with_store(|store| {
+        let card = store.remove_board_card_assignee(id, &assignee)?;
+        store.list_board_cards(card.board_id)
+    })
+}
+
+#[tauri::command]
+pub(crate) fn place_board_card_with_assignees(
+    state: tauri::State<'_, HostState>,
+    id: i64,
+    column_id: i64,
+    index: Option<i64>,
+    assignees: Vec<String>,
+    priority: focus_core::PriorityPatch,
+    shifted_priorities: Vec<focus_core::PriorityShift>,
+) -> Result<Vec<focus_core::BoardCard>, String> {
+    state.with_store(|store| {
+        let card = store.place_board_card_with_assignees(
+            id,
+            column_id,
+            index,
+            &assignees,
+            priority,
+            &shifted_priorities,
+        )?;
+        store.list_board_cards(card.board_id)
+    })
+}
+
+#[tauri::command]
+pub(crate) fn list_assigned_cards(
+    state: tauri::State<'_, HostState>,
+    assignee: String,
+    board_id: Option<i64>,
+    include_completed: Option<bool>,
+) -> Result<Vec<focus_core::BoardCard>, String> {
+    state.with_store(|store| {
+        store.list_assigned_cards(&assignee, board_id, include_completed.unwrap_or(false))
     })
 }
 
