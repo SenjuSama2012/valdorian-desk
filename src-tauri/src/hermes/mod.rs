@@ -5,15 +5,18 @@ pub(crate) mod auth;
 pub(crate) mod client;
 pub(crate) mod sse;
 
+#[cfg(test)]
 pub use auth::HermesConfig;
-pub(crate) use auth::{
-    hermes_home, validate_agent_endpoint_strict, validate_probe_url,
-};
+pub(crate) use auth::{hermes_home, validate_agent_endpoint_strict};
+#[cfg(test)]
+pub(crate) use auth::validate_probe_url;
 pub use client::{
     HermesAgentListing, HermesClient, HermesGatewayProbe, HermesProfileProbe,
     probe_gateway, probe_profile,
 };
-pub(crate) use client::{GatewayFuture, HermesGateway};
+pub(crate) use client::HermesGateway;
+#[cfg(test)]
+pub(crate) use client::GatewayFuture;
 pub(crate) use sse::{
     ActiveTurnSnapshot, AgentStreamPayload, ApprovalDecisionResult, ApprovalRequestPayload,
     GatewayEvent, PolledRunStatus, StreamAccumulator, StreamEvent, StreamKind,
@@ -105,5 +108,22 @@ mod tests {
         let dirty = "\x1b[31mrm -rf\x1b[0m \u{202E}txt.exe\u{202C}\x07";
         let clean = sanitize_approval_text(dirty);
         assert_eq!(clean, "rm -rf txt.exe");
+    }
+
+    #[test]
+    fn hermes_config_debug_redacts_tokens() {
+        let cfg = HermesConfig {
+            mainrig_base: "http://127.0.0.1:8642".to_string(),
+            akane_base: "http://127.0.0.1:8643".to_string(),
+            optiplex_base: "http://127.0.0.1:8644".to_string(),
+            bearer_token: "super-secret-mainrig-token".to_string(),
+            env_path: PathBuf::from("/tmp/main.env"),
+            optiplex_token: Some("super-secret-optiplex-token".to_string()),
+            optiplex_env_path: PathBuf::from("/tmp/opti.env"),
+        };
+        let formatted = format!("{cfg:?}");
+        assert!(!formatted.contains("super-secret-mainrig-token"));
+        assert!(!formatted.contains("super-secret-optiplex-token"));
+        assert!(formatted.contains("[REDACTED]"));
     }
 }

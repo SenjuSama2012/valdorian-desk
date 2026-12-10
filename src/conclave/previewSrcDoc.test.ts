@@ -35,6 +35,16 @@ describe("buildSandboxedPreviewSrcDoc", () => {
     expect(doc).toContain("<p>Safe content</p>");
   });
 
+  test("strips inline on* event handler attributes (#49)", () => {
+    const doc = buildSandboxedPreviewSrcDoc(
+      `<button onclick="alert(1)" onError='alert(2)' onmouseover=alert(3)>Click</button>`,
+    );
+    expect(doc.toLowerCase()).not.toContain("onclick");
+    expect(doc.toLowerCase()).not.toContain("onerror");
+    expect(doc.toLowerCase()).not.toContain("onmouseover");
+    expect(doc).toContain(">Click</button>");
+  });
+
   test("caps oversized preview inputs at 256 KiB before wrapping", () => {
     const huge = "x".repeat(MAX_PREVIEW_SRCDOC_BYTES + 10_000);
     const doc = buildSandboxedPreviewSrcDoc(huge);

@@ -7,7 +7,7 @@ use focus_core::AgentSummary;
 
 const MAX_ENV_FILE_BYTES: u64 = 64 * 1024;
 
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct HermesConfig {
     pub mainrig_base: String,
     #[allow(dead_code)]
@@ -17,6 +17,23 @@ pub struct HermesConfig {
     pub env_path: PathBuf,
     pub optiplex_token: Option<String>,
     pub optiplex_env_path: PathBuf,
+}
+
+impl std::fmt::Debug for HermesConfig {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HermesConfig")
+            .field("mainrig_base", &self.mainrig_base)
+            .field("akane_base", &self.akane_base)
+            .field("optiplex_base", &self.optiplex_base)
+            .field("bearer_token", &"[REDACTED]")
+            .field("env_path", &self.env_path)
+            .field(
+                "optiplex_token",
+                &self.optiplex_token.as_ref().map(|_| "[REDACTED]"),
+            )
+            .field("optiplex_env_path", &self.optiplex_env_path)
+            .finish()
+    }
 }
 
 pub(crate) fn resolve_hermes_home(
@@ -73,7 +90,19 @@ pub(crate) fn read_env_value(path: &Path, key: &str) -> Option<String> {
     if meta.file_type().is_symlink() || !meta.file_type().is_file() {
         return None;
     }
-    let file = OpenOptions::new().read(true).open(path).ok()?;
+    let mut open_opts = OpenOptions::new();
+    open_opts.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts.custom_flags(0x20000); // O_NOFOLLOW
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts.custom_flags(0x0100); // O_NOFOLLOW
+    }
+    let file = open_opts.open(path).ok()?;
     let opened_meta = file.metadata().ok()?;
     if !opened_meta.is_file() {
         return None;

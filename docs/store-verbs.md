@@ -210,3 +210,4 @@ Each line is the method name, what it does in plain words, and the day it appear
 ## Architecture Deepening (Phase 6)
 
 - `board_card` — Looks up a single non-deleted board card (on a non-deleted board) directly by id. Landed 2026-12-10.
+- `finalize_deferred_deltas` — Runs a final deferred-delta drain after pull completion and falls back any `focus_sitting` referencing a permanently missing `pinned_card_sync_id` to `pinned_card_id = NULL`. Landed 2026-12-10.
