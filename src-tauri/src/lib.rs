@@ -13,10 +13,9 @@ mod net_guard;
 mod research_browser;
 mod sync_crypto;
 mod sync_engine;
-mod turn_registry;
+mod turn_engine;
 mod vaults;
 
-use std::collections::HashSet;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
@@ -25,37 +24,26 @@ use valdorian_desk::Desk;
 
 pub struct HostState {
     store: Mutex<focus_core::Store>,
-    room_chains: Mutex<HashSet<i64>>,
-    active_runs: Arc<turn_registry::ActiveRunRegistry>,
+    active_runs: Arc<turn_engine::ActiveRunRegistry>,
     proposals: Mutex<mcp::ProposalQueue>,
     app_lock: Arc<auth::AppLockState>,
     sync_write_notify: Option<Arc<tokio::sync::Notify>>,
 }
 
-pub(crate) struct RoomChainGuard<'a> {
-    state: &'a HostState,
-    room_id: i64,
-}
-
-impl Drop for RoomChainGuard<'_> {
-    fn drop(&mut self) {
-        if let Ok(mut chains) = self.state.room_chains.lock() {
-            chains.remove(&self.room_id);
-        }
-    }
-}
-
 impl HostState {
     pub fn open(dir: &Path) -> Result<Self, String> {
         let store = focus_core::Store::open(&dir.join("focus.db"))?;
-        Ok(Self {
+        Ok(Self::new(store))
+    }
+
+    pub(crate) fn new(store: focus_core::Store) -> Self {
+        Self {
             store: Mutex::new(store),
-            room_chains: Mutex::new(HashSet::new()),
-            active_runs: turn_registry::ActiveRunRegistry::new(),
+            active_runs: turn_engine::ActiveRunRegistry::new(),
             proposals: Mutex::new(mcp::ProposalQueue::new()),
             app_lock: Arc::new(auth::AppLockState::new(false)),
             sync_write_notify: None,
-        })
+        }
     }
 
     pub(crate) fn with_app_lock(mut self, app_lock: Arc<auth::AppLockState>) -> Self {
@@ -68,18 +56,7 @@ impl HostState {
         self
     }
 
-    pub(crate) fn begin_room_chain(&self, room_id: i64) -> Result<RoomChainGuard<'_>, String> {
-        let mut chains = self.room_chains.lock().map_err(|err| err.to_string())?;
-        if !chains.insert(room_id) {
-            return Err("A chain is already running in this room.".to_string());
-        }
-        Ok(RoomChainGuard {
-            state: self,
-            room_id,
-        })
-    }
-
-    pub(crate) fn active_runs(&self) -> Arc<turn_registry::ActiveRunRegistry> {
+    pub(crate) fn active_runs(&self) -> Arc<turn_engine::ActiveRunRegistry> {
         Arc::clone(&self.active_runs)
     }
 
@@ -123,10 +100,10 @@ impl HostState {
     }
 }
 
-pub(crate) struct HermesState(Mutex<Option<Arc<dyn hermes::HermesPort>>>);
+pub(crate) struct HermesState(Mutex<Option<Arc<dyn hermes::HermesGateway>>>);
 
 impl HermesState {
-    pub(crate) fn port(&self) -> Result<Arc<dyn hermes::HermesPort>, String> {
+    pub(crate) fn port(&self) -> Result<Arc<dyn hermes::HermesGateway>, String> {
         let guard = self.0.lock().map_err(|err| err.to_string())?;
         guard
             .as_ref()
@@ -134,7 +111,7 @@ impl HermesState {
             .cloned()
     }
 
-    pub(crate) fn maybe_port(&self) -> Result<Option<Arc<dyn hermes::HermesPort>>, String> {
+    pub(crate) fn maybe_port(&self) -> Result<Option<Arc<dyn hermes::HermesGateway>>, String> {
         let guard = self.0.lock().map_err(|err| err.to_string())?;
         Ok(guard.clone())
     }
@@ -156,10 +133,10 @@ pub fn run() -> Result<(), tauri::Error> {
                 diag.record("ERROR", "store", &format!("HostState::open failed: {err}"));
                 std::io::Error::other(err)
             })?;
-            let hermes_port: Option<Arc<dyn hermes::HermesPort>> = match hermes::HermesClient::from_env() {
+            let hermes_port: Option<Arc<dyn hermes::HermesGateway>> = match hermes::HermesClient::from_env() {
                 Ok(client) => {
                     diag.record("INFO", "hermes", "Hermes client configured from environment.");
-                    Some(Arc::new(client) as Arc<dyn hermes::HermesPort>)
+                    Some(Arc::new(client) as Arc<dyn hermes::HermesGateway>)
                 }
                 Err(err) => {
                     diag.record("WARN", "hermes", &format!("Hermes client not configured: {err}"));

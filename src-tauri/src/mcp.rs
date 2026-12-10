@@ -786,7 +786,7 @@ impl McpState {
     async fn approve(
         &self,
         id: &str,
-        port: Option<Arc<dyn crate::hermes::HermesPort>>,
+        port: Option<Arc<dyn crate::hermes::HermesGateway>>,
     ) -> Result<Value, String> {
         let proposal = self.begin(id)?;
         if proposal.tool == "dispatch_diablo_calendar" {
@@ -803,19 +803,7 @@ impl McpState {
                             .cancel_runs_for_target(&format!("room:{}", proposal.target_id)),
                         _ => Vec::new(),
                     };
-                    if let Some(ref port) = port {
-                        for target in targets {
-                            let port_clone = Arc::clone(port);
-                            tauri::async_runtime::spawn_blocking(move || {
-                                port_clone.stop_run(
-                                    &target.endpoint,
-                                    target.profile.as_deref(),
-                                    target.env_path.as_deref(),
-                                    &target.run_id,
-                                );
-                            });
-                        }
-                    }
+                    crate::turn_engine::spawn_best_effort_stops(port, targets);
                 }
             }
         }
@@ -825,7 +813,7 @@ impl McpState {
     async fn approve_diablo(
         &self,
         proposal: Proposal,
-        port: Option<Arc<dyn crate::hermes::HermesPort>>,
+        port: Option<Arc<dyn crate::hermes::HermesGateway>>,
     ) -> Result<Value, String> {
         if let Err(fail) = self.with_store(|store| recheck(store, &proposal))? {
             return self.settle(&proposal, Err(fail));
@@ -875,7 +863,7 @@ fn proposal_body(status: &str, id: &str, summary: &str) -> Value {
 /// Runs a queued calendar dispatch. Without a Hermes port, nothing is sent.
 pub(crate) async fn dispatch_diablo_calendar_on_approve(
     app: Option<&AppHandle>,
-    port: Option<Arc<dyn crate::hermes::HermesPort>>,
+    port: Option<Arc<dyn crate::hermes::HermesGateway>>,
     card_id: i64,
 ) -> Result<(), String> {
     let Some(port) = port else {
@@ -891,7 +879,7 @@ pub(crate) async fn dispatch_diablo_calendar_on_approve(
 
 pub(crate) async fn approve_from_app(
     app: AppHandle,
-    port: Option<Arc<dyn crate::hermes::HermesPort>>,
+    port: Option<Arc<dyn crate::hermes::HermesGateway>>,
     proposal_id: String,
 ) -> Result<Value, String> {
     let state = McpState {

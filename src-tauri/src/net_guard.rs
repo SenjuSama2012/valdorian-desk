@@ -188,7 +188,9 @@ impl Resolve for HermesDnsResolver {
                 .collect();
             let mut valid = Vec::new();
             for addr in addrs {
-                if is_always_blocked_ip(addr.ip()) {
+                let ip = unwrap_ip(addr.ip());
+                let is_ipv6_ula = matches!(ip, IpAddr::V6(v6) if (v6.segments()[0] & 0xfe00) == 0xfc00);
+                if is_always_blocked_ip(ip) || is_ipv6_ula {
                     return Err(Box::new(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
                         "Blocked target IP address",
