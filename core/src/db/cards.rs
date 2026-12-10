@@ -1,3 +1,7 @@
+fn db_card_err(_err: rusqlite::Error) -> String {
+    "Board card database operation failed.".to_string()
+}
+
 use rusqlite::{params, Connection};
 
 use super::agents::blank;
@@ -24,12 +28,12 @@ impl Store {
             .prepare(card_sql!(
                 "WHERE c.board_id = ?1 AND c.archived_at IS NULL AND c.deleted_at IS NULL AND b.deleted_at IS NULL ORDER BY c.position, c.id"
             ))
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         let rows = statement
             .query_map([board_id], map_card)
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|err| err.to_string())
+            .map_err(db_card_err)
     }
 
     pub fn add_board_card(
@@ -53,7 +57,7 @@ impl Store {
                  VALUES (?1, ?2, ?3, ?4, ?5, NULL, 'simple', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
                 params![column.name, title, position, board_id, column_id],
             )
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         let id = self.conn.last_insert_rowid();
         self.maybe_enqueue_sync_upsert("board_card", id);
         self.board_card(id)
@@ -106,14 +110,14 @@ impl Store {
                          WHERE id = ?4",
                         params![column_id, column.name, position, id],
                     )
-                    .map_err(|err| err.to_string())?;
+                    .map_err(db_card_err)?;
             } else {
                 self.conn
                     .execute(
                         "UPDATE board_cards SET position = ?1 WHERE id = ?2",
                         params![position, card_id],
                     )
-                    .map_err(|err| err.to_string())?;
+                    .map_err(db_card_err)?;
             }
             self.maybe_enqueue_sync_upsert("board_card", *card_id);
         }
@@ -135,7 +139,7 @@ impl Store {
         update: impl FnOnce(&Connection) -> rusqlite::Result<usize>,
         new_value: impl FnOnce(&BoardCard) -> Option<String>,
     ) -> Result<BoardCard, String> {
-        update(&self.conn).map_err(|err| err.to_string())?;
+        update(&self.conn).map_err(db_card_err)?;
         self.maybe_enqueue_sync_upsert("board_card", id);
         let next = self.board_card(id)?;
         let new = new_value(&next);
@@ -346,7 +350,7 @@ impl Store {
         let assignee = checked_assignee(assignee)?;
         self.conn
             .execute("SAVEPOINT place_board_card", [])
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         if let Err(err) = self.move_board_card(id, column_id, index) {
             let _ = self.conn.execute("ROLLBACK TO place_board_card", []);
             let _ = self.conn.execute("RELEASE place_board_card", []);
@@ -356,7 +360,7 @@ impl Store {
             Ok(card) => {
                 self.conn
                     .execute("RELEASE place_board_card", [])
-                    .map_err(|err| err.to_string())?;
+                    .map_err(db_card_err)?;
                 Ok(card)
             }
             Err(err) => {
@@ -381,7 +385,7 @@ impl Store {
                          WHERE id = ?2",
                         params![next_day, id],
                     )
-                    .map_err(|err| err.to_string())?;
+                    .map_err(db_card_err)?;
                 let next = self.board_card(id)?;
                 self.maybe_enqueue_sync_upsert("board_card", id);
                 self.record(id, "date", current.card_date.as_deref(), next.card_date.as_deref())?;
@@ -398,7 +402,7 @@ impl Store {
                      WHERE id = ?1",
                     [id],
                 )
-                .map_err(|err| err.to_string())?;
+                .map_err(db_card_err)?;
         } else if current.completed_at.is_none() {
             return Ok(current);
         } else {
@@ -409,7 +413,7 @@ impl Store {
                      WHERE id = ?1",
                     [id],
                 )
-                .map_err(|err| err.to_string())?;
+                .map_err(db_card_err)?;
         }
         let next = self.board_card(id)?;
         self.maybe_enqueue_sync_upsert("board_card", id);
@@ -470,7 +474,7 @@ impl Store {
                  WHERE id = ?1",
                 [id],
             )
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         self.maybe_enqueue_sync_upsert("board_card", id);
         self.board_card(id)
     }
@@ -489,12 +493,12 @@ impl Store {
                    )
                  ORDER BY c.diablo_marked_at, c.id"
             ))
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         let rows = statement
             .query_map([], map_card)
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|err| err.to_string())
+            .map_err(db_card_err)
     }
 
     pub fn list_card_diablo_lines(&self, card_id: i64) -> Result<Vec<CardDiabloLine>, String> {
@@ -505,7 +509,7 @@ impl Store {
                 "SELECT id, card_id, role, content FROM card_diablo_lines
                  WHERE card_id = ?1 AND deleted_at IS NULL ORDER BY id",
             )
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         let rows = statement
             .query_map([card_id], |row| {
                 Ok(CardDiabloLine {
@@ -515,9 +519,9 @@ impl Store {
                     content: row.get(3)?,
                 })
             })
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|err| err.to_string())
+            .map_err(db_card_err)
     }
 
     pub fn card_diablo_turns(&self, card_id: i64) -> Result<Vec<(String, String)>, String> {
@@ -547,7 +551,7 @@ impl Store {
                 "INSERT INTO card_diablo_lines (card_id, role, content) VALUES (?1, ?2, ?3)",
                 params![card_id, role, content],
             )
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         let id = self.conn.last_insert_rowid();
         self.maybe_enqueue_sync_upsert("card_diablo_line", id);
         self.list_card_diablo_lines(card_id)?
@@ -596,7 +600,7 @@ impl Store {
                  WHERE id = ?1",
                 [id],
             )
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         self.maybe_enqueue_sync_upsert("board_card", id);
         self.board_card(id)
     }
@@ -618,12 +622,12 @@ impl Store {
                        <= datetime(?1)
                  ORDER BY c.card_date, c.at_time, c.id"
             ))
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         let rows = statement
             .query_map([now], map_card)
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|err| err.to_string())
+            .map_err(db_card_err)
     }
 
     pub fn list_card_events(&self, card_id: i64) -> Result<Vec<CardEvent>, String> {
@@ -634,7 +638,7 @@ impl Store {
                 "SELECT id, card_id, at, field, old_value, new_value, actor
                  FROM board_card_events WHERE card_id = ?1 AND deleted_at IS NULL ORDER BY id",
             )
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         let rows = statement
             .query_map([card_id], |row| {
                 Ok(CardEvent {
@@ -647,9 +651,9 @@ impl Store {
                     actor: row.get(6)?,
                 })
             })
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|err| err.to_string())
+            .map_err(db_card_err)
     }
 
     pub fn list_archived_board_cards(&self, board_id: i64) -> Result<Vec<BoardCard>, String> {
@@ -659,12 +663,12 @@ impl Store {
             .prepare(card_sql!(
                 "WHERE c.board_id = ?1 AND c.archived_at IS NOT NULL AND c.deleted_at IS NULL AND b.deleted_at IS NULL ORDER BY c.archived_at, c.id"
             ))
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         let rows = statement
             .query_map([board_id], map_card)
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|err| err.to_string())
+            .map_err(db_card_err)
     }
 
     pub fn archive_board_card(&self, id: i64) -> Result<BoardCard, String> {
@@ -716,12 +720,12 @@ impl Store {
             .prepare(card_sql!(
                 "WHERE c.card_type = 'advanced' AND c.card_date IS NOT NULL AND c.archived_at IS NULL AND c.deleted_at IS NULL AND b.deleted_at IS NULL ORDER BY c.card_date, c.id"
             ))
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         let rows = statement
             .query_map([], map_card)
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|err| err.to_string())
+            .map_err(db_card_err)
     }
 
 
@@ -735,9 +739,9 @@ impl Store {
                 let mut stmt = self
                     .conn
                     .prepare("SELECT id FROM board_card_events WHERE card_id = ?1 AND deleted_at IS NULL")
-                    .map_err(|err| err.to_string())?;
+                    .map_err(db_card_err)?;
                 stmt.query_map([id], |r| r.get(0))
-                    .map_err(|err| err.to_string())?
+                    .map_err(db_card_err)?
                     .filter_map(Result::ok)
                     .collect()
             };
@@ -748,9 +752,9 @@ impl Store {
                 let mut stmt = self
                     .conn
                     .prepare("SELECT id FROM card_diablo_lines WHERE card_id = ?1 AND deleted_at IS NULL")
-                    .map_err(|err| err.to_string())?;
+                    .map_err(db_card_err)?;
                 stmt.query_map([id], |r| r.get(0))
-                    .map_err(|err| err.to_string())?
+                    .map_err(db_card_err)?
                     .filter_map(Result::ok)
                     .collect()
             };
@@ -762,10 +766,10 @@ impl Store {
         }
         self.conn
             .execute("DELETE FROM board_card_events WHERE card_id = ?1", [id])
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         self.conn
             .execute("DELETE FROM board_cards WHERE id = ?1", [id])
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         self.list_archived_board_cards(current.board_id)
     }
 
@@ -786,7 +790,7 @@ impl Store {
                  VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?2, ?3, ?4, 'desk')",
                 params![card_id, field, old, new],
             )
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         self.maybe_enqueue_sync_upsert("board_card_event", self.conn.last_insert_rowid());
         Ok(())
     }
@@ -809,15 +813,15 @@ impl Store {
                 "SELECT id, archived_at IS NOT NULL
                  FROM board_cards WHERE column_id = ?1 AND deleted_at IS NULL ORDER BY position, id",
             )
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         let rows = statement
             .query_map([column_id], |row| {
                 let archived: i64 = row.get(1)?;
                 Ok((row.get(0)?, archived != 0))
             })
-            .map_err(|err| err.to_string())?;
+            .map_err(db_card_err)?;
         rows.collect::<Result<Vec<_>, _>>()
-            .map_err(|err| err.to_string())
+            .map_err(db_card_err)
     }
 
     fn next_board_position(&self, column_id: i64) -> Result<i64, String> {
@@ -827,7 +831,7 @@ impl Store {
                 [column_id],
                 |row| row.get(0),
             )
-            .map_err(|err| err.to_string())
+            .map_err(db_card_err)
     }
 
 }

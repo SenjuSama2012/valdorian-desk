@@ -168,6 +168,60 @@ impl AppLockState {
             }
         }
     }
+
+    /// Serialized passphrase verification for unlocked-session mutations (`change_passphrase` / `disable`)
+    /// sharing the same 5-attempt / 30-second brute-force cooldown gate as `try_unlock`.
+    pub async fn verify_passphrase_with_cooldown(
+        &self,
+        passphrase: String,
+        stored_hash: String,
+    ) -> Result<(), String> {
+        let _guard = self.unlock_gate.lock().await;
+        {
+            let mut g = self
+                .inner
+                .lock()
+                .map_err(|_| "Lock state unavailable".to_string())?;
+            if let Some(until) = g.cooldown_until {
+                let now = Instant::now();
+                if until > now {
+                    let secs = until.duration_since(now).as_secs().max(1);
+                    return Err(format!(
+                        "Too many failed passphrase attempts. Try again in {secs}s."
+                    ));
+                }
+                g.cooldown_until = None;
+                g.failed_attempts = 0;
+            }
+        }
+
+        let verified =
+            tokio::task::spawn_blocking(move || verify_local_passphrase(&passphrase, &stored_hash))
+                .await
+                .unwrap_or(false);
+
+        let mut g = self
+            .inner
+            .lock()
+            .map_err(|_| "Lock state unavailable".to_string())?;
+
+        if verified {
+            g.failed_attempts = 0;
+            g.cooldown_until = None;
+            return Ok(());
+        }
+
+        g.failed_attempts = g.failed_attempts.saturating_add(1);
+        if g.failed_attempts >= 5 {
+            g.cooldown_until = Some(Instant::now() + Duration::from_secs(30));
+            Err("Too many failed passphrase attempts. Try again in 30s.".to_string())
+        } else {
+            let remaining = 5u8.saturating_sub(g.failed_attempts);
+            Err(format!(
+                "Current passphrase is incorrect ({remaining} attempts remaining)."
+            ))
+        }
+    }
 }
 
 /// Stores/reads/deletes compact 64-char hex refresh tokens in the OS keychain (`keyring = "3"`).
@@ -659,8 +713,40 @@ mod tests {
 
         // Fresh lock unlocks cleanly with right passphrase
         let lock2 = AppLockState::new(true);
-        let ok = lock2.try_unlock("correct-passphrase".to_string(), hash).await;
+        let ok = lock2.try_unlock("correct-passphrase".to_string(), hash.clone()).await;
         assert!(ok.unlocked);
         assert!(lock2.require_unlocked().is_ok());
+
+        // Unlocked-session passphrase verification (change/disable) enforces the same 5-attempt cooldown
+        for i in 1..=4 {
+            let err = lock2
+                .verify_passphrase_with_cooldown("wrong".to_string(), hash.clone())
+                .await
+                .expect_err("wrong passphrase should fail");
+            assert!(err.contains(&format!("{} attempts remaining", 5 - i)));
+        }
+        let fifth = lock2
+            .verify_passphrase_with_cooldown("wrong".to_string(), hash.clone())
+            .await
+            .expect_err("5th wrong attempt triggers cooldown");
+        assert!(fifth.contains("30s"));
+
+        // Active cooldown rejects even the correct passphrase
+        let blocked = lock2
+            .verify_passphrase_with_cooldown("correct-passphrase".to_string(), hash.clone())
+            .await
+            .expect_err("cooldown blocks valid passphrase");
+        assert!(blocked.contains("Try again in"));
+
+        // Valid passphrase on a fresh unlocked state succeeds and resets failed attempts
+        let lock3 = AppLockState::new(false);
+        assert!(lock3
+            .verify_passphrase_with_cooldown("wrong".to_string(), hash.clone())
+            .await
+            .is_err());
+        assert!(lock3
+            .verify_passphrase_with_cooldown("correct-passphrase".to_string(), hash)
+            .await
+            .is_ok());
     }
 }

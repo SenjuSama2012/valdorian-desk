@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { Lock, Unlock } from "lucide-react";
 import { lockDeskNow } from "@/App";
 import { Button } from "@/components/ui/button";
@@ -21,12 +21,21 @@ export function LocalAppLockCard({ auth, onUpdated }: LocalAppLockCardProps) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+
+  function openMode(next: "enable" | "change" | "disable", button: HTMLButtonElement) {
+    triggerRef.current = button;
+    setMode(next);
+  }
 
   function scrubAndClose() {
     setMode("idle");
     setPass1("");
     setPass2("");
     setError(null);
+    window.setTimeout(() => {
+      triggerRef.current?.focus();
+    }, 0);
   }
 
   async function handleSubmit(e: React.FormEvent) {
@@ -103,7 +112,11 @@ export function LocalAppLockCard({ auth, onUpdated }: LocalAppLockCardProps) {
         </div>
         <div className="flex flex-wrap gap-2">
           {!enabled ? (
-            <Button size="sm" variant="outline" onClick={() => setMode("enable")}>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={(e) => openMode("enable", e.currentTarget)}
+            >
               Enable App Lock
             </Button>
           ) : (
@@ -111,10 +124,18 @@ export function LocalAppLockCard({ auth, onUpdated }: LocalAppLockCardProps) {
               <Button size="sm" onClick={() => void handleLockNow()}>
                 Lock Now
               </Button>
-              <Button size="sm" variant="outline" onClick={() => setMode("change")}>
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={(e) => openMode("change", e.currentTarget)}
+              >
                 Change Passphrase
               </Button>
-              <Button size="sm" variant="destructive" onClick={() => setMode("disable")}>
+              <Button
+                size="sm"
+                variant="destructive"
+                onClick={(e) => openMode("disable", e.currentTarget)}
+              >
                 Disable Lock
               </Button>
             </>

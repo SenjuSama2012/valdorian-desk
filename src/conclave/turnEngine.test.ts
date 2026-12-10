@@ -276,4 +276,64 @@ describe("TurnEngine", () => {
     expect(r1?.status).toBe("applied");
     stop();
   });
+
+  test("suppresses approval toasts when isTargetVisible returns true (#43)", () => {
+    const { engine, emitGlobal, toasts } = createHarness({
+      visible: () => true,
+    });
+    const stop = engine.start();
+    const target: TurnTarget = { kind: "agent", id: 12 };
+
+    emitGlobal({
+      turn_id: "t-vis",
+      target_key: formatTargetKey(target),
+      seq: 1,
+      kind: "approval_request",
+      text: "",
+      prompt_tokens: 0,
+      completion_tokens: 0,
+      approval: makeApproval(),
+    });
+    expect(toasts.length).toBe(0);
+    stop();
+  });
+
+  test("cleans up lastSeqByTurn after terminal done so seq:1 is not dropped later (#43)", () => {
+    const { engine, emitGlobal } = createHarness({ visible: () => true });
+    const stop = engine.start();
+    const target: TurnTarget = { kind: "drawer", id: 55 };
+    const key = formatTargetKey(target);
+
+    emitGlobal({
+      turn_id: "t-reuse",
+      target_key: key,
+      seq: 1,
+      kind: "delta",
+      text: "first",
+      prompt_tokens: 0,
+      completion_tokens: 0,
+    });
+    emitGlobal({
+      turn_id: "t-reuse",
+      target_key: key,
+      seq: 2,
+      kind: "done",
+      text: "",
+      prompt_tokens: 0,
+      completion_tokens: 0,
+    });
+
+    // If lastSeqByTurn retained seq=2 for "t-reuse", a new seq=1 event would be dropped.
+    emitGlobal({
+      turn_id: "t-reuse",
+      target_key: key,
+      seq: 1,
+      kind: "delta",
+      text: "after-cleanup",
+      prompt_tokens: 0,
+      completion_tokens: 0,
+    });
+    expect(engine.getState().turnsByTarget.get(key)?.live).toBe("after-cleanup");
+    stop();
+  });
 });

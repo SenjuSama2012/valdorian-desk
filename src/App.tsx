@@ -109,6 +109,7 @@ export default function App() {
     try {
       const auth = await desk.authGetStatus();
       if (auth.is_locked) {
+        void clearSecretClipboardNow();
         setBoot({ kind: "locked", auth });
         return;
       }

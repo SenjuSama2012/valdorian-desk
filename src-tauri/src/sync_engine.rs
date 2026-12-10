@@ -741,6 +741,12 @@ impl SyncEngineState {
                 }
             }
 
+            with_store(&mut |store| {
+                check_epoch()?;
+                let _ = store.finalize_deferred_deltas()?;
+                Ok(())
+            })?;
+
             // 2. Backfill local rows once (skip unmodified seeded defaults when joining an existing workspace)
             if needs_backfill {
                 let dev_id = acct.device_id.clone();

@@ -19,9 +19,9 @@ import { useDesk } from "../desk";
 import { sanitizeDiagnosticsText } from "../diagnosticsFormat";
 import { listenerErrorMessage } from "../mcpListenerError";
 import {
-  buildQuickConnectPrompt,
   connectLocalHermesMcpWorkflow,
   formatPairingCode,
+  issueRemoteMcpQuickConnect,
   mcpSettingsFailure,
   saveMcpSettings,
 } from "../mcpSettings";
@@ -238,7 +238,7 @@ export function McpSection() {
   }
 
   async function quickConnectRemoteAgent() {
-    if (!remoteUrl) {
+    if (!remoteUrl || !savedBind.trim()) {
       setConnectError(
         "Save this computer's Mesh VPN IP in Step 1 first so your remote agent knows where to pair.",
       );
@@ -248,13 +248,24 @@ export function McpSection() {
     setConnectNote(null);
     setConnectError(null);
     try {
-      const issued = await desk.createMcpPairingCode();
-      setPairingCode(issued.code);
-      startPairingCountdown(issued.expires_in_secs);
+      const res = await issueRemoteMcpQuickConnect({
+        desk,
+        bindIp: savedBind.trim(),
+        port: Number(savedPort),
+        confirmed: true,
+        skipSaveAndRebind: true,
+      });
+      if (!res.ok) {
+        setConnectError(sanitizeDiagnosticsText(res.error));
+        return;
+      }
+      const secs = Math.max(1, Math.round((res.expiresAtMs - Date.now()) / 1000));
+      setPairingCode(res.code);
+      startPairingCountdown(secs);
       setConnectNote(
-        `Quick Connect code ${formatPairingCode(issued.code)} active for ${issued.expires_in_secs}s (single-use). Send the pre-filled prompt in the Agent Drawer to pair.`,
+        `Quick Connect code ${res.formattedCode} active for ${secs}s (single-use). Send the pre-filled prompt in the Agent Drawer to pair.`,
       );
-      openAgentDrawer(buildQuickConnectPrompt(remoteUrl, issued.code));
+      openAgentDrawer(res.prompt);
     } catch (err: unknown) {
       setConnectError(sanitizeDiagnosticsText(err instanceof Error ? err.message : String(err)));
     } finally {

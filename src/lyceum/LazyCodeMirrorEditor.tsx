@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef } from "react";
+import { lazy, Suspense, useCallback, useEffect, useRef } from "react";
 import { ErrorBoundary } from "@/components/RoomErrorBoundary";
 import { useDesk } from "@/desk";
 import type { CodeMirrorEditorHandle, CodeMirrorEditorProps } from "./CodeMirrorEditor";
@@ -56,13 +56,33 @@ export function LazyCodeMirrorEditor({
 }: LazyCodeMirrorEditorProps) {
   const host = useDesk();
   const handleRef = useRef<CodeMirrorEditorHandle | null>(null);
+  const callbacksRef = useRef({
+    paneId,
+    docKey,
+    consumePendingAction,
+    consumePendingScroll,
+    onHandleReady,
+  });
+  callbacksRef.current = {
+    paneId,
+    docKey,
+    consumePendingAction,
+    consumePendingScroll,
+    onHandleReady,
+  };
 
-  const drainPending = () => {
+  const drainPending = useCallback(() => {
     const handle = handleRef.current;
     if (!handle) {
       return;
     }
-    const action = consumePendingAction(paneId, docKey);
+    const {
+      paneId: curPaneId,
+      docKey: curDocKey,
+      consumePendingAction: consumeAction,
+      consumePendingScroll: consumeScroll,
+    } = callbacksRef.current;
+    const action = consumeAction(curPaneId, curDocKey);
     if (action) {
       if (action.kind === "replace") {
         handle.replaceSelection(action.text);
@@ -70,15 +90,26 @@ export function LazyCodeMirrorEditor({
         handle.insertAtCursor(`\n${action.text}\n`);
       }
     }
-    const scroll = consumePendingScroll(paneId, docKey);
+    const scroll = consumeScroll(curPaneId, curDocKey);
     if (scroll) {
       handle.scrollToLine(scroll.line);
     }
-  };
+  }, []);
+
+  const setEditorRef = useCallback(
+    (handle: CodeMirrorEditorHandle | null) => {
+      handleRef.current = handle;
+      callbacksRef.current.onHandleReady?.(callbacksRef.current.paneId, handle);
+      if (handle) {
+        drainPending();
+      }
+    },
+    [drainPending],
+  );
 
   useEffect(() => {
     drainPending();
-  }, [paneId, docKey, pendingActionNonce, pendingScrollNonce]);
+  }, [paneId, docKey, pendingActionNonce, pendingScrollNonce, drainPending]);
 
   return (
     <ErrorBoundary
@@ -89,13 +120,7 @@ export function LazyCodeMirrorEditor({
     >
       <Suspense fallback={<EditorSkeleton />}>
         <CodeMirrorEditor
-          ref={(handle) => {
-            handleRef.current = handle;
-            onHandleReady?.(paneId, handle);
-            if (handle) {
-              drainPending();
-            }
-          }}
+          ref={setEditorRef}
           paneId={paneId}
           docKey={docKey}
           value={value}

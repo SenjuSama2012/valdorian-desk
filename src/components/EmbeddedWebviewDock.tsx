@@ -239,6 +239,7 @@ export function useEmbeddedWebview({
     }
     const safeUrl = normalizeSafeHttpUrl(url);
     if (!safeUrl) {
+      void ctrl.close();
       return;
     }
     // Skip duplicate open when imperative `openNow` already opened this exact URL

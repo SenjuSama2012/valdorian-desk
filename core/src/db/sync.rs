@@ -861,6 +861,68 @@ impl Store {
         Ok(())
     }
 
+    /// Runs a final fixed-point drain after pull completion and falls back any remaining
+    /// `focus_sitting` deltas referencing a permanently missing `pinned_card_sync_id` to
+    /// `pinned_card_id = NULL` so they never remain stuck in `sync_deferred`.
+    pub fn finalize_deferred_deltas(&self) -> Result<usize, String> {
+        self.drain_deferred_deltas()?;
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT delta_id, entity_type, entity_sync_id, op, hlc, base_hlc, device_name, payload_json
+                 FROM sync_deferred
+                 WHERE entity_type = 'focus_sitting'
+                 ORDER BY deferred_at ASC
+                 LIMIT ?1",
+            )
+            .map_err(|_| "Failed to read deferred focus_sitting deltas".to_string())?;
+        let items: Vec<DecryptedRemoteDelta> = stmt
+            .query_map(params![MAX_DEFERRED_DELTAS], |r| {
+                let payload_str: Option<String> = r.get(7)?;
+                let payload = payload_str.and_then(|s| serde_json::from_str(&s).ok());
+                let raw_op: String = r.get(3)?;
+                let normalized_op = SyncOp::from_legacy_str(&raw_op)
+                    .map(|o| o.as_str().to_string())
+                    .unwrap_or(raw_op);
+                Ok(DecryptedRemoteDelta {
+                    delta_id: r.get(0)?,
+                    entity_type: r.get(1)?,
+                    entity_sync_id: r.get(2)?,
+                    op: normalized_op,
+                    hlc: r.get(4)?,
+                    base_hlc: r.get(5)?,
+                    device_name: r.get(6)?,
+                    payload,
+                })
+            })
+            .map_err(|_| "Failed to scan deferred focus_sitting deltas".to_string())?
+            .filter_map(Result::ok)
+            .collect();
+        drop(stmt);
+
+        let mut finalized = 0usize;
+        for item in items {
+            let eff = clamp_remote_hlc(&item.hlc);
+            let op = SyncOp::from_legacy_str(&item.op).unwrap_or(SyncOp::Upsert);
+            let parsed_payload = item
+                .payload
+                .as_ref()
+                .and_then(|v| serde_json::from_value::<FocusSittingPayload>(v.clone()).ok());
+            if let Ok(outcome) =
+                self.apply_focus_sitting(&item, op, parsed_payload.as_ref(), &eff, true)
+            {
+                if outcome != ApplyOutcome::DeferredMissingParent {
+                    let _ = self.conn.execute(
+                        "DELETE FROM sync_deferred WHERE delta_id = ?1",
+                        params![item.delta_id],
+                    );
+                    finalized += 1;
+                }
+            }
+        }
+        Ok(finalized)
+    }
+
     fn apply_single_delta(
         &self,
         delta: &DecryptedRemoteDelta,
@@ -934,7 +996,7 @@ impl Store {
                     Some(SyncPayload::FocusSitting(v)) => Some(v),
                     _ => None,
                 };
-                self.apply_focus_sitting(delta, op, typed.as_ref(), eff_hlc)
+                self.apply_focus_sitting(delta, op, typed.as_ref(), eff_hlc, false)
             }
             (EntityType::FocusLine, p) => {
                 let typed = match p {
@@ -1487,6 +1549,7 @@ impl Store {
         op: SyncOp,
         payload: Option<&FocusSittingPayload>,
         hlc: &str,
+        allow_missing_pinned_fallback: bool,
     ) -> Result<ApplyOutcome, String> {
         // Singleton id=1: ignore tombstones so focus_sittings row 1 is never deleted
         if op == SyncOp::Tombstone {
@@ -1517,6 +1580,7 @@ impl Store {
                     .map_err(|_| "Failed to resolve pinned board_card".to_string())?;
                 match found {
                     Some(id) => Some(id),
+                    None if allow_missing_pinned_fallback => None,
                     None => {
                         self.defer_delta(d)?;
                         return Ok(ApplyOutcome::DeferredMissingParent);

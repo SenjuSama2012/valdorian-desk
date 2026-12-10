@@ -615,3 +615,35 @@ fn sync_codec_security_url_validation_deferred_drain_and_no_format_sql() {
         );
     }
 }
+
+#[test]
+fn focus_sitting_missing_pinned_card_falls_back_to_null_on_finalize() {
+    let path = temp_db_path("focus-orphan");
+    let store = Store::open(&path).expect("open");
+    let delta = DecryptedRemoteDelta {
+        delta_id: "fs-orphan-1".to_string(),
+        entity_type: "focus_sitting".to_string(),
+        entity_sync_id: "singleton:focus_sitting:1".to_string(),
+        op: "upsert".to_string(),
+        hlc: "2026-12-10T12:00:00.000Z:0001:devA".to_string(),
+        base_hlc: None,
+        device_name: "DevA".to_string(),
+        payload: Some(serde_json::json!({
+            "body": "Orphan pinned sitting",
+            "pinned_card_sync_id": "permanently-pruned-card-uuid",
+            "updated_at": "2026-12-10T12:00:00Z"
+        })),
+    };
+
+    // Initially deferred in case the board_card arrives later in the same pull batch
+    let outcome = store.apply_remote_delta(&delta).expect("apply");
+    assert_eq!(outcome, ApplyOutcome::DeferredMissingParent);
+
+    // Once pull completes, finalize_deferred_deltas falls back to pinned_card_id = NULL
+    let finalized = store.finalize_deferred_deltas().expect("finalize");
+    assert_eq!(finalized, 1);
+
+    let sitting = store.focus_sitting().expect("load sitting");
+    assert_eq!(sitting.body, "Orphan pinned sitting");
+    assert_eq!(sitting.pinned_card_id, None);
+}

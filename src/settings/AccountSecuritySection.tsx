@@ -12,6 +12,7 @@ import { ConfirmDialog } from "@/ConfirmDialog";
 import { SyncAuthForm } from "@/components/SyncAuthForm";
 import { Button } from "@/components/ui/button";
 import { useOpenAgentDrawer } from "@/conclave/deskScope";
+import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { SyncRecoveryFlow } from "@/sync/SyncRecoveryFlow";
 import { SyncServerDeployCard } from "@/sync/SyncServerDeployCard";
 import { formatBytes, quotaPercent, syncStatusLabel } from "./accountSecurityModel";
@@ -136,7 +137,9 @@ export function AccountSecuritySection() {
                   </p>
                 ) : null}
                 {syncStatus?.last_error ? (
-                  <p className="text-[11px] text-destructive">{syncStatus.last_error}</p>
+                  <p className="text-[11px] text-destructive">
+                    {sanitizeDiagnosticsText(syncStatus.last_error)}
+                  </p>
                 ) : null}
               </div>
               <div className="flex flex-wrap gap-2">

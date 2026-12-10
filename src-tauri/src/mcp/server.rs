@@ -205,8 +205,19 @@ pub(crate) fn load_mcp_token(path: &Path) -> Result<String, String> {
             if meta.file_type().is_symlink() || !meta.file_type().is_file() {
                 return Err("MCP token path must be a regular file.".to_string());
             }
-            let file = OpenOptions::new()
-                .read(true)
+            let mut open_opts = OpenOptions::new();
+            open_opts.read(true);
+            #[cfg(target_os = "linux")]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                open_opts.custom_flags(0x20000); // O_NOFOLLOW
+            }
+            #[cfg(target_os = "macos")]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                open_opts.custom_flags(0x0100); // O_NOFOLLOW
+            }
+            let file = open_opts
                 .open(path)
                 .map_err(|err| format!("MCP token file cannot be read: {err}"))?;
             let opened = file

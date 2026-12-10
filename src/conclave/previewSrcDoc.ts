@@ -8,6 +8,8 @@ const BLOCKED_PAIRED_TAG_RE =
 const BLOCKED_SINGLE_TAG_RE = /<\s*\/?\s*(script|iframe|object|embed|base)\b[^>]*\/?>/gi;
 const META_REFRESH_RE =
   /<\s*meta\b[^>]*\bhttp-equiv\s*=\s*(?:"\s*refresh\s*"|'\s*refresh\s*'|refresh\b)[^>]*\/?>/gi;
+const INLINE_EVENT_HANDLER_RE =
+  /\s+on[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'=<>`]+)/gi;
 
 function truncateUtf8Bytes(raw: string, maxBytes: number): string {
   const encoder = new TextEncoder();
@@ -37,7 +39,8 @@ export function buildSandboxedPreviewSrcDoc(raw: string): string {
   const stripped = capped
     .replace(BLOCKED_PAIRED_TAG_RE, "")
     .replace(BLOCKED_SINGLE_TAG_RE, "")
-    .replace(META_REFRESH_RE, "");
+    .replace(META_REFRESH_RE, "")
+    .replace(INLINE_EVENT_HANDLER_RE, "");
 
   return (
     `<!DOCTYPE html><html><head><meta charset="utf-8">` +

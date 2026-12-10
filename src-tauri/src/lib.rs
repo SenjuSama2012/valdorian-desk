@@ -107,6 +107,21 @@ impl HostState {
         self.0.app_lock.try_unlock(passphrase, stored_hash).await
     }
 
+    pub(crate) async fn verify_passphrase_with_cooldown(
+        &self,
+        passphrase: String,
+        stored_hash: String,
+    ) -> Result<(), String> {
+        self.0
+            .app_lock
+            .verify_passphrase_with_cooldown(passphrase, stored_hash)
+            .await
+    }
+
+    pub(crate) fn app_lock(&self) -> &Arc<auth::AppLockState> {
+        &self.0.app_lock
+    }
+
     pub(crate) fn require_unlocked(&self) -> Result<(), String> {
         self.0.app_lock.require_unlocked()
     }

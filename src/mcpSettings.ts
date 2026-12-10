@@ -255,6 +255,8 @@ export async function issueRemoteMcpQuickConnect(params: {
   bindIp: string;
   port: number;
   confirmed: boolean;
+  /** Skip saving/rebinding when the caller already saved the bind IP & port in Step 1. */
+  skipSaveAndRebind?: boolean;
   now?: () => number;
 }): Promise<RemoteQuickConnectResult> {
   if (!params.confirmed) {
@@ -280,7 +282,9 @@ export async function issueRemoteMcpQuickConnect(params: {
   }
 
   try {
-    await saveMcpSettings(params.desk, String(params.port), params.bindIp);
+    if (!params.skipSaveAndRebind) {
+      await saveMcpSettings(params.desk, String(params.port), params.bindIp);
+    }
     const pair = await params.desk.createMcpPairingCode();
     const digits = pair.code.replace(/\D/g, "");
     if (digits.length !== 6) {

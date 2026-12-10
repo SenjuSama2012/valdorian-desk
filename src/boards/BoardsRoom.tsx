@@ -1799,6 +1799,7 @@ export function BoardsRoom() {
           />
           <aside
             role="dialog"
+            aria-modal="true"
             aria-labelledby="card-inspector-heading"
             className={`absolute inset-y-0 right-0 z-30 flex w-full max-w-[420px] flex-col border-l border-border bg-card shadow-xl ${isCustodesSkin(paint) ? "custodes-framed" : ""}`}
           >

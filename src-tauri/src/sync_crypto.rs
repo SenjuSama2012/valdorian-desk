@@ -23,6 +23,7 @@ impl SyncRecoveryKey {
         Ok(Self(bytes))
     }
 
+    #[cfg(test)]
     pub fn as_bytes(&self) -> &[u8; 32] {
         &self.0
     }
