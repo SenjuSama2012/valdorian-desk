@@ -138,6 +138,7 @@ jobs:
       - name: Download assets, upload SHA256SUMS.txt, and publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
           TAG: ${{ needs.prepare-release.outputs.tag }}
         run: |
           mkdir -p release-assets
