@@ -524,14 +524,16 @@ impl HermesClient {
             .get(&capabilities_url)
             .bearer_auth(token)
             .send()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| redact_and_cap_error(&e.to_string()))?;
         if !response.status().is_success() {
             return Err(format!(
                 "GET {models_url} had no model and GET {capabilities_url} failed: HTTP {}",
                 response.status()
             ));
         }
-        let body: Capabilities = response.json().map_err(|e| e.to_string())?;
+        let body: Capabilities = response
+            .json()
+            .map_err(|e| redact_and_cap_error(&e.to_string()))?;
         body.model
             .filter(|model| !model.trim().is_empty())
             .ok_or_else(|| {
@@ -545,11 +547,13 @@ impl HermesClient {
             .get(url)
             .bearer_auth(token)
             .send()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| redact_and_cap_error(&e.to_string()))?;
         if !response.status().is_success() {
             return Ok(None);
         }
-        let body: ModelsList = response.json().map_err(|e| e.to_string())?;
+        let body: ModelsList = response
+            .json()
+            .map_err(|e| redact_and_cap_error(&e.to_string()))?;
         Ok(body
             .data
             .into_iter()
@@ -594,7 +598,7 @@ impl HermesClient {
             .get(url)
             .bearer_auth(&self.config.bearer_token)
             .send()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| redact_and_cap_error(&e.to_string()))?;
 
         if !response.status().is_success() {
             return Err(format!(
@@ -604,7 +608,9 @@ impl HermesClient {
             ));
         }
 
-        let body: ModelsList = response.json().map_err(|e| e.to_string())?;
+        let body: ModelsList = response
+            .json()
+            .map_err(|e| redact_and_cap_error(&e.to_string()))?;
         Ok(body.data.into_iter().map(|m| m.id).collect())
     }
 
@@ -640,7 +646,7 @@ impl HermesClient {
                 "stream": false
             }))
             .send()
-            .map_err(|err| err.to_string())?;
+            .map_err(|err| redact_and_cap_error(&err.to_string()))?;
         if !response.status().is_success() {
             let status = response.status();
             let text = read_capped_body(response, MAX_ERROR_BODY_BYTES);
@@ -650,7 +656,9 @@ impl HermesClient {
                 &text,
             ));
         }
-        let completion: ChatCompletion = response.json().map_err(|err| err.to_string())?;
+        let completion: ChatCompletion = response
+            .json()
+            .map_err(|err| redact_and_cap_error(&err.to_string()))?;
         completion
             .choices
             .first()
@@ -1094,7 +1102,7 @@ impl HermesClient {
             .bearer_auth(&self.config.bearer_token)
             .json(&body)
             .send()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| redact_and_cap_error(&e.to_string()))?;
 
         if !response.status().is_success() {
             let status = response.status();
@@ -1106,7 +1114,9 @@ impl HermesClient {
             ));
         }
 
-        let completion: ChatCompletion = response.json().map_err(|e| e.to_string())?;
+        let completion: ChatCompletion = response
+            .json()
+            .map_err(|e| redact_and_cap_error(&e.to_string()))?;
         completion
             .choices
             .first()
@@ -1122,14 +1132,16 @@ impl HermesClient {
             .get(&url)
             .bearer_auth(&self.config.bearer_token)
             .send()
-            .map_err(|e| e.to_string())?;
+            .map_err(|e| redact_and_cap_error(&e.to_string()))?;
 
         let status = response.status();
         if !status.is_success() {
             return Err(format!("dry-run GET {url} failed: HTTP {status}"));
         }
 
-        let caps: Capabilities = response.json().map_err(|e| e.to_string())?;
+        let caps: Capabilities = response
+            .json()
+            .map_err(|e| redact_and_cap_error(&e.to_string()))?;
         Ok(format!(
             "HTTP {} — object={:?} model={:?}",
             status, caps.object, caps.model
@@ -1168,7 +1180,10 @@ fn resolve_api_base(
 
     let host = config.mainrig_base.trim_end_matches('/');
     Ok(match slug {
-        Some(s) => format!("{host}/p/{s}/v1"),
+        Some(s) => {
+            let clean = validate_profile_slug(s)?;
+            format!("{host}/p/{clean}/v1")
+        }
         None => format!("{host}/v1"),
     })
 }
@@ -3533,6 +3548,21 @@ mod probe_security_tests {
         assert!(super::validate_profile_slug("a#frag").is_err());
         assert!(super::validate_profile_slug("has space").is_err());
         assert!(super::validate_profile_slug(&"a".repeat(65)).is_err());
+
+        let cfg = super::HermesConfig {
+            mainrig_base: "http://127.0.0.1:8642".to_string(),
+            optiplex_base: String::new(),
+            akane_base: String::new(),
+            bearer_token: String::new(),
+            optiplex_token: None,
+            env_path: std::path::PathBuf::new(),
+            optiplex_env_path: std::path::PathBuf::new(),
+        };
+        assert!(super::resolve_api_base(&[], "../admin", &cfg).is_err());
+        assert_eq!(
+            super::resolve_api_base(&[], "suiren", &cfg).ok().as_deref(),
+            Some("http://127.0.0.1:8642/p/suiren/v1")
+        );
 
         for bad in [
             "http://0.0.0.0:8642/v1",

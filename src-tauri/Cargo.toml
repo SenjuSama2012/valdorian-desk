@@ -51,6 +51,7 @@ keyring = { version = "3", default-features = false, features = ["windows-native
 
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
+webkit2gtk = { version = "3", features = ["v2_20"] }
 
 [dev-dependencies]
 http-body-util = "0.1"

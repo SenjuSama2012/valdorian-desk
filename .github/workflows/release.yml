@@ -16,7 +16,7 @@ permissions: {}
 jobs:
   prepare-release:
     name: Generate Changelog & Draft Release
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     outputs:
@@ -75,9 +75,9 @@ jobs:
           - label: Windows 10/11 (x64)
             platform: windows-latest
             args: "--target x86_64-pc-windows-msvc --bundles msi,nsis"
-          - label: Linux AppImage (x64)
-            platform: ubuntu-22.04
-            args: "--target x86_64-unknown-linux-gnu --bundles appimage"
+          - label: Linux (AppImage, .deb, .rpm — x64)
+            platform: ubuntu-24.04
+            args: "--target x86_64-unknown-linux-gnu --bundles appimage,deb,rpm"
 
     steps:
       - name: Checkout repository
@@ -101,14 +101,16 @@ jobs:
             src-tauri -> target
 
       - name: Install Linux Tauri dependencies
-        if: matrix.platform == 'ubuntu-22.04'
+        if: matrix.platform == 'ubuntu-24.04'
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
             libwebkit2gtk-4.1-dev \
             libappindicator3-dev \
+            libayatana-appindicator3-dev \
             librsvg2-dev \
             patchelf \
+            file \
             libssl-dev
 
       - name: Install frontend dependencies
@@ -131,7 +133,7 @@ jobs:
     name: Generate SHA256SUMS.txt & Publish Release
     needs: [prepare-release, publish-tauri]
     if: ${{ always() && needs.prepare-release.result == 'success' && (needs.publish-tauri.result == 'success' || needs.publish-tauri.result == 'failure') }}
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:

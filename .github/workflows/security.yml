@@ -15,7 +15,7 @@ concurrency:
 jobs:
   leak-and-frontend:
     name: Leak Gate, Frontend Tests & Build
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:
@@ -47,7 +47,7 @@ jobs:
 
   rust-tests:
     name: Rust Core & Tauri Backend Tests
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     permissions:
       contents: read
     steps:

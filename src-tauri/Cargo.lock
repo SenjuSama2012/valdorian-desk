@@ -5237,6 +5237,7 @@ dependencies = [
  "url",
  "uuid",
  "valdorian-desk",
+ "webkit2gtk",
  "zeroize",
 ]
 

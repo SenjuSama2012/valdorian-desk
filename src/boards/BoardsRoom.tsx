@@ -119,6 +119,16 @@ export function BoardsRoom() {
   const [columnTemplate, setColumnTemplate] = useState<Record<number, string>>({});
   const [editingColumn, setEditingColumn] = useState<number | null>(null);
   const [columnDraft, setColumnDraft] = useState("");
+  const committingColumnRef = useRef<number | null>(null);
+  const closeColumnRafRef = useRef<number | null>(null);
+  useEffect(
+    () => () => {
+      if (closeColumnRafRef.current !== null) {
+        cancelAnimationFrame(closeColumnRafRef.current);
+      }
+    },
+    [],
+  );
   const [newColumnOpen, setNewColumnOpen] = useState(false);
   const [newColumnName, setNewColumnName] = useState("");
   const [dropColumnId, setDropColumnId] = useState<number | null>(null);
@@ -475,17 +485,35 @@ export function BoardsRoom() {
     }
   }
 
+  function closeColumnEditorDeferred(id: number) {
+    if (closeColumnRafRef.current !== null) {
+      cancelAnimationFrame(closeColumnRafRef.current);
+    }
+    closeColumnRafRef.current = requestAnimationFrame(() => {
+      closeColumnRafRef.current = null;
+      setEditingColumn((current) => (current === id ? null : current));
+      if (committingColumnRef.current === id) {
+        committingColumnRef.current = null;
+      }
+    });
+  }
+
   async function renameColumn(id: number) {
+    if (committingColumnRef.current === id) {
+      return;
+    }
+    committingColumnRef.current = id;
     const name = columnDraft.trim();
     if (name.length === 0) {
-      setEditingColumn(null);
+      closeColumnEditorDeferred(id);
       return;
     }
     setError(null);
     try {
       setColumns(await desk.renameColumn(id, name));
-      setEditingColumn(null);
+      closeColumnEditorDeferred(id);
     } catch (err: unknown) {
+      committingColumnRef.current = null;
       setError(errorMessage(err));
     }
   }
@@ -1405,6 +1433,13 @@ export function BoardsRoom() {
                                   autoFocus
                                   value={columnDraft}
                                   onChange={(event) => setColumnDraft(event.currentTarget.value)}
+                                  onKeyDown={(event) => {
+                                    if (event.key === "Escape") {
+                                      event.preventDefault();
+                                      committingColumnRef.current = column.id;
+                                      closeColumnEditorDeferred(column.id);
+                                    }
+                                  }}
                                   onBlur={() => void renameColumn(column.id)}
                                   aria-label={`Rename ${column.name}`}
                                   className="min-w-0 flex-1 rounded border border-primary bg-background px-1.5 py-0.5 text-xs font-semibold outline-none"
