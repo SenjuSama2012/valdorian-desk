@@ -102,6 +102,30 @@ describe("createWebviewController", () => {
     expect(closeCalls).toBe(2);
   });
 
+  test("recovers cleanly after React StrictMode dispose() -> mount() cycle", async () => {
+    const host = createPreviewDeskClient();
+    let modes: Array<string | null> = [];
+    host.researchBrowserOpen = async () => "embedded";
+    host.researchBrowserSetVisible = async () => undefined;
+
+    const ctrl = createWebviewController({
+      host,
+      slot: "research",
+      getRect: () => ({ x: 0, y: 0, width: 400, height: 500 }),
+      getOcclusionCount: () => 0,
+      onModeChange: (m) => modes.push(m),
+      onError: () => undefined,
+    });
+
+    // Simulate StrictMode unmount -> remount
+    ctrl.dispose();
+    ctrl.mount();
+
+    await ctrl.open("https://example.com");
+    expect(ctrl.getMode()).toBe("embedded");
+    expect(modes).toEqual(["embedded"]);
+  });
+
   test("deduplicates setVisible calls and responds to occlusion count changes", async () => {
     const host = createPreviewDeskClient();
     const visibleCalls: boolean[] = [];

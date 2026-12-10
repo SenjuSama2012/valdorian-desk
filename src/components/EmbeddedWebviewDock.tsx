@@ -142,6 +142,10 @@ export function createWebviewController(deps: WebviewControllerDeps) {
     await closeSlot().catch(() => undefined);
   }
 
+  function mount(): void {
+    mounted = true;
+  }
+
   function dispose(): void {
     mounted = false;
     generation += 1;
@@ -154,6 +158,7 @@ export function createWebviewController(deps: WebviewControllerDeps) {
   return {
     open,
     close,
+    mount,
     dispose,
     syncBounds,
     reconcileVisibility,
@@ -213,9 +218,10 @@ export function useEmbeddedWebview({
     });
   }
 
-  // Guarantee unmount cleanup
+  // Guarantee StrictMode remount recovery & unmount cleanup
   useEffect(() => {
     const ctrl = controllerRef.current;
+    ctrl?.mount();
     return () => {
       ctrl?.dispose();
     };
