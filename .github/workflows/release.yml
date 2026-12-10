@@ -14,8 +14,54 @@ on:
 permissions: {}
 
 jobs:
+  prepare-release:
+    name: Generate Changelog & Draft Release
+    runs-on: ubuntu-22.04
+    permissions:
+      contents: write
+    outputs:
+      tag: ${{ steps.meta.outputs.tag }}
+      release_id: ${{ steps.create.outputs.release_id }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Resolve release tag & build categorized notes
+        id: meta
+        env:
+          INPUT_TAG: ${{ inputs.tag_name }}
+          REF_NAME: ${{ github.ref_name }}
+        run: |
+          TAG="${INPUT_TAG:-$REF_NAME}"
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          node scripts/release-notes.mjs "$TAG" > release-notes.md
+          cat release-notes.md
+
+      - name: Create or update draft release
+        id: create
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ steps.meta.outputs.tag }}
+        run: |
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release edit "$TAG" --title "Valdorian Desk $TAG" --notes-file release-notes.md --draft
+          else
+            gh release create "$TAG" --title "Valdorian Desk $TAG" --notes-file release-notes.md --draft
+          fi
+          RELEASE_ID=$(gh api "repos/${{ github.repository }}/releases/tags/$TAG" --jq '.id' 2>/dev/null || gh api "repos/${{ github.repository }}/releases" --jq ".[] | select(.tag_name == \"$TAG\") | .id" | head -n 1)
+          echo "release_id=$RELEASE_ID" >> "$GITHUB_OUTPUT"
+
   publish-tauri:
     name: Build & Sign (${{ matrix.label }})
+    needs: prepare-release
     runs-on: ${{ matrix.platform }}
     permissions:
       contents: write
@@ -75,28 +121,23 @@ jobs:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
           TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
         with:
-          tagName: ${{ inputs.tag_name || github.ref_name }}
-          releaseName: "Valdorian Desk __VERSION__"
-          releaseBody: |
-            See `SHA256SUMS.txt` attached to this release to verify installer integrity.
-            - **macOS (Apple Silicon):** `.dmg` installer (`.app.tar.gz` for auto-updater)
-            - **Windows 10/11 (x64):** `.msi` or `.exe` installer
-            - **Linux (x64):** `.AppImage`
+          releaseId: ${{ needs.prepare-release.outputs.release_id }}
+          tagName: ${{ needs.prepare-release.outputs.tag }}
           releaseDraft: true
           prerelease: false
           args: ${{ matrix.args }}
 
-  generate-checksums:
-    name: Generate SHA256SUMS.txt
-    needs: publish-tauri
+  finalize-release:
+    name: Generate SHA256SUMS.txt & Publish Release
+    needs: [prepare-release, publish-tauri]
     runs-on: ubuntu-22.04
     permissions:
       contents: write
     steps:
-      - name: Download release assets and upload SHA256SUMS.txt
+      - name: Download assets, upload SHA256SUMS.txt, and publish release
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ inputs.tag_name || github.ref_name }}
+          TAG: ${{ needs.prepare-release.outputs.tag }}
         run: |
           mkdir -p release-assets
           gh release download "$TAG" --dir release-assets
@@ -104,3 +145,4 @@ jobs:
           rm -f SHA256SUMS.txt
           sha256sum * > SHA256SUMS.txt
           gh release upload "$TAG" SHA256SUMS.txt --clobber
+          gh release edit "$TAG" --draft=false --latest
