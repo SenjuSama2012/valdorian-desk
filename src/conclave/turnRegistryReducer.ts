@@ -5,7 +5,13 @@ import type {
   PersistedToolCall,
   ScopeType,
 } from "@/desk";
+import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { MAX_QUEUED_PROMPTS } from "./composerHelpers";
+
+export type TurnTarget =
+  | { kind: "drawer"; id: number }
+  | { kind: "agent"; id: number }
+  | { kind: "room"; id: number };
 
 export type ActiveTurnState = {
   turnId: string;
@@ -26,7 +32,7 @@ export type ActiveTurnState = {
 export type QueuedPrompt = {
   id: string;
   content: string;
-  payload?: string;
+  contextPrefix?: string | null;
 };
 
 export type DrawerTarget = {
@@ -43,18 +49,18 @@ export type ChatSelection =
   | { kind: "archive"; id: number };
 
 export type TurnRegistryState = {
-  turnsByTarget: Record<string, ActiveTurnState>;
-  queuesByTarget: Record<string, QueuedPrompt[]>;
-  revisionByTarget: Record<string, number>;
+  turnsByTarget: ReadonlyMap<string, ActiveTurnState>;
+  queuesByTarget: ReadonlyMap<string, QueuedPrompt[]>;
+  revisionByTarget: ReadonlyMap<string, number>;
   drawerTarget: DrawerTarget | null;
   followRoom: boolean;
   chatSelection: ChatSelection | null;
 };
 
 export const INITIAL_TURN_REGISTRY_STATE: TurnRegistryState = {
-  turnsByTarget: {},
-  queuesByTarget: {},
-  revisionByTarget: {},
+  turnsByTarget: new Map(),
+  queuesByTarget: new Map(),
+  revisionByTarget: new Map(),
   drawerTarget: null,
   followRoom: false,
   chatSelection: null,
@@ -70,10 +76,10 @@ export type TurnRegistryAction =
       startedAt: number;
     }
   | { type: "HYDRATE_SNAPSHOTS"; snapshots: ActiveTurnSnapshot[] }
-  | { type: "STREAM_EVENT"; payload: AgentStreamPayload }
+  | { type: "STREAM_EVENT"; payload: AgentStreamPayload; bumpOnTerminal?: boolean }
   | { type: "MARK_STOPPING"; targetKey: string; turnId?: string }
-  | { type: "FINISH_TURN"; targetKey: string; turnId: string }
-  | { type: "MARK_TURN_ERROR"; targetKey: string; turnId?: string; message: string }
+  | { type: "FINISH_TURN"; targetKey: string; turnId: string; bumpRevision?: boolean }
+  | { type: "MARK_TURN_ERROR"; targetKey: string; turnId?: string; message: string; bumpRevision?: boolean }
   | { type: "CLEAR_TURN_ERROR"; targetKey: string }
   | { type: "ENQUEUE_PROMPT"; targetKey: string; prompt: QueuedPrompt }
   | { type: "REMOVE_QUEUED_PROMPT"; targetKey: string; promptId: string }
@@ -83,6 +89,37 @@ export type TurnRegistryAction =
   | { type: "SET_FOLLOW_ROOM"; followRoom: boolean }
   | { type: "SET_CHAT_SELECTION"; selection: ChatSelection | null }
   | { type: "BUMP_REVISION"; targetKey: string };
+
+const TARGET_KEY_RE = /^(drawer|agent|room):([1-9][0-9]*)$/;
+
+export function parseTargetKey(targetKey: string): TurnTarget | null {
+  const match = TARGET_KEY_RE.exec(targetKey);
+  if (!match) {
+    return null;
+  }
+  const kind = match[1];
+  const rawId = match[2];
+  if (!rawId) {
+    return null;
+  }
+  const id = Number(rawId);
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    return null;
+  }
+  if (kind === "drawer" || kind === "agent" || kind === "room") {
+    return { kind, id };
+  }
+  return null;
+}
+
+export function formatTargetKey(target: TurnTarget): string {
+  return `${target.kind}:${target.id}`;
+}
+
+export function canonicalTargetKey(raw: string): string | null {
+  const parsed = parseTargetKey(raw);
+  return parsed ? formatTargetKey(parsed) : null;
+}
 
 function upsertToolCall(
   list: readonly PersistedToolCall[],
@@ -103,9 +140,9 @@ function findTargetKeyForPayload(
   payload: AgentStreamPayload,
 ): string | null {
   if (payload.target_key && payload.target_key.trim().length > 0) {
-    return payload.target_key;
+    return canonicalTargetKey(payload.target_key.trim());
   }
-  for (const [key, turn] of Object.entries(state.turnsByTarget)) {
+  for (const [key, turn] of state.turnsByTarget.entries()) {
     if (turn.turnId === payload.turn_id) {
       return key;
     }
@@ -113,22 +150,13 @@ function findTargetKeyForPayload(
   return null;
 }
 
-export function parseTargetKey(
+function withRevisionBump(
+  revisions: ReadonlyMap<string, number>,
   targetKey: string,
-):
-  | { kind: "drawer"; id: number }
-  | { kind: "agent"; id: number }
-  | { kind: "room"; id: number }
-  | null {
-  const [prefix, rawId] = targetKey.split(":");
-  const id = Number(rawId);
-  if (!Number.isInteger(id) || id <= 0) {
-    return null;
-  }
-  if (prefix === "drawer" || prefix === "agent" || prefix === "room") {
-    return { kind: prefix, id };
-  }
-  return null;
+): Map<string, number> {
+  const next = new Map(revisions);
+  next.set(targetKey, (next.get(targetKey) ?? 0) + 1);
+  return next;
 }
 
 export function turnRegistryReducer(
@@ -137,9 +165,13 @@ export function turnRegistryReducer(
 ): TurnRegistryState {
   switch (action.type) {
     case "START_TURN": {
+      const targetKey = canonicalTargetKey(action.targetKey);
+      if (!targetKey) {
+        return state;
+      }
       const nextTurn: ActiveTurnState = {
         turnId: action.turnId,
-        targetKey: action.targetKey,
+        targetKey,
         label: action.label,
         speaker: action.speaker,
         live: "",
@@ -152,12 +184,11 @@ export function turnRegistryReducer(
         busy: true,
         error: null,
       };
+      const nextTurns = new Map(state.turnsByTarget);
+      nextTurns.set(targetKey, nextTurn);
       return {
         ...state,
-        turnsByTarget: {
-          ...state.turnsByTarget,
-          [action.targetKey]: nextTurn,
-        },
+        turnsByTarget: nextTurns,
       };
     }
 
@@ -165,16 +196,22 @@ export function turnRegistryReducer(
       if (action.snapshots.length === 0) {
         return state;
       }
-      const nextTurns = { ...state.turnsByTarget };
+      let changed = false;
+      const nextTurns = new Map(state.turnsByTarget);
       for (const snap of action.snapshots) {
-        const existing = nextTurns[snap.target_key];
+        const targetKey = canonicalTargetKey(snap.target_key);
+        if (!targetKey) {
+          continue;
+        }
+        const existing = nextTurns.get(targetKey);
         if (existing && existing.busy && existing.turnId === snap.turn_id) {
           continue;
         }
-        nextTurns[snap.target_key] = {
+        changed = true;
+        nextTurns.set(targetKey, {
           turnId: snap.turn_id,
-          targetKey: snap.target_key,
-          label: snap.agent_name || snap.target_key,
+          targetKey,
+          label: snap.agent_name || targetKey,
           speaker: snap.agent_name || "Agent",
           live: snap.content,
           reasoning: snap.reasoning,
@@ -185,9 +222,9 @@ export function turnRegistryReducer(
           startedAt: snap.started_at_ms > 0 ? snap.started_at_ms : Date.now(),
           busy: true,
           error: null,
-        };
+        });
       }
-      return { ...state, turnsByTarget: nextTurns };
+      return changed ? { ...state, turnsByTarget: nextTurns } : state;
     }
 
     case "STREAM_EVENT": {
@@ -196,7 +233,7 @@ export function turnRegistryReducer(
       if (!targetKey) {
         return state;
       }
-      const current = state.turnsByTarget[targetKey];
+      const current = state.turnsByTarget.get(targetKey);
       // Ignore stale events from an older turn once a newer turn owns this target.
       if (current && current.turnId !== payload.turn_id && current.busy) {
         return state;
@@ -219,6 +256,7 @@ export function turnRegistryReducer(
 
       let nextTurn = base;
       let bumpRevision = false;
+      const allowTerminalBump = action.bumpOnTerminal !== false;
 
       if (payload.kind === "delta") {
         nextTurn = { ...base, busy: true, live: base.live + payload.text, statusText: null };
@@ -290,8 +328,9 @@ export function turnRegistryReducer(
           statusText: null,
           pendingApproval: null,
         };
-        bumpRevision = true;
+        bumpRevision = allowTerminalBump;
       } else if (payload.kind === "error") {
+        const cleanError = sanitizeDiagnosticsText(payload.text || "Turn failed.");
         nextTurn = {
           ...base,
           busy: false,
@@ -300,80 +339,85 @@ export function turnRegistryReducer(
           tools: [],
           statusText: null,
           pendingApproval: null,
-          error: payload.text || "Turn failed.",
+          error: cleanError || "Turn failed.",
         };
-        bumpRevision = true;
+        bumpRevision = allowTerminalBump;
       }
 
-      const nextRevisions = bumpRevision
-        ? {
-            ...state.revisionByTarget,
-            [targetKey]: (state.revisionByTarget[targetKey] ?? 0) + 1,
-          }
-        : state.revisionByTarget;
-
+      const nextTurns = new Map(state.turnsByTarget);
+      nextTurns.set(targetKey, nextTurn);
       return {
         ...state,
-        turnsByTarget: {
-          ...state.turnsByTarget,
-          [targetKey]: nextTurn,
-        },
-        revisionByTarget: nextRevisions,
+        turnsByTarget: nextTurns,
+        revisionByTarget: bumpRevision
+          ? withRevisionBump(state.revisionByTarget, targetKey)
+          : state.revisionByTarget,
       };
     }
 
     case "MARK_STOPPING": {
-      const current = state.turnsByTarget[action.targetKey];
+      const targetKey = canonicalTargetKey(action.targetKey);
+      if (!targetKey) {
+        return state;
+      }
+      const current = state.turnsByTarget.get(targetKey);
       if (!current || !current.busy) {
         return state;
       }
       if (action.turnId && current.turnId !== action.turnId) {
         return state;
       }
+      const nextTurns = new Map(state.turnsByTarget);
+      nextTurns.set(targetKey, {
+        ...current,
+        statusText: "Stopping…",
+        pendingApproval: null,
+      });
       return {
         ...state,
-        turnsByTarget: {
-          ...state.turnsByTarget,
-          [action.targetKey]: {
-            ...current,
-            statusText: "Stopping…",
-            pendingApproval: null,
-          },
-        },
+        turnsByTarget: nextTurns,
       };
     }
 
     case "FINISH_TURN": {
-      const current = state.turnsByTarget[action.targetKey];
+      const targetKey = canonicalTargetKey(action.targetKey);
+      if (!targetKey) {
+        return state;
+      }
+      const current = state.turnsByTarget.get(targetKey);
       if (!current || !current.busy || current.turnId !== action.turnId) {
         return state;
       }
+      const nextTurns = new Map(state.turnsByTarget);
+      nextTurns.set(targetKey, {
+        ...current,
+        busy: false,
+        live: "",
+        reasoning: "",
+        tools: [],
+        statusText: null,
+        pendingApproval: null,
+      });
       return {
         ...state,
-        turnsByTarget: {
-          ...state.turnsByTarget,
-          [action.targetKey]: {
-            ...current,
-            busy: false,
-            live: "",
-            reasoning: "",
-            tools: [],
-            statusText: null,
-            pendingApproval: null,
-          },
-        },
-        revisionByTarget: {
-          ...state.revisionByTarget,
-          [action.targetKey]: (state.revisionByTarget[action.targetKey] ?? 0) + 1,
-        },
+        turnsByTarget: nextTurns,
+        revisionByTarget:
+          action.bumpRevision !== false
+            ? withRevisionBump(state.revisionByTarget, targetKey)
+            : state.revisionByTarget,
       };
     }
 
     case "MARK_TURN_ERROR": {
-      const current = state.turnsByTarget[action.targetKey];
+      const targetKey = canonicalTargetKey(action.targetKey);
+      if (!targetKey) {
+        return state;
+      }
+      const current = state.turnsByTarget.get(targetKey);
       if (current && action.turnId && current.turnId !== action.turnId) {
         return state;
       }
+      const cleanMessage = sanitizeDiagnosticsText(action.message) || "Turn failed.";
       const nextTurn: ActiveTurnState = current
         ? {
             ...current,
@@ -383,12 +427,12 @@ export function turnRegistryReducer(
             tools: [],
             statusText: null,
             pendingApproval: null,
-            error: action.message,
+            error: cleanMessage,
           }
         : {
             turnId: action.turnId ?? "",
-            targetKey: action.targetKey,
-            label: action.targetKey,
+            targetKey,
+            label: targetKey,
             speaker: "Agent",
             live: "",
             reasoning: "",
@@ -398,83 +442,106 @@ export function turnRegistryReducer(
             pendingApproval: null,
             startedAt: Date.now(),
             busy: false,
-            error: action.message,
+            error: cleanMessage,
           };
+      const nextTurns = new Map(state.turnsByTarget);
+      nextTurns.set(targetKey, nextTurn);
       return {
         ...state,
-        turnsByTarget: {
-          ...state.turnsByTarget,
-          [action.targetKey]: nextTurn,
-        },
-        revisionByTarget: {
-          ...state.revisionByTarget,
-          [action.targetKey]: (state.revisionByTarget[action.targetKey] ?? 0) + 1,
-        },
+        turnsByTarget: nextTurns,
+        revisionByTarget:
+          action.bumpRevision !== false
+            ? withRevisionBump(state.revisionByTarget, targetKey)
+            : state.revisionByTarget,
       };
     }
 
     case "CLEAR_TURN_ERROR": {
-      const current = state.turnsByTarget[action.targetKey];
+      const targetKey = canonicalTargetKey(action.targetKey);
+      if (!targetKey) {
+        return state;
+      }
+      const current = state.turnsByTarget.get(targetKey);
       if (!current || current.error === null) {
         return state;
       }
+      const nextTurns = new Map(state.turnsByTarget);
+      nextTurns.set(targetKey, { ...current, error: null });
       return {
         ...state,
-        turnsByTarget: {
-          ...state.turnsByTarget,
-          [action.targetKey]: { ...current, error: null },
-        },
+        turnsByTarget: nextTurns,
       };
     }
 
     case "ENQUEUE_PROMPT": {
-      const existing = state.queuesByTarget[action.targetKey] ?? [];
+      const targetKey = canonicalTargetKey(action.targetKey);
+      if (!targetKey) {
+        return state;
+      }
+      const existing = state.queuesByTarget.get(targetKey) ?? [];
       if (existing.length >= MAX_QUEUED_PROMPTS) {
         return state;
       }
+      const nextQueues = new Map(state.queuesByTarget);
+      nextQueues.set(targetKey, [...existing, action.prompt]);
       return {
         ...state,
-        queuesByTarget: {
-          ...state.queuesByTarget,
-          [action.targetKey]: [...existing, action.prompt],
-        },
+        queuesByTarget: nextQueues,
       };
     }
 
     case "REMOVE_QUEUED_PROMPT": {
-      const existing = state.queuesByTarget[action.targetKey] ?? [];
+      const targetKey = canonicalTargetKey(action.targetKey);
+      if (!targetKey) {
+        return state;
+      }
+      const existing = state.queuesByTarget.get(targetKey) ?? [];
+      const nextQueues = new Map(state.queuesByTarget);
+      nextQueues.set(
+        targetKey,
+        existing.filter((item) => item.id !== action.promptId),
+      );
       return {
         ...state,
-        queuesByTarget: {
-          ...state.queuesByTarget,
-          [action.targetKey]: existing.filter((item) => item.id !== action.promptId),
-        },
+        queuesByTarget: nextQueues,
       };
     }
 
     case "UPDATE_QUEUED_PROMPT": {
-      const existing = state.queuesByTarget[action.targetKey] ?? [];
+      const targetKey = canonicalTargetKey(action.targetKey);
+      if (!targetKey) {
+        return state;
+      }
+      const existing = state.queuesByTarget.get(targetKey) ?? [];
+      const nextQueues = new Map(state.queuesByTarget);
+      nextQueues.set(
+        targetKey,
+        existing.map((item) =>
+          item.id === action.promptId
+            ? { ...item, content: action.content }
+            : item,
+        ),
+      );
       return {
         ...state,
-        queuesByTarget: {
-          ...state.queuesByTarget,
-          [action.targetKey]: existing.map((item) =>
-            item.id === action.promptId
-              ? { ...item, content: action.content, payload: undefined }
-              : item,
-          ),
-        },
+        queuesByTarget: nextQueues,
       };
     }
 
     case "SHIFT_QUEUED_PROMPT": {
-      const existing = state.queuesByTarget[action.targetKey] ?? [];
+      const targetKey = canonicalTargetKey(action.targetKey);
+      if (!targetKey) {
+        return state;
+      }
+      const existing = state.queuesByTarget.get(targetKey) ?? [];
+      const nextQueues = new Map(state.queuesByTarget);
+      nextQueues.set(
+        targetKey,
+        existing.filter((item) => item.id !== action.promptId),
+      );
       return {
         ...state,
-        queuesByTarget: {
-          ...state.queuesByTarget,
-          [action.targetKey]: existing.filter((item) => item.id !== action.promptId),
-        },
+        queuesByTarget: nextQueues,
       };
     }
 
@@ -487,14 +554,16 @@ export function turnRegistryReducer(
     case "SET_CHAT_SELECTION":
       return { ...state, chatSelection: action.selection };
 
-    case "BUMP_REVISION":
+    case "BUMP_REVISION": {
+      const targetKey = canonicalTargetKey(action.targetKey);
+      if (!targetKey) {
+        return state;
+      }
       return {
         ...state,
-        revisionByTarget: {
-          ...state.revisionByTarget,
-          [action.targetKey]: (state.revisionByTarget[action.targetKey] ?? 0) + 1,
-        },
+        revisionByTarget: withRevisionBump(state.revisionByTarget, targetKey),
       };
+    }
 
     default:
       return state;

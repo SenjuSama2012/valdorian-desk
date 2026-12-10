@@ -38,7 +38,13 @@ import { MessageActionBar } from "./conclave/MessageActionBar";
 import { QueuedPromptsBar } from "./conclave/QueuedPromptsBar";
 import { newSessionId, scopeForPath } from "./conclave/scope";
 import { SessionBadge } from "./conclave/SessionBadge";
-import { useTurnRegistry } from "./conclave/turnRegistry";
+import { parseTargetKey } from "./conclave/turnEngine";
+import {
+  useTurnAlerts,
+  useTurnNavigation,
+  useTurnTarget,
+  type TurnTarget,
+} from "./conclave/turnRegistry";
 import { TurnRecordDisclosure } from "./conclave/TurnRecordDisclosure";
 import { useSmartAutoScroll } from "./conclave/useSmartAutoScroll";
 import {
@@ -79,26 +85,8 @@ export function AgentDrawer({
   const navigate = useNavigate();
   const { pushToast } = useDeskToast();
 
-  const registry = useTurnRegistry();
-  const {
-    turnsByTarget,
-    queuesByTarget,
-    revisionByTarget,
-    activeTurns,
-    drawerTarget,
-    followRoom,
-    setDrawerTarget,
-    setFollowRoom,
-    clearTurnError,
-    bumpRevision,
-    focusTarget,
-    enqueuePrompt,
-    removeQueuedPrompt,
-    updateQueuedPrompt,
-    dispatchScopedTurn,
-    cancelTurn,
-    respondApproval,
-  } = registry;
+  const { activeTurns, focusTarget } = useTurnAlerts();
+  const { drawerTarget, followRoom, setDrawerTarget, setFollowRoom } = useTurnNavigation();
 
   const [hosts] = useState(() => readHomelabHosts(localStorage));
   const [agents, setAgents] = useState<AgentSummary[]>([]);
@@ -160,8 +148,24 @@ export function AgentDrawer({
     };
   }, [followRoom, drawerTarget, liveRoomScope, roomTitle]);
 
+  const turnTarget = useMemo<TurnTarget | null>(
+    () => (thread ? { kind: "drawer", id: thread.id } : null),
+    [thread],
+  );
+  const {
+    turn: activeTurn,
+    queue: queuedPrompts,
+    revision,
+    send: dispatchTurn,
+    enqueue: enqueuePrompt,
+    removeQueuedPrompt,
+    updateQueuedPrompt,
+    cancel: cancelTurn,
+    respondApproval,
+    clearError: clearTurnError,
+    bumpRevision,
+  } = useTurnTarget(turnTarget);
   const targetKey = thread ? `drawer:${thread.id}` : null;
-  const activeTurn = targetKey ? turnsByTarget[targetKey] ?? null : null;
   const busy = activeTurn?.busy === true;
   const live = activeTurn?.live ?? "";
   const reasoning = activeTurn?.reasoning ?? "";
@@ -170,18 +174,16 @@ export function AgentDrawer({
   const pendingApproval = activeTurn?.pendingApproval ?? null;
   const usage = activeTurn?.usage ?? null;
   const startedAt = activeTurn?.startedAt ?? null;
-  const revision = targetKey ? revisionByTarget[targetKey] ?? 0 : 0;
-  const queuedPrompts = targetKey ? queuesByTarget[targetKey] ?? [] : [];
   const error = localError ?? activeTurn?.error ?? null;
 
   const agent = agents.find((item) => item.id === agentId) ?? null;
 
   // Esc stops the active stream before dismissing the Agent Drawer (priority 250 > 200).
   const handleEscStop = useCallback(() => {
-    if (targetKey && busy) {
-      void cancelTurn(targetKey);
+    if (busy) {
+      void cancelTurn();
     }
-  }, [busy, cancelTurn, targetKey]);
+  }, [busy, cancelTurn]);
   useDismissLayer("drawer-active-turn-stop", DISMISS_PRIORITY.activeTurnStop, busy, handleEscStop);
 
   // Explicit handoff prompt (e.g. "Ask Hermes to Deploy" / "Hand to Agent") switches drawer
@@ -345,20 +347,6 @@ export function AgentDrawer({
 
   const slashCandidates = useMemo(() => matchSlashCommands(draft), [draft]);
 
-  const buildPayload = useCallback(
-    (text: string): string => {
-      if (text === "/new session" || !includeContext || effectiveScope.scopeId === "global") {
-        return text;
-      }
-      return `${contextLine({
-        scopeType: effectiveScope.scopeType,
-        scopeId: effectiveScope.scopeId,
-        label: effectiveScope.label,
-      })}\n\n${text}`;
-    },
-    [effectiveScope, includeContext],
-  );
-
   async function runClearMessages() {
     if (!thread || busy) {
       return;
@@ -368,7 +356,7 @@ export function AgentDrawer({
       await desk.clearScopedMessages(thread.id);
       setMessages([]);
       if (targetKey) {
-        bumpRevision(targetKey);
+        bumpRevision();
       }
       pushToast("Cleared local drawer messages (Hermes session kept).", "info");
     } catch (err: unknown) {
@@ -384,9 +372,9 @@ export function AgentDrawer({
     try {
       const next = await desk.setScopedSession(thread.id, newSessionId());
       setThread(next);
-      await dispatchScopedTurn({
-        threadId: thread.id,
-        content: "/new session",
+      await dispatchTurn({
+        kind: "drawer",
+        text: "/new session",
         label: `${agent?.name ?? "Agent"} · ${effectiveScope.label}`,
         speaker: agent?.name ?? "Agent",
       });
@@ -400,12 +388,10 @@ export function AgentDrawer({
       return;
     }
     setLocalError(null);
-    if (targetKey) {
-      clearTurnError(targetKey);
-    }
-    await dispatchScopedTurn({
-      threadId: thread.id,
-      content: "",
+    clearTurnError();
+    await dispatchTurn({
+      kind: "drawer",
+      text: "",
       label: `${agent?.name ?? "Agent"} · ${effectiveScope.label}`,
       speaker: agent?.name ?? "Agent",
       skipUserAppend: true,
@@ -442,14 +428,21 @@ export function AgentDrawer({
       return;
     }
 
-    const payload = buildPayload(text);
+    const contextPrefix =
+      includeContext && effectiveScope.scopeId !== "global"
+        ? contextLine({
+            scopeType: effectiveScope.scopeType,
+            scopeId: effectiveScope.scopeId,
+            label: effectiveScope.label,
+          })
+        : null;
     setDraft("");
     setPromptHistory(INITIAL_PROMPT_HISTORY);
     setLocalError(null);
-    clearTurnError(targetKey);
+    clearTurnError();
 
     if (busy) {
-      enqueuePrompt(targetKey, text, payload);
+      enqueuePrompt(text, contextPrefix);
       return;
     }
 
@@ -464,33 +457,17 @@ export function AgentDrawer({
     };
     setMessages((current) => [...current, optimisticMessage]);
 
-    const contextPrefix =
-      includeContext && effectiveScope.scopeId !== "global"
-        ? contextLine({
-            scopeType: effectiveScope.scopeType,
-            scopeId: effectiveScope.scopeId,
-            label: effectiveScope.label,
-          })
-        : null;
-
-    const lines = await dispatchScopedTurn({
-      threadId: activeThread.id,
-      content: payload,
+    const outcome = await dispatchTurn({
+      kind: "drawer",
+      text,
+      contextPrefix,
       label: `${agent?.name ?? "Agent"} · ${effectiveScope.label}`,
       speaker: agent?.name ?? "Agent",
-      contextPrefix,
     });
     if (activeThreadIdRef.current !== activeThread.id) {
-      // User switched to another thread mid-stream; background thread refreshes via revisionByTarget.
       return;
     }
-    if (lines) {
-      setMessages(lines);
-      const refreshed = await desk.scopedThread(activeThread.id).catch(() => null);
-      if (refreshed && activeThreadIdRef.current === activeThread.id) {
-        setThread(refreshed);
-      }
-    } else {
+    if (!outcome.ok) {
       setMessages((current) => current.filter((item) => item.id !== optimisticId));
     }
   }
@@ -662,7 +639,12 @@ export function AgentDrawer({
               <button
                 key={turn.targetKey}
                 type="button"
-                onClick={() => focusTarget(turn.targetKey)}
+                onClick={() => {
+                  const parsed = parseTargetKey(turn.targetKey);
+                  if (parsed) {
+                    focusTarget(parsed);
+                  }
+                }}
                 className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 text-[10px] font-medium transition-colors ${
                   needsApproval
                     ? "border-amber-500/70 bg-amber-500/15 text-amber-800 dark:text-amber-200"
@@ -833,7 +815,7 @@ export function AgentDrawer({
               onClick={() => {
                 setLocalError(null);
                 if (targetKey) {
-                  clearTurnError(targetKey);
+                  clearTurnError();
                 }
               }}
               className="rounded p-0.5 hover:bg-destructive/15"
@@ -1018,7 +1000,14 @@ export function AgentDrawer({
               statusText={statusText}
               pendingApproval={pendingApproval}
               onRespondApproval={
-                targetKey ? (decision) => respondApproval(targetKey, decision) : undefined
+                pendingApproval
+                  ? (decision) =>
+                      respondApproval(
+                        pendingApproval.run_id,
+                        pendingApproval.approval_id,
+                        decision,
+                      ).then(() => undefined)
+                  : undefined
               }
               startedAt={startedAt}
             />
@@ -1043,8 +1032,8 @@ export function AgentDrawer({
           <QueuedPromptsBar
             prompts={queuedPrompts}
             paused={!busy}
-            onUpdate={(id, next) => updateQueuedPrompt(targetKey, id, next)}
-            onRemove={(id) => removeQueuedPrompt(targetKey, id)}
+            onUpdate={(id, next) => updateQueuedPrompt(id, next)}
+            onRemove={(id) => removeQueuedPrompt(id)}
           />
         ) : null}
 
@@ -1211,7 +1200,7 @@ export function AgentDrawer({
                       type="button"
                       size="sm"
                       variant="destructive"
-                      onClick={() => targetKey && void cancelTurn(targetKey)}
+                      onClick={() => void cancelTurn()}
                       className="h-7 gap-1 px-2.5 text-xs"
                     >
                       <Square size={11} aria-hidden="true" />

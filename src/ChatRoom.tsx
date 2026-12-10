@@ -50,7 +50,12 @@ import { MessageActionBar } from "./conclave/MessageActionBar";
 import { QueuedPromptsBar } from "./conclave/QueuedPromptsBar";
 import { newSessionId } from "./conclave/scope";
 import { SessionBadge } from "./conclave/SessionBadge";
-import { useTurnRegistry } from "./conclave/turnRegistry";
+import {
+  useTurnAlerts,
+  useTurnNavigation,
+  useTurnTarget,
+  type TurnTarget,
+} from "./conclave/turnRegistry";
 import { TurnRecordDisclosure } from "./conclave/TurnRecordDisclosure";
 import { useSmartAutoScroll } from "./conclave/useSmartAutoScroll";
 import {
@@ -76,22 +81,8 @@ export function ChatRoom() {
   const desk = useDesk();
   const { paint } = useLook();
   const { pushToast } = useDeskToast();
-  const {
-    turnsByTarget,
-    queuesByTarget,
-    revisionByTarget,
-    chatSelection: selection,
-    setChatSelection: setSelection,
-    clearTurnError,
-    bumpRevision,
-    enqueuePrompt,
-    removeQueuedPrompt,
-    updateQueuedPrompt,
-    dispatchAgentChat,
-    dispatchRoomSay,
-    cancelTurn,
-    respondApproval,
-  } = useTurnRegistry();
+  const { getTargetStatus } = useTurnAlerts();
+  const { chatSelection: selection, setChatSelection: setSelection } = useTurnNavigation();
 
   const [hosts, setHosts] = useState<HomelabHost[]>(() => readHomelabHosts(localStorage));
   const [agents, setAgents] = useState<AgentSummary[]>([]);
@@ -139,13 +130,34 @@ export function ChatRoom() {
   // "+ Card" send-to-board picker state
   const [cardPickerKey, setCardPickerKey] = useState<string | null>(null);
 
+  const turnTarget = useMemo<TurnTarget | null>(
+    () =>
+      selection?.kind === "agent"
+        ? { kind: "agent", id: selection.id }
+        : selection?.kind === "room"
+          ? { kind: "room", id: selection.id }
+          : null,
+    [selection],
+  );
+  const {
+    turn: activeTurn,
+    queue: queuedPrompts,
+    revision,
+    send: dispatchTurn,
+    enqueue: enqueuePrompt,
+    removeQueuedPrompt,
+    updateQueuedPrompt,
+    cancel: cancelTurn,
+    respondApproval,
+    clearError: clearTurnError,
+    bumpRevision,
+  } = useTurnTarget(turnTarget);
   const targetKey =
     selection?.kind === "agent"
       ? `agent:${selection.id}`
       : selection?.kind === "room"
         ? `room:${selection.id}`
         : null;
-  const activeTurn = targetKey ? turnsByTarget[targetKey] ?? null : null;
   const busy = activeTurn?.busy === true;
   const live = activeTurn?.live ?? "";
   const reasoning = activeTurn?.reasoning ?? "";
@@ -155,17 +167,15 @@ export function ChatRoom() {
   const usage = activeTurn?.usage ?? null;
   const startedAt = activeTurn?.startedAt ?? null;
   const liveSpeaker = activeTurn?.speaker ?? "";
-  const revision = targetKey ? revisionByTarget[targetKey] ?? 0 : 0;
-  const queuedPrompts = targetKey ? queuesByTarget[targetKey] ?? [] : [];
   const error = localError ?? activeTurn?.error ?? null;
   const setError = useCallback(
     (msg: string | null) => {
       setLocalError(msg);
-      if (msg === null && targetKey) {
-        clearTurnError(targetKey);
+      if (msg === null) {
+        clearTurnError();
       }
     },
-    [clearTurnError, targetKey],
+    [clearTurnError],
   );
 
   useEffect(() => {
@@ -295,9 +305,9 @@ export function ChatRoom() {
   }, []);
   const handleEscStop = useCallback(() => {
     if (targetKey && busy) {
-      void cancelTurn(targetKey);
+      void cancelTurn();
     }
-  }, [busy, cancelTurn, targetKey]);
+  }, [busy, cancelTurn]);
 
   useDismissLayer("chat-mention-popup", DISMISS_PRIORITY.contextMenu, mentionQuery !== null, closeMention);
   useDismissLayer("chat-active-turn-stop", DISMISS_PRIORITY.activeTurnStop, busy, handleEscStop);
@@ -352,15 +362,14 @@ export function ChatRoom() {
       return;
     }
     const targetAgentId = selection.id;
-    const key = `agent:${targetAgentId}`;
     setLocalError(null);
-    clearTurnError(key);
+    clearTurnError();
 
     if (busy) {
       if (!skipUserAppend) {
         setDraft("");
         setPromptHistory(INITIAL_PROMPT_HISTORY);
-        enqueuePrompt(key, text);
+        enqueuePrompt(text);
       }
       return;
     }
@@ -380,9 +389,9 @@ export function ChatRoom() {
       setAgentLines((current) => [...current, optimisticLine]);
     }
     const agent = agents.find((item) => item.id === targetAgentId);
-    const lines = await dispatchAgentChat({
-      agentId: targetAgentId,
-      content: text,
+    const outcome = await dispatchTurn({
+      kind: "agent",
+      text,
       label: agent?.name ?? "Agent",
       speaker: agent?.name ?? "Agent",
       skipUserAppend,
@@ -392,13 +401,7 @@ export function ChatRoom() {
     if (!stillSelected) {
       return;
     }
-    if (lines) {
-      setAgentLines(lines);
-      const refreshedAgents = await desk.listAgents().catch(() => null);
-      if (refreshedAgents) {
-        setAgents(refreshedAgents);
-      }
-    } else if (optimisticId !== null) {
+    if (!outcome.ok && optimisticId !== null) {
       const removeId = optimisticId;
       setAgentLines((current) => current.filter((item) => item.id !== removeId));
       setDraft((current) => (current.length === 0 ? text : current));
@@ -415,16 +418,15 @@ export function ChatRoom() {
       return;
     }
     const targetRoomId = selection.id;
-    const key = `room:${targetRoomId}`;
     const room = rooms.find((r) => r.id === targetRoomId);
     setLocalError(null);
-    clearTurnError(key);
+    clearTurnError();
 
     if (busy) {
       if (fromAgentId === null && !skipUserAppend && content.trim().length > 0) {
         setDraft("");
         setPromptHistory(INITIAL_PROMPT_HISTORY);
-        enqueuePrompt(key, content.trim());
+        enqueuePrompt(content.trim());
       }
       return;
     }
@@ -468,9 +470,9 @@ export function ChatRoom() {
       };
       setRoomLines((current) => [...current, optimisticLine]);
     }
-    const result = await dispatchRoomSay({
-      roomId: targetRoomId,
-      content,
+    const outcome = await dispatchTurn({
+      kind: "room",
+      text: content,
       label: room?.name ?? "Conclave",
       speaker: speakerLabel,
       agentIds,
@@ -482,37 +484,26 @@ export function ChatRoom() {
     if (!stillSelected) {
       return;
     }
-    if (result) {
-      setRoomLines(result.messages);
-      const nextSeats = await desk.listRoomSeats(targetRoomId).catch(() => null);
-      if (
-        nextSeats &&
-        selectionRef.current?.kind === "room" &&
-        selectionRef.current.id === targetRoomId
-      ) {
-        setSeats(nextSeats);
-      }
-      if (result.failed_agent_id !== null && result.error) {
-        setLocalError(result.error);
+    if (!outcome.ok) {
+      if (outcome.failedAgentId != null && outcome.error) {
+        setLocalError(outcome.error);
         setRetry({
           roomId: targetRoomId,
-          agentId: result.failed_agent_id,
+          agentId: outcome.failedAgentId,
           agentIds,
         });
-      } else {
-        setRetry(null);
+      } else if (optimisticId !== null) {
+        const removeId = optimisticId;
+        setRoomLines((current) => current.filter((item) => item.id !== removeId));
+        setDraft((current) => (current.length === 0 ? content : current));
       }
-    } else if (optimisticId !== null) {
-      const removeId = optimisticId;
-      setRoomLines((current) => current.filter((item) => item.id !== removeId));
-      setDraft((current) => (current.length === 0 ? content : current));
+    } else {
+      setRetry(null);
     }
   }
 
   async function stop() {
-    if (targetKey) {
-      await cancelTurn(targetKey);
-    }
+    await cancelTurn();
   }
 
   async function clearMessages() {
@@ -528,7 +519,7 @@ export function ChatRoom() {
         await desk.clearRoomMessages(selection.id);
         setRoomLines([]);
       }
-      bumpRevision(targetKey);
+      bumpRevision();
       pushToast("Cleared local messages (Hermes session kept).", "info");
     } catch (err: unknown) {
       setLocalError(errorMessage(err));
@@ -902,9 +893,9 @@ export function ChatRoom() {
                   {agents.map((agent) => {
                     const active = selection?.kind === "agent" && selection.id === agent.id;
                     const hostBadge = inferHostLabel(agent.endpoint, hosts);
-                    const turn = turnsByTarget[`agent:${agent.id}`];
-                    const agentBusy = turn?.busy === true;
-                    const agentApproval = turn?.pendingApproval !== null && turn?.pendingApproval !== undefined;
+                    const status = getTargetStatus({ kind: "agent", id: agent.id });
+                    const agentBusy = status !== "idle";
+                    const agentApproval = status === "approval";
                     return (
                       <li key={agent.id}>
                         <button
@@ -999,10 +990,9 @@ export function ChatRoom() {
                 <ul className="space-y-0.5">
                   {rooms.map((room) => {
                     const active = selection?.kind === "room" && selection.id === room.id;
-                    const roomTurn = turnsByTarget[`room:${room.id}`];
-                    const roomBusy = roomTurn?.busy === true;
-                    const roomApproval =
-                      roomTurn?.pendingApproval !== null && roomTurn?.pendingApproval !== undefined;
+                    const status = getTargetStatus({ kind: "room", id: room.id });
+                    const roomBusy = status !== "idle";
+                    const roomApproval = status === "approval";
                     return (
                       <li
                         key={room.id}
@@ -1388,7 +1378,14 @@ export function ChatRoom() {
                     statusText={statusText}
                     pendingApproval={pendingApproval}
                     onRespondApproval={
-                      targetKey ? (decision) => respondApproval(targetKey, decision) : undefined
+                      pendingApproval
+                        ? (decision) =>
+                            respondApproval(
+                              pendingApproval.run_id,
+                              pendingApproval.approval_id,
+                              decision,
+                            ).then(() => undefined)
+                        : undefined
                     }
                     startedAt={startedAt}
                     onPreview={openPreview}
@@ -1415,8 +1412,8 @@ export function ChatRoom() {
               <QueuedPromptsBar
                 prompts={queuedPrompts}
                 paused={!busy}
-                onUpdate={(id, next) => updateQueuedPrompt(targetKey, id, next)}
-                onRemove={(id) => removeQueuedPrompt(targetKey, id)}
+                onUpdate={(id, next) => updateQueuedPrompt(id, next)}
+                onRemove={(id) => removeQueuedPrompt(id)}
               />
             ) : null}
 

@@ -36,7 +36,7 @@ import {
 } from "@/hooks/use-global-shortcuts";
 import { AgentDrawer } from "./AgentDrawer";
 import { DeskScopeProvider } from "./conclave/deskScope";
-import { TurnRegistryProvider, useTurnRegistry } from "./conclave/turnRegistry";
+import { TurnRegistryProvider, useTurnAlerts } from "./conclave/turnRegistry";
 import { BoardPane } from "./BoardPane";
 import { FactionEmblem } from "./emblems";
 import {
@@ -119,7 +119,7 @@ function AgentsHeaderButton({
   agentDrawerOpen: boolean;
   onToggle: () => void;
 }) {
-  const { pendingApprovalCount, runningTurnCount } = useTurnRegistry();
+  const { pendingApprovalCount, activeCount: runningTurnCount } = useTurnAlerts();
   const hasApproval = pendingApprovalCount > 0;
   const hasRunning = runningTurnCount > 0;
 
