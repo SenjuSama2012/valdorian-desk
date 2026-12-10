@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Copy, KeyRound, Printer, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -52,14 +52,20 @@ export function SyncRecoveryFlow({
   const [copyExpiresAtMs, setCopyExpiresAtMs] = useState<number | null>(null);
   const [copySecondsLeft, setCopySecondsLeft] = useState(0);
   const [copyError, setCopyError] = useState<string | null>(null);
+  const modalHeadingRef = useRef<HTMLHeadingElement | null>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
-    if (initialKey) {
-      setGeneratedKey(initialKey);
-      setSpotGroupIndex(pickSpotCheckGroupIndex());
-      setSpotInput("");
+    if (presentation !== "modal") {
+      return;
     }
-  }, [initialKey]);
+    returnFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    modalHeadingRef.current?.focus();
+    return () => {
+      returnFocusRef.current?.focus();
+    };
+  }, [presentation]);
 
   useEffect(() => {
     if (copyExpiresAtMs === null) {
@@ -370,7 +376,11 @@ export function SyncRecoveryFlow({
           className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-border bg-card p-6 shadow-xl"
           onClick={(e) => e.stopPropagation()}
         >
-          <h3 className="mb-3 text-base font-semibold text-foreground">
+          <h3
+            ref={modalHeadingRef}
+            tabIndex={-1}
+            className="mb-3 text-base font-semibold text-foreground outline-none"
+          >
             {mode === "generate" ? "Sync Recovery Key" : "Import Sync Recovery Key"}
           </h3>
           {content}

@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Copy, UserPlus } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { useDesk, type InviteDto } from "@/desk";
@@ -17,6 +17,14 @@ export function OwnerInviteModal() {
   const [copyExpiresAtMs, setCopyExpiresAtMs] = useState<number | null>(null);
   const [copySecondsLeft, setCopySecondsLeft] = useState(0);
   const [copyError, setCopyError] = useState<string | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const dialogHeadingRef = useRef<HTMLHeadingElement | null>(null);
+
+  useEffect(() => {
+    if (open) {
+      dialogHeadingRef.current?.focus();
+    }
+  }, [open]);
 
   useEffect(() => {
     if (copyExpiresAtMs === null) {
@@ -40,6 +48,7 @@ export function OwnerInviteModal() {
     setInvite(null);
     setError(null);
     setCopyError(null);
+    window.requestAnimationFrame(() => triggerRef.current?.focus());
   }, []);
 
   useDismissLayer("owner-invite-modal", DISMISS_PRIORITY.blockingModal, open, close);
@@ -71,7 +80,13 @@ export function OwnerInviteModal() {
 
   return (
     <>
-      <Button size="sm" variant="outline" onClick={() => void handleCreateInvite()} disabled={busy}>
+      <Button
+        ref={triggerRef}
+        size="sm"
+        variant="outline"
+        onClick={() => void handleCreateInvite()}
+        disabled={busy}
+      >
         <UserPlus className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
         Create Family Invite
       </Button>
@@ -88,7 +103,13 @@ export function OwnerInviteModal() {
             className="w-full max-w-md space-y-3 rounded-xl border border-border bg-card p-5 shadow-xl"
             onClick={(e) => e.stopPropagation()}
           >
-            <h3 className="text-base font-semibold text-foreground">Single-Use Sync Invite</h3>
+            <h3
+              ref={dialogHeadingRef}
+              tabIndex={-1}
+              className="text-base font-semibold text-foreground outline-none"
+            >
+              Single-Use Sync Invite
+            </h3>
             {busy ? (
               <p className="text-xs text-muted-foreground">Generating invite code…</p>
             ) : invite ? (

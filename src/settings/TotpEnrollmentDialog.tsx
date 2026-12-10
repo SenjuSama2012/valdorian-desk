@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { Check, Copy, ShieldAlert, ShieldCheck, ShieldOff } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -26,6 +26,14 @@ export function TotpEnrollmentDialog({ totpEnabled, onChanged }: TotpEnrollmentD
   const [copyExpiresAtMs, setCopyExpiresAtMs] = useState<number | null>(null);
   const [copySecondsLeft, setCopySecondsLeft] = useState(0);
   const [copyError, setCopyError] = useState<string | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const backupDoneBtnRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (mode === "backup-codes") {
+      backupDoneBtnRef.current?.focus();
+    }
+  }, [mode]);
 
   useEffect(() => {
     if (copyExpiresAtMs === null) {
@@ -53,6 +61,7 @@ export function TotpEnrollmentDialog({ totpEnabled, onChanged }: TotpEnrollmentD
     setError(null);
     setEscWarning(false);
     setCopyError(null);
+    window.requestAnimationFrame(() => triggerRef.current?.focus());
   }, []);
 
   const handleEsc = useCallback(() => {
@@ -149,11 +158,16 @@ export function TotpEnrollmentDialog({ totpEnabled, onChanged }: TotpEnrollmentD
           </div>
         </div>
         {totpEnabled ? (
-          <Button size="sm" variant="outline" onClick={() => setMode("disable")}>
+          <Button ref={triggerRef} size="sm" variant="outline" onClick={() => setMode("disable")}>
             Disable 2FA
           </Button>
         ) : (
-          <Button size="sm" variant="outline" onClick={() => setMode("enroll-password")}>
+          <Button
+            ref={triggerRef}
+            size="sm"
+            variant="outline"
+            onClick={() => setMode("enroll-password")}
+          >
             Enable 2FA
           </Button>
         )}
@@ -289,7 +303,7 @@ export function TotpEnrollmentDialog({ totpEnabled, onChanged }: TotpEnrollmentD
                       </>
                     )}
                   </Button>
-                  <Button type="button" size="sm" onClick={closeCleanly}>
+                  <Button ref={backupDoneBtnRef} type="button" size="sm" onClick={closeCleanly}>
                     I Saved My Backup Codes
                   </Button>
                 </div>

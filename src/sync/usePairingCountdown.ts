@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 
 export function computeRemainingSeconds(expiresAtMs: number | null, nowMs: number): number {
   if (expiresAtMs === null || !Number.isFinite(expiresAtMs)) {
@@ -17,6 +17,8 @@ export function computeRemainingSeconds(expiresAtMs: number | null, nowMs: numbe
 export function usePairingCountdown(onExpired?: () => void) {
   const [expiresAtMs, setExpiresAtMs] = useState<number | null>(null);
   const [secondsLeft, setSecondsLeft] = useState(0);
+  const onExpiredRef = useRef(onExpired);
+  onExpiredRef.current = onExpired;
 
   const start = useCallback((durationSeconds: number) => {
     const safeSecs = Math.max(0, Math.floor(durationSeconds));
@@ -44,13 +46,13 @@ export function usePairingCountdown(onExpired?: () => void) {
       setSecondsLeft(rem);
       if (rem <= 0) {
         setExpiresAtMs(null);
-        onExpired?.();
+        onExpiredRef.current?.();
       }
     };
     tick();
     const id = window.setInterval(tick, 500);
     return () => window.clearInterval(id);
-  }, [expiresAtMs, onExpired]);
+  }, [expiresAtMs]);
 
   return { secondsLeft, expiresAtMs, start, clear };
 }

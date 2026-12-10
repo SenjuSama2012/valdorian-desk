@@ -92,7 +92,13 @@ export function McpSection() {
     let cancelled = false;
     void Promise.all([
       desk.deskSettings(),
-      desk.mcpListenerError().then(listenerErrorMessage).catch(() => null),
+      desk
+        .mcpListenerError()
+        .then((raw) => {
+          const msg = listenerErrorMessage(raw);
+          return msg ? sanitizeDiagnosticsText(msg) : null;
+        })
+        .catch(() => null),
       desk.detectMeshBindIps().catch(() => [] as string[]),
     ])
       .then(([settings, err, meshIps]) => {
@@ -133,7 +139,8 @@ export function McpSection() {
       if (b.trim().length > 0) {
         setSetupTarget("remote");
       }
-      const err = listenerErrorMessage(await desk.mcpListenerError().catch(() => null));
+      const rawErr = listenerErrorMessage(await desk.mcpListenerError().catch(() => null));
+      const err = rawErr ? sanitizeDiagnosticsText(rawErr) : null;
       setListenerError(err);
       setStatus(err ? `Saved, but listener reported: ${err}` : "MCP listener saved and rebound.");
     } catch (err: unknown) {
