@@ -8,7 +8,7 @@ TypeScript and React follow `docs/TYPESCRIPT.md`. The glass may use the packages
 
 The live shell is a collapsible sidebar. Light and dark are the only themes. Faction paints and the Warhammer token theme are parked. Do not build them until asked. `DESIGN.md` is the older look. Do not add color words to the glossary.
 
-On the Valdorian Desk board, assignees are only `default`, `frey`, and `gabiru`.
+On the Valdorian Desk board, assignees are dynamic (auto-populated from registered Hermes agents plus custom user-created assignees in `board_assignees`, supporting up to 5 co-assignees per card).
 
 ## Standing note: Diablo sessions
 

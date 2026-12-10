@@ -118,7 +118,7 @@ A persisted assistant message together with its collapsible reasoning trace, too
 _Avoid_: raw reply, log dump
 
 **SyncCodec**:
-The single typed Rust module inside `focus-core` that defines canonical `SyncOp` (`Upsert` | `Tombstone`) and `SyncPayload` across all 14 synced workspace entities for backfill, live capture, and remote apply.
+The single typed Rust module inside `focus-core` that defines canonical `SyncOp` (`Upsert` | `Tombstone`) and `SyncPayload` across all 15 synced workspace entities for backfill, live capture, and remote apply.
 _Avoid_: sync JSON helper, delta mapper
 
 **DeskHost**:
@@ -136,6 +136,18 @@ _Avoid_: preset list, board layout
 **Vigil Studio**:
 The full-bleed 3-column desktop Focus room layout (`max-w-[1600px]`, `xl:grid-cols-12`) balancing Daily Vigil Sheet & Notes, Vigil Timer Studio & Pinned Board Queue, and System Media & Ambient Audio Deck.
 _Avoid_: focus dashboard
+
+**Board Assignee**:
+An owner or collaborator assigned to a card — either an auto-populated registered Hermes agent or a user-created custom person/role persisted in SQLite (`board_assignees`) and synced via `SyncCodec`.
+_Avoid_: legacy assignee, tag
+
+**Mirrored Card**:
+A board card linked by `(external_source, external_key)` to a live external task (such as a Hermes Kanban cycle) carrying an optional `Agent Pulse` status and 1-line pulse note.
+_Avoid_: ghost card, webhook card
+
+**Agent Pulse**:
+A live operational state on a mirrored card (`idle`, `running`, `blocked`, `needs_review`, `done`) updated atomically over Desk MCP.
+_Avoid_: heartbeat, spinner
 
 **Iron Hands**:
 A paint. Home Medusa, Focus Gorgon, Boards Clan, Lyceum Father, Library Vault, Chat Signal, Calendar Council. Medusa is their world. The Gorgon is the primarch's emblem. Father is the Iron Father. Council is the Iron Council.
