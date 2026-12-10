@@ -279,8 +279,7 @@ pub(crate) fn calibre_browser_set_visible(app: tauri::AppHandle, visible: bool, 
 }
 
 #[tauri::command]
-pub(crate) fn calibre_browser_close(app: tauri::AppHandle, app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>) -> Result<(), String> {
-    app_lock.require_unlocked()?;
+pub(crate) fn calibre_browser_close(app: tauri::AppHandle) -> Result<(), String> {
     calibre_browser::close_calibre_browser(&app)
 }
 

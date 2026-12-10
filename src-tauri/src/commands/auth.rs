@@ -152,9 +152,63 @@ struct ServerErrorBody {
     error: Option<String>,
 }
 
+const MAX_AUTH_JSON_BYTES: usize = 64 * 1024;
+
+async fn read_bounded_auth_json<T: serde::de::DeserializeOwned>(
+    mut resp: reqwest::Response,
+    err_msg: &str,
+) -> Result<T, String> {
+    let mut buf = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|_| err_msg.to_string())? {
+        if buf.len().saturating_add(chunk.len()) > MAX_AUTH_JSON_BYTES {
+            return Err("Sync Server response exceeded size limit".to_string());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    serde_json::from_slice(&buf).map_err(|_| err_msg.to_string())
+}
+
+/// Single canonical teardown of local Sync Account session state (RAM tokens, OS keychain,
+/// RecoveryKeyVault, `sync_account_state`, `sync_state`, and `sync.session_epoch`).
+pub(crate) fn clear_local_session(
+    host: &HostState,
+    auth: &AuthClientState,
+    sync: &SyncEngineState,
+) -> Result<(), String> {
+    let prev = host.with_store_bypass_lock(|s| s.get_sync_account_state()).ok().flatten();
+    if let Some(ref st) = prev {
+        auth.clear_ram_and_keychain(Some(&st.account_id), Some(&st.device_id));
+        sync.clear_key_and_state(Some(&st.account_id));
+    } else {
+        auth.clear_ram_and_keychain(None, None);
+        sync.clear_key_and_state(None);
+    }
+    host.with_store_bypass_lock(|s| {
+        s.clear_sync_account_state()?;
+        s.clear_sync_state()
+    })
+}
+
+fn clear_prior_session_if_switched(
+    host: &HostState,
+    auth: &AuthClientState,
+    sync: &SyncEngineState,
+    next_account_id: &str,
+    next_server_url: &str,
+) {
+    let switched = host
+        .with_store_bypass_lock(|s| s.get_sync_account_state())
+        .ok()
+        .flatten()
+        .is_some_and(|prev| prev.account_id != next_account_id || prev.server_url != next_server_url);
+    if switched {
+        let _ = clear_local_session(host, auth, sync);
+    }
+}
+
 async fn extract_server_error(resp: reqwest::Response, fallback: &str) -> String {
     let status = resp.status().as_u16();
-    if let Ok(body) = resp.json::<ServerErrorBody>().await {
+    if let Ok(body) = read_bounded_auth_json::<ServerErrorBody>(resp, fallback).await {
         if let Some(msg) = body.error {
             if !msg.trim().is_empty() {
                 return msg;
@@ -165,6 +219,7 @@ async fn extract_server_error(resp: reqwest::Response, fallback: &str) -> String
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn auth_register(
     server_url: String,
     allow_local_http: bool,
@@ -175,9 +230,10 @@ pub(crate) async fn auth_register(
     invite_code: Option<String>,
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
+    sync: tauri::State<'_, SyncEngineState>,
     lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<AuthStatusDto, String> {
-    lock.require_unlocked()?;
+    host.require_unlocked()?;
     let (normalized, using_local_http) = validate_sync_server_url(&server_url, allow_local_http)?;
     let client = build_guarded_client(&normalized, allow_local_http)?;
     let url = format!("{normalized}/v1/auth/register");
@@ -198,11 +254,10 @@ pub(crate) async fn auth_register(
     if !resp.status().is_success() {
         return Err(extract_server_error(resp, "Registration failed").await);
     }
-    let data: ServerSessionResp = resp
-        .json()
-        .await
-        .map_err(|_| "Invalid registration response".to_string())?;
+    let data: ServerSessionResp =
+        read_bounded_auth_json(resp, "Invalid registration response").await?;
 
+    clear_prior_session_if_switched(&host, &auth, &sync, &data.account.account_id, &normalized);
     auth.set_session_tokens(
         &data.account.account_id,
         &data.device_id,
@@ -226,6 +281,7 @@ pub(crate) async fn auth_register(
 }
 
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn auth_login(
     server_url: String,
     allow_local_http: bool,
@@ -234,9 +290,10 @@ pub(crate) async fn auth_login(
     device_name: String,
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
+    sync: tauri::State<'_, SyncEngineState>,
     lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<LoginOutcomeDto, String> {
-    lock.require_unlocked()?;
+    host.require_unlocked()?;
     let (normalized, using_local_http) = validate_sync_server_url(&server_url, allow_local_http)?;
     let client = build_guarded_client(&normalized, allow_local_http)?;
     let url = format!("{normalized}/v1/auth/login");
@@ -272,10 +329,7 @@ pub(crate) async fn auth_login(
         },
     }
 
-    let parsed: ServerLoginResp = resp
-        .json()
-        .await
-        .map_err(|_| "Invalid sign-in response".to_string())?;
+    let parsed: ServerLoginResp = read_bounded_auth_json(resp, "Invalid sign-in response").await?;
 
     match parsed {
         ServerLoginResp::Authenticated {
@@ -285,6 +339,7 @@ pub(crate) async fn auth_login(
             refresh_token,
             expires_in,
         } => {
+            clear_prior_session_if_switched(&host, &auth, &sync, &account.account_id, &normalized);
             auth.set_session_tokens(
                 &account.account_id,
                 &device_id,
@@ -335,9 +390,10 @@ pub(crate) async fn auth_verify_totp(
     code: String,
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
+    sync: tauri::State<'_, SyncEngineState>,
     lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<AuthStatusDto, String> {
-    lock.require_unlocked()?;
+    host.require_unlocked()?;
     let (token, server_url, allow_local_http, device_name) = {
         let mut g = auth.ram.lock().map_err(|_| "Auth lock error".to_string())?;
         let Some(ref pending) = g.pending_mfa else {
@@ -387,11 +443,9 @@ pub(crate) async fn auth_verify_totp(
         refresh_token: String,
         expires_in: i64,
     }
-    let data: TotpLoginResp = resp
-        .json()
-        .await
-        .map_err(|_| "Invalid 2FA response".to_string())?;
+    let data: TotpLoginResp = read_bounded_auth_json(resp, "Invalid 2FA response").await?;
 
+    clear_prior_session_if_switched(&host, &auth, &sync, &data.account.account_id, &server_url);
     auth.set_session_tokens(
         &data.account.account_id,
         &data.device_id,
@@ -420,17 +474,20 @@ pub(crate) async fn auth_logout(
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
     sync: tauri::State<'_, SyncEngineState>,
-    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<(), String> {
-    lock.require_unlocked()?;
+    host.require_unlocked()?;
     let acct = host.with_store(|s| s.get_sync_account_state())?;
     if let Some(ref st) = acct {
-        let (access_opt, refresh_opt) = auth
+        let (access_opt, mut refresh_opt) = auth
             .ram
             .lock()
             .ok()
             .map(|g| (g.access_token.clone(), g.refresh_token.clone()))
             .unwrap_or((None, None));
+        // Fall back to OS keychain refresh token after restart so server session is revoked!
+        if refresh_opt.is_none() {
+            refresh_opt = crate::auth::keychain_load_refresh(&st.account_id, &st.device_id);
+        }
         if let Ok(client) = build_guarded_client(&st.server_url, st.using_local_http) {
             let url = format!("{}/v1/auth/logout", st.server_url.trim_end_matches('/'));
             let mut req = client.post(&url);
@@ -443,16 +500,8 @@ pub(crate) async fn auth_logout(
             };
             let _ = req.json(&body).send().await;
         }
-        auth.clear_ram_and_keychain(Some(&st.account_id), Some(&st.device_id));
-        sync.clear_key_and_state(Some(&st.account_id));
-    } else {
-        auth.clear_ram_and_keychain(None, None);
-        sync.clear_key_and_state(None);
     }
-    host.with_store(|s| {
-        s.clear_sync_account_state()?;
-        s.clear_sync_state()
-    })
+    clear_local_session(&host, &auth, &sync)
 }
 
 async fn require_authed_token(
@@ -475,12 +524,7 @@ async fn require_authed_token(
     {
         Ok(tok) => Ok((st, tok)),
         Err(AuthTokenError::SessionRevoked) => {
-            sync.clear_key_and_state(Some(&st.account_id));
-            let _ = host.with_store(|s| {
-                let _ = s.clear_sync_account_state();
-                let _ = s.clear_sync_state();
-                Ok(())
-            });
+            let _ = clear_local_session(host, auth, sync);
             Err("Session revoked — please sign in again".to_string())
         }
         Err(AuthTokenError::NeedsReauth) => Err("Please sign in again".to_string()),
@@ -613,13 +657,15 @@ pub(crate) async fn auth_revoke_device(
     sync: tauri::State<'_, SyncEngineState>,
     lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<AuthStatusDto, String> {
-    lock.require_unlocked()?;
+    host.require_unlocked()?;
+    let clean_device_id = Uuid::parse_str(device_id.trim())
+        .map_err(|_| "Invalid device ID.".to_string())?
+        .to_string();
     let (st, token) = require_authed_token(&host, &auth, &sync).await?;
     let client = build_guarded_client(&st.server_url, st.using_local_http)?;
     let url = format!(
-        "{}/v1/auth/devices/{}",
+        "{}/v1/auth/devices/{clean_device_id}",
         st.server_url.trim_end_matches('/'),
-        device_id.trim()
     );
     let resp = client
         .delete(&url)
@@ -630,13 +676,8 @@ pub(crate) async fn auth_revoke_device(
     if !resp.status().is_success() {
         return Err(extract_server_error(resp, "Could not revoke device").await);
     }
-    if device_id.trim() == st.device_id {
-        auth.clear_ram_and_keychain(Some(&st.account_id), Some(&st.device_id));
-        sync.clear_key_and_state(Some(&st.account_id));
-        host.with_store(|s| {
-            s.clear_sync_account_state()?;
-            s.clear_sync_state()
-        })?;
+    if clean_device_id == st.device_id {
+        clear_local_session(&host, &auth, &sync)?;
     }
     build_auth_status(&host, &auth, &lock)
 }
@@ -751,14 +792,18 @@ pub(crate) async fn local_lock_disable(
 
 #[tauri::command]
 pub(crate) fn local_lock_lock_now(
+    app: AppHandle,
     host: tauri::State<'_, HostState>,
-    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<(), String> {
-    lock.require_unlocked()?;
+    host.require_unlocked()?;
     if host.with_store(|s| s.get_local_app_lock())?.is_none() {
         return Err("Local App Lock is not enabled".to_string());
     }
-    lock.set_locked(true);
+    // Set locked = true FIRST so no concurrent *_browser_open can race in,
+    // then close Research & Calibre webviews (ignoring close errors so lock never fails open).
+    host.set_locked(true);
+    let _ = crate::research_browser::close_research_browser(&app);
+    let _ = crate::calibre_browser::close_calibre_browser(&app);
     Ok(())
 }
 
@@ -767,12 +812,11 @@ pub(crate) async fn local_lock_unlock(
     app: AppHandle,
     passphrase: String,
     host: tauri::State<'_, HostState>,
-    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<UnlockOutcomeDto, String> {
     let existing = host
         .with_store_bypass_lock(|s| s.get_local_app_lock())?
         .ok_or_else(|| "Local App Lock is not enabled".to_string())?;
-    let outcome = lock.try_unlock(passphrase, existing.passphrase_hash).await;
+    let outcome = host.try_unlock(passphrase, existing.passphrase_hash).await;
     if outcome.unlocked {
         if let Some(runtime) = app.try_state::<crate::mcp::McpRuntime>() {
             if !runtime.is_running() {

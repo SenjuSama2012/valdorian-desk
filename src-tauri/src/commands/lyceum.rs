@@ -220,8 +220,7 @@ pub(crate) fn research_browser_set_visible(app: tauri::AppHandle, visible: bool,
 }
 
 #[tauri::command]
-pub(crate) fn research_browser_close(app: tauri::AppHandle, app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>) -> Result<(), String> {
-    app_lock.require_unlocked()?;
+pub(crate) fn research_browser_close(app: tauri::AppHandle) -> Result<(), String> {
     research_browser::close_research_browser(&app)
 }
 

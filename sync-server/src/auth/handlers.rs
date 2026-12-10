@@ -1,156 +1,25 @@
-use std::sync::Arc;
-
 use axum::{
     Json,
-    extract::{Path as AxumPath, Request, State},
-    http::{HeaderMap, HeaderValue, StatusCode, header},
-    middleware::Next,
+    extract::{Path as AxumPath, State},
+    http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
 use rusqlite::{OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use crate::config::ServerConfig;
 use crate::crypto::{
-    SecretKey32, ct_eq_str, decrypt_totp_secret, encrypt_totp_secret, generate_backup_codes,
-    generate_totp_enrollment, hash_password, hmac_backup_code, normalize_backup_code,
-    random_hex_token_32, sha256_hex, verify_password, verify_totp_with_step,
+    ct_eq_str, decrypt_totp_secret, encrypt_totp_secret, generate_backup_codes,
+    generate_totp_enrollment, hmac_backup_code, normalize_backup_code, random_hex_token_32,
+    sha256_hex, verify_totp_with_step,
 };
-use crate::db::{DbHandle, count_accounts, now_unix, prune_expired, record_audit};
+use crate::db::{count_accounts, now_unix, prune_expired, record_audit};
 
-pub const ACCESS_TTL_SECS: i64 = 900; // 15 minutes
-pub const REFRESH_TTL_SECS: i64 = 30 * 86_400; // 30 days
-pub const MFA_CHALLENGE_TTL_SECS: i64 = 300; // 5 minutes
-pub const TOTP_PENDING_TTL_SECS: i64 = 900; // 15 minutes
-
-#[derive(Clone)]
-pub struct AppState {
-    pub config: Arc<ServerConfig>,
-    pub db: DbHandle,
-    pub totp_key: SecretKey32,
-    pub backup_hmac_key: SecretKey32,
-    pub dummy_password_hash: Arc<String>,
-    pub argon2_sem: Arc<Semaphore>,
-}
-
-#[derive(Debug, Serialize)]
-pub struct ErrorBody {
-    pub error: String,
-}
-
-pub fn json_error(status: StatusCode, msg: impl Into<String>) -> Response {
-    (status, Json(ErrorBody { error: msg.into() })).into_response()
-}
-
-/// Rejects any browser `Origin` header on `/v1/*` routes (`403`) and sets `Cache-Control: no-store`.
-pub async fn security_headers_and_origin_guard(req: Request, next: Next) -> Response {
-    if req.headers().contains_key(header::ORIGIN) {
-        let mut resp = json_error(
-            StatusCode::FORBIDDEN,
-            "Cross-origin requests are not allowed",
-        );
-        resp.headers_mut().insert(
-            header::CACHE_CONTROL,
-            HeaderValue::from_static("no-store"),
-        );
-        return resp;
-    }
-    let mut resp = next.run(req).await;
-    resp.headers_mut().insert(
-        header::CACHE_CONTROL,
-        HeaderValue::from_static("no-store"),
-    );
-    resp
-}
-
-#[derive(Debug, Serialize)]
-pub struct HealthResp {
-    pub status: &'static str,
-    pub version: &'static str,
-}
-
-pub async fn health() -> Json<HealthResp> {
-    Json(HealthResp {
-        status: "ok",
-        version: env!("CARGO_PKG_VERSION"),
-    })
-}
-
-#[derive(Debug, Clone, Serialize)]
-pub struct AccountSummary {
-    pub account_id: String,
-    pub username: String,
-    pub is_owner: bool,
-    pub totp_enabled: bool,
-}
-
-#[derive(Debug, Clone)]
-pub struct AuthedSession {
-    pub account_id: String,
-    pub username: String,
-    pub is_owner: bool,
-    pub totp_enabled: bool,
-    pub device_id: String,
-}
-
-pub fn extract_bearer(headers: &HeaderMap) -> Option<String> {
-    let raw = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
-    let token = raw.strip_prefix("Bearer ")?.trim();
-    if token.len() == 64 && token.bytes().all(|b| b.is_ascii_hexdigit()) {
-        Some(token.to_ascii_lowercase())
-    } else {
-        None
-    }
-}
-
-pub async fn authenticate_bearer(
-    state: &AppState,
-    headers: &HeaderMap,
-) -> Result<AuthedSession, Response> {
-    let token = extract_bearer(headers)
-        .ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, "Unauthorized"))?;
-    let token_hash = sha256_hex(token.as_bytes());
-    let now = now_unix();
-
-    let session = state
-        .db
-        .exec(move |conn| {
-            let row = conn
-                .query_row(
-                    "SELECT ds.id, ds.account_id, a.username, a.is_owner, a.totp_enabled
-                     FROM device_sessions ds
-                     JOIN accounts a ON a.id = ds.account_id
-                     WHERE ds.access_token_hash = ?1
-                       AND ds.revoked_at IS NULL
-                       AND ds.access_expires_at > ?2",
-                    params![token_hash, now],
-                    |row| {
-                        Ok(AuthedSession {
-                            device_id: row.get(0)?,
-                            account_id: row.get(1)?,
-                            username: row.get(2)?,
-                            is_owner: row.get::<_, i64>(3)? != 0,
-                            totp_enabled: row.get::<_, i64>(4)? != 0,
-                        })
-                    },
-                )
-                .optional()
-                .map_err(|_| "Database error".to_string())?;
-            if let Some(ref s) = row {
-                let _ = conn.execute(
-                    "UPDATE device_sessions SET last_seen_at = ?1 WHERE id = ?2",
-                    params![now, s.device_id],
-                );
-            }
-            Ok(row)
-        })
-        .await
-        .map_err(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"))?;
-
-    session.ok_or_else(|| json_error(StatusCode::UNAUTHORIZED, "Unauthorized"))
-}
+use super::store::{AuthError, insert_device_session};
+use super::{
+    ACCESS_TTL_SECS, AccountSummary, AppState, MFA_CHALLENGE_TTL_SECS, REFRESH_TTL_SECS,
+    TOTP_PENDING_TTL_SECS, authenticate_bearer, extract_bearer, json_error,
+};
 
 fn normalize_and_validate_username(raw: &str) -> Result<String, &'static str> {
     let normalized = raw.trim().to_ascii_lowercase();
@@ -199,26 +68,19 @@ fn validate_platform(raw: &str) -> Result<String, &'static str> {
 }
 
 async fn run_argon2_hash(state: &AppState, password: String) -> Result<String, Response> {
-    let _permit = state
-        .argon2_sem
-        .acquire()
+    state
+        .auth_store()
+        .hash_password(password)
         .await
-        .map_err(|_| json_error(StatusCode::SERVICE_UNAVAILABLE, "Server busy"))?;
-    tokio::task::spawn_blocking(move || hash_password(&password))
-        .await
-        .map_err(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"))?
-        .map_err(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"))
+        .map_err(IntoResponse::into_response)
 }
 
 async fn run_argon2_verify(state: &AppState, password: String, hash: String) -> Result<bool, Response> {
-    let _permit = state
-        .argon2_sem
-        .acquire()
+    state
+        .auth_store()
+        .verify_password(password, hash)
         .await
-        .map_err(|_| json_error(StatusCode::SERVICE_UNAVAILABLE, "Server busy"))?;
-    tokio::task::spawn_blocking(move || verify_password(&password, &hash))
-        .await
-        .map_err(|_| json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"))
+        .map_err(IntoResponse::into_response)
 }
 
 fn lockout_duration_for_failures(new_failures: i64) -> Option<i64> {
@@ -391,26 +253,16 @@ pub async fn register(
                 }
             }
 
-            tx.execute(
-                "INSERT INTO device_sessions (
-                    id, account_id, device_name, platform,
-                    access_token_hash, access_expires_at,
-                    refresh_token_hash, refresh_expires_at,
-                    created_at, last_seen_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
-                params![
-                    device_id,
-                    account_id,
-                    device_name,
-                    platform,
-                    access_hash,
-                    now + ACCESS_TTL_SECS,
-                    refresh_hash,
-                    now + REFRESH_TTL_SECS,
-                    now
-                ],
-            )
-            .map_err(|_| "insert_session".to_string())?;
+            insert_device_session(
+                &tx,
+                &device_id,
+                &account_id,
+                &device_name,
+                &platform,
+                &access_hash,
+                &refresh_hash,
+                now,
+            )?;
 
             record_audit(&tx, "auth.register.ok", Some(&account_id), Some(&device_id), 201);
             prune_expired(&tx, now);
@@ -477,10 +329,10 @@ pub enum LoginResp {
 pub async fn login(State(state): State<AppState>, Json(req): Json<LoginReq>) -> Response {
     let username = match normalize_and_validate_username(&req.username) {
         Ok(u) => u,
-        Err(_) => return json_error(StatusCode::UNAUTHORIZED, "Invalid credentials"),
+        Err(_) => return AuthError::InvalidPassword.into_response(),
     };
     if req.password.is_empty() || req.password.len() > 128 {
-        return json_error(StatusCode::UNAUTHORIZED, "Invalid credentials");
+        return AuthError::InvalidPassword.into_response();
     }
     let device_name = match validate_device_name(&req.device_name) {
         Ok(d) => d,
@@ -545,7 +397,7 @@ pub async fn login(State(state): State<AppState>, Json(req): Json<LoginReq>) -> 
     };
 
     let Some(acct) = row_opt else {
-        return json_error(StatusCode::UNAUTHORIZED, "Invalid credentials");
+        return AuthError::InvalidPassword.into_response();
     };
     if is_locked || !verified {
         let acct_id = acct.id.clone();
@@ -575,7 +427,7 @@ pub async fn login(State(state): State<AppState>, Json(req): Json<LoginReq>) -> 
                 Ok(())
             })
             .await;
-        return json_error(StatusCode::UNAUTHORIZED, "Invalid credentials");
+        return AuthError::InvalidPassword.into_response();
     }
 
     if acct.totp_enabled {
@@ -640,26 +492,16 @@ pub async fn login(State(state): State<AppState>, Json(req): Json<LoginReq>) -> 
                 params![now, acct_id],
             )
             .map_err(|_| "reset_fails".to_string())?;
-            tx.execute(
-                "INSERT INTO device_sessions (
-                    id, account_id, device_name, platform,
-                    access_token_hash, access_expires_at,
-                    refresh_token_hash, refresh_expires_at,
-                    created_at, last_seen_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
-                params![
-                    dev_id_clone,
-                    acct_id,
-                    device_name,
-                    platform,
-                    access_hash,
-                    now + ACCESS_TTL_SECS,
-                    refresh_hash,
-                    now + REFRESH_TTL_SECS,
-                    now
-                ],
-            )
-            .map_err(|_| "insert_session".to_string())?;
+            insert_device_session(
+                &tx,
+                &dev_id_clone,
+                &acct_id,
+                &device_name,
+                &platform,
+                &access_hash,
+                &refresh_hash,
+                now,
+            )?;
             record_audit(&tx, "auth.login.ok", Some(&acct_id), Some(&dev_id_clone), 200);
             prune_expired(&tx, now);
             tx.commit().map_err(|_| "commit".to_string())?;
@@ -864,26 +706,16 @@ pub async fn login_totp(State(state): State<AppState>, Json(req): Json<LoginTotp
                 "UPDATE accounts SET failed_attempts = 0, locked_until = NULL, updated_at = ?1 WHERE id = ?2",
                 params![now, account_id],
             );
-            tx.execute(
-                "INSERT INTO device_sessions (
-                    id, account_id, device_name, platform,
-                    access_token_hash, access_expires_at,
-                    refresh_token_hash, refresh_expires_at,
-                    created_at, last_seen_at
-                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?9)",
-                params![
-                    dev_id_clone,
-                    account_id,
-                    device_name,
-                    platform,
-                    access_hash,
-                    now + ACCESS_TTL_SECS,
-                    refresh_hash,
-                    now + REFRESH_TTL_SECS,
-                    now
-                ],
-            )
-            .map_err(|_| "insert_session".to_string())?;
+            insert_device_session(
+                &tx,
+                &dev_id_clone,
+                &account_id,
+                &device_name,
+                &platform,
+                &access_hash,
+                &refresh_hash,
+                now,
+            )?;
             record_audit(&tx, "auth.totp.ok", Some(&account_id), Some(&dev_id_clone), 200);
             tx.commit().map_err(|_| "commit".to_string())?;
 
@@ -908,7 +740,7 @@ pub async fn login_totp(State(state): State<AppState>, Json(req): Json<LoginTotp
             }),
         )
             .into_response(),
-        Ok(None) => json_error(StatusCode::UNAUTHORIZED, "Invalid credentials"),
+        Ok(None) => AuthError::InvalidPassword.into_response(),
         Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"),
     }
 }
@@ -1191,7 +1023,7 @@ pub async fn totp_setup(
     }
     let now = now_unix();
     if locked_until.is_some_and(|u| u > now) {
-        return json_error(StatusCode::UNAUTHORIZED, "Invalid credentials");
+        return AuthError::InvalidPassword.into_response();
     }
 
     let ok = match run_argon2_verify(&state, req.current_password, pw_hash).await {
@@ -1223,7 +1055,7 @@ pub async fn totp_setup(
                 Ok(())
             })
             .await;
-        return json_error(StatusCode::UNAUTHORIZED, "Invalid credentials");
+        return AuthError::InvalidPassword.into_response();
     }
 
     let enrollment = match generate_totp_enrollment(&state.config.totp_issuer, &session.username) {
@@ -1446,7 +1278,7 @@ pub async fn totp_confirm(
         .into_response(),
         Ok(Err(ConfirmErr::Conflict)) => json_error(StatusCode::CONFLICT, "2FA is already enabled"),
         Ok(Err(ConfirmErr::BadReq(m))) => json_error(StatusCode::BAD_REQUEST, m),
-        Ok(Err(ConfirmErr::Unauth)) => json_error(StatusCode::UNAUTHORIZED, "Invalid credentials"),
+        Ok(Err(ConfirmErr::Unauth)) => AuthError::InvalidPassword.into_response(),
         Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"),
     }
 }
@@ -1497,7 +1329,7 @@ pub async fn totp_disable(
     };
     let now = now_unix();
     if locked_until.is_some_and(|u| u > now) {
-        return json_error(StatusCode::UNAUTHORIZED, "Invalid credentials");
+        return AuthError::InvalidPassword.into_response();
     }
 
     let pw_ok = match run_argon2_verify(&state, req.current_password, pw_hash).await {
@@ -1641,7 +1473,7 @@ pub async fn totp_disable(
         })
         .into_response(),
         Ok(Err(StatusCode::BAD_REQUEST)) => json_error(StatusCode::BAD_REQUEST, "2FA is not enabled"),
-        Ok(Err(_)) => json_error(StatusCode::UNAUTHORIZED, "Invalid credentials"),
+        Ok(Err(_)) => AuthError::InvalidPassword.into_response(),
         Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"),
     }
 }
@@ -1717,37 +1549,14 @@ pub async fn revoke_device(
         Ok(s) => s,
         Err(r) => return r,
     };
-    let acct_id = session.account_id.clone();
-    let actor_dev = session.device_id.clone();
-
-    let res = state
-        .db
-        .exec(move |conn| {
-            let now = now_unix();
-            let tx = conn
-                .transaction_with_behavior(TransactionBehavior::Immediate)
-                .map_err(|_| "tx".to_string())?;
-            let updated = tx
-                .execute(
-                    "UPDATE device_sessions SET revoked_at = ?1
-                     WHERE id = ?2 AND account_id = ?3 AND revoked_at IS NULL",
-                    params![now, target_device_id, acct_id],
-                )
-                .map_err(|_| "update".to_string())?;
-            if updated == 1 {
-                record_audit(&tx, "auth.device.revoked", Some(&acct_id), Some(&actor_dev), 204);
-                tx.commit().map_err(|_| "commit".to_string())?;
-                Ok(true)
-            } else {
-                Ok(false)
-            }
-        })
-        .await;
-
-    match res {
+    match state
+        .auth_store()
+        .revoke_device(session.account_id, session.device_id, target_device_id)
+        .await
+    {
         Ok(true) => StatusCode::NO_CONTENT.into_response(),
         Ok(false) => json_error(StatusCode::NOT_FOUND, "Device not found"),
-        Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"),
+        Err(err) => err.into_response(),
     }
 }
 
