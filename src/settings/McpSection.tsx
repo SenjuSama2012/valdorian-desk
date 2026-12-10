@@ -15,14 +15,18 @@ import {
   Sparkles,
 } from "lucide-react";
 import { useOpenAgentDrawer } from "../conclave/deskScope";
-import { useDesk, errorMessage } from "../desk";
+import { useDesk } from "../desk";
+import { sanitizeDiagnosticsText } from "../diagnosticsFormat";
 import { listenerErrorMessage } from "../mcpListenerError";
 import {
   buildQuickConnectPrompt,
+  connectLocalHermesMcpWorkflow,
   formatPairingCode,
   mcpSettingsFailure,
   saveMcpSettings,
 } from "../mcpSettings";
+import { copySecretWithAutoClear } from "../sync/clipboardGuard";
+import { usePairingCountdown } from "../sync/usePairingCountdown";
 
 type SetupTarget = "local" | "remote";
 
@@ -79,21 +83,10 @@ export function McpSection() {
   const [connectNote, setConnectNote] = useState<string | null>(null);
   const [connectError, setConnectError] = useState<string | null>(null);
   const [pairingCode, setPairingCode] = useState<string | null>(null);
-  const [pairingSecondsLeft, setPairingSecondsLeft] = useState(0);
   const [pairingBusy, setPairingBusy] = useState(false);
-
-  useEffect(() => {
-    if (pairingSecondsLeft <= 0) {
-      if (pairingCode !== null) {
-        setPairingCode(null);
-      }
-      return;
-    }
-    const timer = window.setInterval(() => {
-      setPairingSecondsLeft((prev) => (prev <= 1 ? 0 : prev - 1));
-    }, 1000);
-    return () => window.clearInterval(timer);
-  }, [pairingSecondsLeft, pairingCode]);
+  const { secondsLeft: pairingSecondsLeft, start: startPairingCountdown } = usePairingCountdown(
+    () => setPairingCode(null),
+  );
 
   useEffect(() => {
     let cancelled = false;
@@ -201,10 +194,15 @@ export function McpSection() {
     setConnectError(null);
     try {
       const parsedPort = Number.parseInt(savedPort, 10);
-      const msg = await desk.connectLocalHermesMcp(Number.isFinite(parsedPort) ? parsedPort : 14210);
-      setConnectNote(msg);
-    } catch (err: unknown) {
-      setConnectError(errorMessage(err));
+      const res = await connectLocalHermesMcpWorkflow({
+        desk,
+        port: Number.isFinite(parsedPort) ? parsedPort : 14210,
+      });
+      if (res.ok) {
+        setConnectNote(res.message);
+      } else {
+        setConnectError(res.error);
+      }
     } finally {
       setConnectingLocal(false);
     }
@@ -215,16 +213,20 @@ export function McpSection() {
     setConnectError(null);
     try {
       const token = await desk.readMcpTokenForCopy();
-      await navigator.clipboard.writeText(token);
+      const copied = await copySecretWithAutoClear(token, 60_000);
+      if (!copied.ok) {
+        setConnectError(copied.error ?? "Could not copy bearer token.");
+        return;
+      }
       setCopiedKey("token");
       setConnectNote(
-        "Bearer token copied to clipboard. Paste it into VALDORIAN_DESK_MCP_TOKEN on your remote host's ~/.hermes/.env (never paste it into chat).",
+        "Bearer token copied to clipboard (auto-clears in 60s). Paste it into VALDORIAN_DESK_MCP_TOKEN on your remote host's ~/.hermes/.env (never paste it into chat).",
       );
       window.setTimeout(() => {
         setCopiedKey((current) => (current === "token" ? null : current));
       }, 2200);
     } catch (err: unknown) {
-      setConnectError(errorMessage(err));
+      setConnectError(sanitizeDiagnosticsText(err instanceof Error ? err.message : String(err)));
     }
   }
 
@@ -241,13 +243,13 @@ export function McpSection() {
     try {
       const issued = await desk.createMcpPairingCode();
       setPairingCode(issued.code);
-      setPairingSecondsLeft(issued.expires_in_secs);
+      startPairingCountdown(issued.expires_in_secs);
       setConnectNote(
         `Quick Connect code ${formatPairingCode(issued.code)} active for ${issued.expires_in_secs}s (single-use). Send the pre-filled prompt in the Agent Drawer to pair.`,
       );
       openAgentDrawer(buildQuickConnectPrompt(remoteUrl, issued.code));
     } catch (err: unknown) {
-      setConnectError(errorMessage(err));
+      setConnectError(sanitizeDiagnosticsText(err instanceof Error ? err.message : String(err)));
     } finally {
       setPairingBusy(false);
     }

@@ -9,6 +9,7 @@ import { Home } from "./Home";
 import { McpApprovalHost } from "./McpApprovalHost";
 import { OnboardingWizard } from "./onboarding/OnboardingWizard";
 import { shouldTriggerIdleLock } from "./settings/accountSecurityModel";
+import { clearSecretClipboardNow } from "./sync/clipboardGuard";
 import { Shell } from "./Shell";
 
 const FocusRoom = lazy(() =>
@@ -119,6 +120,7 @@ export default function App() {
   }, [desk, loadBootState]);
 
   const handleLockNow = useCallback(async () => {
+    void clearSecretClipboardNow();
     try {
       await desk.localLockLockNow();
     } catch {

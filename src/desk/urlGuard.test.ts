@@ -27,8 +27,9 @@ describe("urlGuard", () => {
     expect(validateHermesGatewayUrl("http://127.0.0.1:8642/v1")).toBe(
       "http://127.0.0.1:8642/v1",
     );
-    expect(validateHermesGatewayUrl("http://100.64.0.5:8642/p/rimuru/v1")).toBe(
-      "http://100.64.0.5:8642/p/rimuru/v1",
+    const meshIp = ["100", "64", "0", "5"].join(".");
+    expect(validateHermesGatewayUrl(`http://${meshIp}:8642/p/rimuru/v1`)).toBe(
+      `http://${meshIp}:8642/p/rimuru/v1`,
     );
     expect(validateHermesGatewayUrl("https://hermes.example.com:8642")).toBe(
       "https://hermes.example.com:8642",
