@@ -507,7 +507,17 @@ pub(crate) async fn stream_scoped_turn(
     settle_talk_midnight(state, port.clone(), thread_id, midnight).await?;
     let port = port.ok_or_else(|| NOT_CONFIGURED.to_string())?;
     let prepared = state.with_store(|store| {
-        let thread = store.scoped_thread(thread_id)?;
+        let mut thread = store.scoped_thread(thread_id)?;
+        if thread
+            .hermes_session_id
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            let stable_session = format!("desk-drawer-{thread_id}-{}", unix_now());
+            thread = store.set_scoped_session(thread_id, &stable_session)?;
+        }
         if !skip_user_append {
             store.append_scoped_message(thread_id, "user", text)?;
         }
@@ -582,11 +592,21 @@ pub(crate) async fn stream_agent_chat(
         return Err("Say something.".to_string());
     }
     let prepared = state.with_store(|store| {
-        let agent = store
+        let mut agent = store
             .list_agents()?
             .into_iter()
             .find(|agent| agent.id == agent_id)
             .ok_or_else(|| format!("No agent with id {agent_id}"))?;
+        if agent
+            .hermes_session_id
+            .as_deref()
+            .map(str::trim)
+            .unwrap_or("")
+            .is_empty()
+        {
+            let stable_session = format!("desk-agent-{agent_id}-{}", unix_now());
+            agent = store.set_agent_session(agent_id, &stable_session)?;
+        }
         if !skip_user_append {
             store.append_agent_message(agent_id, "user", text)?;
         }

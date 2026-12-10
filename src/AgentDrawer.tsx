@@ -540,27 +540,37 @@ export function AgentDrawer({
       <FactionCorners paint={paint} />
 
       {/* Header */}
-      <header className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
-        <div className="flex min-w-0 items-center gap-2">
-          {custodes ? (
-            <CustodesCrest className="h-5 w-10 shrink-0 text-[var(--desk-gold)]" />
-          ) : (
-            <Bot size={16} strokeWidth={1.6} className="shrink-0 text-primary" aria-hidden="true" />
-          )}
-          <div className="min-w-0">
-            <h2
-              className={`truncate text-xs font-semibold text-foreground ${
-                custodes ? "custodes-masthead" : ""
-              }`}
-            >
-              {custodes ? "Vox-Link" : "Agent Drawer"}
-            </h2>
-            <p className="truncate text-[11px] text-muted-foreground">
-              {contextBadge} · {effectiveScope.scopeType}
-            </p>
+      <header className="flex flex-col gap-2 border-b border-border px-4 py-3">
+        <div className="flex items-start justify-between gap-2">
+          <div className="flex min-w-0 items-center gap-2">
+            {custodes ? (
+              <CustodesCrest className="h-5 w-10 shrink-0 text-[var(--desk-gold)]" />
+            ) : (
+              <Bot size={16} strokeWidth={1.6} className="shrink-0 text-primary" aria-hidden="true" />
+            )}
+            <div className="min-w-0">
+              <h2
+                className={`truncate text-xs font-semibold text-foreground ${
+                  custodes ? "custodes-masthead" : ""
+                }`}
+              >
+                {custodes ? "Vox-Link" : "Agent Drawer"}
+              </h2>
+              <p className="truncate text-[11px] text-muted-foreground">
+                {contextBadge} · {effectiveScope.scopeType}
+              </p>
+            </div>
           </div>
+          <button
+            type="button"
+            aria-label="Close Agent Drawer"
+            className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--desk-radius)] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            onClick={onClose}
+          >
+            <X size={15} strokeWidth={1.6} aria-hidden="true" />
+          </button>
         </div>
-        <div className="flex shrink-0 items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"
             title={
@@ -599,13 +609,14 @@ export function AgentDrawer({
                 return next;
               });
             }}
-            className={`inline-flex h-7 w-7 items-center justify-center rounded-[var(--desk-radius)] border transition-colors ${
+            className={`inline-flex h-7 items-center gap-1 rounded-[var(--desk-radius)] border px-2 text-[10px] transition-colors ${
               searchOpen
-                ? "border-primary/50 bg-primary/10 text-primary"
+                ? "border-primary/50 bg-primary/10 font-medium text-primary"
                 : "border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground"
             }`}
           >
-            <Search size={12} aria-hidden="true" />
+            <Search size={11} aria-hidden="true" />
+            <span>Search</span>
           </button>
           <button
             type="button"
@@ -615,7 +626,7 @@ export function AgentDrawer({
               onClose();
               void navigate("/chat");
             }}
-            className="inline-flex h-7 items-center gap-1 rounded-[var(--desk-radius)] border border-border bg-background px-2 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+            className="inline-flex h-7 items-center gap-1 rounded-[var(--desk-radius)] border border-border bg-background px-2 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
             <ExternalLink size={11} strokeWidth={1.6} aria-hidden="true" />
             <span>{custodes ? "Conclave" : "Chat"}</span>
@@ -626,17 +637,10 @@ export function AgentDrawer({
             aria-label="New session"
             disabled={busy || thread === null}
             onClick={() => void runNewSession()}
-            className="inline-flex h-7 w-7 items-center justify-center rounded-[var(--desk-radius)] border border-border bg-background text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
+            className="ml-auto inline-flex h-7 items-center gap-1 rounded-[var(--desk-radius)] border border-border bg-background px-2 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
           >
-            <RotateCcw size={13} strokeWidth={1.6} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            aria-label="Close Agent Drawer"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-[var(--desk-radius)] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
-            onClick={onClose}
-          >
-            <X size={15} strokeWidth={1.6} aria-hidden="true" />
+            <RotateCcw size={11} strokeWidth={1.6} aria-hidden="true" />
+            <span>New</span>
           </button>
         </div>
       </header>
@@ -1024,7 +1028,7 @@ export function AgentDrawer({
           <button
             type="button"
             onClick={scrollToBottom}
-            className="absolute right-4 bottom-3 inline-flex items-center gap-1 rounded-full border border-border bg-popover px-2.5 py-1 text-[11px] font-medium text-popover-foreground shadow-md hover:bg-accent"
+            className="absolute bottom-3 left-1/2 -translate-x-1/2 inline-flex items-center gap-1 rounded-full border border-border bg-popover px-3 py-1 text-[11px] font-medium text-popover-foreground shadow-md hover:bg-accent"
           >
             <ArrowDown size={11} aria-hidden="true" />
             <span>New output</span>

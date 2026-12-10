@@ -1390,7 +1390,7 @@ export function ChatRoom() {
               <button
                 type="button"
                 onClick={scrollToBottom}
-                className="absolute right-4 bottom-3 inline-flex items-center gap-1 rounded-full border border-border bg-popover px-2.5 py-1 text-[11px] font-medium text-popover-foreground shadow-md hover:bg-accent"
+                className="absolute bottom-3 left-1/2 -translate-x-1/2 inline-flex items-center gap-1 rounded-full border border-border bg-popover px-3 py-1 text-[11px] font-medium text-popover-foreground shadow-md hover:bg-accent"
               >
                 <ArrowDown size={11} aria-hidden="true" />
                 <span>New output</span>

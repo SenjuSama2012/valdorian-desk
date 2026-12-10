@@ -824,7 +824,7 @@ pub(crate) async fn hermes_respond_approval(
     let registry = state.active_runs();
     let now_ms = crate::turn_registry::now_unix_ms();
     let start = registry.begin_approval_response(&turn_id, &clean_run_id, &approval_id, now_ms)?;
-    let (endpoint, profile, env_path, target_key) = match start {
+    let (endpoint, profile, env_path, target_key, hermes_request_id) = match start {
         crate::turn_registry::ApprovalResponseStart::Expired {
             target_key,
             approval_id: expired_id,
@@ -847,7 +847,8 @@ pub(crate) async fn hermes_respond_approval(
             profile,
             env_path,
             target_key,
-        } => (endpoint, profile, env_path, target_key),
+            hermes_request_id,
+        } => (endpoint, profile, env_path, target_key, hermes_request_id),
     };
 
     let run_id_owned = clean_run_id.clone();
@@ -859,6 +860,7 @@ pub(crate) async fn hermes_respond_approval(
             env_path.as_deref(),
             &run_id_owned,
             &decision_owned,
+            hermes_request_id.as_deref(),
         )
     })
     .await;

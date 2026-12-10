@@ -19,6 +19,7 @@ const MAX_LIVE_TOOLS: usize = 64;
 pub(crate) struct PendingApprovalMeta {
     pub approval_id: String,
     pub run_id: String,
+    pub hermes_request_id: Option<String>,
     pub in_flight: bool,
     pub expires_at_ms: i64,
     pub payload: ApprovalRequestPayload,
@@ -58,6 +59,7 @@ pub(crate) enum ApprovalResponseStart {
         profile: Option<String>,
         env_path: Option<String>,
         target_key: String,
+        hermes_request_id: Option<String>,
     },
     Expired {
         target_key: String,
@@ -235,6 +237,7 @@ impl ActiveRunRegistry {
         &self,
         turn_id: &str,
         run_id: &str,
+        hermes_request_id: Option<String>,
         payload: ApprovalRequestPayload,
         expires_at_ms: i64,
     ) -> Result<(), String> {
@@ -253,12 +256,24 @@ impl ActiveRunRegistry {
         meta.pending_approval = Some(PendingApprovalMeta {
             approval_id: payload.approval_id.clone(),
             run_id: run_id.to_string(),
+            hermes_request_id,
             in_flight: false,
             expires_at_ms,
             payload,
         });
         meta.approval_wakeup.notify_one();
         Ok(())
+    }
+
+    pub(crate) fn clear_pending_approval_if_idle(&self, turn_id: &str) -> Option<String> {
+        let mut guard = self.inner.lock().ok()?;
+        let meta = guard.runs.get_mut(turn_id)?;
+        if meta.pending_approval.as_ref().is_some_and(|p| p.in_flight) {
+            return None;
+        }
+        let pending = meta.pending_approval.take()?;
+        meta.approval_wakeup.notify_one();
+        Some(pending.approval_id)
     }
 
     pub(crate) fn pending_approval_deadline(&self, turn_id: &str) -> Option<(String, i64, bool)> {
@@ -320,11 +335,13 @@ impl ActiveRunRegistry {
             });
         }
         pending.in_flight = true;
+        let hermes_request_id = pending.hermes_request_id.clone();
         Ok(ApprovalResponseStart::Ready {
             endpoint: meta.endpoint.clone(),
             profile: meta.profile.clone(),
             env_path: meta.env_path.clone(),
             target_key: meta.target_key.clone(),
+            hermes_request_id,
         })
     }
 

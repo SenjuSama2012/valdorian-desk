@@ -66,6 +66,7 @@ pub(crate) trait HermesPort: Send + Sync + 'static {
         _env_path: Option<&str>,
         _run_id: &str,
         _choice: &str,
+        _request_id: Option<&str>,
     ) -> Result<ApprovalDecisionResult, String> {
         Err("Approval response is not supported by this Hermes port.".to_string())
     }
@@ -742,6 +743,7 @@ impl HermesClient {
         env_path: Option<&str>,
         run_id: &str,
         choice: &str,
+        request_id: Option<&str>,
     ) -> Result<ApprovalDecisionResult, String> {
         if choice != "once" && choice != "deny" {
             return Err("Invalid approval decision".to_string());
@@ -750,12 +752,16 @@ impl HermesClient {
         let v1_base = validate_agent_endpoint(endpoint)?;
         let token = self.bearer_for_parts(&v1_base, profile, env_path)?;
         let url = format!("{}/runs/{clean_run_id}/approval", v1_base.trim_end_matches('/'));
+        let payload = match request_id.map(str::trim).filter(|id| !id.is_empty()) {
+            Some(req_id) => json!({ "choice": choice, "request_id": req_id }),
+            None => json!({ "choice": choice }),
+        };
         let response = self
             .http
             .post(&url)
             .timeout(std::time::Duration::from_secs(15))
             .bearer_auth(&token)
-            .json(&json!({ "choice": choice }))
+            .json(&payload)
             .send()
             .map_err(|err| redact_and_cap_error(&err.to_string()))?;
         let status = response.status();
@@ -781,6 +787,31 @@ impl HermesClient {
             status,
             &body,
         ))
+    }
+
+    /// Best-effort poll of `GET /v1/runs/{run_id}` to surface pending approvals (or detect
+    /// external resolution on Hermes Desktop) even when SSE control frames are not emitted.
+    async fn poll_run_status(
+        &self,
+        endpoint: &str,
+        token: &str,
+        run_id: &str,
+    ) -> Option<serde_json::Value> {
+        let clean_run_id = validate_run_id(run_id).ok()?;
+        let url = format!("{}/runs/{clean_run_id}", endpoint.trim_end_matches('/'));
+        let resp = self
+            .stream_http
+            .get(&url)
+            .timeout(std::time::Duration::from_secs(3))
+            .bearer_auth(token)
+            .send()
+            .await
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let text = read_capped_body_async(resp, MAX_ERROR_BODY_BYTES).await.ok()?;
+        serde_json::from_str::<serde_json::Value>(&text).ok()
     }
 
     /// Best-effort graceful server-side stop for an active Hermes run.
@@ -924,6 +955,9 @@ impl HermesClient {
             .unwrap_or(fallback_wakeup);
         let mut idle_deadline =
             tokio::time::Instant::now() + std::time::Duration::from_secs(STREAM_IDLE_TIMEOUT_SECS);
+        let mut run_poll_interval = tokio::time::interval(std::time::Duration::from_secs(2));
+        run_poll_interval.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        run_poll_interval.tick().await;
 
         loop {
             if turn_stopped(cancel) {
@@ -945,6 +979,7 @@ impl HermesClient {
             } else {
                 idle_deadline
             };
+            let poll_run_id = acc.current_run_id();
 
             let chunk = tokio::select! {
                 biased;
@@ -955,6 +990,20 @@ impl HermesClient {
                 () = approval_wakeup.notified() => {
                     idle_deadline = tokio::time::Instant::now()
                         + std::time::Duration::from_secs(STREAM_IDLE_TIMEOUT_SECS);
+                    continue;
+                }
+                _ = run_poll_interval.tick(), if poll_run_id.is_some() => {
+                    if let Some(ref rid) = poll_run_id {
+                        if let Some(status_json) = self.poll_run_status(&endpoint, &token, rid).await {
+                            reconcile_polled_run_status(
+                                &status_json,
+                                rid,
+                                &mut acc,
+                                on_event,
+                                &mut idle_deadline,
+                            )?;
+                        }
+                    }
                     continue;
                 }
                 () = tokio::time::sleep_until(wait_until) => {
@@ -1328,6 +1377,8 @@ struct StreamAccumulator {
     bound_run_id: Option<String>,
     content: String,
     content_capped: bool,
+    needs_section_break: bool,
+    seen_approval_requests: Vec<String>,
     reasoning: String,
     reasoning_capped: bool,
     tool_calls: Vec<focus_core::PersistedToolCall>,
@@ -1344,6 +1395,8 @@ impl StreamAccumulator {
             bound_run_id: None,
             content: String::new(),
             content_capped: false,
+            needs_section_break: false,
+            seen_approval_requests: Vec::new(),
             reasoning: String::new(),
             reasoning_capped: false,
             tool_calls: Vec::new(),
@@ -1486,7 +1539,10 @@ fn drain_sse_bytes(
         let Ok(value) = serde_json::from_str::<serde_json::Value>(&data) else {
             continue;
         };
-        match event_name.as_deref() {
+        let effective_event = event_name
+            .as_deref()
+            .or_else(|| value.get("event").and_then(|v| v.as_str()));
+        match effective_event {
             Some("approval.request") => {
                 apply_approval_request(&value, acc, on_event)?;
             }
@@ -1557,6 +1613,17 @@ fn apply_completion(
     }
     if let Some(text) = delta.get("content").and_then(|item| item.as_str()) {
         if !text.is_empty() && !acc.content_capped {
+            if acc.needs_section_break
+                && !acc.content.trim_end().is_empty()
+                && !text.trim().is_empty()
+            {
+                let divider = "\n\n---\n\n";
+                if acc.content.len().saturating_add(divider.len()) <= MAX_CONTENT_BYTES {
+                    acc.content.push_str(divider);
+                    on_event(StreamEvent::simple(StreamKind::Delta, divider.to_string()));
+                }
+                acc.needs_section_break = false;
+            }
             let remaining = MAX_CONTENT_BYTES.saturating_sub(acc.content.len());
             if remaining == 0 {
                 acc.content_capped = true;
@@ -1632,15 +1699,26 @@ fn apply_tool_progress(
         _ => "running",
     }
     .to_string();
+    let trimmed_content = acc.content.trim_end();
+    if !trimmed_content.is_empty()
+        && matches!(
+            trimmed_content.chars().last(),
+            Some('.' | '!' | '?' | ':' | '\n' | '`' | ')' | ']')
+        )
+    {
+        acc.needs_section_break = true;
+    }
     let call_id = value
-        .get("call_id")
+        .get("toolCallId")
+        .or_else(|| value.get("call_id"))
         .or_else(|| value.get("id"))
         .and_then(|v| v.as_str())
         .filter(|s| !s.trim().is_empty())
         .map(str::to_string)
         .unwrap_or_else(|| format!("tool:{name}:{}", acc.tool_calls.len()));
     let summary_raw = value
-        .get("summary")
+        .get("label")
+        .or_else(|| value.get("summary"))
         .or_else(|| value.get("output"))
         .or_else(|| value.get("args"))
         .and_then(|v| {
@@ -1670,7 +1748,8 @@ fn apply_status(
     on_event: &(dyn Fn(StreamEvent) + Send + Sync),
 ) {
     let text = value
-        .get("message")
+        .get("text")
+        .or_else(|| value.get("message"))
         .or_else(|| value.get("status"))
         .or_else(|| value.get("phase"))
         .and_then(|v| v.as_str())
@@ -1679,6 +1758,82 @@ fn apply_status(
     if !text.is_empty() {
         on_event(StreamEvent::simple(StreamKind::Status, text));
     }
+}
+
+fn extract_polled_approval(
+    status_json: &serde_json::Value,
+    run_id: &str,
+) -> Option<serde_json::Value> {
+    if let Some(controls) = status_json.get("pending_controls").and_then(|v| v.as_array()) {
+        for item in controls {
+            if item.get("kind").and_then(|v| v.as_str()) == Some("approval") {
+                let mut obj = item.as_object().cloned().unwrap_or_default();
+                obj.entry("run_id".to_string())
+                    .or_insert_with(|| serde_json::Value::String(run_id.to_string()));
+                return Some(serde_json::Value::Object(obj));
+            }
+        }
+    }
+    if let Some(approval) = status_json.get("approval").filter(|v| v.is_object()) {
+        let mut obj = approval.as_object().cloned().unwrap_or_default();
+        obj.entry("run_id".to_string())
+            .or_insert_with(|| serde_json::Value::String(run_id.to_string()));
+        return Some(serde_json::Value::Object(obj));
+    }
+    None
+}
+
+fn reconcile_polled_run_status(
+    status_json: &serde_json::Value,
+    run_id: &str,
+    acc: &mut StreamAccumulator,
+    on_event: &(dyn Fn(StreamEvent) + Send + Sync),
+    idle_deadline: &mut tokio::time::Instant,
+) -> Result<(), String> {
+    let has_pending_in_desk = acc
+        .turn_ctx
+        .as_ref()
+        .and_then(|ctx| ctx.registry.pending_approval_deadline(&ctx.turn_id))
+        .is_some();
+
+    if let Some(approval_val) = extract_polled_approval(status_json, run_id) {
+        *idle_deadline =
+            tokio::time::Instant::now() + std::time::Duration::from_secs(STREAM_IDLE_TIMEOUT_SECS);
+        if has_pending_in_desk {
+            return Ok(());
+        }
+        let req_key = approval_val
+            .get("request_id")
+            .or_else(|| approval_val.get("prompt_id"))
+            .and_then(|v| v.as_str())
+            .map(str::trim)
+            .filter(|s| !s.is_empty());
+        if let Some(key) = req_key {
+            if acc.seen_approval_requests.iter().any(|seen| seen == key) {
+                return Ok(());
+            }
+        }
+        apply_approval_request(&approval_val, acc, on_event)?;
+        return Ok(());
+    }
+
+    // If Desk is holding an approval card but Hermes's canonical run projection no longer has
+    // any pending approval (e.g. answered on Hermes Desktop), dismiss the stale card cleanly.
+    if has_pending_in_desk
+        && status_json.get("status").and_then(|v| v.as_str()) != Some("waiting_for_approval")
+    {
+        if let Some(ref ctx) = acc.turn_ctx {
+            if let Some(cleared_id) = ctx.registry.clear_pending_approval_if_idle(&ctx.turn_id) {
+                on_event(StreamEvent::approval_resolved(
+                    cleared_id,
+                    "external".to_string(),
+                ));
+                *idle_deadline = tokio::time::Instant::now()
+                    + std::time::Duration::from_secs(STREAM_IDLE_TIMEOUT_SECS);
+            }
+        }
+    }
+    Ok(())
 }
 
 fn apply_approval_request(
@@ -1716,8 +1871,24 @@ fn apply_approval_request(
         return Err(msg);
     }
 
+    let hermes_request_id = value
+        .get("request_id")
+        .or_else(|| value.get("prompt_id"))
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(ref req_id) = hermes_request_id {
+        if acc.seen_approval_requests.iter().any(|seen| seen == req_id) {
+            return Ok(());
+        }
+        if acc.seen_approval_requests.len() < 64 {
+            acc.seen_approval_requests.push(req_id.clone());
+        }
+    }
+
     let approval_id = generate_approval_id()?;
-    let timeout_secs = json_i64(value.get("timeout_secs"))
+    let timeout_secs = json_i64(value.get("timeout_secs").or_else(|| value.get("timeout_s")))
         .unwrap_or(DEFAULT_APPROVAL_TIMEOUT_SECS)
         .clamp(1, MAX_APPROVAL_WAIT_SECS);
     let expires_at_ms =
@@ -1774,10 +1945,13 @@ fn apply_approval_request(
     };
 
     if let Some(ref ctx) = acc.turn_ctx {
-        if let Err(err) =
-            ctx.registry
-                .register_pending_approval(&ctx.turn_id, &run_id, payload.clone(), expires_at_ms)
-        {
+        if let Err(err) = ctx.registry.register_pending_approval(
+            &ctx.turn_id,
+            &run_id,
+            hermes_request_id,
+            payload.clone(),
+            expires_at_ms,
+        ) {
             on_event(StreamEvent::error(err.clone()));
             return Err(err);
         }
@@ -2501,8 +2675,11 @@ impl HermesPort for HermesClient {
         env_path: Option<&str>,
         run_id: &str,
         choice: &str,
+        request_id: Option<&str>,
     ) -> Result<ApprovalDecisionResult, String> {
-        HermesClient::respond_approval(self, endpoint, profile, env_path, run_id, choice)
+        HermesClient::respond_approval(
+            self, endpoint, profile, env_path, run_id, choice, request_id,
+        )
     }
 
     fn stop_run(
@@ -3647,7 +3824,7 @@ mod probe_security_tests {
             expires_at_ms: now + 60_000,
         };
         registry
-            .register_pending_approval("turn-sec-1", "chatcmpl-sec", payload, now + 60_000)
+            .register_pending_approval("turn-sec-1", "chatcmpl-sec", None, payload, now + 60_000)
             .expect("register");
 
         // Snapshot includes pending approval for post-unlock re-hydration.
@@ -3717,19 +3894,142 @@ mod probe_security_tests {
         .expect("client");
 
         assert!(client
-            .respond_approval(&ok_ep, None, None, "chatcmpl-1", "always")
+            .respond_approval(&ok_ep, None, None, "chatcmpl-1", "always", None)
             .is_err());
         let ok = client
-            .respond_approval(&ok_ep, None, None, "chatcmpl-1", "once")
+            .respond_approval(&ok_ep, None, None, "chatcmpl-1", "once", Some("req-123"))
             .expect("200");
         assert_eq!(ok.status, "applied");
         assert_eq!(ok.choice, "once");
 
         let conflict_ep = spawn_approval("409 Conflict", r#"{"error":"already resolved"}"#);
         let expired = client
-            .respond_approval(&conflict_ep, None, None, "chatcmpl-1", "deny")
+            .respond_approval(&conflict_ep, None, None, "chatcmpl-1", "deny", None)
             .expect("409");
         assert_eq!(expired.status, "expired");
         assert_eq!(expired.choice, "expired");
+    }
+
+    #[test]
+    fn polled_run_status_surfaces_pending_controls_and_clears_on_external_resolve() {
+        use std::sync::Arc;
+        use serde_json::json;
+
+        let registry = Arc::new(crate::turn_registry::ActiveRunRegistry::default());
+        let (_guard, _cancel, wakeup) = registry
+            .begin_turn(
+                "turn-poll-1",
+                "drawer:7",
+                1,
+                "Zero-Two".to_string(),
+                "http://127.0.0.1:8642/v1".to_string(),
+                None,
+                None,
+            )
+            .expect("begin");
+        let turn_ctx = super::StreamTurnContext {
+            turn_id: "turn-poll-1".to_string(),
+            registry: Arc::clone(&registry),
+            approval_wakeup: wakeup,
+        };
+        let mut acc = super::StreamAccumulator::new(
+            "Zero-Two".to_string(),
+            "http://127.0.0.1:8642/v1".to_string(),
+            Some(turn_ctx),
+        );
+        acc.bind_run_id("chatcmpl-poll1").expect("bind");
+
+        let events = Arc::new(std::sync::Mutex::new(Vec::<super::StreamEvent>::new()));
+        let events_sink = Arc::clone(&events);
+        let on_event = move |ev: super::StreamEvent| {
+            events_sink.lock().expect("lock").push(ev);
+        };
+
+        let waiting = json!({
+            "run_id": "chatcmpl-poll1",
+            "status": "waiting_for_approval",
+            "pending_controls": [{
+                "kind": "approval",
+                "prompt_id": "req-abc-1",
+                "command": "rm -rf /tmp/demo",
+                "description": "Delete demo folder",
+                "choices": ["once", "session", "always", "deny"],
+                "timeout_s": 180
+            }]
+        });
+        let mut deadline = tokio::time::Instant::now();
+        super::reconcile_polled_run_status(
+            &waiting,
+            "chatcmpl-poll1",
+            &mut acc,
+            &on_event,
+            &mut deadline,
+        )
+        .expect("reconcile waiting");
+        // Second identical poll is a clean no-op (no duplicate approval event).
+        super::reconcile_polled_run_status(
+            &waiting,
+            "chatcmpl-poll1",
+            &mut acc,
+            &on_event,
+            &mut deadline,
+        )
+        .expect("reconcile repeat");
+
+        let recorded = events.lock().expect("lock");
+        assert_eq!(recorded.len(), 1);
+        assert_eq!(recorded[0].kind, super::StreamKind::ApprovalRequest);
+        let approval = recorded[0].approval.as_ref().expect("approval");
+        assert_eq!(approval.command, "rm -rf /tmp/demo");
+        assert_eq!(approval.choices, vec!["once".to_string(), "deny".to_string()]);
+        drop(recorded);
+
+        // External resolution (e.g. answered in Hermes Desktop) dismisses the card cleanly.
+        let running = json!({
+            "run_id": "chatcmpl-poll1",
+            "status": "running",
+            "pending_controls": []
+        });
+        super::reconcile_polled_run_status(
+            &running,
+            "chatcmpl-poll1",
+            &mut acc,
+            &on_event,
+            &mut deadline,
+        )
+        .expect("reconcile running");
+        let recorded = events.lock().expect("lock");
+        assert_eq!(recorded.len(), 2);
+        assert_eq!(recorded[1].kind, super::StreamKind::ApprovalResolved);
+        assert_eq!(recorded[1].approval_choice.as_deref(), Some("external"));
+    }
+
+    #[test]
+    fn tool_call_id_updates_in_place_and_inserts_narration_divider() {
+        use std::sync::Arc;
+
+        let mut acc = super::StreamAccumulator::new(
+            "Zero-Two".to_string(),
+            "http://127.0.0.1:8642/v1".to_string(),
+            None,
+        );
+        let events = Arc::new(std::sync::Mutex::new(Vec::<super::StreamEvent>::new()));
+        let sink = Arc::clone(&events);
+        let on_event = move |ev: super::StreamEvent| {
+            sink.lock().expect("lock").push(ev);
+        };
+
+        let mut buf = b"data: {\"id\":\"chatcmpl-div\",\"choices\":[{\"delta\":{\"content\":\"Checking boards...\"}}]}\n\n\
+event: hermes.tool.progress\n\
+data: {\"tool\":\"list_boards\",\"toolCallId\":\"tc-1\",\"label\":\"List boards\",\"status\":\"running\"}\n\n\
+event: hermes.tool.progress\n\
+data: {\"tool\":\"list_boards\",\"toolCallId\":\"tc-1\",\"status\":\"completed\"}\n\n\
+data: {\"id\":\"chatcmpl-div\",\"choices\":[{\"delta\":{\"content\":\"You have 4 boards.\"}}]}\n\n"
+            .to_vec();
+        assert!(super::drain_sse_bytes(&mut buf, &mut acc, &on_event).expect("drain"));
+        assert_eq!(acc.tool_calls.len(), 1);
+        assert_eq!(acc.tool_calls[0].id, "tc-1");
+        assert_eq!(acc.tool_calls[0].status, "ok");
+        assert_eq!(acc.content, "Checking boards...\n\n---\n\nYou have 4 boards.");
     }
 }
