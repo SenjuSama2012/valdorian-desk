@@ -102,7 +102,9 @@ pub(crate) async fn room_say(
     from_agent_id: Option<i64>,
     turn_id: String,
     on_event: tauri::ipc::Channel<hermes::AgentStreamPayload>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<coordinator::RoomSayOutcome, String> {
+    app_lock.require_unlocked()?;
     let port = hermes.port()?;
     let cancel = state.register_cancel(&turn_id)?;
     let publish = stream_publisher(app, on_event, turn_id.clone());
@@ -168,7 +170,9 @@ pub(crate) fn delete_agent(state: tauri::State<'_, HostState>, id: i64) -> Resul
 pub(crate) async fn probe_hermes_gateway(
     endpoint: String,
     env_path: Option<String>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<hermes::HermesGatewayProbe, String> {
+    app_lock.require_unlocked()?;
     tauri::async_runtime::spawn_blocking(move || {
         hermes::probe_gateway(&endpoint, env_path.as_deref())
     })
@@ -181,7 +185,9 @@ pub(crate) async fn probe_hermes_profile(
     endpoint: String,
     slug: String,
     env_path: Option<String>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<hermes::HermesProfileProbe, String> {
+    app_lock.require_unlocked()?;
     tauri::async_runtime::spawn_blocking(move || {
         hermes::probe_profile(&endpoint, &slug, env_path.as_deref())
     })
@@ -223,7 +229,9 @@ pub(crate) fn save_gateway_api_key(
     label: String,
     api_key: String,
     host_url: Option<String>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<String, String> {
+    app_lock.require_unlocked()?;
     save_peer_env_file(&label, &api_key, host_url.as_deref())
 }
 
@@ -368,7 +376,9 @@ fn save_peer_env_file_in(
 pub(crate) async fn hermes_list_agents(
     state: tauri::State<'_, HostState>,
     hermes: tauri::State<'_, HermesState>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<hermes::HermesAgentListing, String> {
+    app_lock.require_unlocked()?;
     let port = hermes.port()?;
     coordinator::list_agents(&state, port).await
 }
@@ -387,7 +397,9 @@ pub(crate) async fn agent_chat(
     hermes: tauri::State<'_, HermesState>,
     agent_id: i64,
     content: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<Vec<focus_core::AgentMessage>, String> {
+    app_lock.require_unlocked()?;
     let port = hermes.maybe_port()?;
     coordinator::agent_chat(&state, port, agent_id, content).await
 }
@@ -399,13 +411,16 @@ pub(crate) async fn hermes_send_message(
     hermes: tauri::State<'_, HermesState>,
     profile: String,
     message: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<String, String> {
+    app_lock.require_unlocked()?;
     let port = hermes.port()?;
     coordinator::send_message(&state, port, profile, message).await
 }
 
 #[tauri::command]
-pub(crate) async fn hermes_dry_run(hermes: tauri::State<'_, HermesState>) -> Result<String, String> {
+pub(crate) async fn hermes_dry_run(hermes: tauri::State<'_, HermesState>, app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>) -> Result<String, String> {
+    app_lock.require_unlocked()?;
     let port = hermes.port()?;
     coordinator::dry_run(port).await
 }
@@ -469,7 +484,9 @@ pub(crate) async fn stream_scoped_turn(
     midnight_opt_in: bool,
     tz_offset_seconds: i32,
     on_event: tauri::ipc::Channel<hermes::AgentStreamPayload>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<Vec<focus_core::ScopedMessage>, String> {
+    app_lock.require_unlocked()?;
     let port = hermes.maybe_port()?;
     let cancel = state.register_cancel(&turn_id)?;
     let publish = stream_publisher(app, on_event, turn_id.clone());
@@ -501,7 +518,9 @@ pub(crate) async fn stream_agent_chat(
     content: String,
     turn_id: String,
     on_event: tauri::ipc::Channel<hermes::AgentStreamPayload>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<Vec<focus_core::AgentMessage>, String> {
+    app_lock.require_unlocked()?;
     let port = hermes.port()?;
     let cancel = state.register_cancel(&turn_id)?;
     let publish = stream_publisher(app, on_event, turn_id.clone());
@@ -512,7 +531,8 @@ pub(crate) async fn stream_agent_chat(
 }
 
 #[tauri::command]
-pub(crate) fn cancel_agent_turn(state: tauri::State<'_, HostState>, turn_id: String) -> Result<(), String> {
+pub(crate) fn cancel_agent_turn(state: tauri::State<'_, HostState>, turn_id: String, app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>) -> Result<(), String> {
+    app_lock.require_unlocked()?;
     state.cancel_turn(&turn_id)
 }
 

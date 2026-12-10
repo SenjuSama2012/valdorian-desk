@@ -6,7 +6,7 @@ impl Store {
     pub fn list_board_groups(&self) -> Result<Vec<BoardGroup>, String> {
         let mut statement = self
             .conn
-            .prepare("SELECT id, name, position FROM board_groups ORDER BY position, id")
+            .prepare("SELECT id, name, position FROM board_groups WHERE deleted_at IS NULL ORDER BY position, id")
             .map_err(|err| err.to_string())?;
         let rows = statement
             .query_map([], |row| {
@@ -29,7 +29,7 @@ impl Store {
         let position: i64 = self
             .conn
             .query_row(
-                "SELECT COALESCE(MAX(position), -1) + 1 FROM board_groups",
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM board_groups WHERE deleted_at IS NULL",
                 [],
                 |row| row.get(0),
             )
@@ -42,9 +42,10 @@ impl Store {
             )
             .map_err(|err| err.to_string())?;
         let id = self.conn.last_insert_rowid();
+        self.maybe_enqueue_sync_upsert("board_group", id);
         self.conn
             .query_row(
-                "SELECT id, name, position FROM board_groups WHERE id = ?1",
+                "SELECT id, name, position FROM board_groups WHERE id = ?1 AND deleted_at IS NULL",
                 [id],
                 |row| {
                     Ok(BoardGroup {
@@ -64,6 +65,7 @@ impl Store {
                 "SELECT b.id, b.name, b.group_id, b.position
                  FROM boards b
                  LEFT JOIN board_groups g ON g.id = b.group_id
+                 WHERE b.deleted_at IS NULL
                  ORDER BY COALESCE(g.position, 0), COALESCE(g.id, 0), b.position, b.id",
             )
             .map_err(|err| err.to_string())?;
@@ -95,7 +97,7 @@ impl Store {
             None => self
                 .conn
                 .query_row(
-                    "SELECT id FROM board_groups ORDER BY position, id LIMIT 1",
+                    "SELECT id FROM board_groups WHERE deleted_at IS NULL ORDER BY position, id LIMIT 1",
                     [],
                     |row| row.get(0),
                 )
@@ -104,7 +106,7 @@ impl Store {
         let position: i64 = self
             .conn
             .query_row(
-                "SELECT COALESCE(MAX(position), -1) + 1 FROM boards WHERE group_id = ?1",
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM boards WHERE group_id = ?1 AND deleted_at IS NULL",
                 [group_id],
                 |row| row.get(0),
             )
@@ -117,7 +119,11 @@ impl Store {
             )
             .map_err(|err| err.to_string())?;
         let id = self.conn.last_insert_rowid();
+        self.maybe_enqueue_sync_upsert("board", id);
         self.seed_columns(id)?;
+        for col in self.list_columns(id)? {
+            self.maybe_enqueue_sync_upsert("board_column", col.id);
+        }
         self.board(id)
     }
 
@@ -131,10 +137,11 @@ impl Store {
             .execute(
                 "UPDATE boards
                  SET name = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                 WHERE id = ?2",
+                 WHERE id = ?2 AND deleted_at IS NULL",
                 params![name, id],
             )
             .map_err(|err| err.to_string())?;
+        self.maybe_enqueue_sync_upsert("board", id);
         self.board(id)
     }
 
@@ -151,10 +158,11 @@ impl Store {
             .execute(
                 "UPDATE board_groups
                  SET name = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                 WHERE id = ?2",
+                 WHERE id = ?2 AND deleted_at IS NULL",
                 params![name, id],
             )
             .map_err(|err| err.to_string())?;
+        self.maybe_enqueue_sync_upsert("board_group", id);
         self.list_board_groups()?
             .into_iter()
             .find(|group| group.id == id)
@@ -167,7 +175,7 @@ impl Store {
         let group_exists: i64 = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM board_groups WHERE id = ?1",
+                "SELECT COUNT(*) FROM board_groups WHERE id = ?1 AND deleted_at IS NULL",
                 [group_id],
                 |row| row.get(0),
             )
@@ -180,7 +188,7 @@ impl Store {
         let position: i64 = self
             .conn
             .query_row(
-                "SELECT COALESCE(MAX(position), -1) + 1 FROM boards WHERE group_id = ?1",
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM boards WHERE group_id = ?1 AND deleted_at IS NULL",
                 [group_id],
                 |row| row.get(0),
             )
@@ -252,6 +260,24 @@ impl Store {
                 self.conn
                     .execute("RELEASE copy_board", [])
                     .map_err(|err| err.to_string())?;
+                self.maybe_enqueue_sync_upsert("board", new_id);
+                for col in self.list_columns(new_id)? {
+                    self.maybe_enqueue_sync_upsert("board_column", col.id);
+                }
+                if self.is_sync_active() {
+                    let mut cstmt = self
+                        .conn
+                        .prepare("SELECT id FROM board_cards WHERE board_id = ?1 AND deleted_at IS NULL")
+                        .map_err(|err| err.to_string())?;
+                    let cids: Vec<i64> = cstmt
+                        .query_map([new_id], |r| r.get(0))
+                        .map_err(|err| err.to_string())?
+                        .filter_map(Result::ok)
+                        .collect();
+                    for cid in cids {
+                        self.maybe_enqueue_sync_upsert("board_card", cid);
+                    }
+                }
                 self.board(new_id)
             }
             Err(err) => {
@@ -268,7 +294,7 @@ impl Store {
             .prepare(
                 "SELECT column_id, lane, title, position, card_date, at_time, description, card_type,
                         completed_at, archived_at, diablo_marked_at, remind_minutes, reminded_at, cadence, assignee, priority
-                 FROM board_cards WHERE board_id = ?1 ORDER BY position, id",
+                 FROM board_cards WHERE board_id = ?1 AND deleted_at IS NULL ORDER BY position, id",
             )
             .map_err(|err| err.to_string())?;
         let rows = statement
@@ -302,7 +328,7 @@ impl Store {
         let group_exists: i64 = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM board_groups WHERE id = ?1",
+                "SELECT COUNT(*) FROM board_groups WHERE id = ?1 AND deleted_at IS NULL",
                 [group_id],
                 |row| row.get(0),
             )
@@ -323,6 +349,7 @@ impl Store {
                     params![group_id, position, board_id],
                 )
                 .map_err(|err| err.to_string())?;
+            self.maybe_enqueue_sync_upsert("board", *board_id);
         }
         if current.group_id != group_id {
             let left = self.group_board_ids(current.group_id)?;
@@ -334,6 +361,7 @@ impl Store {
                         params![position, board_id],
                     )
                     .map_err(|err| err.to_string())?;
+                self.maybe_enqueue_sync_upsert("board", *board_id);
             }
         }
         self.list_boards()
@@ -361,7 +389,7 @@ impl Store {
         let start: i64 = self
             .conn
             .query_row(
-                "SELECT COALESCE(MAX(position), -1) + 1 FROM boards WHERE group_id = ?1",
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM boards WHERE group_id = ?1 AND deleted_at IS NULL",
                 [home_id],
                 |row| row.get(0),
             )
@@ -383,10 +411,13 @@ impl Store {
                         params![home_id, position, board_id],
                     )
                     .map_err(|err| err.to_string())?;
+                self.maybe_enqueue_sync_upsert("board", *board_id);
             }
-            self.conn
-                .execute("DELETE FROM board_groups WHERE id = ?1", [id])
-                .map_err(|err| err.to_string())?;
+            if !self.maybe_soft_delete_sync_row("board_groups", "board_group", id)? {
+                self.conn
+                    .execute("DELETE FROM board_groups WHERE id = ?1", [id])
+                    .map_err(|err| err.to_string())?;
+            }
             Ok(())
         })();
         if let Err(err) = moved {
@@ -402,6 +433,27 @@ impl Store {
 
     pub fn delete_board(&self, id: i64) -> Result<Vec<Board>, String> {
         let _board = self.board(id)?;
+        if self.is_sync_active() {
+            let card_ids: Vec<i64> = {
+                let mut stmt = self
+                    .conn
+                    .prepare("SELECT id FROM board_cards WHERE board_id = ?1 AND deleted_at IS NULL")
+                    .map_err(|err| err.to_string())?;
+                stmt.query_map([id], |r| r.get(0))
+                    .map_err(|err| err.to_string())?
+                    .filter_map(Result::ok)
+                    .collect()
+            };
+            for cid in card_ids {
+                self.maybe_soft_delete_sync_row("board_cards", "board_card", cid)?;
+            }
+            let col_ids = self.column_ids(id)?;
+            for col_id in col_ids {
+                self.maybe_soft_delete_sync_row("board_columns", "board_column", col_id)?;
+            }
+            self.maybe_soft_delete_sync_row("boards", "board", id)?;
+            return self.list_boards();
+        }
         self.conn
             .execute("DELETE FROM board_cards WHERE board_id = ?1", [id])
             .map_err(|err| err.to_string())?;
@@ -420,7 +472,7 @@ impl Store {
             .conn
             .prepare(
                 "SELECT id, board_id, name, position
-                 FROM board_columns WHERE board_id = ?1 ORDER BY position, id",
+                 FROM board_columns WHERE board_id = ?1 AND deleted_at IS NULL ORDER BY position, id",
             )
             .map_err(|err| err.to_string())?;
         let rows = statement
@@ -453,10 +505,11 @@ impl Store {
             .map_err(|err| err.to_string())?;
         self.conn
             .execute(
-                "UPDATE board_cards SET lane = ?1 WHERE column_id = ?2",
+                "UPDATE board_cards SET lane = ?1 WHERE column_id = ?2 AND deleted_at IS NULL",
                 params![name, id],
             )
             .map_err(|err| err.to_string())?;
+        self.maybe_enqueue_sync_upsert("board_column", id);
         self.list_columns(column.board_id)
     }
 
@@ -478,6 +531,7 @@ impl Store {
                     params![position, column_id],
                 )
                 .map_err(|err| err.to_string())?;
+            self.maybe_enqueue_sync_upsert("board_column", *column_id);
         }
         self.list_columns(column.board_id)
     }
@@ -496,6 +550,7 @@ impl Store {
                 params![board_id, name, position],
             )
             .map_err(|err| err.to_string())?;
+        self.maybe_enqueue_sync_upsert("board_column", self.conn.last_insert_rowid());
         self.list_columns(board_id)
     }
 
@@ -504,7 +559,7 @@ impl Store {
         let occupied: i64 = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM board_cards WHERE column_id = ?1",
+                "SELECT COUNT(*) FROM board_cards WHERE column_id = ?1 AND deleted_at IS NULL",
                 [id],
                 |row| row.get(0),
             )
@@ -515,7 +570,7 @@ impl Store {
         let total: i64 = self
             .conn
             .query_row(
-                "SELECT COUNT(*) FROM board_columns WHERE board_id = ?1",
+                "SELECT COUNT(*) FROM board_columns WHERE board_id = ?1 AND deleted_at IS NULL",
                 [column.board_id],
                 |row| row.get(0),
             )
@@ -523,9 +578,11 @@ impl Store {
         if total <= 1 {
             return Err("A board keeps at least one column.".to_string());
         }
-        self.conn
-            .execute("DELETE FROM board_columns WHERE id = ?1", [id])
-            .map_err(|err| err.to_string())?;
+        if !self.maybe_soft_delete_sync_row("board_columns", "board_column", id)? {
+            self.conn
+                .execute("DELETE FROM board_columns WHERE id = ?1", [id])
+                .map_err(|err| err.to_string())?;
+        }
         self.list_columns(column.board_id)
     }
 
@@ -533,7 +590,7 @@ impl Store {
     fn group_board_ids(&self, group_id: i64) -> Result<Vec<i64>, String> {
         let mut statement = self
             .conn
-            .prepare("SELECT id FROM boards WHERE group_id = ?1 ORDER BY position, id")
+            .prepare("SELECT id FROM boards WHERE group_id = ?1 AND deleted_at IS NULL ORDER BY position, id")
             .map_err(|err| err.to_string())?;
         let rows = statement
             .query_map([group_id], |row| row.get(0))
@@ -545,7 +602,7 @@ impl Store {
     pub(super) fn board(&self, id: i64) -> Result<Board, String> {
         self.conn
             .query_row(
-                "SELECT id, name, group_id, position FROM boards WHERE id = ?1",
+                "SELECT id, name, group_id, position FROM boards WHERE id = ?1 AND deleted_at IS NULL",
                 [id],
                 |row| {
                     Ok(Board {
@@ -562,7 +619,7 @@ impl Store {
     pub(super) fn column(&self, id: i64) -> Result<BoardColumn, String> {
         self.conn
             .query_row(
-                "SELECT id, board_id, name, position FROM board_columns WHERE id = ?1",
+                "SELECT id, board_id, name, position FROM board_columns WHERE id = ?1 AND deleted_at IS NULL",
                 [id],
                 |row| {
                     Ok(BoardColumn {
@@ -581,7 +638,7 @@ impl Store {
         let mut statement = self
             .conn
             .prepare(
-                "SELECT id FROM board_columns WHERE board_id = ?1 ORDER BY position, id",
+                "SELECT id FROM board_columns WHERE board_id = ?1 AND deleted_at IS NULL ORDER BY position, id",
             )
             .map_err(|err| err.to_string())?;
         let rows = statement
@@ -595,7 +652,7 @@ impl Store {
     fn next_column_position(&self, board_id: i64) -> Result<i64, String> {
         self.conn
             .query_row(
-                "SELECT COALESCE(MAX(position), -1) + 1 FROM board_columns WHERE board_id = ?1",
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM board_columns WHERE board_id = ?1 AND deleted_at IS NULL",
                 [board_id],
                 |row| row.get(0),
             )

@@ -59,7 +59,8 @@ pub(crate) fn push_draft_to_board_column(
 }
 
 #[tauri::command]
-pub(crate) fn export_draft_markdown(app: tauri::AppHandle, path: String, content: String) -> Result<(), String> {
+pub(crate) fn export_draft_markdown(app: tauri::AppHandle, path: String, content: String, app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>) -> Result<(), String> {
+    app_lock.require_unlocked()?;
     let app_data_dir = app.path().app_data_dir().ok();
     library_files::write_markdown_file(&path, &content, app_data_dir.as_deref())
 }
@@ -68,7 +69,9 @@ pub(crate) fn export_draft_markdown(app: tauri::AppHandle, path: String, content
 #[tauri::command]
 pub(crate) fn vault_list_mounted(
     registry: tauri::State<'_, vaults::VaultRegistry>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<Vec<vaults::MountedVault>, String> {
+    app_lock.require_unlocked()?;
     registry.list()
 }
 
@@ -78,7 +81,9 @@ pub(crate) fn vault_mount(
     name: String,
     root_path: String,
     read_only: bool,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<vaults::MountedVault, String> {
+    app_lock.require_unlocked()?;
     registry.mount(&name, &root_path, read_only)
 }
 
@@ -87,7 +92,9 @@ pub(crate) fn vault_set_read_only(
     registry: tauri::State<'_, vaults::VaultRegistry>,
     vault_id: String,
     read_only: bool,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<vaults::MountedVault, String> {
+    app_lock.require_unlocked()?;
     registry.set_read_only(&vault_id, read_only)
 }
 
@@ -95,7 +102,9 @@ pub(crate) fn vault_set_read_only(
 pub(crate) fn vault_unmount(
     registry: tauri::State<'_, vaults::VaultRegistry>,
     vault_id: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<Vec<vaults::MountedVault>, String> {
+    app_lock.require_unlocked()?;
     registry.unmount(&vault_id)
 }
 
@@ -103,7 +112,9 @@ pub(crate) fn vault_unmount(
 pub(crate) async fn vault_list_files(
     registry: tauri::State<'_, vaults::VaultRegistry>,
     vault_id: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<Vec<vaults::VaultFileEntry>, String> {
+    app_lock.require_unlocked()?;
     let vault = registry.get(&vault_id)?;
     tauri::async_runtime::spawn_blocking(move || vaults::list_files_for_vault(&vault))
         .await
@@ -115,7 +126,9 @@ pub(crate) async fn vault_read_note(
     registry: tauri::State<'_, vaults::VaultRegistry>,
     vault_id: String,
     rel_path: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<vaults::VaultNoteContent, String> {
+    app_lock.require_unlocked()?;
     let vault = registry.get(&vault_id)?;
     tauri::async_runtime::spawn_blocking(move || vaults::read_note_for_vault(&vault, &rel_path))
         .await
@@ -129,7 +142,9 @@ pub(crate) async fn vault_write_note(
     rel_path: String,
     body: String,
     expected_mtime_ms: Option<u64>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<vaults::VaultNoteContent, String> {
+    app_lock.require_unlocked()?;
     let vault = registry.get(&vault_id)?;
     tauri::async_runtime::spawn_blocking(move || {
         vaults::write_note_for_vault(&vault, &rel_path, &body, expected_mtime_ms)
@@ -144,7 +159,9 @@ pub(crate) async fn vault_create_note(
     vault_id: String,
     rel_path: String,
     body: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<vaults::VaultNoteContent, String> {
+    app_lock.require_unlocked()?;
     let vault = registry.get(&vault_id)?;
     tauri::async_runtime::spawn_blocking(move || {
         vaults::create_note_for_vault(&vault, &rel_path, &body)
@@ -159,7 +176,9 @@ pub(crate) async fn vault_search_files(
     vault_id: String,
     query: String,
     limit: Option<usize>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<Vec<vaults::VaultSearchHit>, String> {
+    app_lock.require_unlocked()?;
     let vault = registry.get(&vault_id)?;
     let cap = limit.unwrap_or(50).min(200);
     tauri::async_runtime::spawn_blocking(move || vaults::search_files_for_vault(&vault, &query, cap))
@@ -175,7 +194,9 @@ pub(crate) fn research_browser_open(
     y: f64,
     width: f64,
     height: f64,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<String, String> {
+    app_lock.require_unlocked()?;
     research_browser::open_research_browser(&app, &url, x, y, width, height)
 }
 
@@ -186,17 +207,21 @@ pub(crate) fn research_browser_bounds(
     y: f64,
     width: f64,
     height: f64,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<(), String> {
+    app_lock.require_unlocked()?;
     research_browser::set_research_browser_bounds(&app, x, y, width, height)
 }
 
 #[tauri::command]
-pub(crate) fn research_browser_set_visible(app: tauri::AppHandle, visible: bool) -> Result<(), String> {
+pub(crate) fn research_browser_set_visible(app: tauri::AppHandle, visible: bool, app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>) -> Result<(), String> {
+    app_lock.require_unlocked()?;
     research_browser::set_research_browser_visible(&app, visible)
 }
 
 #[tauri::command]
-pub(crate) fn research_browser_close(app: tauri::AppHandle) -> Result<(), String> {
+pub(crate) fn research_browser_close(app: tauri::AppHandle, app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>) -> Result<(), String> {
+    app_lock.require_unlocked()?;
     research_browser::close_research_browser(&app)
 }
 

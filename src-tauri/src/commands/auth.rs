@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use focus_core::SyncAccountState;
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
@@ -53,7 +55,7 @@ fn build_auth_status(
     lock: &AppLockState,
 ) -> Result<AuthStatusDto, String> {
     let is_locked = lock.is_locked();
-    let local_lock = host.with_store(|s| s.get_local_app_lock())?;
+    let local_lock = host.with_store_bypass_lock(|s| s.get_local_app_lock())?;
     let local_lock_enabled = local_lock.is_some();
     let local_lock_timeout_secs = local_lock.as_ref().map(|r| r.idle_timeout_secs).unwrap_or(0);
 
@@ -123,7 +125,7 @@ fn build_auth_status(
 pub(crate) fn auth_get_status(
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<AuthStatusDto, String> {
     build_auth_status(&host, &auth, &lock)
 }
@@ -173,7 +175,7 @@ pub(crate) async fn auth_register(
     invite_code: Option<String>,
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<AuthStatusDto, String> {
     lock.require_unlocked()?;
     let (normalized, using_local_http) = validate_sync_server_url(&server_url, allow_local_http)?;
@@ -232,7 +234,7 @@ pub(crate) async fn auth_login(
     device_name: String,
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<LoginOutcomeDto, String> {
     lock.require_unlocked()?;
     let (normalized, using_local_http) = validate_sync_server_url(&server_url, allow_local_http)?;
@@ -333,7 +335,7 @@ pub(crate) async fn auth_verify_totp(
     code: String,
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<AuthStatusDto, String> {
     lock.require_unlocked()?;
     let (token, server_url, allow_local_http, device_name) = {
@@ -418,7 +420,7 @@ pub(crate) async fn auth_logout(
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
     sync: tauri::State<'_, SyncEngineState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<(), String> {
     lock.require_unlocked()?;
     let acct = host.with_store(|s| s.get_sync_account_state())?;
@@ -492,7 +494,7 @@ pub(crate) async fn auth_totp_begin(
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
     sync: tauri::State<'_, SyncEngineState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<TotpSetupDto, String> {
     lock.require_unlocked()?;
     let (st, token) = require_authed_token(&host, &auth, &sync).await?;
@@ -519,7 +521,7 @@ pub(crate) async fn auth_totp_confirm(
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
     sync: tauri::State<'_, SyncEngineState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<TotpConfirmDto, String> {
     lock.require_unlocked()?;
     let (mut st, token) = require_authed_token(&host, &auth, &sync).await?;
@@ -551,7 +553,7 @@ pub(crate) async fn auth_totp_disable(
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
     sync: tauri::State<'_, SyncEngineState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<AuthStatusDto, String> {
     lock.require_unlocked()?;
     let (mut st, token) = require_authed_token(&host, &auth, &sync).await?;
@@ -577,7 +579,7 @@ pub(crate) async fn auth_list_devices(
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
     sync: tauri::State<'_, SyncEngineState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<Vec<DeviceSessionDto>, String> {
     lock.require_unlocked()?;
     let (st, token) = require_authed_token(&host, &auth, &sync).await?;
@@ -609,7 +611,7 @@ pub(crate) async fn auth_revoke_device(
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
     sync: tauri::State<'_, SyncEngineState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<AuthStatusDto, String> {
     lock.require_unlocked()?;
     let (st, token) = require_authed_token(&host, &auth, &sync).await?;
@@ -645,7 +647,7 @@ pub(crate) async fn auth_create_invite(
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
     sync: tauri::State<'_, SyncEngineState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<InviteDto, String> {
     lock.require_unlocked()?;
     let (st, token) = require_authed_token(&host, &auth, &sync).await?;
@@ -672,7 +674,7 @@ pub(crate) async fn local_lock_enable(
     idle_timeout_secs: u64,
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<AuthStatusDto, String> {
     lock.require_unlocked()?;
     let hash = tokio::task::spawn_blocking(move || hash_local_passphrase(&passphrase))
@@ -688,11 +690,11 @@ pub(crate) async fn local_lock_change_passphrase(
     new_passphrase: String,
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<AuthStatusDto, String> {
     lock.require_unlocked()?;
     let existing = host
-        .with_store(|s| s.get_local_app_lock())?
+        .with_store_bypass_lock(|s| s.get_local_app_lock())?
         .ok_or_else(|| "Local App Lock is not enabled".to_string())?;
     let stored_hash = existing.passphrase_hash.clone();
     let ok = tokio::task::spawn_blocking(move || {
@@ -715,7 +717,7 @@ pub(crate) fn local_lock_update_timeout(
     idle_timeout_secs: u64,
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<AuthStatusDto, String> {
     lock.require_unlocked()?;
     host.with_store(|s| s.update_local_app_lock_timeout(idle_timeout_secs))?;
@@ -727,11 +729,11 @@ pub(crate) async fn local_lock_disable(
     current_passphrase: String,
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<AuthStatusDto, String> {
     lock.require_unlocked()?;
     let existing = host
-        .with_store(|s| s.get_local_app_lock())?
+        .with_store_bypass_lock(|s| s.get_local_app_lock())?
         .ok_or_else(|| "Local App Lock is not enabled".to_string())?;
     let stored_hash = existing.passphrase_hash.clone();
     let ok = tokio::task::spawn_blocking(move || {
@@ -750,7 +752,7 @@ pub(crate) async fn local_lock_disable(
 #[tauri::command]
 pub(crate) fn local_lock_lock_now(
     host: tauri::State<'_, HostState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<(), String> {
     lock.require_unlocked()?;
     if host.with_store(|s| s.get_local_app_lock())?.is_none() {
@@ -764,10 +766,10 @@ pub(crate) fn local_lock_lock_now(
 pub(crate) async fn local_lock_unlock(
     passphrase: String,
     host: tauri::State<'_, HostState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<UnlockOutcomeDto, String> {
     let existing = host
-        .with_store(|s| s.get_local_app_lock())?
+        .with_store_bypass_lock(|s| s.get_local_app_lock())?
         .ok_or_else(|| "Local App Lock is not enabled".to_string())?;
     Ok(lock.try_unlock(passphrase, existing.passphrase_hash).await)
 }
@@ -779,7 +781,7 @@ pub(crate) async fn sync_get_status(
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
     sync: tauri::State<'_, SyncEngineState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<SyncStatusDto, String> {
     lock.require_unlocked()?;
     if let Some(st) = host.with_store(|s| s.get_sync_account_state())? {
@@ -804,7 +806,7 @@ pub(crate) async fn sync_generate_recovery_key(
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
     sync: tauri::State<'_, SyncEngineState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<RecoveryKeyDto, String> {
     lock.require_unlocked()?;
     let st = host
@@ -830,7 +832,7 @@ pub(crate) async fn sync_import_recovery_key(
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
     sync: tauri::State<'_, SyncEngineState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<SyncStatusDto, String> {
     lock.require_unlocked()?;
     let st = host
@@ -867,7 +869,7 @@ pub(crate) async fn sync_now(
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
     sync: tauri::State<'_, SyncEngineState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<SyncStatusDto, String> {
     lock.require_unlocked()?;
     let app_dir = app
@@ -891,7 +893,7 @@ pub(crate) async fn sync_now(
 #[tauri::command]
 pub(crate) fn onboarding_get_state(
     host: tauri::State<'_, HostState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<OnboardingStateDto, String> {
     lock.require_unlocked()?;
     let row = host.with_store(|s| s.get_onboarding_state())?;
@@ -910,7 +912,7 @@ pub(crate) fn onboarding_get_state(
 pub(crate) fn onboarding_complete(
     app: AppHandle,
     host: tauri::State<'_, HostState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<OnboardingStateDto, String> {
     lock.require_unlocked()?;
     let row = host.with_store(|s| s.set_onboarding_completed(true))?;
@@ -930,7 +932,7 @@ pub(crate) fn onboarding_complete(
 pub(crate) fn onboarding_reset(
     app: AppHandle,
     host: tauri::State<'_, HostState>,
-    lock: tauri::State<'_, AppLockState>,
+    lock: tauri::State<'_, Arc<AppLockState>>,
 ) -> Result<OnboardingStateDto, String> {
     lock.require_unlocked()?;
     let row = host.with_store(|s| s.set_onboarding_completed(false))?;

@@ -1,6 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import type { SyncStatusDto } from "../desk/types";
 import {
+  buildHermesApiKeyPrompt,
+  buildSyncServerDockerSnippet,
+  buildSyncServerHermesPrompt,
   formatBytes,
   formatEpochSeconds,
   isLocalHttpCandidate,
@@ -117,5 +120,22 @@ describe("accountSecurityModel", () => {
     expect(formatEpochSeconds(0)).toBe("—");
     expect(formatEpochSeconds(-10)).toBe("—");
     expect(formatEpochSeconds(1_700_000_000).length).toBeGreaterThan(4);
+  });
+
+  test("builds safe Sync Server deploy snippet and Hermes prompt without secrets", () => {
+    const snippet = buildSyncServerDockerSnippet();
+    expect(snippet).toContain("git clone https://github.com/SenjuSama2012/valdorian-desk.git");
+    expect(snippet).toContain("docker compose up -d");
+    expect(snippet).toContain("bootstrap.token");
+
+    const prompt = buildSyncServerHermesPrompt();
+    expect(prompt).toContain("valdorian-sync");
+    expect(prompt).toContain("port 8742");
+    expect(prompt).toContain("do NOT print secrets in chat");
+    expect(prompt).toContain("fenced ```text code block");
+
+    const apiKeyPrompt = buildHermesApiKeyPrompt();
+    expect(apiKeyPrompt).toContain("API_SERVER_KEY");
+    expect(apiKeyPrompt).toContain("without printing the key in chat");
   });
 });

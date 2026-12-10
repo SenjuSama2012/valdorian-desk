@@ -153,3 +153,84 @@ fn onboarding_fresh_db_is_incomplete_and_toggles_cleanly() {
     assert!(!reset.completed);
     assert!(reset.completed_at.is_none());
 }
+
+#[test]
+fn live_mutators_enqueue_outbox_and_soft_delete_filters_reads() {
+    let path = temp_db_path("live-mutators");
+    let store = Store::open(&path).expect("open");
+
+    // Enable sync account
+    store
+        .set_sync_account_state(&SyncAccountState {
+            server_url: "https://sync.example.invalid".to_string(),
+            account_id: "acc-live".to_string(),
+            username: "alice".to_string(),
+            device_id: "dev-live".to_string(),
+            device_name: "Desk".to_string(),
+            is_owner: true,
+            totp_enabled: false,
+            using_local_http: false,
+            signed_in_at: "2026-12-09T00:00:00Z".to_string(),
+        })
+        .expect("set sync account");
+
+    // Backfill seeded defaults and clear outbox so we only observe live mutations
+    store.backfill_sync_ids("dev-live", true).expect("backfill");
+    let existing_ids: Vec<String> = store
+        .list_outbox_batch(200)
+        .expect("list")
+        .into_iter()
+        .map(|d| d.delta_id)
+        .collect();
+    store.ack_outbox_deltas(&existing_ids).expect("ack");
+    assert_eq!(store.count_outbox().expect("count"), 0);
+
+    // Live mutations across boards/cards, calendar, focus, writer, library
+    let board = store.list_boards().expect("boards").remove(0);
+    let col = store.list_columns(board.id).expect("cols").remove(0);
+    let card = store.add_board_card(board.id, col.id, "Sync card").expect("card");
+    store.update_board_card(card.id, "Sync card edited").expect("edit card");
+
+    let evt = store
+        .add_calendar_event("2026-12-10", "task", "Dentist", Some("10:00"))
+        .expect("cal");
+    let fl = store.add_focus_line("Deep work").expect("focus");
+    store.save_focus_sitting("Focus note").expect("sitting");
+    let draft = store.save_draft(None, "Synced Draft", "Body").expect("draft");
+    let book = store
+        .add_book_with_source("Book", "Author", "pdf", "/local/secret/book.pdf", "")
+        .expect("book");
+    let _note = store.add_book_note(book.id, "Great quote", "Ch 1").expect("note");
+
+    let batch = store.list_outbox_batch(50).expect("batch");
+    let types: Vec<&str> = batch.iter().map(|d| d.entity_type.as_str()).collect();
+    assert!(types.contains(&"board_card"));
+    assert!(types.contains(&"board_card_event"));
+    assert!(types.contains(&"calendar_event"));
+    assert!(types.contains(&"focus_line"));
+    assert!(types.contains(&"focus_sitting"));
+    assert!(types.contains(&"draft"));
+    assert!(types.contains(&"book"));
+    assert!(types.contains(&"note"));
+
+    // Verify books.source_path is never in any book payload
+    for d in batch.iter().filter(|d| d.entity_type == "book") {
+        let p = d.payload_json.as_deref().unwrap_or("");
+        assert!(!p.contains("source_path"), "source_path leaked in {p}");
+        assert!(!p.contains("/local/secret/book.pdf"), "local path leaked in {p}");
+    }
+
+    // Soft-delete draft & calendar event -> excluded from reads, delete delta enqueued
+    store.delete_draft(draft.id).expect("delete draft");
+    store.delete_calendar_event(evt.id).expect("delete cal");
+    store.delete_focus_line(fl.id).expect("delete focus");
+
+    assert!(store.list_drafts(None).expect("drafts").iter().all(|d| d.id != draft.id));
+    assert!(store.list_calendar_events().expect("cals").iter().all(|e| e.id != evt.id));
+    assert!(store.list_focus_lines().expect("lines").iter().all(|l| l.id != fl.id));
+
+    let after_del = store.list_outbox_batch(100).expect("after del");
+    assert!(after_del.iter().any(|d| d.entity_type == "draft" && d.op == "delete"));
+    assert!(after_del.iter().any(|d| d.entity_type == "calendar_event" && d.op == "delete"));
+    assert!(after_del.iter().any(|d| d.entity_type == "focus_line" && d.op == "delete"));
+}

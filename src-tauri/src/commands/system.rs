@@ -95,14 +95,16 @@ const DESK_LOST: &str = "the desk cannot be reached";
 
 /// The room that is open now.
 #[tauri::command]
-pub(crate) fn look(desk: tauri::State<'_, Mutex<Desk>>) -> Result<View, &'static str> {
+pub(crate) fn look(desk: tauri::State<'_, Mutex<Desk>>, app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>) -> Result<View, &'static str> {
+    app_lock.require_unlocked().map_err(|_| "App is locked")?;
     let desk = desk.lock().map_err(|_| DESK_LOST)?;
     Ok(View::of(&desk))
 }
 
 /// Clicks a door on the desk, then shows the room that opened.
 #[tauri::command]
-pub(crate) fn click(door: GlassDoor, desk: tauri::State<'_, Mutex<Desk>>) -> Result<View, &'static str> {
+pub(crate) fn click(door: GlassDoor, desk: tauri::State<'_, Mutex<Desk>>, app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>) -> Result<View, &'static str> {
+    app_lock.require_unlocked().map_err(|_| "App is locked")?;
     let mut desk = desk.lock().map_err(|_| DESK_LOST)?;
     desk.click(door.into());
     Ok(View::of(&desk))
@@ -110,7 +112,8 @@ pub(crate) fn click(door: GlassDoor, desk: tauri::State<'_, Mutex<Desk>>) -> Res
 
 /// Returns the desk to Home, then shows it.
 #[tauri::command]
-pub(crate) fn home(desk: tauri::State<'_, Mutex<Desk>>) -> Result<View, &'static str> {
+pub(crate) fn home(desk: tauri::State<'_, Mutex<Desk>>, app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>) -> Result<View, &'static str> {
+    app_lock.require_unlocked().map_err(|_| "App is locked")?;
     let mut desk = desk.lock().map_err(|_| DESK_LOST)?;
     desk.home();
     Ok(View::of(&desk))
@@ -443,26 +446,32 @@ async fn download_update(
 }
 
 #[tauri::command]
-pub(crate) fn update_status(app: tauri::AppHandle) -> UpdateStatusInfo {
+pub(crate) fn update_status(
+    app: tauri::AppHandle,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<UpdateStatusInfo, String> {
+    app_lock.require_unlocked()?;
     let appimage = current_appimage_path();
     let rollback_available = appimage
         .as_deref()
         .map(|path| rollback_path_for(path).exists())
         .unwrap_or(false);
     let env_override = std::env::var(UPDATE_URL_ENV).ok();
-    UpdateStatusInfo {
+    Ok(UpdateStatusInfo {
         version: app.package_info().version.to_string(),
         default_url: resolve_default_update_url(env_override.as_deref()),
         appimage_path: appimage.map(|path| path.display().to_string()),
         rollback_available,
-    }
+    })
 }
 
 #[tauri::command]
 pub(crate) async fn check_for_update(
     app: tauri::AppHandle,
     url: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<Option<UpdateOffer>, String> {
+    app_lock.require_unlocked()?;
     offer_update(app, url).await
 }
 
@@ -471,7 +480,9 @@ pub(crate) async fn install_update(
     app: tauri::AppHandle,
     diag: tauri::State<'_, diagnostics::DiagnosticsLog>,
     url: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<(), String> {
+    app_lock.require_unlocked()?;
     download_update(app, diag.inner(), url).await
 }
 
@@ -479,7 +490,9 @@ pub(crate) async fn install_update(
 pub(crate) fn rollback_update(
     app: tauri::AppHandle,
     diag: tauri::State<'_, diagnostics::DiagnosticsLog>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<(), String> {
+    app_lock.require_unlocked()?;
     let appimage = current_appimage_path()
         .ok_or_else(|| "Rollback is only available when running from an installed AppImage.".to_string())?;
     restore_appimage_rollback(&appimage)?;
@@ -497,13 +510,16 @@ pub(crate) async fn mcp_approve(
     app: tauri::AppHandle,
     hermes: tauri::State<'_, HermesState>,
     proposal_id: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<serde_json::Value, String> {
+    app_lock.require_unlocked()?;
     let port = hermes.maybe_port()?;
     mcp::approve_from_app(app, port, proposal_id).await
 }
 
 #[tauri::command]
-pub(crate) fn mcp_deny(app: tauri::AppHandle, proposal_id: String) -> Result<serde_json::Value, String> {
+pub(crate) fn mcp_deny(app: tauri::AppHandle, proposal_id: String, app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>) -> Result<serde_json::Value, String> {
+    app_lock.require_unlocked()?;
     mcp::deny_from_app(&app, &proposal_id)
 }
 
@@ -522,35 +538,49 @@ pub(crate) fn set_desk_settings(
 }
 
 #[tauri::command]
-pub(crate) async fn rebind_mcp_listener(app: tauri::AppHandle) -> Result<(), String> {
+pub(crate) async fn rebind_mcp_listener(app: tauri::AppHandle, app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>) -> Result<(), String> {
+    app_lock.require_unlocked()?;
     mcp::rebind(&app).await
 }
 
 #[tauri::command]
-pub(crate) fn mcp_listener_error(runtime: tauri::State<'_, mcp::McpRuntime>) -> Option<String> {
-    runtime.peek_error()
+pub(crate) fn mcp_listener_error(
+    runtime: tauri::State<'_, mcp::McpRuntime>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<Option<String>, String> {
+    app_lock.require_unlocked()?;
+    Ok(runtime.peek_error())
 }
 
 #[tauri::command]
-pub(crate) fn detect_mesh_bind_ips() -> Vec<String> {
-    mcp::detect_local_mesh_ips()
+pub(crate) fn detect_mesh_bind_ips(
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<Vec<String>, String> {
+    app_lock.require_unlocked()?;
+    Ok(mcp::detect_local_mesh_ips())
 }
 
 #[tauri::command]
-pub(crate) fn connect_local_hermes_mcp(port: i64) -> Result<String, String> {
+pub(crate) fn connect_local_hermes_mcp(port: i64, app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>) -> Result<String, String> {
+    app_lock.require_unlocked()?;
     mcp::connect_local_hermes_mcp(port)
 }
 
 #[tauri::command]
-pub(crate) fn read_mcp_token_for_copy() -> Result<String, String> {
+pub(crate) fn read_mcp_token_for_copy(
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<String, String> {
+    app_lock.require_unlocked()?;
     mcp::read_mcp_token_for_copy()
 }
 
 #[tauri::command]
 pub(crate) fn create_mcp_pairing_code(
     runtime: tauri::State<'_, mcp::McpRuntime>,
-) -> mcp::PairingCodeResponse {
-    runtime.issue_pairing_code()
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<mcp::PairingCodeResponse, String> {
+    app_lock.require_unlocked()?;
+    Ok(runtime.issue_pairing_code())
 }
 
 
@@ -561,29 +591,39 @@ pub(crate) fn log_frontend_error(
     source: String,
     message: String,
     stack: Option<String>,
-) {
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<(), String> {
+    app_lock.require_unlocked()?;
     let combined = match stack.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
         Some(trace) => format!("{message} | stack: {}", trace.replace('\n', " ↳ ")),
         None => message,
     };
     log.record(&level, &source, &combined);
+    Ok(())
 }
 
 #[tauri::command]
 pub(crate) fn read_desk_logs(
     log: tauri::State<'_, diagnostics::DiagnosticsLog>,
     tail_lines: Option<usize>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<Vec<String>, String> {
+    app_lock.require_unlocked()?;
     log.tail(tail_lines.unwrap_or(200))
 }
 
 #[tauri::command]
-pub(crate) fn clear_desk_logs(log: tauri::State<'_, diagnostics::DiagnosticsLog>) -> Result<(), String> {
+pub(crate) fn clear_desk_logs(log: tauri::State<'_, diagnostics::DiagnosticsLog>, app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>) -> Result<(), String> {
+    app_lock.require_unlocked()?;
     log.clear()
 }
 
 #[tauri::command]
-pub(crate) fn desk_log_path(log: tauri::State<'_, diagnostics::DiagnosticsLog>) -> String {
-    log.path_string()
+pub(crate) fn desk_log_path(
+    log: tauri::State<'_, diagnostics::DiagnosticsLog>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<String, String> {
+    app_lock.require_unlocked()?;
+    Ok(log.path_string())
 }
 

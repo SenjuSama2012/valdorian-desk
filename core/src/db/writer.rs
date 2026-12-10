@@ -92,6 +92,7 @@ impl Store {
             .prepare(
                 "SELECT id, title, body, folder, tags_json, updated_at
                  FROM drafts
+                 WHERE deleted_at IS NULL
                  ORDER BY updated_at DESC, id DESC LIMIT 1",
             )
             .map_err(|err| err.to_string())?;
@@ -112,6 +113,7 @@ impl Store {
             .prepare(
                 "SELECT id, title, body, folder, tags_json, updated_at
                  FROM drafts
+                 WHERE deleted_at IS NULL
                  ORDER BY updated_at DESC, id DESC",
             )
             .map_err(|err| err.to_string())?;
@@ -177,10 +179,11 @@ impl Store {
                         "UPDATE drafts
                          SET title = ?1, body = ?2, folder = ?3, tags_json = ?4,
                              updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                         WHERE id = ?5",
+                         WHERE id = ?5 AND deleted_at IS NULL",
                         params![title, body, folder, tags_json, id],
                     )
                     .map_err(|err| err.to_string())?;
+                self.maybe_enqueue_sync_upsert("draft", id);
                 return self.draft(id);
             }
         }
@@ -192,18 +195,20 @@ impl Store {
                 params![title, body, folder, tags_json],
             )
             .map_err(|err| err.to_string())?;
-        self.draft(self.conn.last_insert_rowid())
+        let new_id = self.conn.last_insert_rowid();
+        self.maybe_enqueue_sync_upsert("draft", new_id);
+        self.draft(new_id)
     }
 
     /// Delete one Lyceum draft by id.
     pub fn delete_draft(&self, id: i64) -> Result<(), String> {
-        let changed = self
-            .conn
+        let _ = self.draft(id)?;
+        if self.maybe_soft_delete_sync_row("drafts", "draft", id)? {
+            return Ok(());
+        }
+        self.conn
             .execute("DELETE FROM drafts WHERE id = ?1", [id])
             .map_err(|err| err.to_string())?;
-        if changed == 0 {
-            return Err(format!("No draft with id {id}"));
-        }
         Ok(())
     }
 
@@ -262,7 +267,7 @@ impl Store {
         self.conn
             .query_row(
                 "SELECT id, title, body, folder, tags_json, updated_at
-                 FROM drafts WHERE id = ?1",
+                 FROM drafts WHERE id = ?1 AND deleted_at IS NULL",
                 [id],
                 draft_from_row,
             )

@@ -1,9 +1,9 @@
 use std::path::Path;
-use std::sync::Mutex as StdMutex;
+use std::sync::{Arc, Mutex as StdMutex};
 
 use focus_core::{DecryptedRemoteDelta, Store};
 use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{Mutex as AsyncMutex, Notify};
 
 use crate::auth::{AuthClientState, AuthTokenError};
 use crate::net_guard::build_guarded_client;
@@ -80,6 +80,8 @@ struct SyncRam {
 pub struct SyncEngineState {
     ram: StdMutex<SyncRam>,
     sync_lock: AsyncMutex<()>,
+    write_notify: Arc<Notify>,
+    focus_notify: Arc<Notify>,
 }
 
 impl SyncEngineState {
@@ -87,7 +89,21 @@ impl SyncEngineState {
         Self {
             ram: StdMutex::new(SyncRam::default()),
             sync_lock: AsyncMutex::new(()),
+            write_notify: Arc::new(Notify::new()),
+            focus_notify: Arc::new(Notify::new()),
         }
+    }
+
+    pub fn write_notifier(&self) -> Arc<Notify> {
+        self.write_notify.clone()
+    }
+
+    pub fn focus_notifier(&self) -> Arc<Notify> {
+        self.focus_notify.clone()
+    }
+
+    pub fn notify_focus(&self) {
+        self.focus_notify.notify_one();
     }
 
     pub fn load_key_if_present(&self, account_id: &str) -> Option<SyncRecoveryKey> {

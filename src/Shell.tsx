@@ -220,8 +220,12 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
           <SidebarMenu>
             {localLockEnabled && onLockNow ? (
               <SidebarMenuItem>
-                <SidebarMenuButton onClick={onLockNow} tooltip="Lock Desk">
-                  <Lock strokeWidth={1.5} />
+                <SidebarMenuButton
+                  onClick={onLockNow}
+                  tooltip="Lock Desk"
+                  className="bg-amber-500/15 font-medium text-amber-700 hover:bg-amber-500/25 hover:text-amber-800 dark:text-amber-300 dark:hover:text-amber-200"
+                >
+                  <Lock strokeWidth={1.75} />
                   <span>Lock Desk</span>
                 </SidebarMenuButton>
               </SidebarMenuItem>

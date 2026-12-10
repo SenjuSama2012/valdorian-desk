@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { KeyRound, Lock, RefreshCw, ShieldCheck, Smartphone, UserPlus } from "lucide-react";
+import { BookOpen, Check, Copy, KeyRound, Lock, MessageSquare, RefreshCw, Server, ShieldCheck, Smartphone, UserPlus } from "lucide-react";
+import { useOpenAgentDrawer } from "../conclave/deskScope";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { SyncAuthForm } from "../components/SyncAuthForm";
+import { SyncServerGuideModal } from "./SyncServerGuideModal";
 import { Button } from "../components/ui/button";
 import { Input } from "../components/ui/input";
 import { desk } from "../desk";
@@ -18,6 +20,8 @@ import { sanitizeDiagnosticsText } from "../diagnosticsFormat";
 import { DISMISS_PRIORITY, useDismissLayer } from "../hooks/use-global-shortcuts";
 import {
   IDLE_TIMEOUT_OPTIONS,
+  buildSyncServerDockerSnippet,
+  buildSyncServerHermesPrompt,
   formatBytes,
   formatEpochSeconds,
   looksLikeRecoveryKey,
@@ -26,7 +30,11 @@ import {
 } from "./accountSecurityModel";
 
 export function AccountSecuritySection() {
+  const openAgentDrawer = useOpenAgentDrawer();
   const [auth, setAuth] = useState<AuthStatusDto | null>(null);
+  const [showDeployHelp, setShowDeployHelp] = useState(false);
+  const [guideModalOpen, setGuideModalOpen] = useState(false);
+  const [copiedSnippet, setCopiedSnippet] = useState(false);
   const [syncStatus, setSyncStatus] = useState<SyncStatusDto | null>(null);
   const [devices, setDevices] = useState<DeviceSessionDto[]>([]);
   const [loading, setLoading] = useState(true);
@@ -60,6 +68,7 @@ export function AccountSecuritySection() {
 
   // Local App Lock forms
   const [lockMode, setLockMode] = useState<"idle" | "enable" | "change" | "disable">("idle");
+  const [lockNotice, setLockNotice] = useState<string | null>(null);
   const [lockPass1, setLockPass1] = useState("");
   const [lockPass2, setLockPass2] = useState("");
   const [lockTimeout, setLockTimeout] = useState(900);
@@ -295,13 +304,13 @@ export function AccountSecuritySection() {
     try {
       if (lockMode === "enable") {
         await desk.localLockEnable(lockPass1, lockTimeout);
-        setNotice("Local App Lock enabled.");
+        setLockNotice("Local App Lock enabled. You can lock anytime from the bottom-left sidebar.");
       } else if (lockMode === "change") {
         await desk.localLockChangePassphrase(lockPass1, lockPass2);
-        setNotice("Local App Lock passphrase updated.");
+        setLockNotice("Local App Lock passphrase updated.");
       } else if (lockMode === "disable") {
         await desk.localLockDisable(lockPass1);
-        setNotice("Local App Lock disabled.");
+        setLockNotice("Local App Lock disabled.");
       }
       setLockMode("idle");
       setLockPass1("");
@@ -327,6 +336,31 @@ export function AccountSecuritySection() {
     }
   }
 
+  async function handleRerunWizard() {
+    setError(null);
+    setBusy(true);
+    try {
+      await desk.onboardingReset();
+      window.dispatchEvent(new CustomEvent("desk:onboarding-updated"));
+    } catch (err) {
+      const msg = sanitizeDiagnosticsText(err instanceof Error ? err.message : String(err));
+      setError(`Could not open Setup Wizard: ${msg}`);
+      void desk.logFrontendError("ERROR", "settings:account", `onboardingReset failed: ${msg}`).catch(() => undefined);
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleCopyDeploySnippet() {
+    try {
+      await navigator.clipboard.writeText(buildSyncServerDockerSnippet());
+      setCopiedSnippet(true);
+      window.setTimeout(() => setCopiedSnippet(false), 2000);
+    } catch {
+      setError("Could not copy deploy snippet to clipboard.");
+    }
+  }
+
   const pct = quotaPercent(syncStatus?.account_bytes ?? null, syncStatus?.quota_bytes ?? null);
 
   return (
@@ -346,7 +380,8 @@ export function AccountSecuritySection() {
           <Button
             variant="outline"
             size="sm"
-            onClick={() => void desk.onboardingReset()}
+            disabled={busy}
+            onClick={() => void handleRerunWizard()}
           >
             Re-run Setup Wizard
           </Button>
@@ -459,12 +494,88 @@ export function AccountSecuritySection() {
                 </div>
               ) : (
                 <div className="space-y-3">
-                  <p className="text-xs text-muted-foreground">
-                    {auth?.needs_reauth
-                      ? "Your saved session needs re-authentication. Sign in to resume syncing."
-                      : "Local-Only Mode — your desk works 100% offline. Connect a self-hosted Sync Server anytime to sync across devices."}
-                  </p>
-                  <SyncAuthForm
+                  <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-3 text-xs">
+                    <p className="font-medium text-foreground">
+                      {auth?.needs_reauth
+                        ? "Your saved session needs re-authentication."
+                        : "Local-Only Mode — no account or server required."}
+                    </p>
+                    <p className="text-muted-foreground">
+                      {auth?.needs_reauth
+                        ? "Sign back in to resume syncing with your Sync Server."
+                        : "Everything works 100% offline on this computer. Only connect a Sync Server if you want end-to-end encrypted sync across multiple devices (like a desktop + laptop)."}
+                    </p>
+                    <div className="flex flex-wrap items-center gap-2 pt-0.5">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setShowDeployHelp((open) => !open)}
+                      >
+                        <Server className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                        {showDeployHelp ? "Hide Sync Server Guide" : "How to Run a Sync Server"}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() => openAgentDrawer(buildSyncServerHermesPrompt())}
+                      >
+                        <MessageSquare className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                        Ask Hermes to Deploy
+                      </Button>
+                    </div>
+                    {showDeployHelp && (
+                      <div className="space-y-2.5 border-t border-border pt-2.5 text-[11px] text-muted-foreground">
+                        <p>
+                          A <strong className="text-foreground">Sync Server</strong> (<code>valdorian-sync</code>) is a lightweight companion service you host on your own computer, home server, or cloud VPS.
+                        </p>
+                        <ol className="list-decimal space-y-1 pl-4">
+                          <li>Open a terminal on the computer or server where you want to host sync.</li>
+                          <li>Copy and run the commands below to start <code>valdorian-sync</code> (or use <code>sync-server/deploy/valdorian-sync.service</code> for systemd / Proxmox LXC).</li>
+                          <li>Once it is running, paste that server&apos;s address into the <strong className="text-foreground">Sync Server URL</strong> field below.</li>
+                        </ol>
+                        <pre className="overflow-x-auto rounded border border-border bg-background p-2 font-mono text-[11px] text-foreground">
+                          {buildSyncServerDockerSnippet()}
+                        </pre>
+                        <div className="flex flex-wrap items-center justify-center gap-2 pt-1">
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            onClick={() => void handleCopyDeploySnippet()}
+                          >
+                            {copiedSnippet ? (
+                              <>
+                                <Check className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                                Copied
+                              </>
+                            ) : (
+                              <>
+                                <Copy className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                                Copy Deploy Commands
+                              </>
+                            )}
+                          </Button>
+                          <Button
+                            type="button"
+                            size="sm"
+                            variant="outline"
+                            className="border-sky-500/40 bg-sky-500/15 font-medium text-sky-700 hover:bg-sky-500/25 hover:text-sky-800 dark:text-sky-300 dark:hover:text-sky-200"
+                            onClick={() => setGuideModalOpen(true)}
+                          >
+                            <BookOpen className="mr-1.5 h-3.5 w-3.5" aria-hidden="true" />
+                            Advanced Setup Guide
+                          </Button>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                  <div className="border-t border-border pt-4">
+                    <p className="mb-3 text-center text-xs font-medium text-muted-foreground">
+                      Already have a Sync Server? Connect below:
+                    </p>
+                    <SyncAuthForm
                     initialServerUrl={auth?.server_url ?? ""}
                     initialUsername={auth?.username ?? ""}
                     onAuthenticated={() => {
@@ -472,6 +583,7 @@ export function AccountSecuritySection() {
                       void loadAll();
                     }}
                   />
+                  </div>
                 </div>
               )}
             </section>
@@ -543,8 +655,14 @@ export function AccountSecuritySection() {
               </div>
 
               <p className="text-xs text-muted-foreground">
-                Optional passphrase overlay that locks this desktop window on demand or after idle timeout. Works 100% offline.
+                Choose a memorable password or PIN-phrase to lock Valdorian Desk on this computer when you step away. Stored locally only — no generator needed, and completely separate from your Sync Recovery Key.
               </p>
+
+              {lockNotice && (
+                <div className="rounded-md border border-emerald-500/30 bg-emerald-500/10 px-3 py-2 text-xs text-foreground">
+                  {lockNotice}
+                </div>
+              )}
 
               <div className="flex flex-wrap items-center gap-2">
                 <label className="text-xs text-muted-foreground" htmlFor="lock-idle-select">
@@ -599,7 +717,7 @@ export function AccountSecuritySection() {
                     onChange={(e) => setLockPass1(e.target.value)}
                     placeholder={
                       lockMode === "enable"
-                        ? "New passphrase (min 8 chars)"
+                        ? "Choose a memorable password or PIN-phrase (min 8 chars)"
                         : "Current passphrase"
                     }
                     autoComplete="off"
@@ -611,7 +729,7 @@ export function AccountSecuritySection() {
                       type="password"
                       value={lockPass2}
                       onChange={(e) => setLockPass2(e.target.value)}
-                      placeholder="New passphrase (min 8 chars)"
+                      placeholder="New memorable password or PIN-phrase (min 8 chars)"
                       autoComplete="off"
                       spellCheck={false}
                       required
@@ -697,6 +815,13 @@ export function AccountSecuritySection() {
           </section>
         </div>
       )}
+
+      {/* Full Multi-Platform Sync Server Setup Guide */}
+      <SyncServerGuideModal
+        open={guideModalOpen}
+        onClose={() => setGuideModalOpen(false)}
+        onAskHermes={(prompt) => openAgentDrawer(prompt)}
+      />
 
       {/* Confirm Sign Out */}
       {confirmSignOut ? (

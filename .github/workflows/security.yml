@@ -87,3 +87,21 @@ jobs:
         run: |
           mkdir -p dist
           cargo test --manifest-path src-tauri/Cargo.toml --lib
+
+      - name: Check focus-core supply chain (cargo-deny)
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          manifest-path: core/Cargo.toml
+          arguments: --config deny.toml
+
+      - name: Check valdorian-sync supply chain (cargo-deny)
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          manifest-path: sync-server/Cargo.toml
+          arguments: --config deny.toml
+
+      - name: Check valdorian-desk-host supply chain (cargo-deny)
+        uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa # v2
+        with:
+          manifest-path: src-tauri/Cargo.toml
+          arguments: --config deny.toml

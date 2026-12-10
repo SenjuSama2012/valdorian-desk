@@ -9,7 +9,7 @@ impl Store {
         let mut statement = self
             .conn
             .prepare(&format!(
-                "{CARD_SQL} WHERE c.board_id = ?1 AND c.archived_at IS NULL ORDER BY c.position, c.id"
+                "{CARD_SQL} WHERE c.board_id = ?1 AND c.archived_at IS NULL AND c.deleted_at IS NULL ORDER BY c.position, c.id"
             ))
             .map_err(|err| err.to_string())?;
         let rows = statement
@@ -41,7 +41,9 @@ impl Store {
                 params![column.name, title, position, board_id, column_id],
             )
             .map_err(|err| err.to_string())?;
-        self.board_card(self.conn.last_insert_rowid())
+        let id = self.conn.last_insert_rowid();
+        self.maybe_enqueue_sync_upsert("board_card", id);
+        self.board_card(id)
     }
 
     pub fn move_board_card(
@@ -100,6 +102,7 @@ impl Store {
                     )
                     .map_err(|err| err.to_string())?;
             }
+            self.maybe_enqueue_sync_upsert("board_card", *card_id);
         }
         let next = self.board_card(id)?;
         let old_column = current.column_id.to_string();
@@ -120,6 +123,7 @@ impl Store {
         new_value: impl FnOnce(&BoardCard) -> Option<String>,
     ) -> Result<BoardCard, String> {
         update(&self.conn).map_err(|err| err.to_string())?;
+        self.maybe_enqueue_sync_upsert("board_card", id);
         let next = self.board_card(id)?;
         let new = new_value(&next);
         self.record(id, field, old, new.as_deref())?;
@@ -366,6 +370,7 @@ impl Store {
                     )
                     .map_err(|err| err.to_string())?;
                 let next = self.board_card(id)?;
+                self.maybe_enqueue_sync_upsert("board_card", id);
                 self.record(id, "date", current.card_date.as_deref(), next.card_date.as_deref())?;
                 return Ok(next);
             }
@@ -394,6 +399,7 @@ impl Store {
                 .map_err(|err| err.to_string())?;
         }
         let next = self.board_card(id)?;
+        self.maybe_enqueue_sync_upsert("board_card", id);
         self.record(
             id,
             "completion",
@@ -452,6 +458,7 @@ impl Store {
                 [id],
             )
             .map_err(|err| err.to_string())?;
+        self.maybe_enqueue_sync_upsert("board_card", id);
         self.board_card(id)
     }
 
@@ -462,6 +469,7 @@ impl Store {
             .prepare(&format!(
                 "{CARD_SQL}
                  WHERE c.diablo_marked_at IS NOT NULL
+                   AND c.deleted_at IS NULL
                    AND (
                         c.diablo_synced_at IS NULL
                         OR c.diablo_marked_at >= c.diablo_synced_at
@@ -482,7 +490,7 @@ impl Store {
             .conn
             .prepare(
                 "SELECT id, card_id, role, content FROM card_diablo_lines
-                 WHERE card_id = ?1 ORDER BY id",
+                 WHERE card_id = ?1 AND deleted_at IS NULL ORDER BY id",
             )
             .map_err(|err| err.to_string())?;
         let rows = statement
@@ -528,6 +536,7 @@ impl Store {
             )
             .map_err(|err| err.to_string())?;
         let id = self.conn.last_insert_rowid();
+        self.maybe_enqueue_sync_upsert("card_diablo_line", id);
         self.list_card_diablo_lines(card_id)?
             .into_iter()
             .find(|line| line.id == id)
@@ -575,6 +584,7 @@ impl Store {
                 [id],
             )
             .map_err(|err| err.to_string())?;
+        self.maybe_enqueue_sync_upsert("board_card", id);
         self.board_card(id)
     }
 
@@ -588,6 +598,7 @@ impl Store {
                    AND c.at_time IS NOT NULL
                    AND c.completed_at IS NULL
                    AND c.archived_at IS NULL
+                   AND c.deleted_at IS NULL
                    AND c.remind_minutes IS NOT NULL
                    AND c.reminded_at IS NULL
                    AND datetime(c.card_date || ' ' || c.at_time, '-' || c.remind_minutes || ' minutes')
@@ -608,7 +619,7 @@ impl Store {
             .conn
             .prepare(
                 "SELECT id, card_id, at, field, old_value, new_value, actor
-                 FROM board_card_events WHERE card_id = ?1 ORDER BY id",
+                 FROM board_card_events WHERE card_id = ?1 AND deleted_at IS NULL ORDER BY id",
             )
             .map_err(|err| err.to_string())?;
         let rows = statement
@@ -633,7 +644,7 @@ impl Store {
         let mut statement = self
             .conn
             .prepare(&format!(
-                "{CARD_SQL} WHERE c.board_id = ?1 AND c.archived_at IS NOT NULL ORDER BY c.archived_at, c.id"
+                "{CARD_SQL} WHERE c.board_id = ?1 AND c.archived_at IS NOT NULL AND c.deleted_at IS NULL ORDER BY c.archived_at, c.id"
             ))
             .map_err(|err| err.to_string())?;
         let rows = statement
@@ -690,7 +701,7 @@ impl Store {
         let mut statement = self
             .conn
             .prepare(&format!(
-                "{CARD_SQL} WHERE c.card_type = 'advanced' AND c.card_date IS NOT NULL AND c.archived_at IS NULL ORDER BY c.card_date, c.id"
+                "{CARD_SQL} WHERE c.card_type = 'advanced' AND c.card_date IS NOT NULL AND c.archived_at IS NULL AND c.deleted_at IS NULL ORDER BY c.card_date, c.id"
             ))
             .map_err(|err| err.to_string())?;
         let rows = statement
@@ -705,6 +716,36 @@ impl Store {
         let current = self.board_card(id)?;
         if current.archived_at.is_none() {
             return Err("Archive a card before deleting it.".to_string());
+        }
+        if self.is_sync_active() {
+            let ev_ids: Vec<i64> = {
+                let mut stmt = self
+                    .conn
+                    .prepare("SELECT id FROM board_card_events WHERE card_id = ?1 AND deleted_at IS NULL")
+                    .map_err(|err| err.to_string())?;
+                stmt.query_map([id], |r| r.get(0))
+                    .map_err(|err| err.to_string())?
+                    .filter_map(Result::ok)
+                    .collect()
+            };
+            for eid in ev_ids {
+                self.maybe_soft_delete_sync_row("board_card_events", "board_card_event", eid)?;
+            }
+            let line_ids: Vec<i64> = {
+                let mut stmt = self
+                    .conn
+                    .prepare("SELECT id FROM card_diablo_lines WHERE card_id = ?1 AND deleted_at IS NULL")
+                    .map_err(|err| err.to_string())?;
+                stmt.query_map([id], |r| r.get(0))
+                    .map_err(|err| err.to_string())?
+                    .filter_map(Result::ok)
+                    .collect()
+            };
+            for lid in line_ids {
+                self.maybe_soft_delete_sync_row("card_diablo_lines", "card_diablo_line", lid)?;
+            }
+            self.maybe_soft_delete_sync_row("board_cards", "board_card", id)?;
+            return self.list_archived_board_cards(current.board_id);
         }
         self.conn
             .execute("DELETE FROM board_card_events WHERE card_id = ?1", [id])
@@ -733,12 +774,13 @@ impl Store {
                 params![card_id, field, old, new],
             )
             .map_err(|err| err.to_string())?;
+        self.maybe_enqueue_sync_upsert("board_card_event", self.conn.last_insert_rowid());
         Ok(())
     }
 
     fn board_card(&self, id: i64) -> Result<BoardCard, String> {
         self.conn
-            .query_row(&format!("{CARD_SQL} WHERE c.id = ?1"), [id], map_card)
+            .query_row(&format!("{CARD_SQL} WHERE c.id = ?1 AND c.deleted_at IS NULL"), [id], map_card)
             .map_err(|_| format!("No board card with id {id}"))
     }
 
@@ -748,7 +790,7 @@ impl Store {
             .conn
             .prepare(
                 "SELECT id, archived_at IS NOT NULL
-                 FROM board_cards WHERE column_id = ?1 ORDER BY position, id",
+                 FROM board_cards WHERE column_id = ?1 AND deleted_at IS NULL ORDER BY position, id",
             )
             .map_err(|err| err.to_string())?;
         let rows = statement
@@ -764,7 +806,7 @@ impl Store {
     fn next_board_position(&self, column_id: i64) -> Result<i64, String> {
         self.conn
             .query_row(
-                "SELECT COALESCE(MAX(position), 0) + 1 FROM board_cards WHERE column_id = ?1",
+                "SELECT COALESCE(MAX(position), 0) + 1 FROM board_cards WHERE column_id = ?1 AND deleted_at IS NULL",
                 [column_id],
                 |row| row.get(0),
             )

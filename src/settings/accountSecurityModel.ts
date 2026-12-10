@@ -60,3 +60,31 @@ export function formatEpochSeconds(epochSecs: number): string {
   if (!Number.isFinite(epochSecs) || epochSecs <= 0) return "—";
   return new Date(epochSecs * 1000).toLocaleString();
 }
+
+export function buildSyncServerDockerSnippet(): string {
+  return [
+    "# Prerequisite: Docker installed (Docker Desktop or Linux docker compose)",
+    "git clone https://github.com/SenjuSama2012/valdorian-desk.git",
+    "cd valdorian-desk/sync-server/deploy",
+    "docker compose up -d",
+    "# Read your auto-generated one-time owner bootstrap token:",
+    "docker compose exec valdorian-sync cat /data/bootstrap.token",
+  ].join("\n");
+}
+
+export function buildSyncServerHermesPrompt(): string {
+  return [
+    "Deploy the standalone `valdorian-sync` server on this host so my Valdorian Desk devices can sync end-to-end encrypted data:",
+    "1. Clone or pull `https://github.com/SenjuSama2012/valdorian-desk.git` and use `sync-server/deploy/compose.yml` (Docker) or `sync-server/deploy/valdorian-sync.service` (systemd on Linux/Proxmox LXC).",
+    "2. `valdorian-sync` listens on port 8742 and auto-generates its own `0600` secrets (`jwt.secret`, `totp.key`, `bootstrap.token`) in its data directory (do NOT print secrets in chat).",
+    "3. Start the service behind HTTPS/Caddy or over our private mesh VPN (Tailscale/NetBird) and confirm `GET /health` returns 200.",
+    "4. Reply with ONLY: (a) a fenced ```text code block containing the exact Sync Server URL by itself so I can one-click copy it, (b) a one-line reminder telling me to paste that URL into Valdorian Desk -> Settings -> Account & Security -> Sync Server URL, and (c) the one-line command to read the one-time `bootstrap.token` for registering the owner account.",
+  ].join("\n");
+}
+
+export function buildHermesApiKeyPrompt(): string {
+  return [
+    "I am connecting Valdorian Desk to your Hermes gateway API (port 8642).",
+    "Tell me the exact gateway URL (e.g. `http://<host>:8642`) in a fenced ```text code block, and tell me the one-line command to read my `API_SERVER_KEY` from `~/.hermes/.env` on your host without printing the key in chat.",
+  ].join("\n");
+}

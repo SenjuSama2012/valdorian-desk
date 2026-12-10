@@ -178,7 +178,9 @@ pub(crate) fn delete_book_highlight(
 #[tauri::command]
 pub(crate) fn library_adler_load(
     adler: tauri::State<'_, library_adler::LibraryAdlerStore>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<library_adler::LibraryAdlerSnapshot, String> {
+    app_lock.require_unlocked()?;
     adler.snapshot()
 }
 
@@ -200,7 +202,9 @@ pub(crate) fn library_adler_save_book(
 pub(crate) fn library_adler_delete_book(
     adler: tauri::State<'_, library_adler::LibraryAdlerStore>,
     book_id: i64,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<(), String> {
+    app_lock.require_unlocked()?;
     adler.delete_book(book_id)
 }
 
@@ -210,7 +214,9 @@ pub(crate) fn library_calibre_save_config(
     primary_url: String,
     lan_url: String,
     active_endpoint: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<library_adler::CalibreConfig, String> {
+    app_lock.require_unlocked()?;
     adler.save_calibre_config(primary_url, lan_url, active_endpoint)
 }
 
@@ -223,7 +229,9 @@ pub(crate) fn library_export_dossier_file(
     markdown: String,
     json_payload: Option<String>,
     overwrite: bool,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<library_adler::LibraryExportResult, String> {
+    app_lock.require_unlocked()?;
     library_adler::export_dossier_file(
         &dir_path,
         &file_stem,
@@ -245,7 +253,9 @@ pub(crate) fn calibre_browser_open(
     width: f64,
     height: f64,
     force_window: Option<bool>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<String, String> {
+    app_lock.require_unlocked()?;
     calibre_browser::open_calibre_browser(
         &app,
         &adler,
@@ -265,17 +275,21 @@ pub(crate) fn calibre_browser_bounds(
     y: f64,
     width: f64,
     height: f64,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<(), String> {
+    app_lock.require_unlocked()?;
     calibre_browser::set_calibre_browser_bounds(&app, x, y, width, height)
 }
 
 #[tauri::command]
-pub(crate) fn calibre_browser_set_visible(app: tauri::AppHandle, visible: bool) -> Result<(), String> {
+pub(crate) fn calibre_browser_set_visible(app: tauri::AppHandle, visible: bool, app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>) -> Result<(), String> {
+    app_lock.require_unlocked()?;
     calibre_browser::set_calibre_browser_visible(&app, visible)
 }
 
 #[tauri::command]
-pub(crate) fn calibre_browser_close(app: tauri::AppHandle) -> Result<(), String> {
+pub(crate) fn calibre_browser_close(app: tauri::AppHandle, app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>) -> Result<(), String> {
+    app_lock.require_unlocked()?;
     calibre_browser::close_calibre_browser(&app)
 }
 
