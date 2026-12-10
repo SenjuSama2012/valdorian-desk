@@ -73,9 +73,14 @@ Each line is the method name, what it does in plain words, and the day it appear
 - `create_board_group` — Creates a group for boards. Landed 2026-12-03.
 - `rename_board_group` — Renames a group. Landed 2026-12-03.
 - `delete_board_group` — Moves that group's boards onto General, then deletes the group. General itself stays. Landed 2026-12-03.
+- `move_board_group` — Reorders a board group to a target index and enqueues sync updates for changed positions. Landed 2026-12-10.
+- `list_board_templates` — Lists up to 100 custom board column templates ordered by name. Landed 2026-12-10.
+- `create_board_template` — Saves a validated custom board column template (up to 100 saved templates, 20 unique columns each). Landed 2026-12-10.
+- `delete_board_template` — Removes a custom board column template (soft-deletes with tombstone when sync is active, hard-deletes locally). Landed 2026-12-10.
 - `list_boards` — Lists the boards. Landed 2026-12-01.
 - `create_board` — Creates a board in the home group. Landed 2026-12-01.
 - `create_board_in` — Creates a board in a chosen group and seeds Today, Week, and Routines. Landed 2026-12-03.
+- `create_board_with_columns` — Creates a board in a validated group and atomically seeds the chosen ordered column titles (including blank). Landed 2026-12-10.
 - `rename_board` — Renames a board. Landed 2026-12-03.
 - `copy_board` — Copies a board's columns and cards into a group. History stays on the original. Landed 2026-12-03.
 - `move_board` — Moves a board into a group at an index. Landed 2026-12-03.
@@ -90,6 +95,7 @@ Each line is the method name, what it does in plain words, and the day it appear
 
 - `list_board_cards` — Lists the cards on a board. Landed 2026-12-01.
 - `add_board_card` — Adds a Simple card with a title and no date. Landed 2026-12-01.
+- `add_board_card_with_details` — Adds a Simple card with optional description and priority at position 0, shifting existing open cards in that column down by 1. Landed 2026-12-10.
 - `update_board_card` — Renames a card. Landed 2026-12-01.
 - `move_board_card` — Moves a card to a column and an optional slot. Landed 2026-12-01.
 - `place_board_card` — Moves a card and sets its assignee in one save, so neither write lands alone. Landed 2026-12-03.

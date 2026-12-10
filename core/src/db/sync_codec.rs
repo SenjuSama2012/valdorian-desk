@@ -45,6 +45,7 @@ impl SyncOp {
 #[serde(rename_all = "snake_case")]
 pub enum EntityType {
     BoardGroup,
+    BoardTemplate,
     Board,
     BoardColumn,
     BoardCard,
@@ -60,9 +61,10 @@ pub enum EntityType {
 }
 
 impl EntityType {
-    /// All 13 synced entities in topological parent-first order.
-    pub const ALL: [EntityType; 13] = [
+    /// All 14 synced entities in topological parent-first order.
+    pub const ALL: [EntityType; 14] = [
         Self::BoardGroup,
+        Self::BoardTemplate,
         Self::FocusLine,
         Self::Draft,
         Self::Book,
@@ -80,6 +82,7 @@ impl EntityType {
     pub fn as_str(self) -> &'static str {
         match self {
             Self::BoardGroup => "board_group",
+            Self::BoardTemplate => "board_template",
             Self::Board => "board",
             Self::BoardColumn => "board_column",
             Self::BoardCard => "board_card",
@@ -98,6 +101,7 @@ impl EntityType {
     pub fn from_str(raw: &str) -> Result<Self, String> {
         match raw {
             "board_group" => Ok(Self::BoardGroup),
+            "board_template" => Ok(Self::BoardTemplate),
             "board" => Ok(Self::Board),
             "board_column" => Ok(Self::BoardColumn),
             "board_card" => Ok(Self::BoardCard),
@@ -117,6 +121,7 @@ impl EntityType {
     pub fn topo_tier(self) -> i64 {
         match self {
             Self::BoardGroup
+            | Self::BoardTemplate
             | Self::FocusLine
             | Self::Draft
             | Self::Book
@@ -127,6 +132,60 @@ impl EntityType {
             Self::BoardCardEvent | Self::CardDiabloLine | Self::FocusSitting => 5,
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BoardTemplatePayload {
+    pub name: String,
+    pub columns: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+/// Validates and trims a board template name (`1..=80` chars) and column titles
+/// (`0..=20` items, each `1..=60` chars, case-insensitively unique).
+pub fn normalize_template_input(
+    name: &str,
+    columns: &[String],
+) -> Result<(String, Vec<String>), String> {
+    let clean_name = name.trim();
+    let name_len = clean_name.chars().count();
+    if name_len == 0 {
+        return Err("A template needs a name.".to_string());
+    }
+    if name_len > 80 {
+        return Err("Template name must be 80 characters or fewer.".to_string());
+    }
+    let clean_columns = normalize_template_columns(columns)?;
+    Ok((clean_name.to_string(), clean_columns))
+}
+
+/// Validates and trims an ordered list of column titles (`0..=20` items, each
+/// `1..=60` chars, case-insensitively unique).
+pub fn normalize_template_columns(columns: &[String]) -> Result<Vec<String>, String> {
+    if columns.len() > 20 {
+        return Err("A board template can hold at most 20 columns.".to_string());
+    }
+    let mut seen = std::collections::HashSet::with_capacity(columns.len());
+    let mut normalized = Vec::with_capacity(columns.len());
+    for raw in columns {
+        let trimmed = raw.trim();
+        let len = trimmed.chars().count();
+        if len == 0 {
+            return Err("Column names cannot be blank.".to_string());
+        }
+        if len > 60 {
+            return Err("Column names must be 60 characters or fewer.".to_string());
+        }
+        let lower = trimmed.to_lowercase();
+        if !seen.insert(lower) {
+            return Err("Column names in a template must be unique.".to_string());
+        }
+        normalized.push(trimmed.to_string());
+    }
+    Ok(normalized)
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -419,6 +478,7 @@ pub struct HighlightPayload {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SyncPayload {
     BoardGroup(BoardGroupPayload),
+    BoardTemplate(BoardTemplatePayload),
     Board(BoardPayload),
     BoardColumn(BoardColumnPayload),
     BoardCard(BoardCardPayload),
@@ -439,6 +499,7 @@ impl SyncCodec {
     pub fn to_json_string(payload: &SyncPayload) -> Result<String, String> {
         let res = match payload {
             SyncPayload::BoardGroup(p) => serde_json::to_string(p),
+            SyncPayload::BoardTemplate(p) => serde_json::to_string(p),
             SyncPayload::Board(p) => serde_json::to_string(p),
             SyncPayload::BoardColumn(p) => serde_json::to_string(p),
             SyncPayload::BoardCard(p) => serde_json::to_string(p),
@@ -460,6 +521,9 @@ impl SyncCodec {
             EntityType::BoardGroup => serde_json::from_value(value.clone())
                 .map(SyncPayload::BoardGroup)
                 .map_err(|_| "Invalid board_group sync payload".to_string()),
+            EntityType::BoardTemplate => serde_json::from_value(value.clone())
+                .map(SyncPayload::BoardTemplate)
+                .map_err(|_| "Invalid board_template sync payload".to_string()),
             EntityType::Board => serde_json::from_value(value.clone())
                 .map(SyncPayload::Board)
                 .map_err(|_| "Invalid board sync payload".to_string()),
@@ -524,6 +588,30 @@ impl SyncCodec {
                 )
                 .optional()
                 .map_err(|_| "Failed to encode board_group row".to_string()),
+
+            EntityType::BoardTemplate => {
+                let row: Option<(String, String, String, String)> = conn
+                    .query_row(
+                        "SELECT name, columns_json, created_at, updated_at
+                         FROM board_templates
+                         WHERE id = ?1 AND deleted_at IS NULL",
+                        params![row_id],
+                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+                    )
+                    .optional()
+                    .map_err(|_| "Failed to encode board_template row".to_string())?;
+                let Some((name, columns_json, created_at, updated_at)) = row else {
+                    return Ok(None);
+                };
+                let columns: Vec<String> = serde_json::from_str(&columns_json)
+                    .map_err(|_| "Invalid board_template columns_json".to_string())?;
+                Ok(Some(SyncPayload::BoardTemplate(BoardTemplatePayload {
+                    name,
+                    columns,
+                    created_at: Some(created_at),
+                    updated_at: Some(updated_at),
+                })))
+            }
 
             EntityType::Board => {
                 let row: Option<(String, i64, String, String, Option<String>, Option<String>)> = conn
@@ -1018,6 +1106,7 @@ pub fn select_sync_meta(
 ) -> Result<Option<(Option<String>, Option<String>)>, String> {
     let sql = match entity_type {
         EntityType::BoardGroup => "SELECT sync_id, sync_hlc FROM board_groups WHERE id = ?1",
+        EntityType::BoardTemplate => "SELECT sync_id, sync_hlc FROM board_templates WHERE id = ?1",
         EntityType::Board => "SELECT sync_id, sync_hlc FROM boards WHERE id = ?1",
         EntityType::BoardColumn => "SELECT sync_id, sync_hlc FROM board_columns WHERE id = ?1",
         EntityType::BoardCard => "SELECT sync_id, sync_hlc FROM board_cards WHERE id = ?1",
@@ -1051,6 +1140,9 @@ pub fn stamp_sync_meta(
     let sql = match entity_type {
         EntityType::BoardGroup => {
             "UPDATE board_groups SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
+        }
+        EntityType::BoardTemplate => {
+            "UPDATE board_templates SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
         }
         EntityType::Board => "UPDATE boards SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3",
         EntityType::BoardColumn => {
@@ -1097,6 +1189,9 @@ pub fn soft_delete_sync_meta(
     let sql = match entity_type {
         EntityType::BoardGroup => {
             "UPDATE board_groups SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
+        }
+        EntityType::BoardTemplate => {
+            "UPDATE board_templates SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
         }
         EntityType::Board => {
             "UPDATE boards SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"

@@ -20,6 +20,7 @@ pub const DELTA_METADATA_OVERHEAD_BYTES: i64 = 256;
 
 const ALLOWED_ENTITY_TYPES: &[&str] = &[
     "board_group",
+    "board_template",
     "board",
     "board_column",
     "board_card",

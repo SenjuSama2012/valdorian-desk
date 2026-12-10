@@ -1,6 +1,13 @@
-use rusqlite::params;
+use rusqlite::{params, OptionalExtension};
 
+use super::sync_codec::{normalize_template_columns, normalize_template_input};
 use super::*;
+
+const MAX_BOARD_TEMPLATES: i64 = 100;
+
+fn db_board_err(_err: rusqlite::Error) -> String {
+    "Board database operation failed.".to_string()
+}
 
 impl Store {
     pub fn list_board_groups(&self) -> Result<Vec<BoardGroup>, String> {
@@ -125,6 +132,223 @@ impl Store {
             self.maybe_enqueue_sync_upsert("board_column", col.id);
         }
         self.board(id)
+    }
+
+    pub fn create_board_with_columns(
+        &self,
+        name: &str,
+        group_id: Option<i64>,
+        columns: &[String],
+    ) -> Result<Board, String> {
+        let name = name.trim();
+        let name_len = name.chars().count();
+        if name_len == 0 {
+            return Err("A board needs a name.".to_string());
+        }
+        if name_len > 120 {
+            return Err("Board name must be 120 characters or fewer.".to_string());
+        }
+        let clean_columns = normalize_template_columns(columns)?;
+        let group_id = match group_id {
+            Some(id) => {
+                let exists: Option<i64> = self
+                    .conn
+                    .query_row(
+                        "SELECT id FROM board_groups WHERE id = ?1 AND deleted_at IS NULL",
+                        [id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(db_board_err)?;
+                exists.ok_or_else(|| "That board group does not exist.".to_string())?
+            }
+            None => self
+                .conn
+                .query_row(
+                    "SELECT id FROM board_groups WHERE deleted_at IS NULL ORDER BY position, id LIMIT 1",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|_| "A board needs a group.".to_string())?,
+        };
+
+        let tx = self.conn.unchecked_transaction().map_err(db_board_err)?;
+        let position: i64 = tx
+            .query_row(
+                "SELECT COALESCE(MAX(position), -1) + 1 FROM boards WHERE group_id = ?1 AND deleted_at IS NULL",
+                [group_id],
+                |row| row.get(0),
+            )
+            .map_err(db_board_err)?;
+        tx.execute(
+            "INSERT INTO boards (name, group_id, position, created_at, updated_at)
+             VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+            params![name, group_id, position],
+        )
+        .map_err(db_board_err)?;
+        let board_id = tx.last_insert_rowid();
+        let mut created_column_ids = Vec::with_capacity(clean_columns.len());
+        for (idx, col_name) in clean_columns.iter().enumerate() {
+            let col_pos = i64::try_from(idx)
+                .map_err(|_| "Too many columns for one board.".to_string())?;
+            tx.execute(
+                "INSERT INTO board_columns (board_id, name, position, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                params![board_id, col_name, col_pos],
+            )
+            .map_err(db_board_err)?;
+            created_column_ids.push(tx.last_insert_rowid());
+        }
+        tx.commit().map_err(db_board_err)?;
+
+        self.maybe_enqueue_sync_upsert("board", board_id);
+        for col_id in created_column_ids {
+            self.maybe_enqueue_sync_upsert("board_column", col_id);
+        }
+        self.board(board_id)
+    }
+
+    pub fn move_board_group(&self, id: i64, index: i64) -> Result<Vec<BoardGroup>, String> {
+        let mut groups = self.list_board_groups()?;
+        let Some(current_idx) = groups.iter().position(|g| g.id == id) else {
+            return Err("That board group does not exist.".to_string());
+        };
+        let moved = groups.remove(current_idx);
+        let max_index = groups.len();
+        let clamped = if index <= 0 {
+            0
+        } else {
+            usize::try_from(index).unwrap_or(max_index).min(max_index)
+        };
+        groups.insert(clamped, moved);
+
+        let mut changed_ids = Vec::new();
+        let tx = self.conn.unchecked_transaction().map_err(db_board_err)?;
+        for (pos, group) in groups.iter().enumerate() {
+            let next_pos =
+                i64::try_from(pos).map_err(|_| "Too many board groups.".to_string())?;
+            if group.position != next_pos {
+                tx.execute(
+                    "UPDATE board_groups
+                     SET position = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                     WHERE id = ?2 AND deleted_at IS NULL",
+                    params![next_pos, group.id],
+                )
+                .map_err(db_board_err)?;
+                changed_ids.push(group.id);
+            }
+        }
+        tx.commit().map_err(db_board_err)?;
+        for changed_id in changed_ids {
+            self.maybe_enqueue_sync_upsert("board_group", changed_id);
+        }
+        self.list_board_groups()
+    }
+
+    pub fn list_board_templates(&self) -> Result<Vec<BoardTemplate>, String> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id, name, columns_json, created_at, updated_at
+                 FROM board_templates
+                 WHERE deleted_at IS NULL
+                 ORDER BY name COLLATE NOCASE, id
+                 LIMIT 100",
+            )
+            .map_err(db_board_err)?;
+        let rows = statement
+            .query_map([], |row| {
+                let columns_json: String = row.get(2)?;
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    columns_json,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                ))
+            })
+            .map_err(db_board_err)?;
+        let mut out = Vec::new();
+        for item in rows {
+            let (id, name, columns_json, created_at, updated_at) = item.map_err(db_board_err)?;
+            let columns: Vec<String> = serde_json::from_str(&columns_json)
+                .map_err(|_| "Stored board template columns are invalid.".to_string())?;
+            out.push(BoardTemplate {
+                id,
+                name,
+                columns,
+                created_at,
+                updated_at,
+            });
+        }
+        Ok(out)
+    }
+
+    pub fn create_board_template(
+        &self,
+        name: &str,
+        columns: &[String],
+    ) -> Result<BoardTemplate, String> {
+        let (clean_name, clean_columns) = normalize_template_input(name, columns)?;
+        let count: i64 = self
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM board_templates WHERE deleted_at IS NULL",
+                [],
+                |row| row.get(0),
+            )
+            .map_err(db_board_err)?;
+        if count >= MAX_BOARD_TEMPLATES {
+            return Err("You can save at most 100 custom board templates.".to_string());
+        }
+        let columns_json = serde_json::to_string(&clean_columns)
+            .map_err(|_| "Failed to encode template columns.".to_string())?;
+        self.conn
+            .execute(
+                "INSERT INTO board_templates (name, columns_json, created_at, updated_at)
+                 VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                params![clean_name, columns_json],
+            )
+            .map_err(db_board_err)?;
+        let id = self.conn.last_insert_rowid();
+        self.maybe_enqueue_sync_upsert("board_template", id);
+        let (created_at, updated_at): (String, String) = self
+            .conn
+            .query_row(
+                "SELECT created_at, updated_at FROM board_templates WHERE id = ?1",
+                [id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .map_err(db_board_err)?;
+        Ok(BoardTemplate {
+            id,
+            name: clean_name,
+            columns: clean_columns,
+            created_at,
+            updated_at,
+        })
+    }
+
+    pub fn delete_board_template(&self, id: i64) -> Result<Vec<BoardTemplate>, String> {
+        let exists: Option<i64> = self
+            .conn
+            .query_row(
+                "SELECT id FROM board_templates WHERE id = ?1 AND deleted_at IS NULL",
+                [id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_board_err)?;
+        if exists.is_some() {
+            let soft_deleted =
+                self.maybe_soft_delete_sync_row("board_templates", "board_template", id)?;
+            if !soft_deleted {
+                self.conn
+                    .execute("DELETE FROM board_templates WHERE id = ?1", [id])
+                    .map_err(db_board_err)?;
+            }
+        }
+        self.list_board_templates()
     }
 
     pub fn rename_board(&self, id: i64, name: &str) -> Result<Board, String> {
