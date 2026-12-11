@@ -6,7 +6,7 @@ import {
   type PointerEvent as ReactPointerEvent,
   type RefObject,
 } from "react";
-import { useEmbeddedWebview } from "@/components/EmbeddedWebviewDock";
+import { sanitizeWebviewError, useEmbeddedWebview } from "@/components/EmbeddedWebviewDock";
 import { errorMessage, type BrowserNavAction, type DeskHost } from "@/desk";
 import { validateResearchUrl } from "@/desk/urlGuard";
 import {
@@ -103,7 +103,7 @@ export function useResearchBrowser({
   const navAction = useCallback(
     (action: BrowserNavAction) => {
       void desk.researchBrowserNav(action).catch((err: unknown) => {
-        onToast(errorMessage(err), "error");
+        onToast(sanitizeWebviewError(errorMessage(err)), "error");
       });
     },
     [desk, onToast],

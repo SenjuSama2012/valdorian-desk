@@ -157,6 +157,14 @@ _Avoid_: popup window, iframe browser
 A debounced Rust OS filesystem watcher on the currently active mounted `Lyceum` folder that refreshes the vault tree on external changes and routes dirty-buffer collisions to `ProseCompareModal`.
 _Avoid_: polling loop
 
+**Audiobook Deck**:
+The persistent shell-level audiobook player (`ReadingCarrel` bar + `Desk Status Bar` pill) streaming local audio files via the `desk-audio://` byte-range protocol with per-book resume, sleep timer, timestamped Adler notes, and ambient auto-ducking.
+_Avoid_: mp3 player, tts reader
+
+**Ambient Mixer**:
+The multi-layer Web Audio and local-loop soundscape mixer inside `Focus` and the `Desk Status Bar` supporting simultaneous blended layers, auto-ducking on system music or audiobooks, and auto-pause on focus breaks.
+_Avoid_: noise generator
+
 **Iron Hands**:
 A paint. Home Medusa, Focus Gorgon, Boards Clan, Lyceum Father, Library Vault, Chat Signal, Calendar Council. Medusa is their world. The Gorgon is the primarch's emblem. Father is the Iron Father. Council is the Iron Council.
 

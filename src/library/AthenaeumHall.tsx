@@ -7,10 +7,12 @@ import {
   FolderOpen,
   Globe,
   Hash,
+  Headphones,
   ImagePlus,
   Pencil,
   Pin,
   PinOff,
+  Play,
   Plus,
   Search,
   Sparkles,
@@ -32,6 +34,7 @@ import {
   type ReaderNote,
 } from "../desk";
 import { FactionCorners, isCustodesSkin } from "../faction/FactionSeam";
+import { formatAudioTime, useAudiobookPlayer } from "../focus/audiobookPlayer";
 import { useLook } from "../look";
 import {
   createSafeCoverBlob,
@@ -74,6 +77,9 @@ type AthenaeumHallProps = {
   onOpenCarrel: (bookId: number) => void;
   onOpenCalibre: () => void;
   onImportLocalBook: () => void;
+  onAddAudiobook: (mode: "file" | "folder") => void;
+  onAttachAudiobook: (bookId: number, mode: "file" | "folder") => void;
+  onDetachAudiobook: (bookId: number) => void;
   onAddReferenceBook: (title: string, author: string, url: string) => Promise<void>;
   onUpdateBook: (
     book: ReaderBook,
@@ -100,6 +106,9 @@ export function AthenaeumHall({
   onOpenCarrel,
   onOpenCalibre,
   onImportLocalBook,
+  onAddAudiobook,
+  onAttachAudiobook,
+  onDetachAudiobook,
   onAddReferenceBook,
   onUpdateBook,
   onDeleteBookRequest,
@@ -114,12 +123,15 @@ export function AthenaeumHall({
   const custodes = isCustodesSkin(paint);
   const navigate = useNavigate();
   const { pushToast } = useDeskToast();
+  const audiobook = useAudiobookPlayer();
 
   const [hallTab, setHallTab] = useState<HallTab>("shelf");
   const [filter, setFilter] = useState<ShelfFilter>("all");
   const [addOpen, setAddOpen] = useState(false);
+  const [addAudioOpen, setAddAudioOpen] = useState(false);
   const coverInputRef = useRef<HTMLInputElement | null>(null);
   const [confirmRemoveCoverBookId, setConfirmRemoveCoverBookId] = useState<number | null>(null);
+  const [confirmDetachAudioBookId, setConfirmDetachAudioBookId] = useState<number | null>(null);
   const [newTitle, setNewTitle] = useState("");
   const [newAuthor, setNewAuthor] = useState("");
   const [newUrl, setNewUrl] = useState("");
@@ -256,7 +268,21 @@ export function AthenaeumHall({
           </button>
           <button
             type="button"
-            onClick={() => setAddOpen((v) => !v)}
+            onClick={() => {
+              setAddAudioOpen((v) => !v);
+              setAddOpen(false);
+            }}
+            className="inline-flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1 font-medium hover:bg-accent"
+          >
+            <Headphones size={13} aria-hidden="true" />
+            Add Audiobook
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAddOpen((v) => !v);
+              setAddAudioOpen(false);
+            }}
             className="inline-flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1 font-medium hover:bg-accent"
           >
             <Plus size={13} aria-hidden="true" />
@@ -276,6 +302,42 @@ export function AthenaeumHall({
           </button>
         </div>
       </div>
+
+      {/* Add Audiobook Quick Picker */}
+      {addAudioOpen ? (
+        <div className="flex flex-wrap items-center gap-2 border-b border-border bg-accent/25 px-4 py-2 text-xs">
+          <span className="font-medium text-foreground">Add Audiobook:</span>
+          <button
+            type="button"
+            onClick={() => {
+              setAddAudioOpen(false);
+              onAddAudiobook("file");
+            }}
+            className="inline-flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1 hover:bg-accent"
+          >
+            <Headphones size={12} aria-hidden="true" />
+            Single Audio File (.m4b, .mp3, …)
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setAddAudioOpen(false);
+              onAddAudiobook("folder");
+            }}
+            className="inline-flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1 hover:bg-accent"
+          >
+            <FolderOpen size={12} aria-hidden="true" />
+            Chapter Folder
+          </button>
+          <button
+            type="button"
+            onClick={() => setAddAudioOpen(false)}
+            className="ml-auto rounded border border-border px-2 py-1 hover:bg-accent"
+          >
+            Cancel
+          </button>
+        </div>
+      ) : null}
 
       {/* Add Reference Inline Form */}
       {addOpen ? (
@@ -617,7 +679,11 @@ export function AthenaeumHall({
                           <div className="flex items-start justify-between gap-2">
                             <span className="line-clamp-1 font-semibold text-foreground">{book.title}</span>
                             <span className="shrink-0 rounded border border-border px-1.5 py-0.5 text-[10px] uppercase text-muted-foreground">
-                              {book.source_kind === "manual" ? "ref" : book.source_kind}
+                              {book.source_kind === "manual"
+                                ? adler.audiobook != null
+                                  ? "audio"
+                                  : "ref"
+                                : book.source_kind}
                             </span>
                           </div>
                           <span className="truncate text-[11px] text-muted-foreground">
@@ -902,6 +968,99 @@ export function AthenaeumHall({
                           URL
                         </button>
                       ) : null}
+                    </div>
+
+                    {/* Audiobook Attachment & Quick Play */}
+                    <div className="space-y-1.5 rounded border border-border bg-background/60 p-2.5">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="inline-flex items-center gap-1 font-semibold text-foreground">
+                          <Headphones size={12} aria-hidden="true" />
+                          Audiobook
+                        </span>
+                        {selectedAdler.audiobook ? (
+                          <span className="text-[10px] text-muted-foreground">
+                            {selectedAdler.audiobook.tracks.length} track
+                            {selectedAdler.audiobook.tracks.length === 1 ? "" : "s"}
+                          </span>
+                        ) : null}
+                      </div>
+                      {selectedAdler.audiobook ? (
+                        <div className="space-y-1.5">
+                          <p className="truncate text-[11px] text-muted-foreground">
+                            Track {selectedAdler.audiobook.trackIndex + 1} ·{" "}
+                            {selectedAdler.audiobook.tracks[selectedAdler.audiobook.trackIndex]?.title ??
+                              "Audio"}{" "}
+                            ({formatAudioTime(selectedAdler.audiobook.positionSeconds)})
+                          </p>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <button
+                              type="button"
+                              onClick={() => {
+                                if (selectedAdler.audiobook) {
+                                  audiobook.loadAndPlay(
+                                    selectedBook.id,
+                                    selectedBook.title,
+                                    selectedAdler.audiobook,
+                                    { autoplay: true },
+                                  );
+                                }
+                              }}
+                              className="inline-flex items-center gap-1 rounded bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground hover:opacity-90"
+                            >
+                              <Play size={11} aria-hidden="true" />
+                              Play
+                            </button>
+                            {confirmDetachAudioBookId === selectedBook.id ? (
+                              <div className="ml-auto flex items-center gap-1">
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmDetachAudioBookId(null);
+                                    onDetachAudiobook(selectedBook.id);
+                                  }}
+                                  className="rounded bg-destructive px-2 py-1 text-[11px] font-medium text-destructive-foreground"
+                                >
+                                  Confirm Detach
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmDetachAudioBookId(null)}
+                                  className="rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : (
+                              <button
+                                type="button"
+                                onClick={() => setConfirmDetachAudioBookId(selectedBook.id)}
+                                className="ml-auto rounded border border-border bg-background px-2 py-1 text-[11px] text-muted-foreground hover:text-destructive"
+                              >
+                                Detach
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => onAttachAudiobook(selectedBook.id, "file")}
+                            className="inline-flex flex-1 items-center justify-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent"
+                          >
+                            <Headphones size={11} aria-hidden="true" />
+                            Attach File
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => onAttachAudiobook(selectedBook.id, "folder")}
+                            className="inline-flex flex-1 items-center justify-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent"
+                          >
+                            <FolderOpen size={11} aria-hidden="true" />
+                            Attach Folder
+                          </button>
+                        </div>
+                      )}
                     </div>
 
                     {/* Adler Level, Genre & Pyramid Tier Selectors */}

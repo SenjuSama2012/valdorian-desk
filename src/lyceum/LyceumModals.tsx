@@ -1,6 +1,7 @@
 import { useMemo, useState, type FormEvent } from "react";
 import { Search, X } from "lucide-react";
 import { ConfirmDialog } from "@/ConfirmDialog";
+import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import {
   errorMessage,
   type DeskHost,
@@ -117,7 +118,7 @@ export function LyceumModals({
         }
       }
     } catch (err: unknown) {
-      onToast(errorMessage(err), "error");
+      onToast(sanitizeDiagnosticsText(errorMessage(err)), "error");
     }
   }
 

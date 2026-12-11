@@ -102,6 +102,9 @@ export type GlobalShortcutIntent =
   | { kind: "navigate"; path: string }
   | { kind: "toggle-sidebar" }
   | { kind: "toggle-agent-drawer" }
+  | { kind: "toggle-focus-timer" }
+  | { kind: "toggle-system-media" }
+  | { kind: "toggle-audiobook" }
   | { kind: "dismiss" }
   | null;
 
@@ -121,6 +124,16 @@ export function resolveGlobalShortcut(input: {
     return null;
   }
   const mod = input.metaKey || input.ctrlKey;
+  if (input.altKey && !mod) {
+    const lowerAlt = input.key.toLowerCase();
+    if (lowerAlt === "t" && !input.shiftKey) {
+      return { kind: "toggle-focus-timer" };
+    }
+    if (input.key === " " || input.key === "Spacebar") {
+      return input.shiftKey ? { kind: "toggle-audiobook" } : { kind: "toggle-system-media" };
+    }
+    return null;
+  }
   if (!mod || input.altKey || input.shiftKey) {
     return null;
   }
@@ -240,6 +253,9 @@ export function useGlobalShortcuts(handlers: {
   onNavigate: (path: string) => void;
   onToggleSidebar: () => void;
   onToggleAgentDrawer: () => void;
+  onToggleFocusTimer?: () => void;
+  onToggleSystemMedia?: () => void;
+  onToggleAudiobook?: () => void;
 }) {
   const dismissCtx = useContext(DismissStackContext);
   const handlersRef = useRef(handlers);
@@ -266,6 +282,12 @@ export function useGlobalShortcuts(handlers: {
         handlersRef.current.onToggleSidebar();
       } else if (intent.kind === "toggle-agent-drawer") {
         handlersRef.current.onToggleAgentDrawer();
+      } else if (intent.kind === "toggle-focus-timer") {
+        handlersRef.current.onToggleFocusTimer?.();
+      } else if (intent.kind === "toggle-system-media") {
+        handlersRef.current.onToggleSystemMedia?.();
+      } else if (intent.kind === "toggle-audiobook") {
+        handlersRef.current.onToggleAudiobook?.();
       }
     }
     window.addEventListener("keydown", onKeyDown);

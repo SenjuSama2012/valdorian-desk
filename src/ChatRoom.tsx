@@ -39,6 +39,7 @@ import {
   type MentionQuery,
 } from "./conclave/homelabModel";
 import { parseMentions } from "./conclave/mentions";
+import { ModelSwitcher } from "./conclave/ModelSwitcher";
 import { buildSandboxedPreviewSrcDoc } from "./conclave/previewSrcDoc";
 import { newSessionId } from "./conclave/scope";
 import { SessionBadge } from "./conclave/SessionBadge";
@@ -816,14 +817,18 @@ export function ChatRoom() {
         {leftOpen ? (
           <aside className="relative flex w-60 max-w-[85vw] shrink-0 flex-col overflow-hidden border-r border-border bg-card/75">
             <FactionCorners paint={paint} />
-            <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2.5">
-              <span className="text-xs font-semibold tracking-tight text-foreground">
+            <div className="flex items-center justify-between gap-2 border-b border-border bg-card/90 px-3 py-2.5">
+              <span
+                className={`text-xs font-semibold tracking-tight text-foreground ${
+                  isCustodesSkin(paint) ? "custodes-masthead" : ""
+                }`}
+              >
                 {wornName("Chat", "chat", paint)}
               </span>
               <div className="flex items-center gap-1">
                 <button
                   type="button"
-                  className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] font-medium text-foreground hover:bg-accent"
+                  className="inline-flex h-7 items-center gap-1 rounded-[var(--desk-radius)] border border-border bg-background px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-accent"
                   onClick={() => {
                     setManageEditAgentId(null);
                     setManaging(true);
@@ -835,7 +840,7 @@ export function ChatRoom() {
                 <button
                   type="button"
                   aria-label="Hide agents sidebar"
-                  className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground lg:hidden"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-[var(--desk-radius)] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground lg:hidden"
                   onClick={() => setLeftOpen(false)}
                 >
                   <X size={12} aria-hidden="true" />
@@ -854,7 +859,7 @@ export function ChatRoom() {
                     No agents yet. Open Homelab to add one.
                   </p>
                 ) : (
-                  <ul className="space-y-0.5">
+                  <ul className="space-y-1">
                     {agents.map((agent) => {
                       const active = selection?.kind === "agent" && selection.id === agent.id;
                       const hostBadge = inferHostLabel(agent.endpoint, hosts);
@@ -865,10 +870,10 @@ export function ChatRoom() {
                         <li key={agent.id}>
                           <button
                             type="button"
-                            className={`flex w-full items-center justify-between gap-1.5 rounded-[calc(var(--desk-radius)*0.65)] px-2 py-1.5 text-left transition-colors ${
+                            className={`flex w-full items-center justify-between gap-1.5 rounded-[var(--desk-radius)] border px-2.5 py-2 text-left transition-colors ${
                               active
-                                ? "bg-accent font-medium text-accent-foreground"
-                                : "text-foreground/85 hover:bg-accent/50"
+                                ? "border-primary/40 bg-primary/10 font-medium text-foreground shadow-xs"
+                                : "border-transparent bg-background/40 text-foreground/85 hover:border-border/70 hover:bg-accent/50"
                             }`}
                             onClick={() => setSelection({ kind: "agent", id: agent.id })}
                           >
@@ -878,11 +883,11 @@ export function ChatRoom() {
                               ) : agentBusy ? (
                                 <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-primary" />
                               ) : (
-                                <Bot size={13} strokeWidth={1.5} className="shrink-0 opacity-75" aria-hidden="true" />
+                                <Bot size={13} strokeWidth={1.5} className="shrink-0 text-primary/80" aria-hidden="true" />
                               )}
                               <span className="truncate">{agent.name}</span>
                             </span>
-                            <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                            <span className="shrink-0 rounded-[calc(var(--desk-radius)*0.6)] border border-border/60 bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
                               {hostBadge}
                             </span>
                           </button>
@@ -952,7 +957,7 @@ export function ChatRoom() {
                     No multi-agent rooms yet.
                   </p>
                 ) : (
-                  <ul className="space-y-0.5">
+                  <ul className="space-y-1">
                     {rooms.map((room) => {
                       const active = selection?.kind === "room" && selection.id === room.id;
                       const status = getTargetStatus({ kind: "room", id: room.id });
@@ -961,10 +966,10 @@ export function ChatRoom() {
                       return (
                         <li
                           key={room.id}
-                          className={`group flex items-center justify-between gap-1 rounded-[calc(var(--desk-radius)*0.65)] px-2 py-1.5 ${
+                          className={`group flex items-center justify-between gap-1 rounded-[var(--desk-radius)] border px-2.5 py-2 transition-colors ${
                             active
-                              ? "bg-accent font-medium text-accent-foreground"
-                              : "text-foreground/85 hover:bg-accent/50"
+                              ? "border-primary/40 bg-primary/10 font-medium text-foreground shadow-xs"
+                              : "border-transparent bg-background/40 text-foreground/85 hover:border-border/70 hover:bg-accent/50"
                           }`}
                         >
                           <button
@@ -977,7 +982,7 @@ export function ChatRoom() {
                             ) : roomBusy ? (
                               <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-primary" />
                             ) : (
-                              <Users size={13} strokeWidth={1.5} className="shrink-0 opacity-75" aria-hidden="true" />
+                              <Users size={13} strokeWidth={1.5} className="shrink-0 text-primary/80" aria-hidden="true" />
                             )}
                             <span className="truncate">{room.name}</span>
                           </button>
@@ -985,7 +990,7 @@ export function ChatRoom() {
                             type="button"
                             disabled={busy}
                             aria-label={`Delete room ${room.name}`}
-                            className="rounded p-0.5 text-muted-foreground opacity-0 hover:text-destructive group-hover:opacity-100 disabled:opacity-30"
+                            className="rounded p-0.5 text-muted-foreground opacity-0 transition-opacity hover:text-destructive group-focus-within:opacity-100 group-hover:opacity-100 disabled:opacity-30"
                             onClick={() => setConfirmDeleteRoom(room)}
                           >
                             <Trash2 size={12} aria-hidden="true" />
@@ -1032,29 +1037,33 @@ export function ChatRoom() {
 
         {/* Zone 2: Center Thread */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          <header className="flex items-center justify-between gap-2 border-b border-border bg-card/50 px-4 py-2.5">
-            <div className="flex min-w-0 items-center gap-2">
+          <header className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card/80 px-4 py-2.5">
+            <div className="flex min-w-0 items-center gap-2.5">
               <button
                 type="button"
                 aria-label={leftOpen ? "Hide agents sidebar" : "Show agents sidebar"}
                 onClick={() => setLeftOpen((v) => !v)}
-                className="rounded border border-border bg-background p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-[var(--desk-radius)] border border-border bg-background text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
               >
                 <Users size={13} aria-hidden="true" />
               </button>
               <div className="min-w-0">
-                <h1 className="flex items-center gap-2 truncate text-sm font-semibold text-foreground">
+                <h1
+                  className={`flex items-center gap-2 truncate text-sm font-semibold text-foreground ${
+                    isCustodesSkin(paint) ? "custodes-masthead" : ""
+                  }`}
+                >
                   {selectedAgent ? (
                     <>
                       <span>{selectedAgent.name}</span>
-                      <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground">
+                      <span className="rounded-[calc(var(--desk-radius)*0.6)] border border-border/60 bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] font-normal text-muted-foreground">
                         {inferHostLabel(selectedAgent.endpoint, hosts)}
                       </span>
                     </>
                   ) : selectedRoom ? (
                     <>
                       <span>{selectedRoom.name}</span>
-                      <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground">
+                      <span className="rounded-[calc(var(--desk-radius)*0.6)] border border-border/60 bg-muted/70 px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground">
                         {seatedAgents.length} seated
                       </span>
                     </>
@@ -1071,6 +1080,17 @@ export function ChatRoom() {
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
+              {selectedAgent ? (
+                <ModelSwitcher
+                  agent={selectedAgent}
+                  busy={busy}
+                  onModelUpdated={(updated) => {
+                    setAgents((prev) =>
+                      prev.map((item) => (item.id === updated.id ? updated : item)),
+                    );
+                  }}
+                />
+              ) : null}
               {selection ? (
                 <button
                   type="button"
@@ -1078,7 +1098,7 @@ export function ChatRoom() {
                   aria-label="Search in thread"
                   aria-pressed={searchOpen}
                   onClick={() => setSearchOpen((prev) => !prev)}
-                  className={`rounded border p-1.5 transition-colors ${
+                  className={`inline-flex h-7 w-7 items-center justify-center rounded-[var(--desk-radius)] border transition-colors ${
                     searchOpen
                       ? "border-primary/50 bg-primary/10 text-primary"
                       : "border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -1091,7 +1111,7 @@ export function ChatRoom() {
                 <button
                   type="button"
                   disabled={busy}
-                  className="inline-flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-accent disabled:opacity-40"
+                  className="inline-flex h-7 items-center gap-1 rounded-[var(--desk-radius)] border border-border bg-background px-2.5 text-[11px] font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-40"
                   onClick={() => void newSession()}
                 >
                   <RotateCcw size={12} aria-hidden="true" />
@@ -1102,7 +1122,7 @@ export function ChatRoom() {
                 type="button"
                 aria-expanded={inspectorOpen}
                 aria-label={inspectorOpen ? "Collapse inspector" : "Expand inspector"}
-                className="rounded border border-border bg-background p-1.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-[var(--desk-radius)] border border-border bg-background text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
                 onClick={() => setInspectorOpen((open) => !open)}
               >
                 {inspectorOpen ? (
@@ -1117,6 +1137,7 @@ export function ChatRoom() {
           <ConversationThread
             items={transcriptItems}
             target={turnTarget}
+            agentId={selectedAgent?.id ?? null}
             readOnly={archiveOpen || selection === null}
             emptyState={emptyState}
             draftRequest={draftRequest}
@@ -1281,6 +1302,8 @@ export function ChatRoom() {
                     turns={selection.kind === "agent" ? agentLines.length : roomLines.length}
                     promptTokens={promptTokens}
                     completionTokens={completionTokens}
+                    onNewSession={() => void newSession()}
+                    busy={busy}
                   />
                 ) : null}
 

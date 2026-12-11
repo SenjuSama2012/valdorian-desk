@@ -125,7 +125,7 @@ export function LyceumEditorPanes({
   consumePendingScroll,
   onEditorHandleReady,
 }: LyceumEditorPanesProps) {
-  const [propsOpen, setPropsOpen] = useState(false);
+  const [propsOpenByPane, setPropsOpenByPane] = useState<Readonly<Record<string, boolean>>>({});
   const [pushPickerOpen, setPushPickerOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
@@ -190,6 +190,7 @@ export function LyceumEditorPanes({
       {visiblePanes.map((pane, paneIndex) => {
         const buf = pane.activeKey ? (buffers[pane.activeKey] ?? null) : null;
         const isActivePane = pane.id === activePaneId;
+        const isPropsOpen = propsOpenByPane[pane.id] === true;
         const stats = buf ? computeWritingStats(buf.body) : null;
         const ratio = normalizedRatios[paneIndex] ?? 100 / Math.max(1, visiblePanes.length);
 
@@ -467,16 +468,22 @@ export function LyceumEditorPanes({
                     <div className="border-b border-border/60 bg-card/20 px-4 py-1 text-[11px]">
                       <button
                         type="button"
-                        onClick={() => setPropsOpen((v) => !v)}
+                        aria-expanded={isPropsOpen}
+                        onClick={() =>
+                          setPropsOpenByPane((prev) => ({
+                            ...prev,
+                            [pane.id]: prev[pane.id] !== true,
+                          }))
+                        }
                         className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground"
                       >
-                        {propsOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
+                        {isPropsOpen ? <ChevronDown size={11} /> : <ChevronRight size={11} />}
                         <span>
                           Properties
                           {buf.properties.length > 0 ? ` (${buf.properties.length})` : ""}
                         </span>
                       </button>
-                      {propsOpen ? (
+                      {isPropsOpen ? (
                         buf.ref.kind === "draft" ? (
                           <div className="mt-1.5 flex flex-wrap items-center gap-2 pb-1">
                             <input

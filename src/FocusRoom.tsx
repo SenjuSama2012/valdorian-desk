@@ -5,6 +5,7 @@ import {
   BellOff,
   Bot,
   Check,
+  FolderOpen,
   Headphones,
   Pause,
   Pencil,
@@ -46,7 +47,13 @@ import {
   FactionSeal,
   isCustodesSkin,
 } from "./faction/FactionSeam";
-import { AMBIENT_SOUNDS, useAmbientSound } from "./focus/ambientAudio";
+import {
+  AMBIENT_SOUNDS,
+  customLoopLayerId,
+  useAmbientSound,
+} from "./focus/ambientAudio";
+import { formatAudioTime } from "./focus/audiobookPlayer";
+import { CHIME_OPTIONS, isChimeId, playCompletionChime } from "./focus/chimes";
 import { useFastMediaPolling, useMediaStatus } from "./focus/mediaStatus";
 import {
   computeFocusProgressPct,
@@ -59,7 +66,11 @@ import {
   writeTodayQueue,
   type FocusLineFilter,
 } from "./focus/focusModel";
-import { formatCountdown, useFocusTimer } from "./focus/focusTimer";
+import {
+  formatCountdown,
+  POMODORO_ROUNDS_PER_CYCLE,
+  useFocusTimer,
+} from "./focus/focusTimer";
 import { isQuietPaint, shieldHostOptions, useLook, wornName } from "./look";
 
 const GOAL_PRESETS = [60, 120, 180, 240] as const;
@@ -117,6 +128,9 @@ export function FocusRoom() {
 
   // Graduate to board state
   const [graduatingId, setGraduatingId] = useState<number | null>(null);
+  // Promote Parking Lot line to Board state
+  const [promotingLotIndex, setPromotingLotIndex] = useState<number | null>(null);
+  const [busyLotIndex, setBusyLotIndex] = useState<number | null>(null);
 
   const loadSeqRef = useRef(0);
   const celebrateTimersRef = useRef<Map<number, number>>(new Map());
@@ -248,16 +262,46 @@ export function FocusRoom() {
   const activeModeOpt = focusModeOption(timer.mode);
   const goalPct = computeFocusProgressPct(timer.dailyLog.focusedMinutes, timer.dailyLog.goalMinutes);
   const isTimerActive = timer.running || timer.paused;
-  const ringProgress = isTimerActive ? Math.max(0, Math.min(1, timer.remainingSec / timer.totalSec)) : 1;
+  const isStopwatch = timer.timerKind === "stopwatch";
+  const ringProgress = isStopwatch
+    ? isTimerActive
+      ? ((timer.elapsedSec % 60) / 60)
+      : 1
+    : isTimerActive
+      ? Math.max(0, Math.min(1, timer.remainingSec / timer.totalSec))
+      : 1;
   const ringDashOffset = RING_CIRCUMFERENCE * (1 - ringProgress);
-  const displayTime = isTimerActive
-    ? formatCountdown(timer.remainingSec)
-    : formatCountdown(activeModeOpt.defaultMinutes * 60);
+  const displayTime = isStopwatch
+    ? formatCountdown(timer.elapsedSec)
+    : isTimerActive
+      ? formatCountdown(timer.remainingSec)
+      : formatCountdown(activeModeOpt.defaultMinutes * 60);
 
-  const activePlayer =
-    mediaCtx.media.players.find((p) => p.bus_name === mediaCtx.media.active_bus) ??
-    mediaCtx.media.players[0] ??
-    null;
+  const parkingLotLines = useMemo(() => {
+    const rawLines = sitting.split(/\r?\n/);
+    const out: Array<{ lineIndex: number; text: string }> = [];
+    for (let i = 0; i < rawLines.length; i += 1) {
+      const trimmed = (rawLines[i] ?? "").trim();
+      if (trimmed.length > 0) {
+        out.push({ lineIndex: i, text: trimmed });
+      }
+    }
+    return out;
+  }, [sitting]);
+
+  const activePlayer = mediaCtx.activePlayer;
+  const mediaLengthSec =
+    activePlayer && typeof activePlayer.length_us === "number" && activePlayer.length_us > 0
+      ? activePlayer.length_us / 1_000_000
+      : null;
+  const mediaPositionSec =
+    activePlayer && typeof activePlayer.position_us === "number" && activePlayer.position_us >= 0
+      ? activePlayer.position_us / 1_000_000
+      : 0;
+  const mediaProgressPct =
+    mediaLengthSec !== null && mediaLengthSec > 0
+      ? Math.max(0, Math.min(100, (mediaPositionSec / mediaLengthSec) * 100))
+      : 0;
 
   function triggerCelebration(lineId: number) {
     const existing = celebrateTimersRef.current.get(lineId);
@@ -512,6 +556,63 @@ export function FocusRoom() {
 
   function openGraduate(lineId: number) {
     setGraduatingId(lineId);
+  }
+
+  function removeParkingLotLine(lineIndex: number) {
+    const rawLines = sitting.split(/\r?\n/);
+    if (lineIndex < 0 || lineIndex >= rawLines.length) {
+      return;
+    }
+    rawLines.splice(lineIndex, 1);
+    updateSitting(rawLines.join("\n"));
+  }
+
+  async function promoteLotLineToTodo(lineIndex: number, text: string) {
+    if (busyLotIndex !== null) {
+      return;
+    }
+    setBusyLotIndex(lineIndex);
+    setActionError(null);
+    try {
+      const created = await desk.addFocusLine(text);
+      setLines((current) => [created, ...current]);
+      removeParkingLotLine(lineIndex);
+      if (promotingLotIndex === lineIndex) {
+        setPromotingLotIndex(null);
+      }
+      pushToast("Promoted note to Focus To-Do.", "success");
+    } catch (err: unknown) {
+      const message = errorMessage(err);
+      setActionError(message);
+      pushToast(message, "error");
+    } finally {
+      setBusyLotIndex(null);
+    }
+  }
+
+  async function promoteLotLineToBoard(
+    lineIndex: number,
+    text: string,
+    targetBoardId: number,
+    targetColumnId: number,
+  ) {
+    if (busyLotIndex !== null) {
+      return;
+    }
+    setBusyLotIndex(lineIndex);
+    setActionError(null);
+    try {
+      await desk.addBoardCard(targetBoardId, targetColumnId, text);
+      removeParkingLotLine(lineIndex);
+      setPromotingLotIndex(null);
+      pushToast("Promoted note to Board card.", "success");
+    } catch (err: unknown) {
+      const message = errorMessage(err);
+      setActionError(message);
+      pushToast(message, "error");
+    } finally {
+      setBusyLotIndex(null);
+    }
   }
 
   async function confirmGraduate(targetBoardId: number, targetColumnId: number) {
@@ -914,6 +1015,80 @@ export function FocusRoom() {
                   placeholder="Park intrusive thoughts, links, or scratchpad notes here so you stay in flow…"
                   className="w-full resize-y rounded border border-border bg-background p-3 text-sm outline-none focus:border-primary focus-visible:ring-2 focus-visible:ring-ring"
                 />
+
+                {/* Promote Parking Lot Lines Strip */}
+                {parkingLotLines.length > 0 ? (
+                  <div className="mt-2.5 space-y-1.5 border-t border-border/70 pt-2 text-xs">
+                    <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                      <span>Promote Parked Lines</span>
+                      <span>{parkingLotLines.length}</span>
+                    </div>
+                    <ul className="max-h-36 space-y-1 overflow-y-auto pr-0.5">
+                      {parkingLotLines.map((item) => {
+                        const busy = busyLotIndex === item.lineIndex;
+                        const pickingBoard = promotingLotIndex === item.lineIndex;
+                        return (
+                          <li
+                            key={`${item.lineIndex}-${item.text}`}
+                            className="space-y-1.5 rounded border border-border/60 bg-background/60 px-2 py-1"
+                          >
+                            <div className="flex items-center justify-between gap-2">
+                              <span className="min-w-0 flex-1 truncate text-foreground">
+                                {item.text}
+                              </span>
+                              <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => void promoteLotLineToTodo(item.lineIndex, item.text)}
+                                  className="rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-medium hover:bg-accent disabled:opacity-40"
+                                >
+                                  → To-Do
+                                </button>
+                                {boards.length > 0 ? (
+                                  <button
+                                    type="button"
+                                    disabled={busy}
+                                    onClick={() =>
+                                      setPromotingLotIndex((cur) =>
+                                        cur === item.lineIndex ? null : item.lineIndex,
+                                      )
+                                    }
+                                    className="rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-medium hover:bg-accent disabled:opacity-40"
+                                  >
+                                    → Board
+                                  </button>
+                                ) : null}
+                              </div>
+                            </div>
+                            {pickingBoard ? (
+                              <div className="flex flex-wrap items-center gap-1.5 border-t border-border/50 pt-1.5">
+                                <BoardTargetPicker
+                                  boards={boards}
+                                  layout="inline"
+                                  boardAriaLabel="Board for parked line"
+                                  columnAriaLabel="Column for parked line"
+                                  submitLabel="Create"
+                                  onSubmit={(bId, cId) =>
+                                    promoteLotLineToBoard(item.lineIndex, item.text, bId, cId)
+                                  }
+                                  onError={(msg) => setActionError(`Could not load columns: ${msg}`)}
+                                />
+                                <button
+                                  type="button"
+                                  onClick={() => setPromotingLotIndex(null)}
+                                  className="rounded border border-border px-1.5 py-0.5 text-[10px] hover:bg-accent"
+                                >
+                                  Cancel
+                                </button>
+                              </div>
+                            ) : null}
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  </div>
+                ) : null}
               </section>
             </div>
 
@@ -955,6 +1130,47 @@ export function FocusRoom() {
                       </>
                     )}
                   </button>
+                </div>
+
+                {/* Timer Kind Toggle (Countdown vs Flow Stopwatch) */}
+                <div className="mb-2.5 flex items-center justify-between gap-2 text-[11px]">
+                  <div
+                    className="inline-flex rounded border border-border bg-background p-0.5"
+                    role="group"
+                    aria-label="Timer style"
+                  >
+                    <button
+                      type="button"
+                      disabled={isTimerActive}
+                      aria-pressed={!isStopwatch}
+                      onClick={() => timer.setTimerKind("countdown")}
+                      className={`rounded px-2 py-0.5 font-medium transition-colors disabled:opacity-50 ${
+                        !isStopwatch
+                          ? "bg-accent text-accent-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      Countdown
+                    </button>
+                    <button
+                      type="button"
+                      disabled={isTimerActive}
+                      aria-pressed={isStopwatch}
+                      onClick={() => timer.setTimerKind("stopwatch")}
+                      className={`rounded px-2 py-0.5 font-medium transition-colors disabled:opacity-50 ${
+                        isStopwatch
+                          ? "bg-accent text-accent-foreground"
+                          : "text-muted-foreground hover:text-foreground"
+                      }`}
+                    >
+                      Flow Stopwatch
+                    </button>
+                  </div>
+                  {!isStopwatch && timer.autoCyclePomodoro ? (
+                    <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-[10px] font-medium text-foreground">
+                      Round {timer.pomodoroRound} of {POMODORO_ROUNDS_PER_CYCLE}
+                    </span>
+                  ) : null}
                 </div>
 
                 {/* Rize-inspired Session Mode Pills */}
@@ -1032,11 +1248,15 @@ export function FocusRoom() {
                   {!isTimerActive ? (
                     <button
                       type="button"
-                      onClick={() => timer.startMinutes(activeModeOpt.defaultMinutes, timer.mode)}
+                      onClick={() =>
+                        isStopwatch
+                          ? timer.startStopwatch(timer.mode)
+                          : timer.startMinutes(activeModeOpt.defaultMinutes, timer.mode)
+                      }
                       className="inline-flex items-center gap-1.5 rounded bg-primary px-4 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <Play size={13} aria-hidden="true" />
-                      Start {activeModeOpt.defaultMinutes}m
+                      {isStopwatch ? "Start Flow" : `Start ${activeModeOpt.defaultMinutes}m`}
                     </button>
                   ) : timer.running ? (
                     <button
@@ -1057,6 +1277,16 @@ export function FocusRoom() {
                       Resume
                     </button>
                   )}
+                  {isTimerActive && isStopwatch ? (
+                    <button
+                      type="button"
+                      onClick={timer.stopAndLog}
+                      className="inline-flex items-center gap-1 rounded border border-primary/50 bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <Check size={12} aria-hidden="true" />
+                      Finish &amp; Log
+                    </button>
+                  ) : null}
                   {isTimerActive ? (
                     <button
                       type="button"
@@ -1064,51 +1294,75 @@ export function FocusRoom() {
                       className="inline-flex items-center gap-1 rounded border border-border bg-background px-3 py-1.5 text-xs hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <RotateCcw size={12} aria-hidden="true" />
-                      Reset
+                      {isStopwatch ? "Discard" : "Reset"}
                     </button>
                   ) : null}
                 </div>
 
-                {/* Quick Presets & Custom Duration */}
-                <div className="mb-3 flex flex-wrap items-center justify-center gap-1.5 text-xs">
-                  {(
-                    [
-                      { mins: 25, label: "25m", mode: "deep-work" },
-                      { mins: 50, label: "50m", mode: "deep-work" },
-                      { mins: 5, label: "5m", mode: "break" },
-                      { mins: 15, label: "15m", mode: "planning" },
-                    ] as const
-                  ).map((preset) => (
+                {/* Quick Presets & Custom Duration (Countdown only) */}
+                {!isStopwatch ? (
+                  <div className="mb-3 flex flex-wrap items-center justify-center gap-1.5 text-xs">
+                    {(
+                      [
+                        { mins: 25, label: "25m", mode: "deep-work" },
+                        { mins: 50, label: "50m", mode: "deep-work" },
+                        { mins: 5, label: "5m", mode: "break" },
+                        { mins: 15, label: "15m", mode: "planning" },
+                      ] as const
+                    ).map((preset) => (
+                      <button
+                        key={preset.label}
+                        type="button"
+                        onClick={() => timer.startMinutes(preset.mins, preset.mode)}
+                        className="rounded border border-border bg-background px-2 py-0.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      >
+                        {preset.label}
+                      </button>
+                    ))}
+                    <input
+                      type="number"
+                      min={1}
+                      max={240}
+                      aria-label="Custom timer minutes"
+                      value={customMinutes}
+                      onChange={(event) => setCustomMinutes(event.target.value)}
+                      className="w-14 rounded border border-border bg-background px-1.5 py-0.5 text-center text-xs"
+                    />
                     <button
-                      key={preset.label}
                       type="button"
-                      onClick={() => timer.startMinutes(preset.mins, preset.mode)}
+                      onClick={() => {
+                        const mins = Number(customMinutes);
+                        if (Number.isFinite(mins) && mins >= 1) {
+                          timer.startMinutes(mins, timer.mode);
+                        }
+                      }}
                       className="rounded border border-border bg-background px-2 py-0.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
-                      {preset.label}
+                      Custom
                     </button>
-                  ))}
-                  <input
-                    type="number"
-                    min={1}
-                    max={240}
-                    aria-label="Custom timer minutes"
-                    value={customMinutes}
-                    onChange={(event) => setCustomMinutes(event.target.value)}
-                    className="w-14 rounded border border-border bg-background px-1.5 py-0.5 text-center text-xs"
-                  />
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const mins = Number(customMinutes);
-                      if (Number.isFinite(mins) && mins >= 1) {
-                        timer.startMinutes(mins, timer.mode);
-                      }
-                    }}
-                    className="rounded border border-border bg-background px-2 py-0.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    Custom
-                  </button>
+                  </div>
+                ) : null}
+
+                {/* Pomodoro Auto-Cycle & Zen Lock Toggles */}
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2 rounded border border-border/70 bg-background/60 px-2.5 py-1.5 text-[11px]">
+                  <label className="inline-flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={timer.autoCyclePomodoro}
+                      onChange={(e) => timer.setAutoCyclePomodoro(e.target.checked)}
+                      className="accent-primary"
+                    />
+                    <span>Auto-cycle Pomodoro</span>
+                  </label>
+                  <label className="inline-flex cursor-pointer items-center gap-1.5">
+                    <input
+                      type="checkbox"
+                      checked={timer.zenLockEnabled}
+                      onChange={(e) => timer.setZenLockEnabled(e.target.checked)}
+                      className="accent-primary"
+                    />
+                    <span>Auto-collapse sidebar on Start</span>
+                  </label>
                 </div>
 
                 {/* Daily Focus Goal Progress */}
@@ -1454,86 +1708,275 @@ export function FocusRoom() {
                       No active media player detected (start Spotify, YouTube, or SciSonic).
                     </p>
                   ) : (
-                    <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="truncate font-medium">
-                          {activePlayer.title || activePlayer.name}
+                    <div className="space-y-2">
+                      <div className="flex items-center justify-between gap-2.5">
+                        {activePlayer.art_url ? (
+                          <img
+                            src={activePlayer.art_url}
+                            alt=""
+                            className="h-10 w-10 shrink-0 rounded border border-border object-cover"
+                          />
+                        ) : null}
+                        <div className="min-w-0 flex-1">
+                          <div className="desk-marquee-viewport font-medium">
+                            <span
+                              className={
+                                (activePlayer.title || activePlayer.name).length > 26
+                                  ? "desk-marquee-track"
+                                  : "block truncate"
+                              }
+                            >
+                              {activePlayer.title || activePlayer.name}
+                            </span>
+                          </div>
+                          <div className="desk-marquee-viewport text-[11px] text-muted-foreground">
+                            <span
+                              className={
+                                (activePlayer.artist || activePlayer.status).length > 28
+                                  ? "desk-marquee-track"
+                                  : "block truncate"
+                              }
+                            >
+                              {activePlayer.artist || activePlayer.status}
+                            </span>
+                          </div>
                         </div>
-                        <div className="truncate text-[11px] text-muted-foreground">
-                          {activePlayer.artist || activePlayer.status}
+                        <div className="flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            aria-label="Previous track"
+                            onClick={() => void mediaCtx.sendMediaAction("previous")}
+                            className="rounded border border-border bg-card p-1.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <SkipBack size={13} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            aria-label={activePlayer.status === "Playing" ? "Pause" : "Play"}
+                            onClick={() => void mediaCtx.sendMediaAction("play-pause")}
+                            className="rounded bg-primary p-1.5 text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            {activePlayer.status === "Playing" ? (
+                              <Pause size={13} aria-hidden="true" />
+                            ) : (
+                              <Play size={13} aria-hidden="true" />
+                            )}
+                          </button>
+                          <button
+                            type="button"
+                            aria-label="Next track"
+                            onClick={() => void mediaCtx.sendMediaAction("next")}
+                            className="rounded border border-border bg-card p-1.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <SkipForward size={13} aria-hidden="true" />
+                          </button>
                         </div>
                       </div>
-                      <div className="flex shrink-0 items-center gap-1">
-                        <button
-                          type="button"
-                          aria-label="Previous track"
-                          onClick={() => void mediaCtx.sendMediaAction("previous")}
-                          className="rounded border border-border bg-card p-1.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        >
-                          <SkipBack size={13} aria-hidden="true" />
-                        </button>
-                        <button
-                          type="button"
-                          aria-label={activePlayer.status === "Playing" ? "Pause" : "Play"}
-                          onClick={() => void mediaCtx.sendMediaAction("play-pause")}
-                          className="rounded bg-primary p-1.5 text-primary-foreground hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        >
-                          {activePlayer.status === "Playing" ? (
-                            <Pause size={13} aria-hidden="true" />
-                          ) : (
-                            <Play size={13} aria-hidden="true" />
-                          )}
-                        </button>
-                        <button
-                          type="button"
-                          aria-label="Next track"
-                          onClick={() => void mediaCtx.sendMediaAction("next")}
-                          className="rounded border border-border bg-card p-1.5 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                        >
-                          <SkipForward size={13} aria-hidden="true" />
-                        </button>
-                      </div>
+                      {mediaLengthSec !== null ? (
+                        <div className="space-y-1">
+                          <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
+                            <div
+                              className="h-full bg-primary transition-all"
+                              style={{ width: `${mediaProgressPct}%` }}
+                            />
+                          </div>
+                          <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground">
+                            <span>{formatAudioTime(mediaPositionSec)}</span>
+                            <span>{formatAudioTime(mediaLengthSec)}</span>
+                          </div>
+                        </div>
+                      ) : null}
                     </div>
                   )}
+
+                  {/* PipeWire System Master Volume (Linux) */}
+                  {mediaCtx.systemVolume.supported ? (
+                    <div className="mt-2 flex items-center gap-2 border-t border-border/60 pt-2">
+                      <button
+                        type="button"
+                        aria-label={
+                          mediaCtx.systemVolume.muted
+                            ? "Unmute system audio"
+                            : "Mute system audio"
+                        }
+                        onClick={() => void mediaCtx.toggleSystemMute()}
+                        className="rounded border border-border bg-card p-1 hover:bg-accent"
+                      >
+                        {mediaCtx.systemVolume.muted ? (
+                          <VolumeX size={12} aria-hidden="true" />
+                        ) : (
+                          <Volume2 size={12} aria-hidden="true" />
+                        )}
+                      </button>
+                      <span className="text-[10px] text-muted-foreground">System</span>
+                      <input
+                        type="range"
+                        min={0}
+                        max={100}
+                        aria-label="System master volume"
+                        value={Math.round(mediaCtx.systemVolume.volume * 100)}
+                        onChange={(event) =>
+                          void mediaCtx.setSystemVolume(Number(event.target.value) / 100)
+                        }
+                        className="h-1.5 flex-1 cursor-pointer accent-primary"
+                      />
+                      <span className="w-8 text-right text-[10px] text-muted-foreground">
+                        {mediaCtx.systemVolume.muted
+                          ? "0%"
+                          : `${Math.round(mediaCtx.systemVolume.volume * 100)}%`}
+                      </span>
+                    </div>
+                  ) : null}
                 </div>
 
-                {/* Built-in Ambient Soundscapes */}
-                <div className="space-y-2 text-xs">
+                {/* Multi-Layer Ambient Mixer */}
+                <div className="space-y-2.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
-                    <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      Ambient Soundscapes
-                    </span>
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        Ambient Mixer
+                      </span>
+                      {audio.isDucked ? (
+                        <span className="rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                          Ducked
+                        </span>
+                      ) : null}
+                    </div>
                     {audio.playing ? (
                       <button
                         type="button"
                         onClick={audio.stopAmbient}
                         className="text-[11px] text-primary hover:underline"
                       >
-                        Stop
+                        Stop All
                       </button>
                     ) : null}
                   </div>
                   <div className="grid grid-cols-2 gap-1.5">
                     {AMBIENT_SOUNDS.map((sound) => {
-                      const active = audio.activeSound === sound.id && audio.playing;
+                      const layer = audio.layers[sound.id];
+                      const active = layer?.active === true;
+                      const layerVol = layer?.volume ?? 0.7;
                       return (
-                        <button
+                        <div
                           key={sound.id}
-                          type="button"
-                          aria-pressed={active}
-                          onClick={() => audio.toggleSound(sound.id)}
-                          className={`rounded border px-2.5 py-1.5 text-left font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                          className={`rounded border p-1.5 transition-colors ${
                             active
-                              ? "border-primary bg-primary text-primary-foreground"
-                              : "border-border bg-background text-foreground hover:bg-accent"
+                              ? "border-primary bg-primary/10"
+                              : "border-border bg-background"
                           }`}
                         >
-                          {sound.label}
-                        </button>
+                          <button
+                            type="button"
+                            aria-pressed={active}
+                            onClick={() => audio.toggleLayer(sound.id)}
+                            className="flex w-full items-center justify-between gap-1 text-left font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <span className="truncate">{sound.label}</span>
+                            {active ? (
+                              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
+                            ) : null}
+                          </button>
+                          {active ? (
+                            <input
+                              type="range"
+                              min={0}
+                              max={100}
+                              aria-label={`${sound.label} volume`}
+                              value={Math.round(layerVol * 100)}
+                              onChange={(event) =>
+                                audio.setLayerVolume(sound.id, Number(event.target.value) / 100)
+                              }
+                              className="mt-1.5 h-1 w-full cursor-pointer accent-primary"
+                            />
+                          ) : null}
+                        </div>
                       );
                     })}
                   </div>
-                  <div className="flex items-center gap-2 pt-1">
+
+                  {/* Custom Local Ambient Loops */}
+                  <div className="space-y-1.5 rounded border border-border/70 bg-background/50 p-2">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        Local Loops ({audio.customLoops.length})
+                      </span>
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => void audio.refreshCustomLoops()}
+                          title="Refresh local loops"
+                          aria-label="Refresh local loops"
+                          className="rounded border border-border bg-card p-1 hover:bg-accent"
+                        >
+                          <RefreshCw size={11} aria-hidden="true" />
+                        </button>
+                        {desk.isDesktop ? (
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void desk.openAmbientLoopsFolder().catch((err: unknown) => {
+                                pushToast(errorMessage(err), "error");
+                              })
+                            }
+                            className="inline-flex items-center gap-1 rounded border border-border bg-card px-1.5 py-0.5 text-[10px] hover:bg-accent"
+                          >
+                            <FolderOpen size={11} aria-hidden="true" />
+                            Open Folder
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                    {audio.customLoops.length === 0 ? (
+                      <p className="text-[11px] text-muted-foreground">
+                        Drop .ogg, .mp3, .flac, or .wav loops into the ambient folder to blend them.
+                      </p>
+                    ) : (
+                      <div className="grid grid-cols-1 gap-1">
+                        {audio.customLoops.map((loop) => {
+                          const id = customLoopLayerId(loop.filename);
+                          const layer = audio.layers[id];
+                          const active = layer?.active === true;
+                          const layerVol = layer?.volume ?? 0.7;
+                          return (
+                            <div
+                              key={loop.filename}
+                              className={`flex items-center gap-2 rounded border px-2 py-1 ${
+                                active
+                                  ? "border-primary bg-primary/10"
+                                  : "border-border bg-background"
+                              }`}
+                            >
+                              <button
+                                type="button"
+                                aria-pressed={active}
+                                onClick={() => audio.toggleLayer(id)}
+                                className="min-w-0 flex-1 truncate text-left font-medium"
+                              >
+                                {loop.label}
+                              </button>
+                              {active ? (
+                                <input
+                                  type="range"
+                                  min={0}
+                                  max={100}
+                                  aria-label={`${loop.label} volume`}
+                                  value={Math.round(layerVol * 100)}
+                                  onChange={(event) =>
+                                    audio.setLayerVolume(id, Number(event.target.value) / 100)
+                                  }
+                                  className="h-1 w-20 cursor-pointer accent-primary"
+                                />
+                              ) : null}
+                            </div>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Master Ambient Volume */}
+                  <div className="flex items-center gap-2 pt-0.5">
                     <button
                       type="button"
                       aria-label={audio.muted ? "Unmute ambient audio" : "Mute ambient audio"}
@@ -1550,7 +1993,7 @@ export function FocusRoom() {
                       type="range"
                       min={0}
                       max={100}
-                      aria-label="Ambient volume"
+                      aria-label="Ambient master volume"
                       value={Math.round(audio.volume * 100)}
                       onChange={(event) => audio.setVolume(Number(event.target.value) / 100)}
                       className="h-1.5 flex-1 cursor-pointer accent-primary"
@@ -1558,6 +2001,61 @@ export function FocusRoom() {
                     <span className="w-8 text-right text-[11px] text-muted-foreground">
                       {audio.muted ? "0%" : `${Math.round(audio.volume * 100)}%`}
                     </span>
+                  </div>
+
+                  {/* Auto-Duck, Auto-Pause & Chime Selector */}
+                  <div className="space-y-1.5 border-t border-border/70 pt-2 text-[11px]">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <label className="inline-flex cursor-pointer items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={audio.autoDuck}
+                          onChange={(e) => audio.setAutoDuck(e.target.checked)}
+                          className="accent-primary"
+                        />
+                        <span>Auto-duck on media/audio</span>
+                      </label>
+                      <label className="inline-flex cursor-pointer items-center gap-1.5">
+                        <input
+                          type="checkbox"
+                          checked={audio.autoPauseOnBreak}
+                          onChange={(e) => audio.setAutoPauseOnBreak(e.target.checked)}
+                          className="accent-primary"
+                        />
+                        <span>Auto-pause on break</span>
+                      </label>
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <label htmlFor="focus-chime-select" className="text-muted-foreground">
+                        Completion chime
+                      </label>
+                      <div className="flex items-center gap-1">
+                        <select
+                          id="focus-chime-select"
+                          value={timer.chimeId}
+                          onChange={(e) => {
+                            if (isChimeId(e.target.value)) {
+                              timer.setChimeId(e.target.value);
+                            }
+                          }}
+                          className="rounded border border-border bg-background px-1.5 py-0.5 text-[11px]"
+                        >
+                          {CHIME_OPTIONS.map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={timer.chimeId === "silent"}
+                          onClick={() => playCompletionChime(timer.chimeId)}
+                          className="rounded border border-border bg-background px-2 py-0.5 hover:bg-accent disabled:opacity-40"
+                        >
+                          Preview
+                        </button>
+                      </div>
+                    </div>
                   </div>
                 </div>
               </section>

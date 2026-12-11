@@ -9,6 +9,7 @@ import { DismissStackProvider } from "./hooks/use-global-shortcuts";
 import { Home } from "./Home";
 import { McpApprovalHost } from "./McpApprovalHost";
 import { shouldTriggerIdleLock } from "./settings/accountSecurityModel";
+import { purgeChatDraftsFromSessionStorage } from "./conclave/conversationModel";
 import { clearSecretClipboardNow } from "./sync/clipboardGuard";
 import { Shell } from "./Shell";
 
@@ -28,6 +29,7 @@ export function lockDeskNow(host: DeskHost): Promise<void> {
   }
   const run = (async () => {
     void clearSecretClipboardNow();
+    purgeChatDraftsFromSessionStorage();
     await Promise.allSettled([host.researchBrowserClose(), host.calibreBrowserClose()]);
     await host.localLockLockNow();
   })().finally(() => {
@@ -110,6 +112,7 @@ export default function App() {
       const auth = await desk.authGetStatus();
       if (auth.is_locked) {
         void clearSecretClipboardNow();
+        purgeChatDraftsFromSessionStorage();
         setBoot({ kind: "locked", auth });
         return;
       }

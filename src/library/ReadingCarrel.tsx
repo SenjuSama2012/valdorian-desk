@@ -6,13 +6,27 @@ import {
   Download,
   ExternalLink,
   Globe,
+  Headphones,
+  Moon,
   PanelRight,
+  Pause,
+  Play,
   RefreshCw,
+  RotateCcw,
+  RotateCw,
   Settings,
+  SkipBack,
+  SkipForward,
   X,
 } from "lucide-react";
-import { useEmbeddedWebview } from "@/components/EmbeddedWebviewDock";
+import { sanitizeWebviewError, useEmbeddedWebview } from "@/components/EmbeddedWebviewDock";
 import { useDeskToast } from "@/components/ui/toast";
+import {
+  AUDIOBOOK_SPEEDS,
+  formatAudioTime,
+  useAudiobookPlayer,
+  type SleepTimerPreset,
+} from "@/focus/audiobookPlayer";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import {
   errorMessage,
@@ -90,6 +104,7 @@ export function ReadingCarrel({
 }: ReadingCarrelProps) {
   const host = useDesk();
   const { pushToast } = useDeskToast();
+  const audiobook = useAudiobookPlayer();
   const instanceId = useId();
 
   const [isCompact, setIsCompact] = useState<boolean>(() =>
@@ -268,7 +283,7 @@ export function ReadingCarrel({
                 disabled={!activeCalibreUrl}
                 onClick={() => {
                   void host.calibreBrowserNav("reload").catch((err: unknown) => {
-                    pushToast(errorMessage(err), "error");
+                    pushToast(sanitizeWebviewError(errorMessage(err)), "error");
                   });
                 }}
                 className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent disabled:opacity-40"
@@ -475,6 +490,200 @@ export function ReadingCarrel({
           </aside>
         ) : null}
       </div>
+      {/* Docked Audiobook Bar */}
+      {activeBook && adler?.audiobook ? (
+        <div
+          aria-label="Audiobook Player Bar"
+          className="flex flex-wrap items-center gap-2 border-t border-border bg-card/90 px-3 py-2 text-xs"
+        >
+          {(() => {
+            const bookAudio = adler.audiobook;
+            const isLoaded = audiobook.activeBookId === activeBook.id;
+            const tracks = isLoaded ? audiobook.tracks : bookAudio.tracks;
+            const trackIdx = isLoaded ? audiobook.trackIndex : bookAudio.trackIndex;
+            const currentPos = isLoaded ? audiobook.currentTime : bookAudio.positionSeconds;
+            const totalDur = isLoaded ? audiobook.duration : 0;
+            const rate = isLoaded ? audiobook.playbackRate : bookAudio.playbackRate;
+            const isPlaying = isLoaded && audiobook.playing;
+
+            const ensureLoaded = (autoplay: boolean, nextTrackIndex?: number) => {
+              audiobook.loadAndPlay(activeBook.id, activeBook.title, bookAudio, {
+                autoplay,
+                trackIndex: nextTrackIndex,
+              });
+            };
+
+            return (
+              <>
+                <div className="flex items-center gap-1">
+                  <button
+                    type="button"
+                    aria-label="Previous track"
+                    disabled={trackIdx <= 0 && currentPos <= 5}
+                    onClick={() => (isLoaded ? audiobook.prevTrack() : ensureLoaded(true, Math.max(0, trackIdx - 1)))}
+                    className="rounded border border-border bg-background p-1 hover:bg-accent disabled:opacity-40"
+                  >
+                    <SkipBack size={12} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Rewind 15 seconds"
+                    title="-15s"
+                    onClick={() => (isLoaded ? audiobook.skipBy(-15) : ensureLoaded(true))}
+                    className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-1 text-[10px] hover:bg-accent"
+                  >
+                    <RotateCcw size={11} aria-hidden="true" />
+                    15
+                  </button>
+                  <button
+                    type="button"
+                    aria-label={isPlaying ? "Pause audiobook" : "Play audiobook"}
+                    onClick={() => (isLoaded ? audiobook.togglePlay() : ensureLoaded(true))}
+                    className="rounded bg-primary p-1.5 text-primary-foreground hover:opacity-90"
+                  >
+                    {isPlaying ? (
+                      <Pause size={13} aria-hidden="true" />
+                    ) : (
+                      <Play size={13} aria-hidden="true" />
+                    )}
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Forward 30 seconds"
+                    title="+30s"
+                    onClick={() => (isLoaded ? audiobook.skipBy(30) : ensureLoaded(true))}
+                    className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-1 text-[10px] hover:bg-accent"
+                  >
+                    30
+                    <RotateCw size={11} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Next track"
+                    disabled={trackIdx >= tracks.length - 1}
+                    onClick={() =>
+                      isLoaded
+                        ? audiobook.nextTrack()
+                        : ensureLoaded(true, Math.min(tracks.length - 1, trackIdx + 1))
+                    }
+                    className="rounded border border-border bg-background p-1 hover:bg-accent disabled:opacity-40"
+                  >
+                    <SkipForward size={12} aria-hidden="true" />
+                  </button>
+                </div>
+
+                {tracks.length > 1 ? (
+                  <select
+                    aria-label="Audiobook track"
+                    value={trackIdx}
+                    onChange={(e) => {
+                      const idx = Number(e.target.value);
+                      if (Number.isInteger(idx) && idx >= 0 && idx < tracks.length) {
+                        if (isLoaded) {
+                          audiobook.selectTrack(idx, true);
+                        } else {
+                          ensureLoaded(true, idx);
+                        }
+                      }
+                    }}
+                    className="max-w-44 rounded border border-border bg-background px-1.5 py-1 text-[11px]"
+                  >
+                    {tracks.map((t) => (
+                      <option key={t.index} value={t.index}>
+                        {t.index + 1}. {t.title}
+                      </option>
+                    ))}
+                  </select>
+                ) : (
+                  <span className="max-w-36 truncate text-[11px] font-medium text-foreground">
+                    {tracks[0]?.title ?? activeBook.title}
+                  </span>
+                )}
+
+                <div className="flex min-w-32 flex-1 items-center gap-2">
+                  <span className="font-mono text-[10px] text-muted-foreground">
+                    {formatAudioTime(currentPos)}
+                  </span>
+                  <input
+                    type="range"
+                    min={0}
+                    max={Math.max(1, Math.floor(totalDur || Math.max(currentPos, 1)))}
+                    value={Math.floor(currentPos)}
+                    aria-label="Audiobook position"
+                    disabled={!isLoaded || totalDur <= 0}
+                    onChange={(e) => audiobook.seek(Number(e.target.value))}
+                    className="h-1.5 flex-1 cursor-pointer accent-primary disabled:opacity-40"
+                  />
+                  <span className="font-mono text-[10px] text-muted-foreground">
+                    {totalDur > 0 ? formatAudioTime(totalDur) : "--:--"}
+                  </span>
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <select
+                    aria-label="Audiobook playback speed"
+                    value={String(rate)}
+                    onChange={(e) => {
+                      const nextRate = Number(e.target.value);
+                      if (Number.isFinite(nextRate)) {
+                        if (!isLoaded) {
+                          ensureLoaded(false);
+                        }
+                        audiobook.setPlaybackRate(nextRate);
+                      }
+                    }}
+                    className="rounded border border-border bg-background px-1.5 py-1 text-[11px]"
+                  >
+                    {AUDIOBOOK_SPEEDS.map((spd) => (
+                      <option key={spd} value={String(spd)}>
+                        {spd}x
+                      </option>
+                    ))}
+                  </select>
+
+                  <div className="inline-flex items-center gap-1">
+                    <Moon size={11} className="text-muted-foreground" aria-hidden="true" />
+                    <select
+                      aria-label="Audiobook sleep timer"
+                      value={audiobook.sleepTimer === null ? "" : String(audiobook.sleepTimer)}
+                      onChange={(e) => {
+                        const raw = e.target.value;
+                        let preset: SleepTimerPreset = null;
+                        if (raw === "15") preset = 15;
+                        else if (raw === "30") preset = 30;
+                        else if (raw === "45") preset = 45;
+                        else if (raw === "end") preset = "end";
+                        audiobook.setSleepTimer(preset);
+                      }}
+                      className="rounded border border-border bg-background px-1.5 py-1 text-[11px]"
+                    >
+                      <option value="">Sleep: Off</option>
+                      <option value="15">15m</option>
+                      <option value="30">30m</option>
+                      <option value="45">45m</option>
+                      <option value="end">End of track</option>
+                    </select>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const trackNum = trackIdx + 1;
+                      const stamp = formatAudioTime(currentPos);
+                      const label = `🎧 Track ${trackNum} · ${stamp}`;
+                      void onAddNote(activeBook.id, label, `Track ${trackNum} · ${stamp}`);
+                    }}
+                    className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] font-medium hover:bg-accent"
+                  >
+                    <Headphones size={11} aria-hidden="true" />
+                    Capture Audio Moment
+                  </button>
+                </div>
+              </>
+            );
+          })()}
+        </div>
+      ) : null}
     </div>
   );
 }

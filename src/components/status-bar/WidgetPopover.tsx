@@ -6,11 +6,11 @@ import { clampPopoverLeft, type StatusWidgetId } from "./statusBarModel";
 type WidgetPopoverProps = {
   open: boolean;
   title: string;
-  widgetId: StatusWidgetId;
-  order: readonly StatusWidgetId[];
+  widgetId: string;
+  order?: readonly StatusWidgetId[];
   barEl: HTMLElement | null;
   triggerEl: HTMLButtonElement | null;
-  onMove: (delta: -1 | 1) => void;
+  onMove?: (delta: -1 | 1) => void;
   onClose: () => void;
   children: ReactNode;
 };
@@ -87,6 +87,7 @@ export function WidgetPopover({
     DISMISS_PRIORITY.contextMenu,
     open,
     closeAndReturnFocus,
+    { occludesWebview: true },
   );
 
   // Click-outside dismissal (without stealing focus back to trigger)
@@ -115,7 +116,7 @@ export function WidgetPopover({
     return null;
   }
 
-  const index = order.indexOf(widgetId);
+  const index = order ? order.findIndex((id) => id === widgetId) : -1;
 
   return (
     <div
@@ -123,31 +124,36 @@ export function WidgetPopover({
       style={{ left: `${coords.left}px`, bottom: `${coords.bottom}px` }}
       className="fixed z-40 w-80 max-w-[calc(100vw-1rem)] rounded-[var(--desk-radius)] border border-border bg-popover p-3 text-xs text-popover-foreground shadow-md"
       role="dialog"
+      aria-modal="true"
       aria-label={`${title} details`}
     >
       <div className="mb-2 flex items-center justify-between gap-2">
         <strong className="text-foreground">{title}</strong>
         <div className="flex items-center gap-1">
-          <button
-            type="button"
-            aria-label="Move widget left"
-            title="Move widget left"
-            disabled={index <= 0}
-            className="rounded p-1 hover:bg-accent disabled:opacity-40"
-            onClick={() => onMove(-1)}
-          >
-            <ArrowLeft size={12} aria-hidden="true" />
-          </button>
-          <button
-            type="button"
-            aria-label="Move widget right"
-            title="Move widget right"
-            disabled={index < 0 || index >= order.length - 1}
-            className="rounded p-1 hover:bg-accent disabled:opacity-40"
-            onClick={() => onMove(1)}
-          >
-            <ArrowRight size={12} aria-hidden="true" />
-          </button>
+          {order && onMove ? (
+            <>
+              <button
+                type="button"
+                aria-label="Move widget left"
+                title="Move widget left"
+                disabled={index <= 0}
+                className="rounded p-1 hover:bg-accent disabled:opacity-40"
+                onClick={() => onMove(-1)}
+              >
+                <ArrowLeft size={12} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                aria-label="Move widget right"
+                title="Move widget right"
+                disabled={index < 0 || index >= order.length - 1}
+                className="rounded p-1 hover:bg-accent disabled:opacity-40"
+                onClick={() => onMove(1)}
+              >
+                <ArrowRight size={12} aria-hidden="true" />
+              </button>
+            </>
+          ) : null}
           <button
             type="button"
             aria-label="Close popover"

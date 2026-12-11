@@ -1,5 +1,6 @@
 use serde::Deserialize;
-use crate::{media, HostState};
+use tauri::Manager;
+use crate::{audiobook, media, HostState};
 
 #[tauri::command]
 pub(crate) fn list_focus_lines(state: tauri::State<'_, HostState>) -> Result<Vec<focus_core::FocusLine>, String> {
@@ -103,5 +104,64 @@ pub(crate) async fn media_control(
     tauri::async_runtime::spawn_blocking(move || media::media_control(&bus_name, &action))
         .await
         .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn media_volume_get(
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<media::SystemVolumeSnapshot, String> {
+    app_lock.require_unlocked()?;
+    tauri::async_runtime::spawn_blocking(media::system_volume_get)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub(crate) async fn media_volume_set(
+    volume: f64,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<media::SystemVolumeSnapshot, String> {
+    app_lock.require_unlocked()?;
+    tauri::async_runtime::spawn_blocking(move || media::system_volume_set(volume))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn media_volume_toggle_mute(
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<media::SystemVolumeSnapshot, String> {
+    app_lock.require_unlocked()?;
+    tauri::async_runtime::spawn_blocking(media::system_volume_toggle_mute)
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn list_ambient_loops(
+    app: tauri::AppHandle,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<Vec<audiobook::AmbientLoopEntry>, String> {
+    app_lock.require_unlocked()?;
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|err| format!("Could not resolve app data directory: {err}"))?;
+    tauri::async_runtime::spawn_blocking(move || audiobook::list_ambient_loops(&app_data_dir))
+        .await
+        .map_err(|err| err.to_string())?
+}
+
+#[tauri::command]
+pub(crate) fn open_ambient_loops_folder(
+    app: tauri::AppHandle,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<(), String> {
+    app_lock.require_unlocked()?;
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|err| format!("Could not resolve app data directory: {err}"))?;
+    audiobook::open_ambient_loops_folder(&app, &app_data_dir)
 }
 

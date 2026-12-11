@@ -1,4 +1,5 @@
 import { errorMessage, type DeskHost, type DraftRecord, type MountedVault, type VaultFileEntry } from "@/desk";
+import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { docKey, type DocRef, type IndexDoc, type TreeItem } from "./lyceumModel";
 import { slugFilename, type DocBuffer } from "./lyceumWorkspace";
 import type { DeskSearchHit } from "./LyceumSidebar";
@@ -211,6 +212,6 @@ export async function exportBufferAsMarkdown(
       onToast(`Downloaded ${filename}.`, "success");
     }
   } catch (err: unknown) {
-    onToast(errorMessage(err), "error");
+    onToast(sanitizeDiagnosticsText(errorMessage(err)), "error");
   }
 }

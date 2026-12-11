@@ -1,4 +1,5 @@
-use crate::{calibre_browser, library_adler, library_files, vaults, HostState};
+use tauri::Manager;
+use crate::{audiobook, calibre_browser, library_adler, library_files, vaults, HostState};
 
 #[tauri::command]
 pub(crate) fn list_books(state: tauri::State<'_, HostState>) -> Result<Vec<focus_core::BookSummary>, String> {
@@ -179,14 +180,62 @@ pub(crate) fn library_adler_load(
 pub(crate) fn library_adler_save_book(
     state: tauri::State<'_, HostState>,
     adler: tauri::State<'_, std::sync::Arc<library_adler::LibraryAdlerStore>>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
     book_id: i64,
     book_state: library_adler::BookAdlerState,
 ) -> Result<library_adler::BookAdlerState, String> {
+    app_lock.require_unlocked()?;
     if book_id <= 0 {
         return Err("Invalid book ID.".to_string());
     }
     state.with_store(|store| store.get_book(book_id))?;
     adler.save_book(book_id, book_state)
+}
+
+#[tauri::command]
+pub(crate) async fn library_attach_audiobook(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, HostState>,
+    adler: tauri::State<'_, std::sync::Arc<library_adler::LibraryAdlerStore>>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    book_id: i64,
+    path: String,
+) -> Result<library_adler::BookAdlerState, String> {
+    app_lock.require_unlocked()?;
+    if book_id <= 0 {
+        return Err("Invalid book ID.".to_string());
+    }
+    state.with_store(|store| store.get_book(book_id))?;
+    let app_data_dir = app.path().app_data_dir().ok();
+    let scanned = tauri::async_runtime::spawn_blocking(move || {
+        audiobook::scan_audiobook_source(&path, app_data_dir.as_deref())
+    })
+    .await
+    .map_err(|err| err.to_string())??;
+    adler.attach_audiobook(book_id, scanned)
+}
+
+#[tauri::command]
+pub(crate) fn library_detach_audiobook(
+    adler: tauri::State<'_, std::sync::Arc<library_adler::LibraryAdlerStore>>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    book_id: i64,
+) -> Result<library_adler::BookAdlerState, String> {
+    app_lock.require_unlocked()?;
+    adler.detach_audiobook(book_id)
+}
+
+#[tauri::command]
+pub(crate) fn library_audiobook_save_progress(
+    adler: tauri::State<'_, std::sync::Arc<library_adler::LibraryAdlerStore>>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    book_id: i64,
+    track_index: usize,
+    position_seconds: f64,
+    playback_rate: f64,
+) -> Result<library_adler::BookAudiobookState, String> {
+    app_lock.require_unlocked()?;
+    adler.save_audiobook_progress(book_id, track_index, position_seconds, playback_rate)
 }
 
 #[tauri::command]

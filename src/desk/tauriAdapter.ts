@@ -1,5 +1,6 @@
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { readVerboseTimingEnabled } from "../diagnostics";
 import { sanitizeDiagnosticsText } from "../diagnosticsFormat";
 
 import type { DeskHost } from "./client";
@@ -23,6 +24,7 @@ import type {
   AgentMessage,
   AgentStreamPayload,
   AgentSummary,
+  AmbientLoopEntry,
   ApprovalDecisionResult,
   AssigneeOption,
   BoardAssignee,
@@ -32,6 +34,7 @@ import type {
   BoardRecord,
   BoardTemplate,
   BookAdlerState,
+  BookAudiobookState,
   CalibreConfig,
   CalendarEvent,
   CardDiabloLine,
@@ -71,6 +74,7 @@ import type {
   OnboardingStateDto,
   RecoveryKeyDto,
   SyncStatusDto,
+  SystemVolumeSnapshot,
   TotpConfirmDto,
   TotpSetupDto,
   UnlockOutcomeDto,
@@ -113,20 +117,45 @@ function shouldLogIpcError(command: string, now: number): boolean {
 }
 
 function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  return tauriInvoke<T>(command, args).catch((err: unknown) => {
-    const now = Date.now();
-    if (shouldLogIpcError(command, now)) {
-      const rawMsg = err instanceof Error ? err.message : String(err);
-      const message = sanitizeDiagnosticsText(`${command}: ${rawMsg}`);
-      void tauriInvoke<void>("log_frontend_error", {
-        level: "ERROR",
-        source: "ipc",
-        message,
-        stack: null,
-      }).catch(() => undefined);
-    }
-    throw err;
-  });
+  const verbose = !UNLOGGED_DIAGNOSTICS_COMMANDS.has(command) && readVerboseTimingEnabled();
+  const startedAt = verbose ? performance.now() : 0;
+  return tauriInvoke<T>(command, args).then(
+    (result) => {
+      if (verbose) {
+        const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
+        void tauriInvoke<void>("log_frontend_error", {
+          level: "INFO",
+          source: "ipc:timing",
+          message: `op=${command} duration_ms=${durationMs} status=ok`,
+          stack: null,
+        }).catch(() => undefined);
+      }
+      return result;
+    },
+    (err: unknown) => {
+      const now = Date.now();
+      if (verbose) {
+        const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
+        void tauriInvoke<void>("log_frontend_error", {
+          level: "INFO",
+          source: "ipc:timing",
+          message: `op=${command} duration_ms=${durationMs} status=error`,
+          stack: null,
+        }).catch(() => undefined);
+      }
+      if (shouldLogIpcError(command, now)) {
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const message = sanitizeDiagnosticsText(`${command}: ${rawMsg}`);
+        void tauriInvoke<void>("log_frontend_error", {
+          level: "ERROR",
+          source: "ipc",
+          message,
+          stack: null,
+        }).catch(() => undefined);
+      }
+      throw err;
+    },
+  );
 }
 
 function withEvents<T>(
@@ -702,6 +731,11 @@ export function createTauriDeskClient(): DeskHost {
       invoke<MediaStatusSnapshot>("media_status", { preferredBus: preferredBus ?? null }),
     mediaControl: (busName, action) =>
       invoke<MediaStatusSnapshot>("media_control", { busName, action }),
+    mediaVolumeGet: () => invoke<SystemVolumeSnapshot>("media_volume_get"),
+    mediaVolumeSet: (volume) => invoke<SystemVolumeSnapshot>("media_volume_set", { volume }),
+    mediaVolumeToggleMute: () => invoke<SystemVolumeSnapshot>("media_volume_toggle_mute"),
+    listAmbientLoops: () => invoke<AmbientLoopEntry[]>("list_ambient_loops"),
+    openAmbientLoopsFolder: () => invoke<void>("open_ambient_loops_folder"),
 
     vaultListMounted: () => invoke<MountedVault[]>("vault_list_mounted"),
     vaultMount: (name, rootPath, readOnly) =>
@@ -747,6 +781,17 @@ export function createTauriDeskClient(): DeskHost {
       invoke<BookAdlerState>("library_adler_save_book", { bookId, bookState }),
     libraryAdlerDeleteBook: (bookId) =>
       invoke<void>("library_adler_delete_book", { bookId }),
+    libraryAttachAudiobook: (bookId, path) =>
+      invoke<BookAdlerState>("library_attach_audiobook", { bookId, path }),
+    libraryDetachAudiobook: (bookId) =>
+      invoke<BookAdlerState>("library_detach_audiobook", { bookId }),
+    libraryAudiobookSaveProgress: (bookId, trackIndex, positionSeconds, playbackRate) =>
+      invoke<BookAudiobookState>("library_audiobook_save_progress", {
+        bookId,
+        trackIndex,
+        positionSeconds,
+        playbackRate,
+      }),
     libraryCalibreSaveConfig: (primaryUrl, lanUrl, activeEndpoint) =>
       invoke<CalibreConfig>("library_calibre_save_config", {
         primaryUrl,

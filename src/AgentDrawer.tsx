@@ -24,6 +24,7 @@ import {
   readHomelabHosts,
 } from "./conclave/homelabModel";
 import { newSessionId, scopeForPath } from "./conclave/scope";
+import { ModelSwitcher } from "./conclave/ModelSwitcher";
 import { SessionBadge } from "./conclave/SessionBadge";
 import { parseTargetKey } from "./conclave/turnEngine";
 import {
@@ -551,8 +552,20 @@ export function AgentDrawer({
             className="inline-flex h-7 items-center gap-1 rounded-[var(--desk-radius)] border border-border bg-background px-2 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >
             <ExternalLink size={11} strokeWidth={1.6} aria-hidden="true" />
-            <span>{custodes ? "Conclave" : "Chat"}</span>
+            <span>Conclave</span>
           </button>
+          {agent ? (
+            <ModelSwitcher
+              agent={agent}
+              busy={busy}
+              compact
+              onModelUpdated={(updated) => {
+                setAgents((prev) =>
+                  prev.map((item) => (item.id === updated.id ? updated : item)),
+                );
+              }}
+            />
+          ) : null}
           <button
             type="button"
             title="Start new session"
@@ -562,7 +575,7 @@ export function AgentDrawer({
             className="ml-auto inline-flex h-7 items-center gap-1 rounded-[var(--desk-radius)] border border-border bg-background px-2 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
           >
             <RotateCcw size={11} strokeWidth={1.6} aria-hidden="true" />
-            <span>New</span>
+            <span>New Session</span>
           </button>
         </div>
       </header>
@@ -699,6 +712,8 @@ export function AgentDrawer({
             turns={spokenCount}
             promptTokens={promptTokens}
             completionTokens={completionTokens}
+            onNewSession={() => void runNewSession()}
+            busy={busy || thread === null}
           />
         </div>
       </div>
@@ -707,6 +722,7 @@ export function AgentDrawer({
       <ConversationThread
         items={transcriptItems}
         target={turnTarget}
+        agentId={agentId}
         density="drawer"
         custodes={custodes}
         ariaLabel="Drawer transcript"

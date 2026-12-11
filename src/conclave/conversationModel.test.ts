@@ -2,11 +2,22 @@ import { describe, expect, test } from "bun:test";
 import { DISMISS_PRIORITY, pickHighestDismiss } from "../hooks/use-global-shortcuts";
 import {
   allocateHighlightBudgets,
+  buildChatDraftStorageKey,
   buildConversationDismissIds,
+  CHAT_DRAFT_STORAGE_PREFIX,
   computeSendFailureDraftRestore,
   filterTranscriptItems,
   formatSearchMatchCount,
+  formatToolPreview,
+  HIGH_CONTEXT_TOKEN_THRESHOLD,
+  isHighContextUsage,
+  isNewSessionBoundaryMessage,
+  matchSlashCommands,
   MAX_THREAD_HIGHLIGHT_MARKS,
+  MAX_TOOL_PREVIEW_CHARS,
+  purgeChatDraftsFromSessionStorage,
+  readChatDraft,
+  writeChatDraft,
   type TranscriptItem,
 } from "./conversationModel";
 
@@ -110,5 +121,90 @@ describe("conversationModel", () => {
         rawDraft: "old draft",
       }),
     ).toBeNull();
+  });
+
+  test("matches extended space-free slash commands and preserves space rejection", () => {
+    expect(matchSlashCommands("/").map((c) => c.command)).toEqual([
+      "/new",
+      "/retry",
+      "/clear",
+      "/status",
+      "/skills",
+      "/help",
+    ]);
+    expect(matchSlashCommands("/s").map((c) => c.command)).toEqual(["/status", "/skills"]);
+    expect(matchSlashCommands("/sk").map((c) => c.command)).toEqual(["/skills"]);
+    expect(matchSlashCommands("/he").map((c) => c.command)).toEqual(["/help"]);
+    expect(matchSlashCommands("/status extra")).toEqual([]);
+    expect(matchSlashCommands("/help\nmore")).toEqual([]);
+    expect(matchSlashCommands("/status")[0]?.kind).toBe("prompt");
+    expect(matchSlashCommands("/new")[0]?.kind).toBe("local");
+  });
+
+  test("identifies /new session user boundary messages and >80k high-context usage", () => {
+    expect(isNewSessionBoundaryMessage({ role: "user", content: "/new session" })).toBe(true);
+    expect(isNewSessionBoundaryMessage({ role: "user", content: "  /new session  " })).toBe(true);
+    expect(isNewSessionBoundaryMessage({ role: "assistant", content: "/new session" })).toBe(false);
+    expect(isNewSessionBoundaryMessage({ role: "user", content: "hello" })).toBe(false);
+
+    expect(isHighContextUsage(HIGH_CONTEXT_TOKEN_THRESHOLD, 0)).toBe(false);
+    expect(isHighContextUsage(50_000, 30_000)).toBe(false);
+    expect(isHighContextUsage(50_000, 30_001)).toBe(true);
+    expect(isHighContextUsage(85_000, 0)).toBe(true);
+  });
+
+  test("bounds tool call previews to <= 160 chars", () => {
+    expect(formatToolPreview(null)).toBeNull();
+    expect(formatToolPreview("   \n\t  ")).toBeNull();
+    expect(formatToolPreview("docker\n  compose   ps")).toBe("docker compose ps");
+
+    const longSummary = "x".repeat(240);
+    const preview = formatToolPreview(longSummary);
+    expect(preview).not.toBeNull();
+    expect((preview ?? "").length).toBeLessThanOrEqual(MAX_TOOL_PREVIEW_CHARS);
+    expect(preview?.endsWith("…")).toBe(true);
+  });
+
+  test("persists chat drafts per (targetKey, agentId) and purges only chat draft keys on lock", () => {
+    const store = new Map<string, string>();
+    const fakeStorage: Storage = {
+      get length() {
+        return store.size;
+      },
+      clear: () => store.clear(),
+      getItem: (key) => store.get(key) ?? null,
+      key: (index) => Array.from(store.keys())[index] ?? null,
+      removeItem: (key) => {
+        store.delete(key);
+      },
+      setItem: (key, value) => {
+        store.set(key, value);
+      },
+    };
+
+    const k1 = buildChatDraftStorageKey("agent:3", 3);
+    const k2 = buildChatDraftStorageKey("drawer:9", 4);
+    expect(k1.startsWith(CHAT_DRAFT_STORAGE_PREFIX)).toBe(true);
+    expect(k1).not.toBe(k2);
+
+    fakeStorage.setItem("unrelated.key", "keep-me");
+    writeChatDraft(k1, "draft one", fakeStorage);
+    writeChatDraft(k2, "draft two", fakeStorage);
+
+    expect(readChatDraft(k1, fakeStorage)).toBe("draft one");
+    expect(readChatDraft(k2, fakeStorage)).toBe("draft two");
+
+    // Empty write removes key cleanly
+    writeChatDraft(k1, "", fakeStorage);
+    expect(readChatDraft(k1, fakeStorage)).toBe("");
+    expect(fakeStorage.getItem(k1)).toBeNull();
+
+    // Purge removes remaining chat draft keys without touching unrelated sessionStorage entries
+    writeChatDraft(k1, "draft restored", fakeStorage);
+    const purged = purgeChatDraftsFromSessionStorage(fakeStorage);
+    expect(purged).toBe(2);
+    expect(readChatDraft(k1, fakeStorage)).toBe("");
+    expect(readChatDraft(k2, fakeStorage)).toBe("");
+    expect(fakeStorage.getItem("unrelated.key")).toBe("keep-me");
   });
 });

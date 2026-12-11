@@ -1,9 +1,10 @@
 import { useState } from "react";
-import { Bell, BellOff, Timer } from "lucide-react";
+import { Bell, BellOff, Check, Timer } from "lucide-react";
 import { useNavigate } from "react-router";
-import { focusModeOption } from "@/focus/focusModel";
+import { computeFocusProgressPct, focusModeOption } from "@/focus/focusModel";
 import {
   formatCountdown,
+  POMODORO_ROUNDS_PER_CYCLE,
   useFocusTimerClock,
   useFocusTimerControls,
 } from "@/focus/focusTimer";
@@ -11,13 +12,65 @@ import { useLook, wornName } from "@/look";
 import type { SharedWidgetProps } from "./HermesWidget";
 import { WidgetPopover } from "./WidgetPopover";
 
+const MINI_RING_RADIUS = 20;
+const MINI_RING_CIRC = 2 * Math.PI * MINI_RING_RADIUS;
+
 function FocusTimerCountdown({ suffix = "" }: { suffix?: string }) {
-  const remainingSec = useFocusTimerClock();
+  const clockSec = useFocusTimerClock();
   return (
     <>
-      {formatCountdown(remainingSec)}
+      {formatCountdown(clockSec)}
       {suffix}
     </>
+  );
+}
+
+function MiniProgressRing({
+  active,
+  totalSec,
+  isStopwatch,
+}: {
+  active: boolean;
+  totalSec: number;
+  isStopwatch: boolean;
+}) {
+  const clockSec = useFocusTimerClock();
+  const progress = isStopwatch
+    ? active
+      ? (clockSec % 60) / 60
+      : 1
+    : active
+      ? Math.max(0, Math.min(1, clockSec / Math.max(totalSec, 1)))
+      : 1;
+  const dashOffset = MINI_RING_CIRC * (1 - progress);
+
+  return (
+    <div className="relative flex h-12 w-12 shrink-0 items-center justify-center">
+      <svg className="-rotate-90 h-12 w-12" viewBox="0 0 48 48" aria-hidden="true">
+        <circle
+          cx="24"
+          cy="24"
+          r={MINI_RING_RADIUS}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="3.5"
+          className="text-muted/40"
+        />
+        <circle
+          cx="24"
+          cy="24"
+          r={MINI_RING_RADIUS}
+          fill="none"
+          stroke="currentColor"
+          strokeWidth="3.5"
+          strokeLinecap="round"
+          strokeDasharray={MINI_RING_CIRC}
+          strokeDashoffset={dashOffset}
+          className="text-primary transition-[stroke-dashoffset] duration-500"
+        />
+      </svg>
+      <Timer size={13} className="absolute text-primary" aria-hidden="true" />
+    </div>
   );
 }
 
@@ -42,8 +95,13 @@ export function FocusTimerWidget({
   const [miniCustomMinutes, setMiniCustomMinutes] = useState("15");
 
   const active = timer.running || timer.paused;
+  const isStopwatch = timer.timerKind === "stopwatch";
   const activeModeOpt = focusModeOption(timer.mode);
   const focusLabel = wornName("Focus", "focus", paint);
+  const goalPct = computeFocusProgressPct(
+    timer.dailyLog.focusedMinutes,
+    timer.dailyLog.goalMinutes,
+  );
 
   return (
     <>
@@ -71,7 +129,7 @@ export function FocusTimerWidget({
           {timer.pulsing ? (
             "00:00 Done"
           ) : active ? (
-            <FocusTimerCountdown suffix={timer.paused ? " (paused)" : ""} />
+            <FocusTimerCountdown suffix={timer.paused ? " (paused)" : isStopwatch ? " ↑" : ""} />
           ) : (
             "Timer"
           )}
@@ -89,13 +147,50 @@ export function FocusTimerWidget({
         onClose={onClose}
       >
         <div className="space-y-2.5">
-          <div className="flex items-center justify-between gap-2">
-            <span className="font-mono text-sm font-semibold text-foreground">
-              {active ? <FocusTimerCountdown /> : "Ready"}
-            </span>
-            <span className="text-[11px] text-muted-foreground">
-              {timer.dailyLog.focusedMinutes}m / {timer.dailyLog.goalMinutes}m today
-            </span>
+          {/* Compact SVG Progress Ring + Mode Badge + Round/Stopwatch Readout */}
+          <div className="flex items-center gap-3">
+            <MiniProgressRing
+              active={active}
+              totalSec={timer.totalSec}
+              isStopwatch={isStopwatch}
+            />
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex items-center gap-1.5">
+                <span className="font-mono text-base font-bold text-foreground">
+                  {active ? <FocusTimerCountdown /> : isStopwatch ? "00:00" : "Ready"}
+                </span>
+                <span className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 text-[10px] font-medium">
+                  <span
+                    className={`h-1.5 w-1.5 rounded-full ${activeModeOpt.dotClass}`}
+                    aria-hidden="true"
+                  />
+                  {activeModeOpt.label}
+                </span>
+              </div>
+              <div className="text-[11px] text-muted-foreground">
+                {isStopwatch
+                  ? "Flow Stopwatch"
+                  : timer.autoCyclePomodoro
+                    ? `Pomodoro · Round ${timer.pomodoroRound} of ${POMODORO_ROUNDS_PER_CYCLE}`
+                    : `${timer.dailyLog.completedSittings} sitting${timer.dailyLog.completedSittings === 1 ? "" : "s"} today`}
+              </div>
+            </div>
+          </div>
+
+          {/* Daily Goal Bar */}
+          <div className="space-y-1">
+            <div className="flex items-center justify-between text-[11px] text-muted-foreground">
+              <span>
+                Daily Goal · {timer.dailyLog.focusedMinutes}m / {timer.dailyLog.goalMinutes}m
+              </span>
+              <span>{goalPct}%</span>
+            </div>
+            <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+              <div
+                className="h-full rounded-full bg-primary transition-all"
+                style={{ width: `${goalPct}%` }}
+              />
+            </div>
           </div>
 
           <div className="flex flex-wrap items-center gap-1.5">
@@ -114,6 +209,24 @@ export function FocusTimerWidget({
                 onClick={timer.resume}
               >
                 Resume
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="rounded bg-primary px-2.5 py-1 text-primary-foreground"
+                onClick={timer.toggleStartPause}
+              >
+                {isStopwatch ? "Start Flow" : `Start ${activeModeOpt.defaultMinutes}m`}
+              </button>
+            )}
+            {active && isStopwatch ? (
+              <button
+                type="button"
+                className="inline-flex items-center gap-1 rounded border border-primary/50 bg-primary/10 px-2 py-1 font-medium text-primary hover:bg-primary/20"
+                onClick={timer.stopAndLog}
+              >
+                <Check size={11} aria-hidden="true" />
+                Log
               </button>
             ) : null}
             {active ? (

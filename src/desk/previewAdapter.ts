@@ -2519,6 +2519,24 @@ export function createPreviewDeskClient(): DeskHost {
       throw new Error("System media control requires the desktop app.");
     },
 
+    async mediaVolumeGet() {
+      return { supported: false, volume: 0, muted: false };
+    },
+
+    async mediaVolumeSet() {
+      return { supported: false, volume: 0, muted: false };
+    },
+
+    async mediaVolumeToggleMute() {
+      return { supported: false, volume: 0, muted: false };
+    },
+
+    async listAmbientLoops() {
+      return [];
+    },
+
+    async openAmbientLoopsFolder() {},
+
     async vaultListMounted() {
       return Array.from(vaults.values()).map((entry) => ({ ...entry.meta }));
     },
@@ -2693,6 +2711,21 @@ export function createPreviewDeskClient(): DeskHost {
     },
     async libraryAdlerDeleteBook(bookId) {
       delete previewAdlerBooks[String(bookId)];
+    },
+    async libraryAttachAudiobook() {
+      throw new Error("Attaching local audiobooks requires the desktop app.");
+    },
+    async libraryDetachAudiobook(bookId) {
+      const existing = previewAdlerBooks[String(bookId)];
+      if (existing) {
+        const next: BookAdlerState = { ...existing, audiobook: null };
+        previewAdlerBooks[String(bookId)] = next;
+        return next;
+      }
+      throw new Error("Book study state not found.");
+    },
+    async libraryAudiobookSaveProgress() {
+      throw new Error("Audiobook playback requires the desktop app.");
     },
     async libraryCalibreSaveConfig(primaryUrl, lanUrl, activeEndpoint) {
       previewCalibreConfig = { primaryUrl, lanUrl, activeEndpoint };

@@ -249,7 +249,14 @@ describe("Phase 5 Markdown callouts, highlight cap, think blocks, slash & recall
   });
 
   test("matches slash commands and recalls user prompts via Up/Down arrows", () => {
-    expect(matchSlashCommands("/").map((c) => c.command)).toEqual(["/new", "/retry", "/clear"]);
+    expect(matchSlashCommands("/").map((c) => c.command)).toEqual([
+      "/new",
+      "/retry",
+      "/clear",
+      "/status",
+      "/skills",
+      "/help",
+    ]);
     expect(matchSlashCommands("/re").map((c) => c.command)).toEqual(["/retry"]);
     expect(matchSlashCommands("/new extra")).toEqual([]);
 

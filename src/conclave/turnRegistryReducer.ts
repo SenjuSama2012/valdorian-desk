@@ -85,6 +85,7 @@ export type TurnRegistryAction =
   | { type: "REMOVE_QUEUED_PROMPT"; targetKey: string; promptId: string }
   | { type: "UPDATE_QUEUED_PROMPT"; targetKey: string; promptId: string; content: string }
   | { type: "SHIFT_QUEUED_PROMPT"; targetKey: string; promptId: string }
+  | { type: "CLEAR_QUEUE"; targetKey: string }
   | { type: "SET_DRAWER_TARGET"; target: DrawerTarget | null }
   | { type: "SET_FOLLOW_ROOM"; followRoom: boolean }
   | { type: "SET_CHAT_SELECTION"; selection: ChatSelection | null }
@@ -539,6 +540,23 @@ export function turnRegistryReducer(
         targetKey,
         existing.filter((item) => item.id !== action.promptId),
       );
+      return {
+        ...state,
+        queuesByTarget: nextQueues,
+      };
+    }
+
+    case "CLEAR_QUEUE": {
+      const targetKey = canonicalTargetKey(action.targetKey);
+      if (!targetKey) {
+        return state;
+      }
+      const existing = state.queuesByTarget.get(targetKey);
+      if (!existing || existing.length === 0) {
+        return state;
+      }
+      const nextQueues = new Map(state.queuesByTarget);
+      nextQueues.delete(targetKey);
       return {
         ...state,
         queuesByTarget: nextQueues,
