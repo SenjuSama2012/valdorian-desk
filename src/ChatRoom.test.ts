@@ -32,15 +32,15 @@ function makeAgent(
 
 describe("ChatRoom agent sidebar organization", () => {
   const hosts: HomelabHost[] = [
-    { id: "mainrig", label: "MainRig", hostUrl: "http://100.64.0.10:8080", envPath: "" },
-    { id: "optiplex", label: "Optiplex", hostUrl: "http://100.64.0.20:8080", envPath: "" },
+    { id: "mainrig", label: "MainRig", hostUrl: "http://mainrig.example.test:8080", envPath: "" },
+    { id: "optiplex", label: "Optiplex", hostUrl: "http://optiplex.example.test:8080", envPath: "" },
   ];
 
   const agents: AgentSummary[] = [
-    makeAgent(1, "Zara", "http://100.64.0.10:8080", "2026-12-10T08:00:00Z", "coder"),
-    makeAgent(2, "Alpha", "http://100.64.0.20:8080", "2026-12-11T10:00:00Z", "research"),
+    makeAgent(1, "Zara", "http://mainrig.example.test:8080", "2026-12-10T08:00:00Z", "coder"),
+    makeAgent(2, "Alpha", "http://optiplex.example.test:8080", "2026-12-11T10:00:00Z", "research"),
     makeAgent(3, "Diablo", "http://127.0.0.1:8080", "2026-12-11T09:00:00Z", "concierge"),
-    makeAgent(4, "Bram", "http://100.64.0.10:8080", null, "ops"),
+    makeAgent(4, "Bram", "http://mainrig.example.test:8080", null, "ops"),
   ];
 
   it("normalizes empty, dash, and local host labels to Local", () => {
