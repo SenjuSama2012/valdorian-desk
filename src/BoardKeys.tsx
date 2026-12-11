@@ -1,15 +1,58 @@
+export const PLAIN_CARD_PLACEHOLDER = "Description (optional)";
+
 export const cardTemplates = [
   {
     id: "bug",
     name: "Bug",
-    description: "Steps\n\nExpected\n\nActual\n",
+    placeholder: "Steps to reproduce, expected vs. actual behavior...",
+    description: "Steps:\n- \n\nExpected:\n\nActual:",
   },
   {
     id: "feature",
     name: "Feature",
-    description: "What it should do\n\nNotes\n",
+    placeholder: "What it should do, user value, and notes...",
+    description: "What it should do:\n\nNotes:",
   },
 ] as const;
+
+export function isUntouchedCardTemplate(text: string): boolean {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) {
+    return true;
+  }
+  return cardTemplates.some((t) => t.description.trim() === trimmed);
+}
+
+export function cardTemplatePlaceholder(templateId: string): string {
+  const found = cardTemplates.find((t) => t.id === templateId);
+  return found ? found.placeholder : PLAIN_CARD_PLACEHOLDER;
+}
+
+export function applyCardTemplateSwitch(
+  currentDescription: string,
+  nextTemplateId: string,
+): string {
+  if (!isUntouchedCardTemplate(currentDescription)) {
+    return currentDescription;
+  }
+  const found = cardTemplates.find((t) => t.id === nextTemplateId);
+  return found ? found.description : "";
+}
+
+export function appendCardTemplate(
+  currentDescription: string,
+  templateId: string,
+): string {
+  const found = cardTemplates.find((t) => t.id === templateId);
+  if (!found) {
+    return currentDescription;
+  }
+  const trimmed = currentDescription.trimEnd();
+  if (trimmed.length === 0) {
+    return found.description;
+  }
+  return `${trimmed}\n\n${found.description}`;
+}
 
 export type PaletteKind = "card" | "column" | "board" | "action";
 

@@ -7,6 +7,7 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { BoardTemplateModal } from "./boards/BoardTemplateModal";
 import { findNearestGroupDropTarget } from "./boards/boardModel";
 import { useDesk, errorMessage, type BoardGroup, type BoardRecord } from "./desk";
+import { useRoomUiState } from "./desk/roomUiState";
 
 type DropTarget = {
   groupId: number;
@@ -154,7 +155,16 @@ export function BoardPane({
   const groups = sharedGroups ?? localGroups;
   const boards = sharedBoards ?? localBoards;
   const isControlled = sharedGroups !== undefined && sharedBoards !== undefined;
-  const [closed, setClosed] = useState<Record<number, boolean>>({});
+  const { state: roomUi, update: updateRoomUi, toggleBoardGroup } = useRoomUiState();
+  const expandGroup = (groupId: number) => {
+    const key = String(groupId);
+    if (roomUi.collapsedBoardGroups[key] === true) {
+      updateRoomUi((prev) => ({
+        ...prev,
+        collapsedBoardGroups: { ...prev.collapsedBoardGroups, [key]: false },
+      }));
+    }
+  };
   const [deletedName, setDeletedName] = useState<string | null>(null);
   const [ask, setAsk] = useState<{ kind: "board" | "group"; id: number; name: string } | null>(null);
   const [dropTarget, setDropTarget] = useState<DropTarget | null>(null);
@@ -226,7 +236,7 @@ export function BoardPane({
   }
 
   function handleBoardCreated(created: BoardRecord) {
-    setClosed((current) => ({ ...current, [created.group_id]: false }));
+    expandGroup(created.group_id);
     setMoveError(null);
     load();
     openBoard(created.id);
@@ -395,7 +405,7 @@ export function BoardPane({
       setClip(null);
       setMenu(null);
       setMoveError(null);
-      setClosed((current) => ({ ...current, [groupId]: false }));
+      expandGroup(groupId);
       load();
     } catch (err: unknown) {
       setMoveError(sanitizeDiagnosticsText(errorMessage(err)));
@@ -477,7 +487,7 @@ export function BoardPane({
 
   async function dropBoard(id: number, target: DropTarget) {
     const slot = placeInGroup(id, target);
-    setClosed((current) => ({ ...current, [target.groupId]: false }));
+    expandGroup(target.groupId);
     if (slot === null) {
       setMoveError("That drop did not land on a board row.");
       setDragging(null);
@@ -707,7 +717,7 @@ export function BoardPane({
         </p>
         {groups.map((group) => {
           const nested = boardsIn(group.id);
-          const isOpen = closed[group.id] !== true;
+          const isOpen = roomUi.collapsedBoardGroups[String(group.id)] !== true;
           const showGroupBefore =
             groupDropTarget?.targetGroupId === group.id && groupDropTarget.position === "before";
           const showGroupAfter =
@@ -758,7 +768,7 @@ export function BoardPane({
                         suppressClick.current = false;
                         return;
                       }
-                      setClosed((current) => ({ ...current, [group.id]: isOpen }));
+                      toggleBoardGroup(String(group.id));
                     }}
                   >
                     <ChevronRight

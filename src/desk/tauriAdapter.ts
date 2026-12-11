@@ -438,6 +438,14 @@ export function createTauriDeskClient(): DeskHost {
         assignees: assignees ?? null,
       }),
     updateBoardCard: (id, title) => invoke<BoardCard[]>("update_board_card", { id, title }),
+    moveBoardCard: (cardId, columnId, position) =>
+      invoke<BoardCard[]>("move_board_card", { id: cardId, columnId, index: position ?? null }),
+    moveBoardCardToBoard: (cardId, targetBoardId, targetColumnId) =>
+      invoke<BoardCard>("move_board_card_to_board", {
+        cardId,
+        targetBoardId,
+        targetColumnId,
+      }),
     placeBoardCard: (id, columnId, index, assignee) =>
       invoke<BoardCard[]>("place_board_card", { id, columnId, index, assignee }),
     setBoardCardAssignees: (id, assignees) =>
@@ -773,7 +781,16 @@ export function createTauriDeskClient(): DeskHost {
     vaultWatchStart: (vaultId) => invoke<void>("vault_watch_start", { vaultId }),
     vaultWatchStop: () => invoke<void>("vault_watch_stop"),
 
-    researchBrowserOpen: (url, x, y, width, height, forceWindow) =>
+    researchBrowserOpen: (
+      url,
+      x,
+      y,
+      width,
+      height,
+      forceWindow,
+      viewportWidth,
+      viewportHeight,
+    ) =>
       invoke<ResearchBrowserMode>("research_browser_open", {
         url,
         x,
@@ -781,10 +798,19 @@ export function createTauriDeskClient(): DeskHost {
         width,
         height,
         forceWindow: forceWindow ?? false,
+        viewportWidth: viewportWidth ?? null,
+        viewportHeight: viewportHeight ?? null,
       }),
     researchBrowserNav: (action) => invoke<void>("research_browser_nav", { action }),
-    researchBrowserBounds: (x, y, width, height) =>
-      invoke<void>("research_browser_bounds", { x, y, width, height }),
+    researchBrowserBounds: (x, y, width, height, viewportWidth, viewportHeight) =>
+      invoke<void>("research_browser_bounds", {
+        x,
+        y,
+        width,
+        height,
+        viewportWidth: viewportWidth ?? null,
+        viewportHeight: viewportHeight ?? null,
+      }),
     researchBrowserSetVisible: (visible) =>
       invoke<void>("research_browser_set_visible", { visible }),
     researchBrowserClose: () => invoke<void>("research_browser_close"),
@@ -830,7 +856,16 @@ export function createTauriDeskClient(): DeskHost {
         jsonPayload,
         overwrite,
       }),
-    calibreBrowserOpen: (url, x, y, width, height, forceWindow) =>
+    calibreBrowserOpen: (
+      url,
+      x,
+      y,
+      width,
+      height,
+      forceWindow,
+      viewportWidth,
+      viewportHeight,
+    ) =>
       invoke<ResearchBrowserMode>("calibre_browser_open", {
         url,
         x,
@@ -838,10 +873,19 @@ export function createTauriDeskClient(): DeskHost {
         width,
         height,
         forceWindow: forceWindow ?? false,
+        viewportWidth: viewportWidth ?? null,
+        viewportHeight: viewportHeight ?? null,
       }),
     calibreBrowserNav: (action) => invoke<void>("calibre_browser_nav", { action }),
-    calibreBrowserBounds: (x, y, width, height) =>
-      invoke<void>("calibre_browser_bounds", { x, y, width, height }),
+    calibreBrowserBounds: (x, y, width, height, viewportWidth, viewportHeight) =>
+      invoke<void>("calibre_browser_bounds", {
+        x,
+        y,
+        width,
+        height,
+        viewportWidth: viewportWidth ?? null,
+        viewportHeight: viewportHeight ?? null,
+      }),
     calibreBrowserSetVisible: (visible) =>
       invoke<void>("calibre_browser_set_visible", { visible }),
     calibreBrowserClose: () => invoke<void>("calibre_browser_close"),

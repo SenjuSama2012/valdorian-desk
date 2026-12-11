@@ -79,6 +79,7 @@ pub(crate) const BOARDS_CALENDAR_WRITE_ALLOWLIST: &[&str] = &[
     "add_board_card_with_details",
     "update_board_card",
     "move_board_card",
+    "move_board_card_to_board",
     "place_board_card",
     "set_board_card_date",
     "set_board_card_time",
@@ -161,9 +162,28 @@ fn reject_symlinks_along(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn load_disk_file(path: &Path) -> McpTrustDiskFile {
-    if reject_symlinks_along(path).is_err() {
-        return McpTrustDiskFile::default();
+fn fail_closed_disk_file(
+    diag: Option<&crate::diagnostics::DiagnosticsLog>,
+    reason: &str,
+) -> McpTrustDiskFile {
+    if let Some(log) = diag {
+        log.record("WARN", "mcp", reason);
+    }
+    McpTrustDiskFile {
+        global_tier: McpTrustTier::ReadOnly,
+        agent_tokens: Vec::new(),
+    }
+}
+
+fn load_disk_file(
+    path: &Path,
+    diag: Option<&crate::diagnostics::DiagnosticsLog>,
+) -> McpTrustDiskFile {
+    if let Err(err) = reject_symlinks_along(path) {
+        return fail_closed_disk_file(
+            diag,
+            &format!("MCP trust policy rejected ({err}); failing closed to read_only."),
+        );
     }
     let mut opts = OpenOptions::new();
     opts.read(true);
@@ -175,14 +195,29 @@ fn load_disk_file(path: &Path) -> McpTrustDiskFile {
             opts.custom_flags(flag);
         }
     }
-    let Ok(file) = opts.open(path) else {
-        return McpTrustDiskFile::default();
+    let file = match opts.open(path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return McpTrustDiskFile::default();
+        }
+        Err(_) => {
+            return fail_closed_disk_file(
+                diag,
+                "Failed to open mcp_trust.json; failing closed to read_only.",
+            );
+        }
     };
     let Ok(meta) = file.metadata() else {
-        return McpTrustDiskFile::default();
+        return fail_closed_disk_file(
+            diag,
+            "Failed to read metadata for mcp_trust.json; failing closed to read_only.",
+        );
     };
     if !meta.is_file() || meta.len() > MAX_TRUST_FILE_BYTES {
-        return McpTrustDiskFile::default();
+        return fail_closed_disk_file(
+            diag,
+            "mcp_trust.json is not a regular file or exceeds size limit; failing closed to read_only.",
+        );
     }
     let mut raw = String::new();
     if file
@@ -190,10 +225,22 @@ fn load_disk_file(path: &Path) -> McpTrustDiskFile {
         .read_to_string(&mut raw)
         .is_err()
     {
-        return McpTrustDiskFile::default();
+        return fail_closed_disk_file(
+            diag,
+            "Failed to read UTF-8 contents of mcp_trust.json; failing closed to read_only.",
+        );
+    }
+    if raw.len() as u64 > MAX_TRUST_FILE_BYTES {
+        return fail_closed_disk_file(
+            diag,
+            "mcp_trust.json exceeded size limit during read; failing closed to read_only.",
+        );
     }
     let Ok(mut parsed) = serde_json::from_str::<McpTrustDiskFile>(&raw) else {
-        return McpTrustDiskFile::default();
+        return fail_closed_disk_file(
+            diag,
+            "mcp_trust.json contains invalid JSON; failing closed to read_only.",
+        );
     };
     parsed.agent_tokens.retain(|entry| {
         entry.agent_id > 0
@@ -266,9 +313,12 @@ pub(crate) struct McpTrustStore {
 }
 
 impl McpTrustStore {
-    pub(crate) fn open(app_data_dir: &Path) -> Self {
+    pub(crate) fn open(
+        app_data_dir: &Path,
+        diag: Option<&crate::diagnostics::DiagnosticsLog>,
+    ) -> Self {
         let path = app_data_dir.join(TRUST_FILENAME);
-        let state = load_disk_file(&path);
+        let state = load_disk_file(&path, diag);
         Self {
             path,
             inner: RwLock::new(state),
@@ -542,7 +592,7 @@ mod tests {
     fn trust_store_hashes_tokens_persists_atomically_and_revokes_live() {
         let dir = std::env::temp_dir().join(format!("valdorian-trust-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&dir).expect("mkdir");
-        let store = McpTrustStore::open(&dir);
+        let store = McpTrustStore::open(&dir, None);
         let legacy = "b".repeat(64);
 
         let created = store
@@ -581,11 +631,72 @@ mod tests {
         assert_eq!(store.resolve_caller(&created.token, &legacy), None);
 
         // Reload from disk preserves global tier and revoked state
-        let reloaded = McpTrustStore::open(&dir);
+        let reloaded = McpTrustStore::open(&dir, None);
         let view = reloaded.policy_view().expect("view");
         assert_eq!(view.global_tier, McpTrustTier::BoardsCalendarWrite);
         assert!(view.agent_tokens.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn trust_store_open_defaults_standard_only_on_not_found_and_fails_closed_otherwise() {
+        // 1. NotFound -> Standard
+        let dir_missing =
+            std::env::temp_dir().join(format!("valdorian-trust-missing-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir_missing).expect("mkdir");
+        let diag = crate::diagnostics::DiagnosticsLog::open(&dir_missing);
+        let store_missing = McpTrustStore::open(&dir_missing, Some(&diag));
+        let view_missing = store_missing.policy_view().expect("view");
+        assert_eq!(view_missing.global_tier, McpTrustTier::Standard);
+        assert!(view_missing.agent_tokens.is_empty());
+        let _ = std::fs::remove_dir_all(&dir_missing);
+
+        // 2. Corrupt JSON -> ReadOnly + WARN
+        let dir_corrupt =
+            std::env::temp_dir().join(format!("valdorian-trust-corrupt-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir_corrupt).expect("mkdir");
+        std::fs::write(dir_corrupt.join(TRUST_FILENAME), "{not-valid-json").expect("write");
+        let diag_corrupt = crate::diagnostics::DiagnosticsLog::open(&dir_corrupt);
+        let store_corrupt = McpTrustStore::open(&dir_corrupt, Some(&diag_corrupt));
+        let view_corrupt = store_corrupt.policy_view().expect("view");
+        assert_eq!(view_corrupt.global_tier, McpTrustTier::ReadOnly);
+        assert!(view_corrupt.agent_tokens.is_empty());
+        let log_text = std::fs::read_to_string(diag_corrupt.path_string()).expect("read log");
+        assert!(log_text.contains("[WARN] [mcp]"), "log: {log_text}");
+        let _ = std::fs::remove_dir_all(&dir_corrupt);
+
+        // 3. Oversized file -> ReadOnly
+        let dir_big =
+            std::env::temp_dir().join(format!("valdorian-trust-big-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir_big).expect("mkdir");
+        std::fs::write(
+            dir_big.join(TRUST_FILENAME),
+            vec![b' '; (MAX_TRUST_FILE_BYTES + 16) as usize],
+        )
+        .expect("write big");
+        let store_big = McpTrustStore::open(&dir_big, None);
+        let view_big = store_big.policy_view().expect("view");
+        assert_eq!(view_big.global_tier, McpTrustTier::ReadOnly);
+        assert!(view_big.agent_tokens.is_empty());
+        let _ = std::fs::remove_dir_all(&dir_big);
+
+        // 4. Symlink -> ReadOnly
+        #[cfg(unix)]
+        {
+            let dir_sym =
+                std::env::temp_dir().join(format!("valdorian-trust-sym-{}", uuid::Uuid::new_v4()));
+            std::fs::create_dir_all(&dir_sym).expect("mkdir");
+            let real_target = dir_sym.join("real_trust.json");
+            std::fs::write(&real_target, r#"{"global_tier":"standard","agent_tokens":[]}"#)
+                .expect("write target");
+            std::os::unix::fs::symlink(&real_target, dir_sym.join(TRUST_FILENAME))
+                .expect("symlink");
+            let store_sym = McpTrustStore::open(&dir_sym, None);
+            let view_sym = store_sym.policy_view().expect("view");
+            assert_eq!(view_sym.global_tier, McpTrustTier::ReadOnly);
+            assert!(view_sym.agent_tokens.is_empty());
+            let _ = std::fs::remove_dir_all(&dir_sym);
+        }
     }
 }

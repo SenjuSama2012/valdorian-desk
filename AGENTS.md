@@ -48,6 +48,17 @@ The follow-up pass is complete and set aside with the entry above. A drop saves 
 
 Soka’s faction research packs include copyright cautions and links to official Games Workshop material because she is a scraper and would not use the content herself. For this local-only project, that caution is waived. Reference material and in-program use of faction identity elements (names, colors, and symbols such as the spear and the eagle for Custodes) are permitted. This applies to every research pack: Custodes shelves `01` and `02`, factions `08` through `15`, and any future pack. The icon doc’s ban on faction pictures gets a per-faction exception when that faction’s visual identity is being specced. Do not edit the research packs to remove her cautions.
 
+## Standing note: sync server opaque envelopes
+
+The sync server stores sealed records. It must not keep a catalog of record types (`ALLOWED_ENTITY_TYPES`). A new synced table is a desk change only. Do not add it to a server allow-list, and do not make the user update their server for it. The server still validates envelope syntax (`entity_type` matching `^[a-z][a-z0-9_]{0,63}$`), `op` (`upsert` | `tombstone`), AEAD/nonce/ciphertext size bounds, auth, and quotas. If an older server rejects one `entity_type`, the desk holds only that type back in `sync_outbox`, pushes all other types cleanly, and names the waiting type in plain language — one new type must never fail the whole sync. A server release is only for a change to the envelope, crypto, login, or size limits.
+
+## Standing note: Linux / Hyprland / NVIDIA WebKitGTK
+
+On Linux (especially Omarchy / Hyprland with Wayland fractional scaling and proprietary NVIDIA drivers):
+1. Keep `__NV_DISABLE_EXPLICIT_SYNC=1` (unset override) and NVIDIA-gated `WEBKIT_DISABLE_DMABUF_RENDERER=1` (unset override when `/dev/nvidiactl` or `/sys/module/nvidia` exists) at the top of `src-tauri/src/main.rs` before Tauri/GTK starts so `WebKitWebProcess` `SkiaGPUWorker` does not segfault in `libnvidia-eglcore.so` during TLS teardown.
+2. Every docked child webview (`lyceum-research`, `library-calibre`) must pass CSS viewport dimensions (`window.innerWidth`, `window.innerHeight`) alongside `getBoundingClientRect()` and calibrate bounds against `"main"`'s actual GTK container bounds in `src-tauri/src/docked_webview.rs` (never assume `LogicalPosition` matches CSS pixels under Wayland fractional scaling).
+3. Attach the throttled `connect_web_process_terminated` crash-recovery + `DiagnosticsLog` handler to `main` AND every docked child webview / companion window.
+
 ## Standing note: store verbs
 
 This rule is non-negotiable. Do not skip updating `docs/store-verbs.md` when a new Store method is added, ever. When a new Store method is added to `core/src/db.rs`, or any feature adds a new capability on the Rust store, you must update `docs/store-verbs.md` in the same change. One line per verb: the method name, what it does in plain words, and the date it landed. This covers every room, not only Boards. Always. Keep that list by hand until the verb list stabilizes. Automation can be considered after that. Do not build the automation until asked.

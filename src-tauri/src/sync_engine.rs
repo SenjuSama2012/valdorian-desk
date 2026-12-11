@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
@@ -19,6 +20,159 @@ const SYNC_KEYCHAIN_SERVICE: &str = "valdorian-desk.sync-key";
 const MAX_PUSH_BATCH_DELTAS: usize = 100;
 const MAX_PUSH_BATCH_BYTES: usize = 3_500_000; // 3.5 MiB serialized JSON cap (under server 4 MiB limit)
 const MAX_SYNC_JSON_BYTES: usize = 8 * 1024 * 1024; // 8 MiB pull response safety bound
+const MAX_SYNC_ERROR_BODY_BYTES: usize = 4096;
+const MAX_REJECTED_ENTITY_TYPES: usize = 64;
+
+const ERR_INVALID_ENTITY_TYPE: &str = "SYNC_ERR:INVALID_ENTITY_TYPE";
+const ERR_UNREACHABLE: &str = "SYNC_ERR:UNREACHABLE";
+const ERR_UNAUTHORIZED: &str = "SYNC_ERR:UNAUTHORIZED";
+const ERR_PROTOCOL_MISMATCH: &str = "SYNC_ERR:PROTOCOL_MISMATCH";
+const ERR_OTHER_HTTP_PREFIX: &str = "SYNC_ERR:HTTP:";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum PushBatchError {
+    InvalidEntityType,
+    Unreachable,
+    Unauthorized,
+    ProtocolMismatch,
+    OtherHttp(u16),
+}
+
+fn classify_push_error(err: &str) -> PushBatchError {
+    if err == ERR_INVALID_ENTITY_TYPE || err.to_ascii_lowercase().contains("invalid entity_type") {
+        return PushBatchError::InvalidEntityType;
+    }
+    if err == ERR_UNREACHABLE || err.contains("Could not reach Sync Server") {
+        return PushBatchError::Unreachable;
+    }
+    if err == ERR_UNAUTHORIZED || err == "Unauthorized" {
+        return PushBatchError::Unauthorized;
+    }
+    if err == ERR_PROTOCOL_MISMATCH {
+        return PushBatchError::ProtocolMismatch;
+    }
+    if let Some(code) = err
+        .strip_prefix(ERR_OTHER_HTTP_PREFIX)
+        .and_then(|s| s.parse::<u16>().ok())
+    {
+        return PushBatchError::OtherHttp(code);
+    }
+    PushBatchError::OtherHttp(0)
+}
+
+fn friendly_sync_error(err: &str) -> String {
+    if err == ERR_UNAUTHORIZED || err == "Unauthorized" {
+        return "Your sync session expired. Sign in again in Settings to resume syncing."
+            .to_string();
+    }
+    if err == ERR_PROTOCOL_MISMATCH {
+        return "This app needs a newer sync server. Your existing records are still on this computer. Update the sync server, then sync again."
+            .to_string();
+    }
+    if err == ERR_UNREACHABLE || err.contains("Could not reach Sync Server") {
+        return "Could not reach the sync server. Check that it is on, and that this computer can open the address in Settings."
+            .to_string();
+    }
+    if err == ERR_INVALID_ENTITY_TYPE || err.to_ascii_lowercase().contains("invalid entity_type") {
+        return "Some items need a newer sync server before they can sync.".to_string();
+    }
+    if let Some(code) = err
+        .strip_prefix(ERR_OTHER_HTTP_PREFIX)
+        .and_then(|s| s.parse::<u16>().ok())
+    {
+        return format!("Sync push failed (HTTP {code})");
+    }
+    if err.starts_with("SYNC_ERR:") {
+        return "Sync failed. Try again in a moment.".to_string();
+    }
+    err.to_string()
+}
+
+fn human_entity_label(entity_type: &str) -> String {
+    match entity_type {
+        "board_assignee" => "Assignees".to_string(),
+        "board_template" => "Board templates".to_string(),
+        "mastery_item" => "Mastery items".to_string(),
+        other => {
+            let cleaned: String = other
+                .chars()
+                .map(|c| {
+                    if c.is_ascii_alphanumeric() {
+                        c.to_ascii_lowercase()
+                    } else {
+                        ' '
+                    }
+                })
+                .collect();
+            let words: Vec<&str> = cleaned.split_whitespace().collect();
+            if words.is_empty() {
+                "Some items".to_string()
+            } else {
+                let joined = words.join(" ");
+                let mut chars = joined.chars();
+                match chars.next() {
+                    Some(first) => format!("{}{}", first.to_ascii_uppercase(), chars.as_str()),
+                    None => "Some items".to_string(),
+                }
+            }
+        }
+    }
+}
+
+fn format_held_notice(rejected_types: &[String]) -> String {
+    let labels: Vec<String> = rejected_types
+        .iter()
+        .map(|t| human_entity_label(t))
+        .collect();
+    let joined = match labels.as_slice() {
+        [] => "Some items".to_string(),
+        [one] => one.clone(),
+        [a, b] => format!("{a} and {b}"),
+        many => {
+            let last = &many[many.len() - 1];
+            let init = many[..many.len() - 1].join(", ");
+            format!("{init}, and {last}")
+        }
+    };
+    format!(
+        "{joined} are saved on this computer. They will sync to your other devices after you update the sync server. Everything else is syncing."
+    )
+}
+
+async fn read_bounded_error_body(mut resp: reqwest::Response) -> Vec<u8> {
+    let mut buf = Vec::new();
+    while let Ok(Some(chunk)) = resp.chunk().await {
+        let remaining = MAX_SYNC_ERROR_BODY_BYTES.saturating_sub(buf.len());
+        if remaining == 0 {
+            break;
+        }
+        let take = chunk.len().min(remaining);
+        buf.extend_from_slice(&chunk[..take]);
+        if buf.len() >= MAX_SYNC_ERROR_BODY_BYTES {
+            break;
+        }
+    }
+    buf
+}
+
+fn classify_http_error(status: u16, body_bytes: &[u8]) -> String {
+    if status == 400 {
+        if let Ok(val) = serde_json::from_slice::<serde_json::Value>(body_bytes) {
+            if let Some(msg) = val.get("error").and_then(|v| v.as_str()) {
+                if msg.to_ascii_lowercase().contains("invalid entity_type") {
+                    return ERR_INVALID_ENTITY_TYPE.to_string();
+                }
+            }
+        }
+    }
+    if status == 401 || status == 403 {
+        return ERR_UNAUTHORIZED.to_string();
+    }
+    if status == 404 || status == 426 {
+        return ERR_PROTOCOL_MISMATCH.to_string();
+    }
+    format!("{ERR_OTHER_HTTP_PREFIX}{status}")
+}
 
 pub type SyncFuture<'a, T> = Pin<Box<dyn Future<Output = Result<T, String>> + Send + 'a>>;
 
@@ -222,12 +376,11 @@ impl SyncServerPort for HttpSyncServerAdapter {
                 .bearer_auth(token)
                 .send()
                 .await
-                .map_err(|_| "Could not reach Sync Server".to_string())?;
+                .map_err(|_| ERR_UNREACHABLE.to_string())?;
             if !resp.status().is_success() {
-                return Err(format!(
-                    "Sync pull failed (HTTP {})",
-                    resp.status().as_u16()
-                ));
+                let status = resp.status().as_u16();
+                let body = read_bounded_error_body(resp).await;
+                return Err(classify_http_error(status, &body));
             }
             read_bounded_json(resp, MAX_SYNC_JSON_BYTES, "Invalid sync pull response").await
         })
@@ -249,12 +402,11 @@ impl SyncServerPort for HttpSyncServerAdapter {
                 .json(&serde_json::json!({ "deltas": batch }))
                 .send()
                 .await
-                .map_err(|_| "Could not reach Sync Server".to_string())?;
+                .map_err(|_| ERR_UNREACHABLE.to_string())?;
             if !resp.status().is_success() {
-                return Err(format!(
-                    "Sync push failed (HTTP {})",
-                    resp.status().as_u16()
-                ));
+                let status = resp.status().as_u16();
+                let body = read_bounded_error_body(resp).await;
+                return Err(classify_http_error(status, &body));
             }
             read_bounded_json(resp, 1024 * 1024, "Invalid sync push response").await
         })
@@ -274,12 +426,11 @@ impl SyncServerPort for HttpSyncServerAdapter {
                 .bearer_auth(token)
                 .send()
                 .await
-                .map_err(|_| "Could not reach Sync Server".to_string())?;
+                .map_err(|_| ERR_UNREACHABLE.to_string())?;
             if !resp.status().is_success() {
-                return Err(format!(
-                    "Sync status failed (HTTP {})",
-                    resp.status().as_u16()
-                ));
+                let status = resp.status().as_u16();
+                let body = read_bounded_error_body(resp).await;
+                return Err(classify_http_error(status, &body));
             }
             read_bounded_json(resp, 64 * 1024, "Invalid sync status response").await
         })
@@ -350,6 +501,8 @@ pub struct SyncStatusDto {
     pub last_synced_at: Option<String>,
     pub pending_outbox_count: usize,
     pub last_error: Option<String>,
+    pub held_entity_types: Vec<String>,
+    pub held_notice: Option<String>,
     pub account_bytes: Option<u64>,
     pub quota_bytes: Option<u64>,
 }
@@ -359,6 +512,8 @@ struct SyncRam {
     key: Option<SyncRecoveryKey>,
     syncing: bool,
     last_error: Option<String>,
+    held_entity_types: Vec<String>,
+    held_notice: Option<String>,
     account_bytes: Option<u64>,
     quota_bytes: Option<u64>,
     server_key_check_initialized: Option<bool>,
@@ -442,6 +597,13 @@ impl SyncEngineState {
         }
     }
 
+    pub fn clear_transient_notices(&self) {
+        if let Ok(mut g) = self.ram.lock() {
+            g.held_entity_types.clear();
+            g.held_notice = None;
+        }
+    }
+
     pub fn snapshot_status(&self, store: &Store) -> SyncStatusDto {
         let acct = store.get_sync_account_state().ok().flatten();
         let cursor = store.get_sync_cursor().ok();
@@ -459,6 +621,11 @@ impl SyncEngineState {
             last_synced_at: cursor.and_then(|c| c.last_synced_at),
             pending_outbox_count: pending,
             last_error: g.as_ref().and_then(|r| r.last_error.clone()),
+            held_entity_types: g
+                .as_ref()
+                .map(|r| r.held_entity_types.clone())
+                .unwrap_or_default(),
+            held_notice: g.as_ref().and_then(|r| r.held_notice.clone()),
             account_bytes: g.as_ref().and_then(|r| r.account_bytes),
             quota_bytes: g.as_ref().and_then(|r| r.quota_bytes),
         }
@@ -621,9 +788,12 @@ impl SyncEngineState {
             check_epoch()?;
             g.syncing = true;
             g.last_error = None;
+            g.held_entity_types.clear();
+            g.held_notice = None;
         }
 
         let mut oversized_skipped: usize = 0;
+        let mut rejected_types: Vec<String> = Vec::new();
 
         let result: Result<bool, String> = async {
             let token = match auth
@@ -763,7 +933,10 @@ impl SyncEngineState {
                 let mut batch = Vec::new();
                 with_store(&mut |store| {
                     check_epoch()?;
-                    batch = store.list_outbox_batch(MAX_PUSH_BATCH_DELTAS)?;
+                    batch = store.list_outbox_batch_excluding(
+                        MAX_PUSH_BATCH_DELTAS,
+                        &rejected_types,
+                    )?;
                     Ok(())
                 })?;
                 if batch.is_empty() {
@@ -835,20 +1008,129 @@ impl SyncEngineState {
                     break;
                 }
 
-                let pr = self
+                let sent_ids: HashSet<String> = wire_deltas
+                    .iter()
+                    .map(|d| d.delta_id.clone())
+                    .collect();
+                let mut acked_in_iter: usize = 0;
+                let mut rejected_added_in_iter: usize = 0;
+
+                match self
                     .server
-                    .push_deltas(&acct.server_url, acct.using_local_http, &token, wire_deltas)
-                    .await?;
-                if let Ok(mut g) = self.ram.lock() {
-                    if self.session_epoch() == start_epoch {
-                        g.account_bytes = Some(pr.account_bytes);
+                    .push_deltas(
+                        &acct.server_url,
+                        acct.using_local_http,
+                        &token,
+                        wire_deltas.clone(),
+                    )
+                    .await
+                {
+                    Ok(pr) => {
+                        if let Ok(mut g) = self.ram.lock() {
+                            if self.session_epoch() == start_epoch {
+                                g.account_bytes = Some(pr.account_bytes);
+                            }
+                        }
+                        let valid_accepted: Vec<String> = pr
+                            .accepted_ids
+                            .into_iter()
+                            .filter(|id| sent_ids.contains(id))
+                            .collect();
+                        acked_in_iter += valid_accepted.len();
+                        if !valid_accepted.is_empty() {
+                            with_store(&mut |store| {
+                                check_epoch()?;
+                                store.ack_outbox_deltas(&valid_accepted)
+                            })?;
+                        }
+                    }
+                    Err(err) if classify_push_error(&err) == PushBatchError::InvalidEntityType => {
+                        let mut distinct_types: Vec<String> = Vec::new();
+                        for d in &wire_deltas {
+                            if !distinct_types.contains(&d.entity_type) {
+                                distinct_types.push(d.entity_type.clone());
+                            }
+                        }
+                        if distinct_types.len() == 1 {
+                            if let Some(ty) = distinct_types.into_iter().next() {
+                                if !rejected_types.contains(&ty) {
+                                    rejected_types.push(ty);
+                                    rejected_added_in_iter += 1;
+                                }
+                            }
+                        } else {
+                            for ty in distinct_types {
+                                let sub_batch: Vec<PushDeltaItem> = wire_deltas
+                                    .iter()
+                                    .filter(|d| d.entity_type == ty)
+                                    .cloned()
+                                    .collect();
+                                let sub_sent_ids: HashSet<String> = sub_batch
+                                    .iter()
+                                    .map(|d| d.delta_id.clone())
+                                    .collect();
+                                match self
+                                    .server
+                                    .push_deltas(
+                                        &acct.server_url,
+                                        acct.using_local_http,
+                                        &token,
+                                        sub_batch,
+                                    )
+                                    .await
+                                {
+                                    Ok(sub_pr) => {
+                                        if let Ok(mut g) = self.ram.lock() {
+                                            if self.session_epoch() == start_epoch {
+                                                g.account_bytes = Some(sub_pr.account_bytes);
+                                            }
+                                        }
+                                        let valid_accepted: Vec<String> = sub_pr
+                                            .accepted_ids
+                                            .into_iter()
+                                            .filter(|id| sub_sent_ids.contains(id))
+                                            .collect();
+                                        acked_in_iter += valid_accepted.len();
+                                        if !valid_accepted.is_empty() {
+                                            with_store(&mut |store| {
+                                                check_epoch()?;
+                                                store.ack_outbox_deltas(&valid_accepted)
+                                            })?;
+                                        }
+                                    }
+                                    Err(sub_err)
+                                        if classify_push_error(&sub_err)
+                                            == PushBatchError::InvalidEntityType =>
+                                    {
+                                        if !rejected_types.contains(&ty) {
+                                            rejected_types.push(ty);
+                                            rejected_added_in_iter += 1;
+                                        }
+                                    }
+                                    Err(sub_err) => {
+                                        return Err(friendly_sync_error(&sub_err));
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    Err(err) => {
+                        return Err(friendly_sync_error(&err));
                     }
                 }
-                let accepted = pr.accepted_ids;
-                with_store(&mut |store| {
-                    check_epoch()?;
-                    store.ack_outbox_deltas(&accepted)
-                })?;
+
+                if rejected_types.len() >= MAX_REJECTED_ENTITY_TYPES {
+                    return Err(
+                        "Sync stopped because too many item types were rejected by the sync server."
+                            .to_string(),
+                    );
+                }
+                if acked_in_iter == 0 && rejected_added_in_iter == 0 {
+                    return Err(
+                        "Sync server did not acknowledge pushed items. Try syncing again later."
+                            .to_string(),
+                    );
+                }
             }
 
             // 4. Refresh quota status
@@ -874,11 +1156,16 @@ impl SyncEngineState {
         }
         .await;
 
+        let result = result.map_err(|err| friendly_sync_error(&err));
         if let Ok(mut g) = self.ram.lock() {
             if self.session_epoch() == start_epoch {
                 g.syncing = false;
                 if let Err(ref err) = result {
                     g.last_error = Some(err.clone());
+                } else if !rejected_types.is_empty() {
+                    g.held_notice = Some(format_held_notice(&rejected_types));
+                    g.held_entity_types = rejected_types;
+                    g.last_error = None;
                 } else if oversized_skipped > 0 {
                     g.last_error = Some(format!(
                         "Skipped {oversized_skipped} oversized sync item(s) (>200 KiB)"
@@ -933,6 +1220,8 @@ pub(crate) mod test_doubles {
         deltas: Vec<StoredDelta>,
         next_seq: i64,
         refresh_counter: u64,
+        rejected_entity_types: Option<std::collections::HashSet<String>>,
+        push_ack_override: Option<Vec<String>>,
     }
 
     #[derive(Default)]
@@ -1002,6 +1291,18 @@ pub(crate) mod test_doubles {
                 .lock()
                 .map(|g| g.revoked_devices.clone())
                 .unwrap_or_default()
+        }
+
+        pub(crate) fn set_rejected_entity_types(&self, types: impl IntoIterator<Item = &'static str>) {
+            if let Ok(mut g) = self.data.lock() {
+                g.rejected_entity_types = Some(types.into_iter().map(str::to_string).collect());
+            }
+        }
+
+        pub(crate) fn set_push_ack_override(&self, ids: Option<Vec<String>>) {
+            if let Ok(mut g) = self.data.lock() {
+                g.push_ack_override = ids;
+            }
         }
     }
 
@@ -1211,14 +1512,32 @@ pub(crate) mod test_doubles {
                     .get(token)
                     .cloned()
                     .ok_or_else(|| "Unauthorized".to_string())?;
-                let mut accepted = Vec::new();
-                for item in batch {
-                    if !ALLOWED_ENTITY_TYPES.contains(&item.entity_type.as_str()) {
-                        return Err("HTTP 400: Invalid entity_type".to_string());
+                if let Some(ref override_ids) = g.push_ack_override {
+                    return Ok(PushDeltasResponse {
+                        accepted_ids: override_ids.clone(),
+                        account_bytes: 0,
+                    });
+                }
+                for item in &batch {
+                    let rejected = match g.rejected_entity_types {
+                        Some(ref blocked) => blocked.contains(item.entity_type.as_str()),
+                        None => {
+                            !ALLOWED_ENTITY_TYPES.contains(&item.entity_type.as_str())
+                                && !matches!(
+                                    item.entity_type.as_str(),
+                                    "board_template" | "board_assignee" | "mastery_item"
+                                )
+                        }
+                    };
+                    if rejected {
+                        return Err(ERR_INVALID_ENTITY_TYPE.to_string());
                     }
                     if item.op != "upsert" && item.op != "tombstone" {
                         return Err("HTTP 400: Invalid op".to_string());
                     }
+                }
+                let mut accepted = Vec::new();
+                for item in batch {
                     g.next_seq += 1;
                     let seq = g.next_seq;
                     accepted.push(item.delta_id.clone());
@@ -1655,5 +1974,149 @@ mod tests {
             key_vault.load_key("acct-auth").is_none(),
             "SessionRevoked must clear RecoveryKeyVault"
         );
+    }
+
+    #[tokio::test]
+    async fn push_quarantines_rejected_entity_type_and_syncs_remaining_27_rows() {
+        let dir = temp_dir_for("quarantine-27-28");
+        let store = StdMutex::new(Store::open(&dir.join("focus.db")).expect("open"));
+        setup_account(&store.lock().expect("lock"), "acct-q", "dev-q");
+
+        let server = Arc::new(InMemorySyncServer::new());
+        server.register_token("tok-q", "acct-q", "dev-q");
+        server.set_rejected_entity_types(["board_assignee"]);
+
+        let auth = AuthClientState::new();
+        auth.set_session_tokens("acct-q", "dev-q", "tok-q".to_string(), String::new(), 3600);
+
+        let vault = Arc::new(InMemoryKeyVault::new());
+        let engine = SyncEngineState::with_ports(server.clone(), vault);
+        engine
+            .generate_recovery_key(&auth, "https://sync.example.invalid", false, "acct-q", "dev-q")
+            .await
+            .expect("key");
+
+        // Run initial sync so backfill settles before enqueueing our exact 27 + 1 test batch
+        engine
+            .run_sync_cycle(
+                &auth,
+                &|f| {
+                    let g = store.lock().map_err(|_| "lock".to_string())?;
+                    f(&g)
+                },
+                &dir,
+                false,
+            )
+            .await
+            .expect("initial sync");
+
+        {
+            let s = store.lock().expect("lock");
+            assert_eq!(s.count_outbox().expect("empty outbox"), 0);
+            for i in 0..27 {
+                s.save_draft(None, &format!("Draft {i}"), "body")
+                    .expect("draft");
+            }
+            s.create_board_assignee("Alice", Some("person"))
+                .expect("assignee");
+            assert_eq!(s.count_outbox().expect("28 rows"), 28);
+        }
+
+        let changed = engine
+            .run_sync_cycle(
+                &auth,
+                &|f| {
+                    let g = store.lock().map_err(|_| "lock".to_string())?;
+                    f(&g)
+                },
+                &dir,
+                false,
+            )
+            .await
+            .expect("partial sync must succeed");
+        assert!(!changed, "push partitioning must not set pull changed flag");
+
+        let s = store.lock().expect("lock");
+        assert_eq!(
+            s.count_outbox().expect("1 held row"),
+            1,
+            "all 27 legal rows must ack while 1 board_assignee stays in outbox"
+        );
+        let status = engine.snapshot_status(&s);
+        assert!(status.last_error.is_none());
+        assert_eq!(status.held_entity_types, vec!["board_assignee".to_string()]);
+        assert!(
+            status
+                .held_notice
+                .as_deref()
+                .is_some_and(|n| n.contains("Assignees are saved on this computer")),
+            "unexpected held_notice: {:?}",
+            status.held_notice
+        );
+
+        // Lock clears transient notices without clearing key
+        engine.clear_transient_notices();
+        let after_clear = engine.snapshot_status(&s);
+        assert!(after_clear.key_loaded);
+        assert!(after_clear.held_entity_types.is_empty());
+        assert!(after_clear.held_notice.is_none());
+    }
+
+    #[tokio::test]
+    async fn push_forward_progress_guard_aborts_on_empty_or_bogus_accepted_ids() {
+        let dir = temp_dir_for("forward-progress");
+        let store = StdMutex::new(Store::open(&dir.join("focus.db")).expect("open"));
+        setup_account(&store.lock().expect("lock"), "acct-fp", "dev-fp");
+
+        let server = Arc::new(InMemorySyncServer::new());
+        server.register_token("tok-fp", "acct-fp", "dev-fp");
+
+        let auth = AuthClientState::new();
+        auth.set_session_tokens("acct-fp", "dev-fp", "tok-fp".to_string(), String::new(), 3600);
+
+        let vault = Arc::new(InMemoryKeyVault::new());
+        let engine = SyncEngineState::with_ports(server.clone(), vault);
+        engine
+            .generate_recovery_key(&auth, "https://sync.example.invalid", false, "acct-fp", "dev-fp")
+            .await
+            .expect("key");
+
+        store
+            .lock()
+            .expect("lock")
+            .save_draft(None, "Stuck Draft", "body")
+            .expect("draft");
+
+        // 1. Empty accepted_ids must abort immediately instead of looping forever
+        server.set_push_ack_override(Some(Vec::new()));
+        let err_empty = engine
+            .run_sync_cycle(
+                &auth,
+                &|f| {
+                    let g = store.lock().map_err(|_| "lock".to_string())?;
+                    f(&g)
+                },
+                &dir,
+                false,
+            )
+            .await
+            .expect_err("empty accepted_ids must abort");
+        assert!(err_empty.contains("did not acknowledge"));
+
+        // 2. Bogus accepted_ids not in sent wire_deltas must also abort
+        server.set_push_ack_override(Some(vec!["00000000-0000-0000-0000-000000000000".to_string()]));
+        let err_bogus = engine
+            .run_sync_cycle(
+                &auth,
+                &|f| {
+                    let g = store.lock().map_err(|_| "lock".to_string())?;
+                    f(&g)
+                },
+                &dir,
+                false,
+            )
+            .await
+            .expect_err("bogus accepted_ids must abort");
+        assert!(err_bogus.contains("did not acknowledge"));
     }
 }

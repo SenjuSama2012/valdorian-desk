@@ -63,6 +63,7 @@ pub fn validate_research_url(raw: &str) -> Result<Url, String> {
     Ok(parsed)
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn open_research_browser(
     app: &AppHandle,
     raw_url: &str,
@@ -71,6 +72,7 @@ pub fn open_research_browser(
     width: f64,
     height: f64,
     force_window: bool,
+    viewport: Option<(f64, f64)>,
 ) -> Result<String, String> {
     let parsed = validate_research_url(raw_url)?;
     let spec = DockedWebviewSpec {
@@ -83,7 +85,14 @@ pub fn open_research_browser(
         validate_navigation: Arc::new(|_app, target| validate_research_url(target.as_str()).is_ok()),
         on_new_window_redirect: None,
     };
-    docked_webview::open(app, &spec, parsed, Bounds { x, y, width, height }, force_window)
+    docked_webview::open(
+        app,
+        &spec,
+        parsed,
+        Bounds { x, y, width, height },
+        viewport,
+        force_window,
+    )
 }
 
 pub fn navigate_research_browser(app: &AppHandle, action: &str) -> Result<(), String> {
@@ -96,8 +105,15 @@ pub fn set_research_browser_bounds(
     y: f64,
     width: f64,
     height: f64,
+    viewport: Option<(f64, f64)>,
 ) -> Result<(), String> {
-    docked_webview::set_bounds(app, CHILD_LABEL, DISPLAY_NAME, Bounds { x, y, width, height })
+    docked_webview::set_bounds(
+        app,
+        CHILD_LABEL,
+        DISPLAY_NAME,
+        Bounds { x, y, width, height },
+        viewport,
+    )
 }
 
 pub fn set_research_browser_visible(app: &AppHandle, visible: bool) -> Result<(), String> {

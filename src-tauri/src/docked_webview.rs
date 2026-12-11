@@ -56,6 +56,126 @@ pub(crate) fn valid_bounds(bounds: Bounds) -> bool {
         && bounds.height > 10.0
 }
 
+pub(crate) fn calibrate_bounds(
+    bounds: Bounds,
+    container: Option<(f64, f64)>,
+    viewport: Option<(f64, f64)>,
+) -> Bounds {
+    let (Some((cw, ch)), Some((vw, vh))) = (container, viewport) else {
+        return bounds;
+    };
+    if !(cw.is_finite()
+        && ch.is_finite()
+        && vw.is_finite()
+        && vh.is_finite()
+        && cw > 10.0
+        && ch > 10.0
+        && vw > 10.0
+        && vh > 10.0)
+    {
+        return bounds;
+    }
+    let sx = (cw / vw).clamp(0.25, 4.0);
+    let sy = (ch / vh).clamp(0.25, 4.0);
+    Bounds {
+        x: bounds.x * sx,
+        y: bounds.y * sy,
+        width: bounds.width * sx,
+        height: bounds.height * sy,
+    }
+}
+
+fn scale_bounds_to_main_container(
+    app: &AppHandle,
+    bounds: Bounds,
+    viewport: Option<(f64, f64)>,
+) -> Bounds {
+    let container = app.get_webview("main").and_then(|main_wv| {
+        let rect = main_wv.bounds().ok()?;
+        let scale_factor = app
+            .get_window("main")
+            .and_then(|w| w.scale_factor().ok())
+            .filter(|s| s.is_finite() && *s > 0.0)
+            .unwrap_or(1.0);
+        let logical = rect.size.to_logical::<f64>(scale_factor);
+        Some((logical.width, logical.height))
+    });
+    calibrate_bounds(bounds, container, viewport)
+}
+
+#[cfg(target_os = "linux")]
+fn register_gtk_web_process_recovery(
+    app: &AppHandle,
+    gtk_wv: &webkit2gtk::WebView,
+    label: &'static str,
+) {
+    use std::sync::Mutex;
+    use webkit2gtk::WebViewExt;
+
+    let diag_handle = app.clone();
+    let last_reload = Arc::new(Mutex::new(Option::<std::time::Instant>::None));
+    gtk_wv.connect_web_process_terminated(move |wv, reason| {
+        diag_handle.state::<crate::diagnostics::DiagnosticsLog>().record(
+            "ERROR",
+            "webview",
+            &format!("{label} WebKitWebProcess terminated ({reason:?})"),
+        );
+        let should_reload = if let Ok(mut guard) = last_reload.lock() {
+            let now = std::time::Instant::now();
+            let ok = guard
+                .map(|prev| now.duration_since(prev) >= std::time::Duration::from_secs(3))
+                .unwrap_or(true);
+            if ok {
+                *guard = Some(now);
+            }
+            ok
+        } else {
+            false
+        };
+        if should_reload {
+            wv.reload();
+        }
+    });
+}
+
+pub(crate) fn attach_web_process_recovery(
+    app: &AppHandle,
+    webview: &tauri::Webview,
+    label: &'static str,
+) {
+    #[cfg(target_os = "linux")]
+    {
+        let handle = app.clone();
+        let _ = webview.with_webview(move |platform_webview| {
+            let gtk_wv = platform_webview.inner();
+            register_gtk_web_process_recovery(&handle, &gtk_wv, label);
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (app, webview, label);
+    }
+}
+
+pub(crate) fn attach_window_web_process_recovery(
+    app: &AppHandle,
+    window: &tauri::WebviewWindow,
+    label: &'static str,
+) {
+    #[cfg(target_os = "linux")]
+    {
+        let handle = app.clone();
+        let _ = window.with_webview(move |platform_webview| {
+            let gtk_wv = platform_webview.inner();
+            register_gtk_web_process_recovery(&handle, &gtk_wv, label);
+        });
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (app, window, label);
+    }
+}
+
 pub(crate) fn normalize_bounds(bounds: Bounds) -> Bounds {
     Bounds {
         x: bounds.x.max(0.0).round(),
@@ -78,6 +198,7 @@ pub(crate) fn open(
     spec: &DockedWebviewSpec,
     parsed: Url,
     bounds: Bounds,
+    viewport: Option<(f64, f64)>,
     force_window: bool,
 ) -> Result<String, String> {
     let _ = app.emit(
@@ -94,7 +215,8 @@ pub(crate) fn open(
     } else {
         if let Some(existing) = app.get_webview(spec.child_label) {
             if valid_bounds(bounds) {
-                let _ = existing.set_bounds(bounds_to_rect(bounds));
+                let calibrated = scale_bounds_to_main_container(app, bounds, viewport);
+                let _ = existing.set_bounds(bounds_to_rect(calibrated));
                 let _ = existing.show();
             }
             existing
@@ -108,7 +230,8 @@ pub(crate) fn open(
 
         if valid_bounds(bounds) {
             if let Some(main_win) = app.get_window("main") {
-                let norm = normalize_bounds(bounds);
+                let calibrated = scale_bounds_to_main_container(app, bounds, viewport);
+                let norm = normalize_bounds(calibrated);
                 let nav_handle = app.clone();
                 let validate = Arc::clone(&spec.validate_navigation);
                 let url_event = spec.url_event;
@@ -139,14 +262,12 @@ pub(crate) fn open(
                             }
                             NewWindowResponse::Deny
                         });
-                if main_win
-                    .add_child(
-                        builder,
-                        LogicalPosition::new(norm.x, norm.y),
-                        LogicalSize::new(norm.width, norm.height),
-                    )
-                    .is_ok()
-                {
+                if let Ok(child_wv) = main_win.add_child(
+                    builder,
+                    LogicalPosition::new(norm.x, norm.y),
+                    LogicalSize::new(norm.width, norm.height),
+                ) {
+                    attach_web_process_recovery(app, &child_wv, spec.child_label);
                     if let Some(stale_win) = app.get_webview_window(spec.window_label) {
                         let _ = stale_win.close();
                     }
@@ -171,7 +292,7 @@ pub(crate) fn open(
     let new_win_handle = app.clone();
     let redirect = spec.on_new_window_redirect.clone();
     let window_label = spec.window_label;
-    WebviewWindowBuilder::new(app, spec.window_label, WebviewUrl::External(parsed))
+    let win = WebviewWindowBuilder::new(app, spec.window_label, WebviewUrl::External(parsed))
         .title(spec.window_title)
         .inner_size(spec.window_size.0, spec.window_size.1)
         .on_navigation(move |target| {
@@ -198,6 +319,7 @@ pub(crate) fn open(
         })
         .build()
         .map_err(|_| format!("Could not open {} window.", spec.display_name))?;
+    attach_window_web_process_recovery(app, &win, spec.window_label);
     Ok("window".to_string())
 }
 
@@ -300,6 +422,7 @@ pub(crate) fn set_bounds(
     child_label: &str,
     display_name: &str,
     bounds: Bounds,
+    viewport: Option<(f64, f64)>,
 ) -> Result<(), String> {
     let Some(webview) = app.get_webview(child_label) else {
         return Ok(());
@@ -308,8 +431,9 @@ pub(crate) fn set_bounds(
         let _ = webview.hide();
         return Ok(());
     }
+    let calibrated = scale_bounds_to_main_container(app, bounds, viewport);
     webview
-        .set_bounds(bounds_to_rect(bounds))
+        .set_bounds(bounds_to_rect(calibrated))
         .map_err(|_| format!("Could not update {display_name} bounds."))
 }
 
@@ -345,8 +469,76 @@ pub(crate) fn close(app: &AppHandle, child_label: &str, window_label: &str) -> R
 
 #[cfg(test)]
 mod tests {
-    use super::{normalize_bounds, strip_userinfo, valid_bounds, validate_nav_action, Bounds};
+    use super::{
+        calibrate_bounds, normalize_bounds, strip_userinfo, valid_bounds, validate_nav_action,
+        Bounds,
+    };
     use url::Url;
+
+    #[test]
+    fn calibrate_bounds_handles_identity_fractional_scales_invalid_and_clamp() {
+        let raw = Bounds {
+            x: 100.0,
+            y: 40.0,
+            width: 800.0,
+            height: 600.0,
+        };
+        // 1.0x identity
+        assert_eq!(
+            calibrate_bounds(raw, Some((1920.0, 1080.0)), Some((1920.0, 1080.0))),
+            raw
+        );
+        // 1.25x Hyprland fractional scale (cw = 1920, vw = 1536)
+        assert_eq!(
+            calibrate_bounds(raw, Some((1920.0, 1080.0)), Some((1536.0, 864.0))),
+            Bounds {
+                x: 125.0,
+                y: 50.0,
+                width: 1000.0,
+                height: 750.0,
+            }
+        );
+        // 1.5x fractional scale
+        assert_eq!(
+            calibrate_bounds(raw, Some((1920.0, 1080.0)), Some((1280.0, 720.0))),
+            Bounds {
+                x: 150.0,
+                y: 60.0,
+                width: 1200.0,
+                height: 900.0,
+            }
+        );
+        // Invalid / NaN / zero viewport falls back to identity
+        assert_eq!(calibrate_bounds(raw, None, Some((1536.0, 864.0))), raw);
+        assert_eq!(calibrate_bounds(raw, Some((1920.0, 1080.0)), None), raw);
+        assert_eq!(
+            calibrate_bounds(raw, Some((1920.0, 1080.0)), Some((0.0, 864.0))),
+            raw
+        );
+        assert_eq!(
+            calibrate_bounds(raw, Some((1920.0, 1080.0)), Some((f64::NAN, 864.0))),
+            raw
+        );
+        // Extreme ratio clamps to [0.25, 4.0]
+        assert_eq!(
+            calibrate_bounds(raw, Some((10000.0, 10000.0)), Some((100.0, 100.0))),
+            Bounds {
+                x: 400.0,
+                y: 160.0,
+                width: 3200.0,
+                height: 2400.0,
+            }
+        );
+        assert_eq!(
+            calibrate_bounds(raw, Some((100.0, 100.0)), Some((10000.0, 10000.0))),
+            Bounds {
+                x: 25.0,
+                y: 10.0,
+                width: 200.0,
+                height: 150.0,
+            }
+        );
+    }
 
     #[test]
     fn strip_userinfo_removes_credentials_and_keeps_path_and_query() {

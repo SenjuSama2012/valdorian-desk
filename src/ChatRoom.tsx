@@ -6,6 +6,8 @@ import {
   ArrowUp,
   BookOpen,
   Bot,
+  ChevronDown,
+  ChevronRight,
   Eye,
   MessageSquare,
   PanelRightClose,
@@ -70,6 +72,7 @@ import {
   type RoomSeat,
   type RoomSummary,
 } from "./desk";
+import { useRoomUiState, type AgentSortMode } from "./desk/roomUiState";
 
 type Selection =
   | { kind: "agent"; id: number }
@@ -85,6 +88,155 @@ function normalizeRole(role: string): "user" | "assistant" | "system" {
   return "assistant";
 }
 
+export function normalizeAgentHostLabel(rawHost: string | null | undefined): string {
+  const trimmed = (rawHost ?? "").trim();
+  if (trimmed.length === 0 || trimmed === "—" || trimmed.toLowerCase() === "local") {
+    return "Local";
+  }
+  return trimmed;
+}
+
+function parseLastActiveMs(value: string | null): number {
+  if (!value) {
+    return -1;
+  }
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : -1;
+}
+
+function statusRank(status: string): number {
+  if (status === "approval") {
+    return 0;
+  }
+  if (status !== "idle") {
+    return 1;
+  }
+  return 2;
+}
+
+export function sortAgentsForSidebar(
+  agents: readonly AgentSummary[],
+  mode: AgentSortMode,
+  getStatus: (agentId: number) => string,
+): AgentSummary[] {
+  const copy = [...agents];
+  if (mode === "alpha_asc") {
+    return copy.sort(
+      (a, b) =>
+        a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.id - b.id,
+    );
+  }
+  if (mode === "alpha_desc") {
+    return copy.sort(
+      (a, b) =>
+        b.name.localeCompare(a.name, undefined, { sensitivity: "base" }) || a.id - b.id,
+    );
+  }
+  if (mode === "active_first") {
+    return copy.sort((a, b) => {
+      const rankDiff = statusRank(getStatus(a.id)) - statusRank(getStatus(b.id));
+      if (rankDiff !== 0) {
+        return rankDiff;
+      }
+      const timeDiff = parseLastActiveMs(b.last_active) - parseLastActiveMs(a.last_active);
+      if (timeDiff !== 0) {
+        return timeDiff;
+      }
+      return a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.id - b.id;
+    });
+  }
+  // "recent" (Last Chat)
+  return copy.sort((a, b) => {
+    const timeDiff = parseLastActiveMs(b.last_active) - parseLastActiveMs(a.last_active);
+    if (timeDiff !== 0) {
+      return timeDiff;
+    }
+    return a.name.localeCompare(b.name, undefined, { sensitivity: "base" }) || a.id - b.id;
+  });
+}
+
+export type SidebarAgentGroup = {
+  host: string;
+  agents: AgentSummary[];
+  activeCount: number;
+  approvalCount: number;
+};
+
+export function groupAgentsByHost(
+  agents: readonly AgentSummary[],
+  hosts: readonly HomelabHost[],
+  query: string,
+  sortMode: AgentSortMode,
+  getStatus: (agentId: number) => string,
+): SidebarAgentGroup[] {
+  const needle = query.trim().toLowerCase();
+  const matched = agents.filter((agent) => {
+    if (needle.length === 0) {
+      return true;
+    }
+    const hostLabel = normalizeAgentHostLabel(inferHostLabel(agent.endpoint, hosts));
+    return (
+      agent.name.toLowerCase().includes(needle) ||
+      agent.role.toLowerCase().includes(needle) ||
+      hostLabel.toLowerCase().includes(needle)
+    );
+  });
+
+  const sorted = sortAgentsForSidebar(matched, sortMode, getStatus);
+  const byHost = new Map<string, AgentSummary[]>();
+  for (const agent of sorted) {
+    const hostLabel = normalizeAgentHostLabel(inferHostLabel(agent.endpoint, hosts));
+    const bucket = byHost.get(hostLabel);
+    if (bucket) {
+      bucket.push(agent);
+    } else {
+      byHost.set(hostLabel, [agent]);
+    }
+  }
+
+  const groups: SidebarAgentGroup[] = [...byHost.entries()].map(([host, list]) => {
+    let activeCount = 0;
+    let approvalCount = 0;
+    for (const a of list) {
+      const st = getStatus(a.id);
+      if (st === "approval") {
+        approvalCount += 1;
+        activeCount += 1;
+      } else if (st !== "idle") {
+        activeCount += 1;
+      }
+    }
+    return { host, agents: list, activeCount, approvalCount };
+  });
+
+  groups.sort((a, b) => {
+    if (sortMode === "active_first") {
+      if (a.approvalCount !== b.approvalCount) {
+        return b.approvalCount - a.approvalCount;
+      }
+      if (a.activeCount !== b.activeCount) {
+        return b.activeCount - a.activeCount;
+      }
+    }
+    if (a.host === "Local" && b.host !== "Local") {
+      return -1;
+    }
+    if (b.host === "Local" && a.host !== "Local") {
+      return 1;
+    }
+    return a.host.localeCompare(b.host, undefined, { sensitivity: "base" });
+  });
+
+  return groups;
+}
+
+function parseAgentSortMode(raw: string): AgentSortMode {
+  if (raw === "recent" || raw === "active_first" || raw === "alpha_asc" || raw === "alpha_desc") {
+    return raw;
+  }
+  return "recent";
+}
+
 export function ChatRoom() {
   const desk = useDesk();
   const { paint } = useLook();
@@ -92,7 +244,9 @@ export function ChatRoom() {
   const openAgentDrawer = useOpenAgentDrawer();
   const { getTargetStatus } = useTurnAlerts();
   const { chatSelection: selection, setChatSelection: setSelection } = useTurnNavigation();
+  const { state: roomUi, toggleChatHost, setChatAgentSort } = useRoomUiState();
   const instanceId = useId();
+  const [agentSearchQuery, setAgentSearchQuery] = useState("");
 
   const [hosts, setHosts] = useState<HomelabHost[]>(() => readHomelabHosts(localStorage));
   const [agents, setAgents] = useState<AgentSummary[]>([]);
@@ -866,52 +1020,175 @@ export function ChatRoom() {
 
             <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-2">
               {/* Agents */}
-              <section className="space-y-1">
-                <p className="px-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  Agents ({agents.length})
-                </p>
+              <section className="space-y-2">
+                <div className="flex items-center justify-between gap-1 px-1">
+                  <p className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                    Agents ({agents.length})
+                  </p>
+                  <select
+                    aria-label="Sort agents"
+                    value={roomUi.chatAgentSort}
+                    onChange={(e) => setChatAgentSort(parseAgentSortMode(e.currentTarget.value))}
+                    className="rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                  >
+                    <option value="recent">Last Chat</option>
+                    <option value="active_first">Active / Approval First</option>
+                    <option value="alpha_asc">A → Z</option>
+                    <option value="alpha_desc">Z → A</option>
+                  </select>
+                </div>
+
+                {agents.length > 0 ? (
+                  <div className="relative flex items-center px-0.5">
+                    <Search
+                      size={12}
+                      className="pointer-events-none absolute left-2.5 text-muted-foreground"
+                      aria-hidden="true"
+                    />
+                    <input
+                      type="text"
+                      value={agentSearchQuery}
+                      onChange={(e) => setAgentSearchQuery(e.currentTarget.value)}
+                      placeholder="Filter agents..."
+                      aria-label="Filter agents"
+                      className="w-full rounded-[var(--desk-radius)] border border-border bg-background py-1 pr-6 pl-7 text-[11px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                    />
+                    {agentSearchQuery.length > 0 ? (
+                      <button
+                        type="button"
+                        aria-label="Clear agent filter"
+                        onClick={() => setAgentSearchQuery("")}
+                        className="absolute right-2 rounded p-0.5 text-muted-foreground hover:text-foreground"
+                      >
+                        <X size={11} aria-hidden="true" />
+                      </button>
+                    ) : null}
+                  </div>
+                ) : null}
+
                 {agents.length === 0 ? (
                   <p className="px-2 py-1 text-[11px] text-muted-foreground">
                     No agents yet. Open Homelab to add one.
                   </p>
-                ) : (
-                  <ul className="space-y-1">
-                    {agents.map((agent) => {
-                      const active = selection?.kind === "agent" && selection.id === agent.id;
-                      const hostBadge = inferHostLabel(agent.endpoint, hosts);
-                      const status = getTargetStatus({ kind: "agent", id: agent.id });
-                      const agentBusy = status !== "idle";
-                      const agentApproval = status === "approval";
-                      return (
-                        <li key={agent.id}>
-                          <button
-                            type="button"
-                            className={`flex w-full items-center justify-between gap-1.5 rounded-[var(--desk-radius)] border px-2.5 py-2 text-left transition-colors ${
-                              active
-                                ? "border-primary/40 bg-primary/10 font-medium text-foreground shadow-xs"
-                                : "border-transparent bg-background/40 text-foreground/85 hover:border-border/70 hover:bg-accent/50"
-                            }`}
-                            onClick={() => setSelection({ kind: "agent", id: agent.id })}
-                          >
-                            <span className="inline-flex min-w-0 items-center gap-1.5">
-                              {agentApproval ? (
-                                <ShieldAlert size={13} className="shrink-0 text-amber-500" aria-hidden="true" />
-                              ) : agentBusy ? (
-                                <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-primary" />
-                              ) : (
-                                <Bot size={13} strokeWidth={1.5} className="shrink-0 text-primary/80" aria-hidden="true" />
-                              )}
-                              <span className="truncate">{agent.name}</span>
-                            </span>
-                            <span className="shrink-0 rounded-[calc(var(--desk-radius)*0.6)] border border-border/60 bg-muted/70 px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                              {hostBadge}
-                            </span>
-                          </button>
-                        </li>
-                      );
-                    })}
-                  </ul>
-                )}
+                ) : (() => {
+                  const hostGroups = groupAgentsByHost(
+                    agents,
+                    hosts,
+                    agentSearchQuery,
+                    roomUi.chatAgentSort,
+                    (agentId) => getTargetStatus({ kind: "agent", id: agentId }),
+                  );
+                  if (hostGroups.length === 0) {
+                    return (
+                      <div className="space-y-1.5 rounded-[var(--desk-radius)] border border-dashed border-border bg-background/50 px-2.5 py-3 text-center">
+                        <p className="text-[11px] text-muted-foreground">
+                          No agents match &lsquo;{agentSearchQuery.trim()}&rsquo;
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() => setAgentSearchQuery("")}
+                          className="rounded border border-border bg-card px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-accent"
+                        >
+                          Clear filter
+                        </button>
+                      </div>
+                    );
+                  }
+                  return (
+                    <div className="space-y-1.5">
+                      {hostGroups.map((group) => {
+                        const isCollapsed = roomUi.collapsedChatHosts[group.host] === true;
+                        return (
+                          <div key={group.host} className="space-y-1">
+                            <button
+                              type="button"
+                              aria-expanded={!isCollapsed}
+                              onClick={() => toggleChatHost(group.host)}
+                              className="flex w-full items-center justify-between gap-1 rounded px-1.5 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground transition-colors hover:bg-accent/50 hover:text-foreground"
+                            >
+                              <span className="inline-flex min-w-0 items-center gap-1 truncate">
+                                {isCollapsed ? (
+                                  <ChevronRight size={11} className="shrink-0" aria-hidden="true" />
+                                ) : (
+                                  <ChevronDown size={11} className="shrink-0" aria-hidden="true" />
+                                )}
+                                <span className="truncate">{group.host}</span>
+                              </span>
+                              <span className="inline-flex shrink-0 items-center gap-1">
+                                {group.approvalCount > 0 ? (
+                                  <span
+                                    title={`${group.approvalCount} waiting for approval`}
+                                    className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1 py-0.5 text-[9px] font-semibold text-amber-700 dark:text-amber-300"
+                                  >
+                                    <ShieldAlert size={9} aria-hidden="true" />
+                                    {group.approvalCount}
+                                  </span>
+                                ) : group.activeCount > 0 ? (
+                                  <span
+                                    title={`${group.activeCount} active`}
+                                    className="h-1.5 w-1.5 rounded-full bg-primary"
+                                  />
+                                ) : null}
+                                <span className="rounded bg-muted px-1 py-0.5 font-mono text-[9px] tabular-nums text-muted-foreground">
+                                  {group.agents.length}
+                                </span>
+                              </span>
+                            </button>
+                            {!isCollapsed ? (
+                              <ul className="space-y-1">
+                                {group.agents.map((agent) => {
+                                  const active =
+                                    selection?.kind === "agent" && selection.id === agent.id;
+                                  const status = getTargetStatus({
+                                    kind: "agent",
+                                    id: agent.id,
+                                  });
+                                  const agentBusy = status !== "idle";
+                                  const agentApproval = status === "approval";
+                                  return (
+                                    <li key={agent.id}>
+                                      <button
+                                        type="button"
+                                        className={`flex w-full items-center justify-between gap-1.5 rounded-[var(--desk-radius)] border px-2.5 py-2 text-left transition-colors ${
+                                          active
+                                            ? "border-primary/40 bg-primary/10 font-medium text-foreground shadow-xs"
+                                            : "border-transparent bg-background/40 text-foreground/85 hover:border-border/70 hover:bg-accent/50"
+                                        }`}
+                                        onClick={() =>
+                                          setSelection({ kind: "agent", id: agent.id })
+                                        }
+                                      >
+                                        <span className="inline-flex min-w-0 items-center gap-1.5">
+                                          {agentApproval ? (
+                                            <ShieldAlert
+                                              size={13}
+                                              className="shrink-0 text-amber-500"
+                                              aria-hidden="true"
+                                            />
+                                          ) : agentBusy ? (
+                                            <span className="h-2 w-2 shrink-0 animate-pulse rounded-full bg-primary" />
+                                          ) : (
+                                            <Bot
+                                              size={13}
+                                              strokeWidth={1.5}
+                                              className="shrink-0 text-primary/80"
+                                              aria-hidden="true"
+                                            />
+                                          )}
+                                          <span className="truncate">{agent.name}</span>
+                                        </span>
+                                      </button>
+                                    </li>
+                                  );
+                                })}
+                              </ul>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                })()}
               </section>
 
               {/* Conclave Rooms */}

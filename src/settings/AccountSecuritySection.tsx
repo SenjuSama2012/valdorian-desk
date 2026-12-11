@@ -169,6 +169,15 @@ export function AccountSecuritySection() {
               </div>
             </div>
 
+            {syncStatus?.held_notice && !syncStatus.last_error ? (
+              <p
+                role="status"
+                className="rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
+              >
+                {syncStatus.held_notice}
+              </p>
+            ) : null}
+
             {syncStatus && syncStatus.quota_bytes ? (
               <div className="space-y-1 text-[11px] text-muted-foreground">
                 <div className="flex justify-between">

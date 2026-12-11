@@ -186,6 +186,7 @@ export function ConclaveCouncil({
   const [newPlaybookLabel, setNewPlaybookLabel] = useState("");
   const [newPlaybookPrompt, setNewPlaybookPrompt] = useState("");
   const [playbookError, setPlaybookError] = useState<string | null>(null);
+  const [confirmDeletePlaybookId, setConfirmDeletePlaybookId] = useState<string | null>(null);
 
   const sessionCounterRef = useRef(0);
 
@@ -791,14 +792,36 @@ export function ConclaveCouncil({
                       <div className="truncate text-[10px] text-muted-foreground">{pb.prompt}</div>
                     </button>
                     {!pb.builtin ? (
-                      <button
-                        type="button"
-                        aria-label={`Delete playbook ${pb.label}`}
-                        onClick={() => handleDeletePlaybook(pb.id)}
-                        className="rounded p-1 text-muted-foreground hover:text-destructive"
-                      >
-                        <Trash2 size={11} aria-hidden="true" />
-                      </button>
+                      confirmDeletePlaybookId === pb.id ? (
+                        <span className="inline-flex shrink-0 items-center gap-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setConfirmDeletePlaybookId(null);
+                              handleDeletePlaybook(pb.id);
+                            }}
+                            className="rounded border border-destructive bg-destructive px-1.5 py-0.5 text-[10px] font-medium text-destructive-foreground hover:opacity-90"
+                          >
+                            Confirm?
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeletePlaybookId(null)}
+                            className="rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-accent"
+                          >
+                            Cancel
+                          </button>
+                        </span>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={`Delete playbook ${pb.label}`}
+                          onClick={() => setConfirmDeletePlaybookId(pb.id)}
+                          className="rounded p-1 text-muted-foreground hover:text-destructive"
+                        >
+                          <Trash2 size={11} aria-hidden="true" />
+                        </button>
+                      )
                     ) : null}
                   </div>
                 ))}

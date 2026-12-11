@@ -372,6 +372,69 @@ impl Store {
         Ok(out)
     }
 
+    pub fn list_outbox_batch_excluding(
+        &self,
+        limit: usize,
+        excluded_types: &[String],
+    ) -> Result<Vec<OutboxDelta>, String> {
+        if excluded_types.is_empty() {
+            return self.list_outbox_batch(limit);
+        }
+        if excluded_types.len() > 64 {
+            return Err("Too many excluded entity types".to_string());
+        }
+        let cap = limit.clamp(1, 200) as i64;
+        let placeholders = (1..=excluded_types.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let limit_idx = excluded_types.len() + 1;
+        let sql = format!(
+            "SELECT delta_id, topo_tier, entity_type, entity_sync_id, op, hlc, base_hlc, payload_json, created_at
+             FROM sync_outbox
+             WHERE entity_type NOT IN ({placeholders})
+             ORDER BY
+                CASE WHEN op = 'upsert' THEN 0 ELSE 1 END ASC,
+                CASE WHEN op = 'upsert' THEN topo_tier ELSE -topo_tier END ASC,
+                created_at ASC
+             LIMIT ?{limit_idx}"
+        );
+        let mut stmt = self
+            .conn
+            .prepare(&sql)
+            .map_err(|_| "Failed to prepare filtered outbox query".to_string())?;
+        let mut bind_params: Vec<&dyn rusqlite::ToSql> =
+            Vec::with_capacity(excluded_types.len() + 1);
+        for ty in excluded_types {
+            bind_params.push(ty);
+        }
+        bind_params.push(&cap);
+        let rows = stmt
+            .query_map(bind_params.as_slice(), |row| {
+                let raw_op: String = row.get(4)?;
+                let normalized_op = SyncOp::from_legacy_str(&raw_op)
+                    .map(|op| op.as_str().to_string())
+                    .unwrap_or(raw_op);
+                Ok(OutboxDelta {
+                    delta_id: row.get(0)?,
+                    topo_tier: row.get(1)?,
+                    entity_type: row.get(2)?,
+                    entity_sync_id: row.get(3)?,
+                    op: normalized_op,
+                    hlc: row.get(5)?,
+                    base_hlc: row.get(6)?,
+                    payload_json: row.get(7)?,
+                    created_at: row.get(8)?,
+                })
+            })
+            .map_err(|_| "Failed to list filtered outbox batch".to_string())?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|_| "Failed to decode outbox row".to_string())?);
+        }
+        Ok(out)
+    }
+
     pub fn ack_outbox_deltas(&self, delta_ids: &[String]) -> Result<(), String> {
         for id in delta_ids {
             self.conn
@@ -2506,5 +2569,80 @@ impl Store {
             Some(&payload_json),
         )?;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod outbox_filter_tests {
+    use super::*;
+
+    fn temp_store(label: &str) -> (Store, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!(
+            "valdorian-sync-outbox-{label}-{}.db",
+            Uuid::new_v4()
+        ));
+        let store = Store::open(&path).expect("open store");
+        (store, path)
+    }
+
+    #[test]
+    fn list_outbox_batch_excluding_preserves_topological_order_and_leaves_excluded_intact() {
+        let (store, path) = temp_store("topo");
+        insert_outbox_conn(
+            &store.conn,
+            EntityType::BoardCard,
+            "card-1",
+            SyncOp::Upsert,
+            "1000:000001:dev",
+            None,
+            Some("{}"),
+        )
+        .expect("enqueue card");
+        insert_outbox_conn(
+            &store.conn,
+            EntityType::BoardColumn,
+            "col-1",
+            SyncOp::Upsert,
+            "1000:000002:dev",
+            None,
+            Some("{}"),
+        )
+        .expect("enqueue column");
+        insert_outbox_conn(
+            &store.conn,
+            EntityType::BoardAssignee,
+            "assignee-1",
+            SyncOp::Upsert,
+            "1000:000003:dev",
+            None,
+            Some("{}"),
+        )
+        .expect("enqueue assignee");
+
+        let filtered = store
+            .list_outbox_batch_excluding(100, &["board_assignee".to_string()])
+            .expect("filtered batch");
+        let types: Vec<&str> = filtered.iter().map(|d| d.entity_type.as_str()).collect();
+        assert_eq!(types, vec!["board_column", "board_card"]);
+
+        // Excluded row remains safely in sync_outbox
+        assert_eq!(store.count_outbox().expect("count"), 3);
+
+        // Empty exclusion list delegates cleanly
+        let all = store.list_outbox_batch_excluding(100, &[]).expect("all");
+        assert_eq!(all.len(), 3);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn list_outbox_batch_excluding_rejects_more_than_64_excluded_types() {
+        let (store, path) = temp_store("cap");
+        let too_many: Vec<String> = (0..65).map(|i| format!("type_{i}")).collect();
+        let err = store
+            .list_outbox_batch_excluding(100, &too_many)
+            .expect_err("must reject > 64 excluded types");
+        assert!(err.contains("Too many excluded entity types"));
+        let _ = std::fs::remove_file(&path);
     }
 }

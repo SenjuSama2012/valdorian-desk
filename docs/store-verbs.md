@@ -98,6 +98,7 @@ Each line is the method name, what it does in plain words, and the day it appear
 - `add_board_card_with_details` — Adds a Simple card with optional description, priority, and assignees at position 0, shifting existing open cards in that column down by 1. Landed 2026-12-10.
 - `update_board_card` — Renames a card. Landed 2026-12-01.
 - `move_board_card` — Moves a card to a column and an optional slot. Landed 2026-12-01.
+- `move_board_card_to_board` — Transfers an active card to a column on another board at position 0, shifting target cards and recording board/column events. Landed 2026-12-11.
 - `place_board_card` — Moves a card and sets its assignee in one save, so neither write lands alone. Landed 2026-12-03.
 - `delete_board_card` — Deletes a card that is already archived. Landed 2026-12-01.
 - `set_board_card_date` — Sets or clears a card's date. Landed 2026-12-01.
@@ -206,6 +207,7 @@ Each line is the method name, what it does in plain words, and the day it appear
 - `clear_sync_state` — Clears sync cursor, outbox, and deferred queue on sign-out or account switch. Landed 2026-12-09.
 - `count_outbox` — Returns the number of pending encrypted deltas queued for push. Landed 2026-12-09.
 - `list_outbox_batch` — Lists pending sync outbox deltas in topological push order. Landed 2026-12-09.
+- `list_outbox_batch_excluding` — Lists pending sync outbox deltas in topological push order while excluding up to 64 held entity types. Landed 2026-12-11.
 - `ack_outbox_deltas` — Removes acknowledged delta IDs from the local sync outbox. Landed 2026-12-09.
 - `backfill_sync_ids` — Assigns deterministic/UUID `sync_id`s across synced tables and enqueues initial deltas. Landed 2026-12-09.
 - `apply_remote_delta` — Applies one authenticated remote sync delta with HLC LWW, append-only union, Conflict Copy, and deferred parent handling. Landed 2026-12-09.

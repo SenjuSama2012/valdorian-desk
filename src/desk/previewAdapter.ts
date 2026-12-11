@@ -395,7 +395,7 @@ export function createPreviewDeskClient(): DeskHost {
     let seen = 0;
     for (const item of others) {
       if (index !== null && !inserted && item.archived_at === null && seen === index) {
-        placed.push({ ...card, column_id: columnId });
+        placed.push({ ...card, column_id: columnId, lane: column.name });
         inserted = true;
       }
       if (item.archived_at === null) {
@@ -404,7 +404,7 @@ export function createPreviewDeskClient(): DeskHost {
       placed.push(item);
     }
     if (!inserted) {
-      placed.push({ ...card, column_id: columnId });
+      placed.push({ ...card, column_id: columnId, lane: column.name });
     }
     const placedIds = new Set(placed.map((item) => item.id));
     const rest = cards.filter((item) => item.id !== id && !placedIds.has(item.id));
@@ -985,6 +985,45 @@ export function createPreviewDeskClient(): DeskHost {
       }
       cards = cards.map((item) => (item.id === id ? { ...item, title: trimmed } : item));
       return listBoardCardsSync(card.board_id);
+    },
+
+    async moveBoardCard(cardId, columnId, position) {
+      return moveCardSync(cardId, columnId, position);
+    },
+
+    async moveBoardCardToBoard(cardId, targetBoardId, targetColumnId) {
+      const card = cards.find((item) => item.id === cardId && item.archived_at === null);
+      if (!card) {
+        throw new Error(`No active card with id ${cardId}`);
+      }
+      const targetBoard = boards.find((item) => item.id === targetBoardId);
+      if (!targetBoard) {
+        throw new Error(`No board with id ${targetBoardId}`);
+      }
+      const targetColumn = columns.find(
+        (item) => item.id === targetColumnId && item.board_id === targetBoardId,
+      );
+      if (!targetColumn) {
+        throw new Error(`No column with id ${targetColumnId} on board ${targetBoardId}`);
+      }
+      const movedCard: BoardCard = {
+        ...card,
+        board_id: targetBoardId,
+        board_name: targetBoard.name,
+        column_id: targetColumnId,
+        lane: targetColumn.name,
+        position: 0,
+      };
+      cards = cards.map((item) => {
+        if (item.id === cardId) {
+          return movedCard;
+        }
+        if (item.column_id === targetColumnId) {
+          return { ...item, position: item.position + 1 };
+        }
+        return item;
+      });
+      return { ...movedCard };
     },
 
     async placeBoardCard(id, columnId, index, assignee) {
@@ -3108,6 +3147,8 @@ export function createPreviewDeskClient(): DeskHost {
         last_error: null,
         account_bytes: null,
         quota_bytes: null,
+        held_entity_types: [],
+        held_notice: null,
       };
     },
     async syncGenerateRecoveryKey() {

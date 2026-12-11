@@ -1,7 +1,8 @@
 import { useEffect, useId, useRef, useState } from "react";
-import { Bot, Check, Plus, Trash2, User, Users, X } from "lucide-react";
+import { Bot, Check, ChevronDown, ChevronRight, Plus, Trash2, User, Users, X } from "lucide-react";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import type { AssigneeOption } from "../desk";
+import { useRoomUiState } from "../desk/roomUiState";
 
 type AssigneePickerProps = {
   roster: readonly AssigneeOption[];
@@ -29,6 +30,9 @@ export function AssigneePicker({
   const [err, setErr] = useState<string | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const popoverId = useId();
+  const { state: roomUi, toggleAssigneeGroup } = useRoomUiState();
+  const agentsCollapsed = roomUi.collapsedAssigneeGroups["agents"] === true;
+  const customCollapsed = roomUi.collapsedAssigneeGroups["custom"] === true;
 
   useDismissLayer(
     `assignee-picker-${popoverId}`,
@@ -166,91 +170,125 @@ export function AssigneePicker({
           <div className="max-h-52 space-y-2 overflow-y-auto pr-0.5">
             {agents.length > 0 ? (
               <div>
-                <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                  Agents
-                </div>
-                <div className="space-y-0.5">
-                  {agents.map((opt) => {
-                    const active = normalizedSelected.includes(opt.slug.toLowerCase());
-                    return (
-                      <button
-                        key={opt.slug}
-                        type="button"
-                        onClick={() => toggleSlug(opt.slug)}
-                        className={`flex w-full items-center justify-between rounded-[var(--desk-radius)] px-2 py-1 text-left text-xs transition-colors ${
-                          active ? "bg-accent text-foreground" : "text-foreground hover:bg-accent/60"
-                        }`}
-                      >
-                        <span className="flex min-w-0 items-center gap-1.5 truncate">
-                          <Bot className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
-                          <span className="truncate">{opt.display_name}</span>
-                        </span>
-                        {active ? (
-                          <Check className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </div>
+                <button
+                  type="button"
+                  aria-expanded={!agentsCollapsed}
+                  onClick={() => toggleAssigneeGroup("agents")}
+                  className="mb-1 flex w-full items-center justify-between rounded px-1 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+                >
+                  <span className="inline-flex items-center gap-1">
+                    {agentsCollapsed ? (
+                      <ChevronRight className="size-3 shrink-0" aria-hidden="true" />
+                    ) : (
+                      <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
+                    )}
+                    Agents
+                  </span>
+                  <span className="rounded bg-muted px-1 py-0.25 text-[9px] font-medium tabular-nums">
+                    {agents.length}
+                  </span>
+                </button>
+                {!agentsCollapsed ? (
+                  <div className="space-y-0.5">
+                    {agents.map((opt) => {
+                      const active = normalizedSelected.includes(opt.slug.toLowerCase());
+                      return (
+                        <button
+                          key={opt.slug}
+                          type="button"
+                          onClick={() => toggleSlug(opt.slug)}
+                          className={`flex w-full items-center justify-between rounded-[var(--desk-radius)] px-2 py-1 text-left text-xs transition-colors ${
+                            active ? "bg-accent text-foreground" : "text-foreground hover:bg-accent/60"
+                          }`}
+                        >
+                          <span className="flex min-w-0 items-center gap-1.5 truncate">
+                            <Bot className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                            <span className="truncate">{opt.display_name}</span>
+                          </span>
+                          {active ? (
+                            <Check className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                          ) : null}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
               </div>
             ) : null}
 
             <div>
-              <div className="mb-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                People &amp; Roles
-              </div>
-              {customs.length === 0 ? (
-                <p className="px-2 py-1 text-[11px] text-muted-foreground">
-                  No custom people or roles yet.
-                </p>
-              ) : (
-                <div className="space-y-0.5">
-                  {customs.map((opt) => {
-                    const active = normalizedSelected.includes(opt.slug.toLowerCase());
-                    return (
-                      <div
-                        key={opt.slug}
-                        className={`flex items-center justify-between rounded-[var(--desk-radius)] px-2 py-1 text-xs ${
-                          active ? "bg-accent text-foreground" : "text-foreground hover:bg-accent/60"
-                        }`}
-                      >
-                        <button
-                          type="button"
-                          onClick={() => toggleSlug(opt.slug)}
-                          className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-left"
+              <button
+                type="button"
+                aria-expanded={!customCollapsed}
+                onClick={() => toggleAssigneeGroup("custom")}
+                className="mb-1 flex w-full items-center justify-between rounded px-1 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+              >
+                <span className="inline-flex items-center gap-1">
+                  {customCollapsed ? (
+                    <ChevronRight className="size-3 shrink-0" aria-hidden="true" />
+                  ) : (
+                    <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
+                  )}
+                  People &amp; Roles
+                </span>
+                <span className="rounded bg-muted px-1 py-0.25 text-[9px] font-medium tabular-nums">
+                  {customs.length}
+                </span>
+              </button>
+              {!customCollapsed ? (
+                customs.length === 0 ? (
+                  <p className="px-2 py-1 text-[11px] text-muted-foreground">
+                    No custom people or roles yet.
+                  </p>
+                ) : (
+                  <div className="space-y-0.5">
+                    {customs.map((opt) => {
+                      const active = normalizedSelected.includes(opt.slug.toLowerCase());
+                      return (
+                        <div
+                          key={opt.slug}
+                          className={`flex items-center justify-between rounded-[var(--desk-radius)] px-2 py-1 text-xs ${
+                            active ? "bg-accent text-foreground" : "text-foreground hover:bg-accent/60"
+                          }`}
                         >
-                          <User className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
-                          <span className="truncate">{opt.display_name}</span>
-                          {opt.kind === "role" ? (
-                            <span className="rounded bg-muted px-1 text-[10px] text-muted-foreground">
-                              role
-                            </span>
-                          ) : null}
-                        </button>
-                        <div className="flex items-center gap-1">
-                          {active ? (
-                            <Check className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
-                          ) : null}
-                          {onDeleteCustom && opt.custom_id !== null ? (
-                            <button
-                              type="button"
-                              aria-label={`Delete ${opt.display_name}`}
-                              onClick={() => {
-                                if (opt.custom_id !== null) {
-                                  void onDeleteCustom(opt.custom_id);
-                                }
-                              }}
-                              className="rounded p-0.5 text-muted-foreground hover:text-destructive"
-                            >
-                              <Trash2 className="size-3" aria-hidden="true" />
-                            </button>
-                          ) : null}
+                          <button
+                            type="button"
+                            onClick={() => toggleSlug(opt.slug)}
+                            className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-left"
+                          >
+                            <User className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                            <span className="truncate">{opt.display_name}</span>
+                            {opt.kind === "role" ? (
+                              <span className="rounded bg-muted px-1 text-[10px] text-muted-foreground">
+                                role
+                              </span>
+                            ) : null}
+                          </button>
+                          <div className="flex items-center gap-1">
+                            {active ? (
+                              <Check className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                            ) : null}
+                            {onDeleteCustom && opt.custom_id !== null ? (
+                              <button
+                                type="button"
+                                aria-label={`Delete ${opt.display_name}`}
+                                onClick={() => {
+                                  if (opt.custom_id !== null) {
+                                    void onDeleteCustom(opt.custom_id);
+                                  }
+                                }}
+                                className="rounded p-0.5 text-muted-foreground hover:text-destructive"
+                              >
+                                <Trash2 className="size-3" aria-hidden="true" />
+                              </button>
+                            ) : null}
+                          </div>
                         </div>
-                      </div>
-                    );
-                  })}
-                </div>
-              )}
+                      );
+                    })}
+                  </div>
+                )
+              ) : null}
             </div>
           </div>
 

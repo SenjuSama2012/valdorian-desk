@@ -59,7 +59,7 @@ describe("createWebviewController", () => {
     const ctrl = createWebviewController({
       host,
       slot: "research",
-      getRect: () => ({ x: 0, y: 0, width: 400, height: 500 }),
+      getRect: () => ({ x: 0, y: 0, width: 400, height: 500, viewportWidth: 1280, viewportHeight: 800 }),
       getOcclusionCount: () => 0,
       onModeChange: () => undefined,
       onError: (msg) => errors.push(msg),
@@ -86,7 +86,7 @@ describe("createWebviewController", () => {
     const ctrl = createWebviewController({
       host,
       slot: "research",
-      getRect: () => ({ x: 0, y: 0, width: 400, height: 500 }),
+      getRect: () => ({ x: 0, y: 0, width: 400, height: 500, viewportWidth: 1280, viewportHeight: 800 }),
       getOcclusionCount: () => 0,
       onModeChange: () => undefined,
       onError: () => undefined,
@@ -111,7 +111,7 @@ describe("createWebviewController", () => {
     const ctrl = createWebviewController({
       host,
       slot: "research",
-      getRect: () => ({ x: 0, y: 0, width: 400, height: 500 }),
+      getRect: () => ({ x: 0, y: 0, width: 400, height: 500, viewportWidth: 1280, viewportHeight: 800 }),
       getOcclusionCount: () => 0,
       onModeChange: (m) => modes.push(m),
       onError: () => undefined,
@@ -138,7 +138,7 @@ describe("createWebviewController", () => {
     const ctrl = createWebviewController({
       host,
       slot: "calibre",
-      getRect: () => ({ x: 0, y: 0, width: 800, height: 600 }),
+      getRect: () => ({ x: 0, y: 0, width: 800, height: 600, viewportWidth: 1280, viewportHeight: 800 }),
       getOcclusionCount: () => occlusions,
       onModeChange: () => undefined,
       onError: () => undefined,
@@ -172,18 +172,46 @@ describe("createWebviewController", () => {
     expect(sanitized).toContain("https://books.example.com/read");
   });
 
-  test("forwards forceWindow on research slot, preserves window mode on external URL sync, and syncs bounds only when embedded", async () => {
+  test("forwards forceWindow and viewport dimensions on research slot, preserves window mode on external URL sync, and syncs bounds only when embedded", async () => {
     const host = createPreviewDeskClient();
-    const openCalls: Array<{ url: string; forceWindow: boolean | undefined }> = [];
-    const boundsCalls: Array<{ x: number; y: number; width: number; height: number }> = [];
-    let rect = { x: 100, y: 80, width: 460, height: 640 };
+    const openCalls: Array<{
+      url: string;
+      forceWindow: boolean | undefined;
+      viewportWidth: number | undefined;
+      viewportHeight: number | undefined;
+    }> = [];
+    const boundsCalls: Array<{
+      x: number;
+      y: number;
+      width: number;
+      height: number;
+      viewportWidth: number | undefined;
+      viewportHeight: number | undefined;
+    }> = [];
+    let rect = {
+      x: 100,
+      y: 80,
+      width: 460,
+      height: 640,
+      viewportWidth: 1536,
+      viewportHeight: 864,
+    };
 
-    host.researchBrowserOpen = async (url, _x, _y, _w, _h, forceWindow) => {
-      openCalls.push({ url, forceWindow });
+    host.researchBrowserOpen = async (
+      url,
+      _x,
+      _y,
+      _w,
+      _h,
+      forceWindow,
+      viewportWidth,
+      viewportHeight,
+    ) => {
+      openCalls.push({ url, forceWindow, viewportWidth, viewportHeight });
       return forceWindow ? "window" : "embedded";
     };
-    host.researchBrowserBounds = async (x, y, width, height) => {
-      boundsCalls.push({ x, y, width, height });
+    host.researchBrowserBounds = async (x, y, width, height, viewportWidth, viewportHeight) => {
+      boundsCalls.push({ x, y, width, height, viewportWidth, viewportHeight });
     };
 
     const ctrl = createWebviewController({
@@ -197,16 +225,35 @@ describe("createWebviewController", () => {
 
     await ctrl.open("https://grokipedia.com/", false);
     expect(ctrl.getMode()).toBe("embedded");
-    expect(openCalls[0]).toEqual({ url: "https://grokipedia.com/", forceWindow: false });
+    expect(openCalls[0]).toEqual({
+      url: "https://grokipedia.com/",
+      forceWindow: false,
+      viewportWidth: 1536,
+      viewportHeight: 864,
+    });
 
-    rect = { x: 240, y: 90, width: 520, height: 640 };
+    rect = {
+      x: 240,
+      y: 90,
+      width: 520,
+      height: 640,
+      viewportWidth: 1536,
+      viewportHeight: 864,
+    };
     ctrl.syncBounds();
-    expect(boundsCalls).toEqual([{ x: 240, y: 90, width: 520, height: 640 }]);
+    expect(boundsCalls).toEqual([
+      { x: 240, y: 90, width: 520, height: 640, viewportWidth: 1536, viewportHeight: 864 },
+    ]);
 
     // Pop out to companion window
     await ctrl.open("https://grokipedia.com/", true);
     expect(ctrl.getMode()).toBe("window");
-    expect(openCalls[1]).toEqual({ url: "https://grokipedia.com/", forceWindow: true });
+    expect(openCalls[1]).toEqual({
+      url: "https://grokipedia.com/",
+      forceWindow: true,
+      viewportWidth: 1536,
+      viewportHeight: 864,
+    });
 
     // External navigation inside companion window updates lastOpenedUrl without auto-redocking
     ctrl.syncExternalUrl("https://grokipedia.com/wiki/Stoicism");

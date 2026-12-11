@@ -10,8 +10,10 @@ import {
   ChevronLeft,
   ChevronRight,
   Circle,
+  Clock,
   FileText,
   Flame,
+  Kanban,
   Pause,
   Pin,
   Play,
@@ -21,10 +23,13 @@ import {
   Scale,
   Send,
   Sparkles,
+  StickyNote,
   Timer,
+  Trash2,
   X,
 } from "lucide-react";
 import { Link, useNavigate } from "react-router";
+import { AutoGrowTextarea } from "@/components/AutoGrowTextarea";
 import { Skeleton } from "@/components/ui/skeleton";
 import { BoardTargetPicker } from "@/boards/BoardTargetPicker";
 import { useDeskToast } from "@/components/ui/toast";
@@ -53,6 +58,15 @@ import {
 } from "./desk";
 import { formatCountdown, useFocusTimer } from "./focus/focusTimer";
 import { executeQuickCapture, parseQuickCapture } from "./desk/quickCapture";
+import {
+  computeNextUpItem,
+  deriveScratchpadPromotion,
+  formatNextUpCountdown,
+  HOME_SCRATCHPAD_MAX_BYTES,
+  readHomeScratchpad,
+  utf8ByteLength,
+  writeHomeScratchpad,
+} from "./desk/tierCHelpers";
 import { Eagle, FactionEmblem, Spear } from "./emblems";
 import {
   CustodesCrest,
@@ -140,13 +154,17 @@ export function Home() {
   const [busyFocusIds, setBusyFocusIds] = useState<ReadonlySet<number>>(() => new Set());
   const [busyReminderIds, setBusyReminderIds] = useState<ReadonlySet<number>>(() => new Set());
 
+  // Pinned Scratchpad Tile (#94)
+  const [scratchpad, setScratchpad] = useState<string>(() => readHomeScratchpad());
+  const [promotingScratchpad, setPromotingScratchpad] = useState<"card" | "draft" | null>(null);
+
   const loadSeqRef = useRef(0);
 
-  // 60-second clock tick so greeting & today highlight stay fresh across hour/midnight boundaries
+  // 30-second clock tick so Next Up countdown, greeting & today highlight stay fresh
   useEffect(() => {
     const id = window.setInterval(() => {
       setNow(new Date());
-    }, 60_000);
+    }, 30_000);
     return () => window.clearInterval(id);
   }, []);
 
@@ -418,7 +436,76 @@ export function Home() {
     }
   }
 
+  function handleScratchpadChange(nextValue: string) {
+    const clamped = writeHomeScratchpad(nextValue);
+    setScratchpad(clamped);
+  }
+
+  function clearScratchpad() {
+    writeHomeScratchpad("");
+    setScratchpad("");
+  }
+
+  async function promoteScratchpadToCard() {
+    if (promotingScratchpad !== null || scratchpad.trim().length === 0) {
+      return;
+    }
+    const targetBoardId = captureBoardId ?? boards[0]?.id ?? null;
+    if (targetBoardId === null) {
+      pushToast("Create a board first to promote a scratchpad note.", "error");
+      return;
+    }
+    setPromotingScratchpad("card");
+    setActionError(null);
+    try {
+      let targetColId = targetBoardId === captureBoardId ? captureColumnId : null;
+      if (targetColId === null) {
+        const cols = await desk.listColumns(targetBoardId);
+        targetColId = cols[0]?.id ?? null;
+      }
+      if (targetColId === null) {
+        pushToast("Target board has no columns.", "error");
+        return;
+      }
+      const { title, cardDescription } = deriveScratchpadPromotion(scratchpad);
+      await desk.addBoardCardWithDetails(targetBoardId, targetColId, title, cardDescription, null, null);
+      pushToast(`Promoted "${title}" to ${boardsLabel}.`, "success");
+      await loadDashboard({ silent: true });
+    } catch (err: unknown) {
+      const message = errorMessage(err);
+      setActionError(message);
+      pushToast(message, "error");
+    } finally {
+      setPromotingScratchpad(null);
+    }
+  }
+
+  async function promoteScratchpadToDraft() {
+    if (promotingScratchpad !== null || scratchpad.trim().length === 0) {
+      return;
+    }
+    setPromotingScratchpad("draft");
+    setActionError(null);
+    try {
+      const { title, body } = deriveScratchpadPromotion(scratchpad);
+      await desk.saveDraft(null, title, body);
+      pushToast(`Saved "${title}" as a Lyceum draft.`, "success");
+      await loadDashboard({ silent: true });
+    } catch (err: unknown) {
+      const message = errorMessage(err);
+      setActionError(message);
+      pushToast(message, "error");
+    } finally {
+      setPromotingScratchpad(null);
+    }
+  }
+
   // Derived data
+  const nextUp = useMemo(
+    () => computeNextUpItem(events, allActiveCards, now),
+    [events, allActiveCards, now],
+  );
+  const scratchpadBytes = useMemo(() => utf8ByteLength(scratchpad), [scratchpad]);
   const openCardsCount = useMemo(
     () => allActiveCards.filter((c) => c.completed_at === null).length,
     [allActiveCards],
@@ -712,6 +799,33 @@ export function Home() {
       ) : hasLoaded ? (
         <>
           {custodes ? <FactionDivider paint={paint} /> : null}
+
+          {/* Smart "Next Up" Countdown Banner (#95) */}
+          {nextUp ? (
+            <section
+              aria-label="Next up"
+              className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--desk-radius)] border border-primary/40 bg-primary/10 px-3.5 py-2 text-xs"
+            >
+              <div className="flex min-w-0 items-center gap-2">
+                <Clock size={14} className="shrink-0 text-primary" aria-hidden="true" />
+                <span className="shrink-0 rounded-full bg-primary/15 px-2 py-0.5 font-semibold text-primary">
+                  Next up {formatNextUpCountdown(nextUp.minutesUntil)}
+                </span>
+                <span className="truncate font-medium text-foreground">{nextUp.title}</span>
+                <span className="shrink-0 font-mono text-[11px] text-muted-foreground">
+                  {formatStoredTime(nextUp.startTime, militaryTime)}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => void navigate(nextUp.route)}
+                className="inline-flex shrink-0 items-center gap-1 font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              >
+                <span>Open in {nextUp.kind === "event" ? calendarLabel : boardsLabel}</span>
+                <ArrowRight size={12} aria-hidden="true" />
+              </button>
+            </section>
+          ) : null}
 
           {/* Phase 11 Home Cockpit Strip */}
           {(() => {
@@ -1328,6 +1442,75 @@ export function Home() {
                       ) : null}
                     </div>
                   )}
+                </div>
+              </section>
+
+              {/* Pinned Scratchpad Tile (#94) */}
+              <section
+                className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
+                aria-label="Pinned scratchpad"
+              >
+                <FactionCorners paint={paint} />
+                <div className="mb-2.5 flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <StickyNote
+                      size={15}
+                      className={custodes ? "text-[var(--desk-gold)]" : "text-primary"}
+                      aria-hidden="true"
+                    />
+                    <h2 className={`text-sm font-semibold ${custodes ? "custodes-masthead" : ""}`}>
+                      Scratchpad
+                    </h2>
+                  </div>
+                  <div className="flex items-center gap-2">
+                    {scratchpadBytes >= Math.floor(HOME_SCRATCHPAD_MAX_BYTES * 0.8) ? (
+                      <span className="font-mono text-[10px] text-muted-foreground">
+                        {Math.round(scratchpadBytes / 1024)} / {HOME_SCRATCHPAD_MAX_BYTES / 1024} KiB
+                      </span>
+                    ) : null}
+                    <button
+                      type="button"
+                      disabled={scratchpad.length === 0 || promotingScratchpad !== null}
+                      onClick={clearScratchpad}
+                      className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+                    >
+                      <Trash2 size={11} aria-hidden="true" />
+                      Clear
+                    </button>
+                  </div>
+                </div>
+                <AutoGrowTextarea
+                  value={scratchpad}
+                  onChange={(event) => handleScratchpadChange(event.target.value)}
+                  minHeightClassName="min-h-[96px]"
+                  maxHeightClassName="max-h-[32vh]"
+                  placeholder="Jot down quick notes, links, or ideas… (auto-saved locally)"
+                  aria-label="Pinned scratchpad"
+                  className="mb-2.5 text-xs"
+                />
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={
+                      scratchpad.trim().length === 0 ||
+                      promotingScratchpad !== null ||
+                      boards.length === 0
+                    }
+                    onClick={() => void promoteScratchpadToCard()}
+                    className="inline-flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+                  >
+                    <Kanban size={12} aria-hidden="true" />
+                    {promotingScratchpad === "card" ? "Promoting…" : "Promote to Card"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={scratchpad.trim().length === 0 || promotingScratchpad !== null}
+                    onClick={() => void promoteScratchpadToDraft()}
+                    className="inline-flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+                  >
+                    <FileText size={12} aria-hidden="true" />
+                    {promotingScratchpad === "draft" ? "Saving…" : "Promote to Lyceum Draft"}
+                  </button>
                 </div>
               </section>
 

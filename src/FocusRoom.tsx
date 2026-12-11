@@ -79,6 +79,13 @@ import {
 import { FocusTimeline } from "./focus/FocusTimeline";
 import { ShutdownRitualModal } from "./focus/ShutdownRitualModal";
 import { collectWeeklyDigest, type WeeklyDigestSummary } from "./desk/weeklyDigest";
+import {
+  cycleSittingEstimate,
+  readFocusEstimates,
+  setFocusEstimateEntry,
+  writeFocusEstimates,
+  type SittingEstimate,
+} from "./desk/tierCHelpers";
 import { isQuietPaint, shieldHostOptions, useLook, wornName } from "./look";
 
 const GOAL_PRESETS = [60, 120, 180, 240] as const;
@@ -135,8 +142,12 @@ export function FocusRoom() {
   const [pickerQuery, setPickerQuery] = useState("");
   const [busyCardIds, setBusyCardIds] = useState<ReadonlySet<number>>(() => new Set());
 
-  // Timer custom minutes
+  // Timer custom minutes & per-task sitting estimates / direct play (#120)
   const [customMinutes, setCustomMinutes] = useState("15");
+  const [estimates, setEstimates] = useState<Record<string, SittingEstimate>>(() =>
+    readFocusEstimates(),
+  );
+  const [activeTaskId, setActiveTaskId] = useState<number | null>(null);
 
   // Graduate to board state
   const [graduatingId, setGraduatingId] = useState<number | null>(null);
@@ -314,6 +325,10 @@ export function FocusRoom() {
     () => filterFocusLines(lines, filter, celebratingIds),
     [lines, filter, celebratingIds],
   );
+  const activeTaskLine = useMemo(
+    () => (activeTaskId === null ? null : lines.find((l) => l.id === activeTaskId) ?? null),
+    [activeTaskId, lines],
+  );
 
   const custodes = isCustodesSkin(paint);
   const quiet = isQuietPaint(paint);
@@ -438,6 +453,38 @@ export function FocusRoom() {
         return next;
       });
     }
+  }
+
+  function handleCycleEstimate(lineId: number) {
+    setEstimates((prev) => {
+      const current = Object.prototype.hasOwnProperty.call(prev, String(lineId))
+        ? prev[String(lineId)]
+        : undefined;
+      const nextVal = cycleSittingEstimate(current);
+      const updated = setFocusEstimateEntry(prev, lineId, nextVal);
+      return writeFocusEstimates(updated);
+    });
+  }
+
+  function handlePlayTask(line: FocusLineRecord) {
+    setActiveTaskId(line.id);
+    if (timer.running) {
+      pushToast(`Timer linked to "${line.text}".`, "info");
+      return;
+    }
+    if (timer.paused) {
+      timer.resume();
+      pushToast(`Resumed sitting for "${line.text}".`, "info");
+      return;
+    }
+    const targetMode = timer.mode === "break" ? "deep-work" : timer.mode;
+    if (isStopwatch) {
+      timer.startStopwatch(targetMode);
+    } else {
+      const minutes = timer.mode === "break" ? 25 : activeModeOpt.defaultMinutes;
+      timer.startMinutes(minutes, targetMode);
+    }
+    pushToast(`Started focus sitting for "${line.text}".`, "success");
   }
 
   function startEdit(line: FocusLineRecord) {
@@ -933,12 +980,21 @@ export function FocusRoom() {
                       const busy = busyLineIds.has(line.id);
                       const celebrating = celebratingIds.has(line.id);
                       const isEditing = editingId === line.id;
+                      const isLinkedTask = activeTaskId === line.id;
+                      const estimate = Object.prototype.hasOwnProperty.call(
+                        estimates,
+                        String(line.id),
+                      )
+                        ? estimates[String(line.id)]
+                        : undefined;
                       return (
                         <li
                           key={line.id}
-                          className={`flex items-center gap-2 rounded border border-border/70 bg-background/60 px-2.5 py-2 text-sm transition-colors ${
-                            celebrating ? "focus-celebrate" : ""
-                          }`}
+                          className={`flex items-center gap-2 rounded border px-2.5 py-2 text-sm transition-colors ${
+                            isLinkedTask
+                              ? "border-primary/60 bg-primary/5"
+                              : "border-border/70 bg-background/60"
+                          } ${celebrating ? "focus-celebrate" : ""}`}
                         >
                           <button
                             type="button"
@@ -1005,6 +1061,48 @@ export function FocusRoom() {
                                 {line.text}
                               </span>
                               <div className="flex shrink-0 items-center gap-1">
+                                <button
+                                  type="button"
+                                  title={
+                                    estimate !== undefined
+                                      ? `Estimated sittings: ${estimate}× 25m (click to cycle)`
+                                      : "Set sitting estimate (click to cycle)"
+                                  }
+                                  aria-label={
+                                    estimate !== undefined
+                                      ? `Sitting estimate ${estimate} times 25 minutes for ${line.text}`
+                                      : `Set sitting estimate for ${line.text}`
+                                  }
+                                  onClick={() => handleCycleEstimate(line.id)}
+                                  className={`min-w-7 rounded border px-1.5 py-0.5 font-mono text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                                    estimate !== undefined
+                                      ? "border-primary/40 bg-primary/10 text-primary hover:bg-primary/20"
+                                      : "border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground"
+                                  }`}
+                                >
+                                  {estimate !== undefined ? `${estimate}×` : "—"}
+                                </button>
+                                {!line.done ? (
+                                  <button
+                                    type="button"
+                                    title={
+                                      isLinkedTask && timer.running
+                                        ? "Linked to active timer"
+                                        : timer.running
+                                          ? `Link running timer to "${line.text}"`
+                                          : `Start focus sitting for "${line.text}"`
+                                    }
+                                    aria-label={`Play focus timer for "${line.text}"`}
+                                    onClick={() => handlePlayTask(line)}
+                                    className={`rounded border p-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                                      isLinkedTask && isTimerActive
+                                        ? "border-primary bg-primary text-primary-foreground"
+                                        : "border-border bg-background text-muted-foreground hover:border-primary hover:text-primary"
+                                    }`}
+                                  >
+                                    <Play size={12} aria-hidden="true" />
+                                  </button>
+                                ) : null}
                                 <button
                                   type="button"
                                   title="Edit line"
@@ -1279,6 +1377,26 @@ export function FocusRoom() {
                     </button>
                   ))}
                 </div>
+
+                {/* Active Linked Task Pill (#120) */}
+                {activeTaskLine ? (
+                  <div className="mb-3 flex items-center justify-between gap-2 rounded border border-primary/35 bg-primary/10 px-2.5 py-1.5 text-xs">
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <Play size={11} className="shrink-0 text-primary" aria-hidden="true" />
+                      <span className="truncate font-medium text-foreground">
+                        {activeTaskLine.text}
+                      </span>
+                    </span>
+                    <button
+                      type="button"
+                      aria-label="Unlink active focus task"
+                      onClick={() => setActiveTaskId(null)}
+                      className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    >
+                      <X size={12} aria-hidden="true" />
+                    </button>
+                  </div>
+                ) : null}
 
                 {/* SVG Circular Progress Ring */}
                 <div className="mb-4 flex flex-col items-center">

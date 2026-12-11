@@ -55,6 +55,17 @@ describe("accountSecurityModel", () => {
       "Offline — 3 queued",
     );
     expect(syncStatusLabel({ ...base, pending_outbox_count: 2 }, true)).toBe("2 changes pending");
+    expect(
+      syncStatusLabel(
+        {
+          ...base,
+          pending_outbox_count: 2,
+          held_entity_types: ["board_assignee"],
+          held_notice: "Assignees are saved on this computer.",
+        },
+        true,
+      ),
+    ).toBe("Partially Synced (Server Update Needed)");
     expect(syncStatusLabel(base, true)).toBe("Synced");
   });
 

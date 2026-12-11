@@ -1,0 +1,409 @@
+import { useCallback, useSyncExternalStore } from "react";
+
+export const ROOM_UI_STATE_STORAGE_KEY = "valdorian:room-ui-state:v1";
+export const MAX_RECORD_ENTRIES = 256;
+export const MAX_RECENT_CARDS = 8;
+
+export type ColumnSortMode =
+  | "manual"
+  | "priority_asc"
+  | "priority_desc"
+  | "due_asc"
+  | "title_asc";
+
+export type AgentSortMode = "recent" | "active_first" | "alpha_asc" | "alpha_desc";
+
+export interface RecentCardRef {
+  boardId: number;
+  cardId: number;
+  touchedAt: number;
+}
+
+export interface RoomUiState {
+  collapsedBoardGroups: Record<string, boolean>;
+  columnSortById: Record<string, ColumnSortMode>;
+  collapsedAssigneeGroups: Record<string, boolean>;
+  collapsedChatHosts: Record<string, boolean>;
+  chatAgentSort: AgentSortMode;
+  recentlyTouchedCards: RecentCardRef[];
+}
+
+const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
+
+const COLUMN_SORT_MODES: ReadonlySet<string> = new Set<ColumnSortMode>([
+  "manual",
+  "priority_asc",
+  "priority_desc",
+  "due_asc",
+  "title_asc",
+]);
+
+const AGENT_SORT_MODES: ReadonlySet<string> = new Set<AgentSortMode>([
+  "recent",
+  "active_first",
+  "alpha_asc",
+  "alpha_desc",
+]);
+
+export function isForbiddenRecordKey(key: string): boolean {
+  return key.length === 0 || FORBIDDEN_KEYS.has(key);
+}
+
+function hasOwn(obj: object, key: string): boolean {
+  return Object.prototype.hasOwnProperty.call(obj, key);
+}
+
+function isBoolean(value: unknown): value is boolean {
+  return typeof value === "boolean";
+}
+
+function isColumnSortMode(value: unknown): value is ColumnSortMode {
+  return typeof value === "string" && COLUMN_SORT_MODES.has(value);
+}
+
+function isAgentSortMode(value: unknown): value is AgentSortMode {
+  return typeof value === "string" && AGENT_SORT_MODES.has(value);
+}
+
+function isPositiveSafeInt(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+function isFiniteNonNegNumber(value: unknown): value is number {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+/**
+ * Prototype-pollution-safe plain record sanitizer.
+ * Rejects `__proto__`, `constructor`, and `prototype`, reads own properties via `Object.hasOwn`,
+ * validates each value with `valueGuard`, and caps entries at `<= 256`.
+ */
+export function safeParseRecord<T>(
+  raw: unknown,
+  valueGuard: (value: unknown) => value is T,
+  maxEntries: number = MAX_RECORD_ENTRIES,
+): Record<string, T> {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return {};
+  }
+  const out: Record<string, T> = {};
+  const limit = Math.max(0, Math.min(Math.floor(maxEntries), MAX_RECORD_ENTRIES));
+  let count = 0;
+  for (const key of Object.keys(raw)) {
+    if (count >= limit) {
+      break;
+    }
+    if (isForbiddenRecordKey(key) || !hasOwn(raw, key)) {
+      continue;
+    }
+    const value: unknown = Reflect.get(raw, key);
+    if (valueGuard(value)) {
+      Object.defineProperty(out, key, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+      count += 1;
+    }
+  }
+  return out;
+}
+
+/**
+ * Convenience helper for other `localStorage` JSON maps (e.g., focus estimates, word goals)
+ * to share the exact same prototype-pollution & entry-cap hardening.
+ */
+export function safeParseStorageRecord<T>(
+  rawJson: string | null,
+  valueGuard: (value: unknown) => value is T,
+  maxEntries: number = MAX_RECORD_ENTRIES,
+): Record<string, T> {
+  if (!rawJson) {
+    return {};
+  }
+  try {
+    const parsed: unknown = JSON.parse(rawJson);
+    return safeParseRecord(parsed, valueGuard, maxEntries);
+  } catch {
+    return {};
+  }
+}
+
+export function createDefaultRoomUiState(): RoomUiState {
+  return {
+    collapsedBoardGroups: {},
+    columnSortById: {},
+    collapsedAssigneeGroups: {},
+    collapsedChatHosts: {},
+    chatAgentSort: "recent",
+    recentlyTouchedCards: [],
+  };
+}
+
+function parseRecentCards(raw: unknown): RecentCardRef[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const out: RecentCardRef[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (out.length >= MAX_RECENT_CARDS) {
+      break;
+    }
+    if (typeof item !== "object" || item === null || Array.isArray(item)) {
+      continue;
+    }
+    const boardId: unknown = hasOwn(item, "boardId") ? Reflect.get(item, "boardId") : null;
+    const cardId: unknown = hasOwn(item, "cardId") ? Reflect.get(item, "cardId") : null;
+    const touchedAt: unknown = hasOwn(item, "touchedAt")
+      ? Reflect.get(item, "touchedAt")
+      : null;
+    if (
+      !isPositiveSafeInt(boardId) ||
+      !isPositiveSafeInt(cardId) ||
+      !isFiniteNonNegNumber(touchedAt)
+    ) {
+      continue;
+    }
+    const dedupeKey = `${boardId}:${cardId}`;
+    if (seen.has(dedupeKey)) {
+      continue;
+    }
+    seen.add(dedupeKey);
+    // Intentionally IDs + timestamp only — zero plaintext titles.
+    out.push({ boardId, cardId, touchedAt });
+  }
+  return out;
+}
+
+export function sanitizeRoomUiState(raw: unknown): RoomUiState {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return createDefaultRoomUiState();
+  }
+  const getOwn = (key: string): unknown =>
+    hasOwn(raw, key) ? Reflect.get(raw, key) : undefined;
+
+  const rawChatSort = getOwn("chatAgentSort");
+  return {
+    collapsedBoardGroups: safeParseRecord(getOwn("collapsedBoardGroups"), isBoolean),
+    columnSortById: safeParseRecord(getOwn("columnSortById"), isColumnSortMode),
+    collapsedAssigneeGroups: safeParseRecord(getOwn("collapsedAssigneeGroups"), isBoolean),
+    collapsedChatHosts: safeParseRecord(getOwn("collapsedChatHosts"), isBoolean),
+    chatAgentSort: isAgentSortMode(rawChatSort) ? rawChatSort : "recent",
+    recentlyTouchedCards: parseRecentCards(getOwn("recentlyTouchedCards")),
+  };
+}
+
+export function parseRoomUiState(raw: string | null): RoomUiState {
+  if (!raw) {
+    return createDefaultRoomUiState();
+  }
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return sanitizeRoomUiState(parsed);
+  } catch {
+    return createDefaultRoomUiState();
+  }
+}
+
+export function recordRecentCard(
+  list: readonly RecentCardRef[],
+  boardId: number,
+  cardId: number,
+  touchedAt: number = Date.now(),
+): RecentCardRef[] {
+  if (!isPositiveSafeInt(boardId) || !isPositiveSafeInt(cardId)) {
+    return [...list].slice(0, MAX_RECENT_CARDS);
+  }
+  const safeTouchedAt = isFiniteNonNegNumber(touchedAt) ? touchedAt : Date.now();
+  const filtered = list.filter(
+    (entry) => !(entry.boardId === boardId && entry.cardId === cardId),
+  );
+  return [{ boardId, cardId, touchedAt: safeTouchedAt }, ...filtered].slice(0, MAX_RECENT_CARDS);
+}
+
+export function toggleCollapsedKey(
+  record: Readonly<Record<string, boolean>>,
+  key: string,
+  defaultCollapsed = false,
+): Record<string, boolean> {
+  if (isForbiddenRecordKey(key)) {
+    return safeParseRecord(record, isBoolean);
+  }
+  const current = safeParseRecord(record, isBoolean);
+  const existing = hasOwn(current, key) ? current[key] : undefined;
+  const nextVal = existing === undefined ? !defaultCollapsed : !existing;
+  const keys = Object.keys(current);
+  if (existing === undefined && keys.length >= MAX_RECORD_ENTRIES) {
+    const oldestKey = keys[0];
+    if (oldestKey !== undefined) {
+      delete current[oldestKey];
+    }
+  }
+  Object.defineProperty(current, key, {
+    value: nextVal,
+    enumerable: true,
+    writable: true,
+    configurable: true,
+  });
+  return current;
+}
+
+const SERVER_SNAPSHOT: RoomUiState = createDefaultRoomUiState();
+const listeners = new Set<() => void>();
+let cachedRaw: string | null | undefined = undefined;
+let cachedState: RoomUiState = SERVER_SNAPSHOT;
+let storageListenerAttached = false;
+
+function readRawStorage(): string | null {
+  if (typeof globalThis.localStorage === "undefined") {
+    return null;
+  }
+  try {
+    return globalThis.localStorage.getItem(ROOM_UI_STATE_STORAGE_KEY);
+  } catch {
+    return null;
+  }
+}
+
+function writeRawStorage(serialized: string): void {
+  if (typeof globalThis.localStorage === "undefined") {
+    return;
+  }
+  try {
+    globalThis.localStorage.setItem(ROOM_UI_STATE_STORAGE_KEY, serialized);
+  } catch {
+    // Ignore quota or storage unavailability errors.
+  }
+}
+
+function notifyListeners(): void {
+  for (const listener of listeners) {
+    listener();
+  }
+}
+
+function ensureStorageListener(): void {
+  if (storageListenerAttached || typeof window === "undefined") {
+    return;
+  }
+  storageListenerAttached = true;
+  window.addEventListener("storage", (event) => {
+    if (event.key === null || event.key === ROOM_UI_STATE_STORAGE_KEY) {
+      cachedRaw = undefined;
+      notifyListeners();
+    }
+  });
+}
+
+export function readRoomUiState(): RoomUiState {
+  const raw = readRawStorage();
+  if (cachedRaw !== undefined && raw === cachedRaw) {
+    return cachedState;
+  }
+  cachedRaw = raw;
+  cachedState = parseRoomUiState(raw);
+  return cachedState;
+}
+
+export function updateRoomUiState(updater: (prev: RoomUiState) => RoomUiState): RoomUiState {
+  const prev = readRoomUiState();
+  const next = sanitizeRoomUiState(updater(prev));
+  const serialized = JSON.stringify(next);
+  writeRawStorage(serialized);
+  cachedRaw = serialized;
+  cachedState = next;
+  notifyListeners();
+  return next;
+}
+
+export function subscribeRoomUiState(listener: () => void): () => void {
+  ensureStorageListener();
+  listeners.add(listener);
+  return () => {
+    listeners.delete(listener);
+  };
+}
+
+export function useRoomUiState() {
+  const state = useSyncExternalStore(
+    subscribeRoomUiState,
+    readRoomUiState,
+    () => SERVER_SNAPSHOT,
+  );
+
+  const toggleBoardGroup = useCallback((groupKey: string) => {
+    updateRoomUiState((prev) => ({
+      ...prev,
+      collapsedBoardGroups: toggleCollapsedKey(prev.collapsedBoardGroups, groupKey),
+    }));
+  }, []);
+
+  const setColumnSort = useCallback((columnId: number | string, mode: ColumnSortMode) => {
+    const key = String(columnId);
+    if (isForbiddenRecordKey(key)) {
+      return;
+    }
+    updateRoomUiState((prev) => {
+      const nextMap = safeParseRecord(prev.columnSortById, isColumnSortMode);
+      if (mode === "manual") {
+        delete nextMap[key];
+      } else {
+        const keys = Object.keys(nextMap);
+        if (!hasOwn(nextMap, key) && keys.length >= MAX_RECORD_ENTRIES) {
+          const oldest = keys[0];
+          if (oldest !== undefined) {
+            delete nextMap[oldest];
+          }
+        }
+        Object.defineProperty(nextMap, key, {
+          value: mode,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      }
+      return { ...prev, columnSortById: nextMap };
+    });
+  }, []);
+
+  const toggleAssigneeGroup = useCallback((groupKey: string) => {
+    updateRoomUiState((prev) => ({
+      ...prev,
+      collapsedAssigneeGroups: toggleCollapsedKey(prev.collapsedAssigneeGroups, groupKey),
+    }));
+  }, []);
+
+  const toggleChatHost = useCallback((hostKey: string) => {
+    updateRoomUiState((prev) => ({
+      ...prev,
+      collapsedChatHosts: toggleCollapsedKey(prev.collapsedChatHosts, hostKey),
+    }));
+  }, []);
+
+  const setChatAgentSort = useCallback((mode: AgentSortMode) => {
+    updateRoomUiState((prev) => ({
+      ...prev,
+      chatAgentSort: mode,
+    }));
+  }, []);
+
+  const touchRecentCard = useCallback((boardId: number, cardId: number) => {
+    updateRoomUiState((prev) => ({
+      ...prev,
+      recentlyTouchedCards: recordRecentCard(prev.recentlyTouchedCards, boardId, cardId),
+    }));
+  }, []);
+
+  return {
+    state,
+    update: updateRoomUiState,
+    toggleBoardGroup,
+    setColumnSort,
+    toggleAssigneeGroup,
+    toggleChatHost,
+    setChatAgentSort,
+    touchRecentCard,
+  };
+}

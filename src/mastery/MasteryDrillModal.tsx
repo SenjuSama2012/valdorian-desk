@@ -115,7 +115,7 @@ export function MasteryDrillModal() {
       const [due, all, agentList] = await Promise.all([
         desk.listDueMasteryItems(nowIso, 50),
         desk.listMasteryItems(200),
-        desk.listAgents().catch(() => [] as AgentSummary[]),
+        desk.listAgents().catch((): AgentSummary[] => []),
       ]);
       setDueItems(due);
       setAllItems(all);
@@ -505,11 +505,11 @@ export function MasteryDrillModal() {
                   <div className="grid grid-cols-4 gap-2">
                     {(
                       [
-                        { rating: 1 as MasteryRating, label: "1: Again", cls: "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20" },
-                        { rating: 2 as MasteryRating, label: "2: Hard", cls: "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20" },
-                        { rating: 3 as MasteryRating, label: "3: Good", cls: "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20" },
-                        { rating: 4 as MasteryRating, label: "4: Easy", cls: "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20" },
-                      ] as const
+                        { rating: 1, label: "1: Again", cls: "border-rose-500/40 bg-rose-500/10 text-rose-700 dark:text-rose-300 hover:bg-rose-500/20" },
+                        { rating: 2, label: "2: Hard", cls: "border-amber-500/40 bg-amber-500/10 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20" },
+                        { rating: 3, label: "3: Good", cls: "border-sky-500/40 bg-sky-500/10 text-sky-700 dark:text-sky-300 hover:bg-sky-500/20" },
+                        { rating: 4, label: "4: Easy", cls: "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20" },
+                      ] as const satisfies readonly { rating: MasteryRating; label: string; cls: string }[]
                     ).map((btn) => (
                       <button
                         key={btn.rating}

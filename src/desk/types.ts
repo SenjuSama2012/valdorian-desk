@@ -636,6 +636,8 @@ export type SyncStatusDto = {
   last_error: string | null;
   account_bytes: number | null;
   quota_bytes: number | null;
+  held_entity_types?: string[];
+  held_notice?: string | null;
 };
 
 export type OnboardingStateDto = {

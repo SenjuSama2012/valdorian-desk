@@ -27,25 +27,25 @@ export type QuickCaptureResult =
       jumpRoute: string;
     };
 
-const WEEKDAY_INDEX: Readonly<Record<string, number>> = {
-  sun: 0,
-  sunday: 0,
-  mon: 1,
-  monday: 1,
-  tue: 2,
-  tues: 2,
-  tuesday: 2,
-  wed: 3,
-  wednesday: 3,
-  thu: 4,
-  thur: 4,
-  thurs: 4,
-  thursday: 4,
-  fri: 5,
-  friday: 5,
-  sat: 6,
-  saturday: 6,
-};
+const WEEKDAY_INDEX: ReadonlyMap<string, number> = new Map<string, number>([
+  ["sun", 0],
+  ["sunday", 0],
+  ["mon", 1],
+  ["monday", 1],
+  ["tue", 2],
+  ["tues", 2],
+  ["tuesday", 2],
+  ["wed", 3],
+  ["wednesday", 3],
+  ["thu", 4],
+  ["thur", 4],
+  ["thurs", 4],
+  ["thursday", 4],
+  ["fri", 5],
+  ["friday", 5],
+  ["sat", 6],
+  ["saturday", 6],
+]);
 
 function formatLocalIsoDate(date: Date): string {
   const y = String(date.getFullYear()).padStart(4, "0");
@@ -150,7 +150,7 @@ export function parseQuickCapture(rawInput: string, now: Date = new Date()): Par
         date = token;
         continue;
       }
-      const weekday = WEEKDAY_INDEX[lower];
+      const weekday = WEEKDAY_INDEX.get(lower);
       if (weekday !== undefined) {
         const currentDow = now.getDay();
         const delta = (weekday - currentDow + 7) % 7;

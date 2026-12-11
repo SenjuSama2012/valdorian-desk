@@ -237,6 +237,101 @@ impl Store {
         Ok(next)
     }
 
+    /// Atomically transfers an active (non-deleted, non-archived) card to another board and column.
+    pub fn move_board_card_to_board(
+        &self,
+        card_id: i64,
+        target_board_id: i64,
+        target_column_id: i64,
+    ) -> Result<BoardCard, String> {
+        let current = self.board_card(card_id)?;
+        if current.archived_at.is_some() {
+            return Err("Archived cards cannot be moved to another board.".to_string());
+        }
+        let target_board = self.board(target_board_id)?;
+        let target_column = self.column(target_column_id)?;
+        if target_column.board_id != target_board_id {
+            return Err("Target column does not belong to target board.".to_string());
+        }
+
+        self.conn
+            .execute("SAVEPOINT move_board_card_to_board", [])
+            .map_err(db_card_err)?;
+
+        let result: Result<Vec<i64>, String> = (|| {
+            let mut shifted_stmt = self
+                .conn
+                .prepare(
+                    "SELECT id FROM board_cards
+                     WHERE column_id = ?1 AND deleted_at IS NULL AND id != ?2",
+                )
+                .map_err(db_card_err)?;
+            let shifted_ids = shifted_stmt
+                .query_map(params![target_column_id, card_id], |row| row.get::<_, i64>(0))
+                .map_err(db_card_err)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(db_card_err)?;
+
+            self.conn
+                .execute(
+                    "UPDATE board_cards
+                     SET position = position + 1
+                     WHERE column_id = ?1 AND deleted_at IS NULL AND id != ?2",
+                    params![target_column_id, card_id],
+                )
+                .map_err(db_card_err)?;
+
+            let updated = self
+                .conn
+                .execute(
+                    "UPDATE board_cards
+                     SET board_id = ?1, column_id = ?2, lane = ?3, position = 0,
+                         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                     WHERE id = ?4 AND deleted_at IS NULL AND archived_at IS NULL",
+                    params![target_board_id, target_column_id, target_column.name, card_id],
+                )
+                .map_err(db_card_err)?;
+            if updated == 0 {
+                return Err(format!("No active board card with id {card_id}"));
+            }
+
+            self.record(
+                card_id,
+                "board",
+                Some(&current.board_name),
+                Some(&target_board.name),
+            )?;
+            self.record(
+                card_id,
+                "column",
+                Some(&current.lane),
+                Some(&target_column.name),
+            )?;
+
+            Ok(shifted_ids)
+        })();
+
+        match result {
+            Ok(shifted_ids) => {
+                self.conn
+                    .execute("RELEASE move_board_card_to_board", [])
+                    .map_err(db_card_err)?;
+                self.maybe_enqueue_sync_upsert("board_card", card_id);
+                for shifted_id in shifted_ids {
+                    self.maybe_enqueue_sync_upsert("board_card", shifted_id);
+                }
+                self.board_card(card_id)
+            }
+            Err(err) => {
+                let _ = self
+                    .conn
+                    .execute("ROLLBACK TO move_board_card_to_board", []);
+                let _ = self.conn.execute("RELEASE move_board_card_to_board", []);
+                Err(err)
+            }
+        }
+    }
+
     fn commit_audited_card_update(
         &self,
         id: i64,
@@ -2089,6 +2184,61 @@ mod sync_tests {
         let again = store.queued_diablo_cards().expect("remarked");
         assert_eq!(again.len(), 1);
         assert_eq!(again[0].id, card.id);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn move_board_card_to_board_transfers_shifts_records_and_enforces_guards() {
+        let path = std::env::temp_dir().join(format!(
+            "focus-move-card-board-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&path).expect("open");
+        let board_a = store.list_boards().expect("boards").remove(0);
+        let col_a = store.list_columns(board_a.id).expect("cols a").remove(0);
+        let board_b = store.create_board("Target Board").expect("board b");
+        let col_b = store.list_columns(board_b.id).expect("cols b").remove(0);
+
+        let existing_b = store
+            .add_board_card(board_b.id, col_b.id, "Existing on B")
+            .expect("existing b");
+        let moving = store
+            .add_board_card(board_a.id, col_a.id, "Transfer me")
+            .expect("moving");
+
+        let moved = store
+            .move_board_card_to_board(moving.id, board_b.id, col_b.id)
+            .expect("transfer");
+        assert_eq!(moved.board_id, board_b.id);
+        assert_eq!(moved.column_id, col_b.id);
+        assert_eq!(moved.lane, col_b.name);
+        assert_eq!(moved.position, 0);
+
+        let shifted_b = store.board_card(existing_b.id).expect("shifted");
+        assert_eq!(shifted_b.position, existing_b.position + 1);
+
+        let events = store.list_card_events(moving.id).expect("events");
+        assert!(events.iter().any(|e| {
+            e.field == "board"
+                && e.old_value.as_deref() == Some(board_a.name.as_str())
+                && e.new_value.as_deref() == Some(board_b.name.as_str())
+        }));
+
+        // Guard: column not belonging to target board
+        assert!(
+            store
+                .move_board_card_to_board(moving.id, board_b.id, col_a.id)
+                .is_err()
+        );
+
+        // Guard: archived card cannot be transferred
+        store.archive_board_card(moving.id).expect("archive");
+        assert!(
+            store
+                .move_board_card_to_board(moving.id, board_a.id, col_a.id)
+                .is_err()
+        );
 
         let _ = std::fs::remove_file(&path);
     }

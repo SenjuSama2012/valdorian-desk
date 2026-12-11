@@ -522,7 +522,12 @@ async fn sync_key_check_push_pull_quota_and_online_backup() {
     .await;
     assert_eq!(st, StatusCode::INSUFFICIENT_STORAGE);
 
-    // Invalid entity_type rejected (400)
+    // Health endpoint advertises opaque entity_type support
+    let (st, health) = send_json(&app, Method::GET, "/health", None, None, None).await;
+    assert_eq!(st, StatusCode::OK);
+    assert_eq!(health["accepts_opaque_entity_types"], true);
+
+    // Malformed entity_type rejected (400)
     let (st, _) = send_json(
         &app,
         Method::POST,
@@ -532,7 +537,7 @@ async fn sync_key_check_push_pull_quota_and_online_backup() {
         Some(json!({
             "deltas": [{
                 "delta_id": Uuid::new_v4().to_string(),
-                "entity_type": "agents",
+                "entity_type": "../etc",
                 "entity_sync_id": "bad",
                 "op": "upsert",
                 "hlc": "1765320000001:000001:dev1",

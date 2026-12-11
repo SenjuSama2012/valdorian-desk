@@ -30,6 +30,9 @@ export function syncStatusLabel(status: SyncStatusDto | null, signedIn: boolean)
   if (status.syncing) return "Syncing…";
   if (!status.key_loaded) return "Recovery Key Required";
   if (status.last_error) return `Offline — ${status.pending_outbox_count} queued`;
+  if (status.held_notice && status.held_notice.trim().length > 0) {
+    return "Partially Synced (Server Update Needed)";
+  }
   if (status.pending_outbox_count > 0) return `${status.pending_outbox_count} changes pending`;
   return "Synced";
 }

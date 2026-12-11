@@ -1,17 +1,21 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router";
 import {
   Activity,
   Archive,
   ArrowDown,
+  ArrowRightLeft,
   ArrowUp,
+  ArrowUpDown,
   Bell,
   Bot,
   Calendar,
   Check,
   CheckSquare,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
+  Clock,
   Columns3,
   Copy,
   Focus,
@@ -25,14 +29,25 @@ import {
   RotateCcw,
   Search,
   Send,
+  SlidersHorizontal,
   Trash2,
   X,
 } from "lucide-react";
 import { DISMISS_PRIORITY, useDismissLayer, useHasBlockingModal } from "@/hooks/use-global-shortcuts";
 import { useDeskToast } from "@/components/ui/toast";
+import { AutoGrowTextarea } from "@/components/AutoGrowTextarea";
+import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { isEditableKeyboardEvent } from "@/home/homeModel";
 import { Markdown } from "../markdown";
-import { cardTemplates } from "../BoardKeys";
+import {
+  appendCardTemplate,
+  applyCardTemplateSwitch,
+  cardTemplatePlaceholder,
+  cardTemplates,
+  isUntouchedCardTemplate,
+} from "../BoardKeys";
+import { useRoomUiState, type ColumnSortMode } from "../desk/roomUiState";
+import { EditColumnsModal } from "./EditColumnsModal";
 import { DeskContextMenuWrapper, type DeskContextAction } from "../components/ui/context-menu";
 import { useCommandUndo } from "../desk/commandUndo";
 import { formatEntityLink } from "../desk/entityLinks";
@@ -55,6 +70,7 @@ import {
   type AssigneeOption,
   type BoardCard,
   type BoardColumn,
+  type BoardRecord,
   type CardDiabloLine,
   type CardEventRecord,
   type PriorityPatch,
@@ -156,6 +172,343 @@ function localNow(): string {
   return `${date.getFullYear()}-${month}-${day} ${hour}:${minute}`;
 }
 
+export const COLUMN_SORT_OPTIONS: readonly { mode: ColumnSortMode; label: string; badge: string }[] = [
+  { mode: "manual", label: "Manual", badge: "" },
+  { mode: "priority_asc", label: "Priority ↑", badge: "P↑" },
+  { mode: "priority_desc", label: "Priority ↓", badge: "P↓" },
+  { mode: "due_asc", label: "Due Date", badge: "Due" },
+  { mode: "title_asc", label: "Title A–Z", badge: "A–Z" },
+];
+
+export function sortColumnCards(cards: readonly BoardCard[], mode: ColumnSortMode): BoardCard[] {
+  const copy = [...cards];
+  if (mode === "manual") {
+    return copy.sort((a, b) => a.position - b.position || a.id - b.id);
+  }
+  if (mode === "priority_asc") {
+    return copy.sort((a, b) => {
+      const pa = a.priority ?? Number.POSITIVE_INFINITY;
+      const pb = b.priority ?? Number.POSITIVE_INFINITY;
+      return pa - pb || a.position - b.position || a.id - b.id;
+    });
+  }
+  if (mode === "priority_desc") {
+    return copy.sort((a, b) => {
+      const pa = a.priority ?? Number.NEGATIVE_INFINITY;
+      const pb = b.priority ?? Number.NEGATIVE_INFINITY;
+      return pb - pa || a.position - b.position || a.id - b.id;
+    });
+  }
+  if (mode === "due_asc") {
+    return copy.sort((a, b) => {
+      const da = a.card_date ? `${a.card_date} ${a.at_time ?? "99:99"}` : "\uffff";
+      const db = b.card_date ? `${b.card_date} ${b.at_time ?? "99:99"}` : "\uffff";
+      return da.localeCompare(db) || a.position - b.position || a.id - b.id;
+    });
+  }
+  return copy.sort(
+    (a, b) =>
+      a.title.localeCompare(b.title, undefined, { sensitivity: "base" }) ||
+      a.position - b.position ||
+      a.id - b.id,
+  );
+}
+
+function ColumnSortPopover({
+  columnId,
+  columnName,
+  mode,
+  onSelect,
+}: {
+  columnId: number;
+  columnName: string;
+  mode: ColumnSortMode;
+  onSelect: (mode: ColumnSortMode) => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const ref = useRef<HTMLDivElement>(null);
+
+  useDismissLayer(
+    `column-sort-${columnId}`,
+    DISMISS_PRIORITY.contextMenu,
+    open,
+    () => setOpen(false),
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (event: MouseEvent) => {
+      if (ref.current && event.target instanceof Node && !ref.current.contains(event.target)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [open]);
+
+  const activeBadge = COLUMN_SORT_OPTIONS.find((opt) => opt.mode === mode)?.badge ?? "";
+
+  return (
+    <div ref={ref} className="relative inline-flex">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-haspopup="menu"
+        aria-label={`Sort ${columnName}`}
+        title={mode === "manual" ? `Sort ${columnName}` : `Sorted: ${activeBadge}`}
+        onClick={() => setOpen((prev) => !prev)}
+        className={
+          mode !== "manual"
+            ? "inline-flex items-center gap-0.5 rounded bg-primary/15 px-1 py-0.5 text-[10px] font-medium text-primary hover:bg-primary/25"
+            : "rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+        }
+      >
+        <ArrowUpDown size={12} strokeWidth={1.6} aria-hidden="true" />
+        {activeBadge ? <span>{activeBadge}</span> : null}
+      </button>
+      {open ? (
+        <div
+          role="menu"
+          aria-label={`Sort options for ${columnName}`}
+          className="absolute right-0 top-full z-40 mt-1 w-36 rounded-md border border-border bg-popover p-1 text-xs text-popover-foreground shadow-lg"
+        >
+          {COLUMN_SORT_OPTIONS.map((opt) => {
+            const active = opt.mode === mode;
+            return (
+              <button
+                key={opt.mode}
+                type="button"
+                role="menuitemradio"
+                aria-checked={active}
+                onClick={() => {
+                  onSelect(opt.mode);
+                  setOpen(false);
+                }}
+                className={`flex w-full items-center justify-between rounded px-2 py-1 text-left text-xs ${
+                  active ? "bg-accent font-medium text-accent-foreground" : "hover:bg-accent/60"
+                }`}
+              >
+                <span>{opt.label}</span>
+                {active ? <Check size={12} className="text-primary" aria-hidden="true" /> : null}
+              </button>
+            );
+          })}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+function TransferCardPopover({
+  card,
+  boards,
+  currentBoardId,
+  onTransferred,
+}: {
+  card: BoardCard;
+  boards: readonly BoardRecord[];
+  currentBoardId: number | null;
+  onTransferred: (targetBoard: BoardRecord) => Promise<void> | void;
+}) {
+  const desk = useDesk();
+  const [open, setOpen] = useState(false);
+  const otherBoards = useMemo(
+    () => boards.filter((b) => b.id !== currentBoardId),
+    [boards, currentBoardId],
+  );
+  const [targetBoardId, setTargetBoardId] = useState<number | null>(otherBoards[0]?.id ?? null);
+  const [targetColumns, setTargetColumns] = useState<BoardColumn[]>([]);
+  const [targetColumnId, setTargetColumnId] = useState<number | null>(null);
+  const [loadingCols, setLoadingCols] = useState(false);
+  const [moving, setMoving] = useState(false);
+  const [transferError, setTransferError] = useState<string | null>(null);
+  const ref = useRef<HTMLDivElement>(null);
+
+  const effectiveBoardId =
+    targetBoardId !== null && otherBoards.some((b) => b.id === targetBoardId)
+      ? targetBoardId
+      : (otherBoards[0]?.id ?? null);
+
+  useDismissLayer(
+    `transfer-card-${card.id}`,
+    DISMISS_PRIORITY.contextMenu,
+    open,
+    () => setOpen(false),
+  );
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (event: MouseEvent) => {
+      if (ref.current && event.target instanceof Node && !ref.current.contains(event.target)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => document.removeEventListener("mousedown", onDown);
+  }, [open]);
+
+  useEffect(() => {
+    if (!open || effectiveBoardId === null) {
+      return;
+    }
+    let cancelled = false;
+    setLoadingCols(true);
+    setTransferError(null);
+    void desk
+      .listColumns(effectiveBoardId)
+      .then((cols) => {
+        if (cancelled) return;
+        const sorted = [...cols].sort((a, b) => a.position - b.position || a.id - b.id);
+        setTargetColumns(sorted);
+        setTargetColumnId(sorted[0]?.id ?? null);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) return;
+        setTargetColumns([]);
+        setTargetColumnId(null);
+        setTransferError(sanitizeDiagnosticsText(errorMessage(err)));
+      })
+      .finally(() => {
+        if (!cancelled) setLoadingCols(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [desk, effectiveBoardId, open]);
+
+  async function handleMove() {
+    if (moving || effectiveBoardId === null || targetColumnId === null) {
+      return;
+    }
+    const targetBoard = otherBoards.find((b) => b.id === effectiveBoardId);
+    if (!targetBoard) {
+      return;
+    }
+    setMoving(true);
+    setTransferError(null);
+    try {
+      await desk.moveBoardCardToBoard(card.id, effectiveBoardId, targetColumnId);
+      setOpen(false);
+      await onTransferred(targetBoard);
+    } catch (err: unknown) {
+      setTransferError(sanitizeDiagnosticsText(errorMessage(err)));
+    } finally {
+      setMoving(false);
+    }
+  }
+
+  return (
+    <div ref={ref} className="relative inline-flex">
+      <button
+        type="button"
+        aria-expanded={open}
+        aria-haspopup="dialog"
+        title="Transfer to Board..."
+        onClick={() => {
+          setTransferError(null);
+          setOpen((prev) => !prev);
+        }}
+        className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-xs font-medium text-foreground hover:bg-accent"
+      >
+        <ArrowRightLeft size={12} strokeWidth={1.5} aria-hidden="true" />
+        Transfer
+      </button>
+      {open ? (
+        <div
+          role="dialog"
+          aria-label="Transfer card to another board"
+          className="absolute right-0 top-full z-40 mt-1.5 w-64 rounded-md border border-border bg-popover p-3 text-xs text-popover-foreground shadow-lg"
+        >
+          <div className="mb-2 flex items-center justify-between">
+            <span className="font-semibold text-foreground">Transfer to Board</span>
+            <button
+              type="button"
+              aria-label="Close transfer popover"
+              onClick={() => setOpen(false)}
+              className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+            >
+              <X size={12} aria-hidden="true" />
+            </button>
+          </div>
+          {otherBoards.length === 0 ? (
+            <p className="rounded bg-muted/60 px-2.5 py-2 text-[11px] text-muted-foreground">
+              Create another board to transfer cards
+            </p>
+          ) : (
+            <div className="space-y-2">
+              <div className="space-y-1">
+                <label htmlFor={`transfer-board-${card.id}`} className="text-[11px] text-muted-foreground">
+                  Target Board
+                </label>
+                <select
+                  id={`transfer-board-${card.id}`}
+                  disabled={moving}
+                  value={effectiveBoardId ?? ""}
+                  onChange={(e) => setTargetBoardId(Number(e.currentTarget.value))}
+                  className="w-full rounded border border-border bg-background px-2 py-1 text-xs text-foreground"
+                >
+                  {otherBoards.map((b) => (
+                    <option key={b.id} value={b.id}>
+                      {b.name}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div className="space-y-1">
+                <label htmlFor={`transfer-col-${card.id}`} className="text-[11px] text-muted-foreground">
+                  Target Column
+                </label>
+                <select
+                  id={`transfer-col-${card.id}`}
+                  disabled={moving || loadingCols || targetColumns.length === 0}
+                  value={targetColumnId ?? ""}
+                  onChange={(e) => setTargetColumnId(Number(e.currentTarget.value))}
+                  className="w-full rounded border border-border bg-background px-2 py-1 text-xs text-foreground disabled:opacity-50"
+                >
+                  {loadingCols ? (
+                    <option value="">Loading columns...</option>
+                  ) : targetColumns.length === 0 ? (
+                    <option value="">No columns on board</option>
+                  ) : (
+                    targetColumns.map((c) => (
+                      <option key={c.id} value={c.id}>
+                        {c.name}
+                      </option>
+                    ))
+                  )}
+                </select>
+              </div>
+              {transferError ? (
+                <p role="alert" className="rounded bg-destructive/10 px-2 py-1 text-[11px] text-destructive">
+                  {transferError}
+                </p>
+              ) : null}
+              <div className="flex justify-end gap-1.5 pt-1">
+                <button
+                  type="button"
+                  disabled={moving}
+                  onClick={() => setOpen(false)}
+                  className="rounded border border-border px-2 py-1 text-[11px] text-muted-foreground hover:bg-accent"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="button"
+                  disabled={moving || loadingCols || effectiveBoardId === null || targetColumnId === null}
+                  onClick={() => void handleMove()}
+                  className="rounded bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
+                >
+                  {moving ? "Moving..." : "Move Card"}
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
 export function BoardsRoom() {
   const desk = useDesk();
   const { pushToast } = useDeskToast();
@@ -164,6 +517,7 @@ export function BoardsRoom() {
   const location = useLocation();
   const navigate = useNavigate();
   const openAgentDrawer = useOpenAgentDrawer();
+  const { state: roomUi, setColumnSort, touchRecentCard } = useRoomUiState();
 
   const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() =>
     typeof window !== "undefined" ? window.innerWidth <= 640 : false,
@@ -246,6 +600,9 @@ export function BoardsRoom() {
   );
   const [newColumnOpen, setNewColumnOpen] = useState(false);
   const [newColumnName, setNewColumnName] = useState("");
+  const [editColumnsOpen, setEditColumnsOpen] = useState(false);
+  const [recentRailOpen, setRecentRailOpen] = useState(true);
+  const [crossBoardCards, setCrossBoardCards] = useState<Record<number, BoardCard[]>>({});
   const [dropColumnId, setDropColumnId] = useState<number | null>(null);
   const [collapsedColumns, setCollapsedColumns] = useState<Record<number, boolean>>({});
 
@@ -489,6 +846,76 @@ export function BoardsRoom() {
     });
   }
 
+  const recentBoardIdsKey = useMemo(() => {
+    const ids = new Set<number>();
+    for (const ref of roomUi.recentlyTouchedCards) {
+      if (ref.boardId !== boardId && boardList.some((b) => b.id === ref.boardId)) {
+        ids.add(ref.boardId);
+      }
+    }
+    return [...ids].sort((a, b) => a - b).join(",");
+  }, [roomUi.recentlyTouchedCards, boardId, boardList]);
+
+  useEffect(() => {
+    if (!recentBoardIdsKey) {
+      return;
+    }
+    const targetIds = recentBoardIdsKey
+      .split(",")
+      .map((s) => Number(s))
+      .filter((n) => Number.isSafeInteger(n) && n > 0);
+    if (targetIds.length === 0) {
+      return;
+    }
+    let cancelled = false;
+    void Promise.all(
+      targetIds.map((bId) =>
+        desk
+          .listBoardCards(bId)
+          .then((list): readonly [number, BoardCard[]] => [bId, list])
+          .catch((): readonly [number, BoardCard[]] => [bId, []]),
+      ),
+    ).then((pairs) => {
+      if (cancelled) return;
+      setCrossBoardCards((prev) => {
+        const next = { ...prev };
+        for (const [bId, list] of pairs) {
+          next[bId] = list;
+        }
+        return next;
+      });
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [desk, recentBoardIdsKey]);
+
+  const resolvedRecentCards = useMemo(() => {
+    const boardNameById = new Map(boardList.map((b) => [b.id, b.name]));
+    const activeCardsById = new Map((cards ?? []).map((c) => [c.id, c]));
+    const out: { boardId: number; cardId: number; title: string; boardName: string }[] = [];
+    for (const ref of roomUi.recentlyTouchedCards) {
+      const boardName = boardNameById.get(ref.boardId);
+      if (!boardName) {
+        continue;
+      }
+      const card =
+        ref.boardId === boardId
+          ? activeCardsById.get(ref.cardId)
+          : crossBoardCards[ref.boardId]?.find((c) => c.id === ref.cardId);
+      if (!card || card.archived_at !== null) {
+        continue;
+      }
+      out.push({
+        boardId: ref.boardId,
+        cardId: ref.cardId,
+        title: card.title,
+        boardName,
+      });
+    }
+    return out;
+  }, [boardList, boardId, cards, crossBoardCards, roomUi.recentlyTouchedCards]);
+
   function orderedCards(list: BoardCard[]): BoardCard[] {
     return sortBoardCards(list, sortAxis, sortDirection);
   }
@@ -499,6 +926,7 @@ export function BoardsRoom() {
     setNoteDraft(card.description ?? "");
     setExternalUpdatePending(false);
     setAskAgentMenuOpen(false);
+    touchRecentCard(card.board_id, card.id);
   }
 
   function openTopCardComposer(composerKey: string) {
@@ -550,6 +978,7 @@ export function BoardsRoom() {
         .filter((c) => c.column_id === columnId)
         .reduce<BoardCard | null>((best, card) => (!best || card.id > best.id ? card : best), null);
       if (created) {
+        touchRecentCard(boardId, created.id);
         registerUndo({
           label: `Added card "${created.title}"`,
           undo: async () => {
@@ -576,6 +1005,7 @@ export function BoardsRoom() {
     setError(null);
     try {
       setCards(await desk.updateBoardCard(id, trimmed));
+      touchRecentCard(openCard.board_id, openCard.id);
     } catch (err: unknown) {
       setError(errorMessage(err));
     } finally {
@@ -588,6 +1018,7 @@ export function BoardsRoom() {
     setError(null);
     try {
       setCards(await desk.setBoardCardDescription(id, noteDraft));
+      touchRecentCard(openCard.board_id, openCard.id);
     } catch (err: unknown) {
       setError(errorMessage(err));
     }
@@ -1463,6 +1894,17 @@ export function BoardsRoom() {
             </div>
           ) : null}
 
+          {view === "active" && activeBoard ? (
+            <button
+              type="button"
+              className="inline-flex items-center gap-1 rounded-[calc(var(--desk-radius)*0.6)] border border-border bg-background px-2.5 py-1 font-medium text-foreground hover:bg-accent"
+              onClick={() => setEditColumnsOpen(true)}
+            >
+              <SlidersHorizontal size={13} strokeWidth={1.5} aria-hidden="true" />
+              Edit Columns
+            </button>
+          ) : null}
+
           {view === "active" ? (
             <button
               type="button"
@@ -1475,6 +1917,52 @@ export function BoardsRoom() {
           ) : null}
         </div>
       </header>
+
+      {resolvedRecentCards.length > 0 ? (
+        <div className="flex flex-wrap items-center gap-1.5 border-b border-border/70 bg-muted/20 px-4 py-1.5 text-[11px]">
+          <button
+            type="button"
+            aria-expanded={recentRailOpen}
+            onClick={() => setRecentRailOpen((open) => !open)}
+            className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            {recentRailOpen ? (
+              <ChevronDown size={12} aria-hidden="true" />
+            ) : (
+              <ChevronRight size={12} aria-hidden="true" />
+            )}
+            <Clock size={11} aria-hidden="true" />
+            Recent ({resolvedRecentCards.length})
+          </button>
+          {recentRailOpen
+            ? resolvedRecentCards.map((item) => (
+                <button
+                  key={`${item.boardId}:${item.cardId}`}
+                  type="button"
+                  onClick={() => {
+                    if (item.boardId === boardId) {
+                      const localCard = (cards ?? []).find((c) => c.id === item.cardId);
+                      if (localCard) {
+                        openPanel(localCard);
+                        return;
+                      }
+                    }
+                    void navigate(`/boards?board=${item.boardId}&card=${item.cardId}`);
+                  }}
+                  className="inline-flex max-w-[220px] items-center gap-1 truncate rounded-full border border-border bg-card px-2 py-0.5 text-[11px] text-foreground transition-colors hover:border-primary/50 hover:bg-accent"
+                  title={`${item.boardName} · ${item.title}`}
+                >
+                  <span className="truncate font-medium">{item.title}</span>
+                  {item.boardId !== boardId ? (
+                    <span className="shrink-0 text-[10px] text-muted-foreground">
+                      · {item.boardName}
+                    </span>
+                  ) : null}
+                </button>
+              ))
+            : null}
+        </div>
+      ) : null}
 
       {error ? (
         <div
@@ -1726,14 +2214,18 @@ export function BoardsRoom() {
                       </div>
                     ) : null}
                     {sheet.map((column) => {
-                      const listed = orderedCards(
-                        activeCards.filter(
-                          (card) =>
-                            card.column_id === column.id &&
-                            matches(card) &&
-                            cardInSwim(card),
-                        ),
+                      const colSortMode: ColumnSortMode =
+                        roomUi.columnSortById[String(column.id)] ?? "manual";
+                      const filteredColumnCards = activeCards.filter(
+                        (card) =>
+                          card.column_id === column.id &&
+                          matches(card) &&
+                          cardInSwim(card),
                       );
+                      const listed =
+                        colSortMode === "manual"
+                          ? orderedCards(filteredColumnCards)
+                          : sortColumnCards(filteredColumnCards, colSortMode);
                       const showAdd = isAll || swim.id === "";
                       const composerKey = `${swim.id}:${column.id}`;
                       const composerOpen = showAdd && addingComposerKey === composerKey;
@@ -1922,6 +2414,12 @@ export function BoardsRoom() {
                               </button>
                             )}
                             <div className="flex shrink-0 items-center gap-0.5">
+                              <ColumnSortPopover
+                                columnId={column.id}
+                                columnName={column.name}
+                                mode={colSortMode}
+                                onSelect={(nextMode) => setColumnSort(column.id, nextMode)}
+                              />
                               <button
                                 type="button"
                                 aria-pressed={activeFocusedColumnId === column.id}
@@ -2008,10 +2506,10 @@ export function BoardsRoom() {
                                 aria-label={`New card title in ${column.name}`}
                                 className="w-full rounded border border-border bg-background px-2 py-1 text-xs font-medium text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
                               />
-                              <textarea
-                                rows={2}
+                              <AutoGrowTextarea
                                 value={newCardDescription}
                                 maxLength={10000}
+                                minHeightClassName="min-h-[84px]"
                                 onChange={(event) => setNewCardDescription(event.currentTarget.value)}
                                 onKeyDown={(event) => {
                                   if ((event.ctrlKey || event.metaKey) && event.key === "Enter") {
@@ -2019,9 +2517,9 @@ export function BoardsRoom() {
                                     void addCard(column.id);
                                   }
                                 }}
-                                placeholder="Description (optional)"
+                                placeholder={cardTemplatePlaceholder(newCardTemplateId)}
                                 aria-label={`New card description in ${column.name}`}
-                                className="w-full resize-none rounded border border-border bg-background px-2 py-1 text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                                className="px-2 py-1.5 text-xs"
                               />
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <input
@@ -2042,12 +2540,14 @@ export function BoardsRoom() {
                                   onCreateCustom={handleCreateCustomAssignee}
                                   onDeleteCustom={handleDeleteCustomAssignee}
                                 />
-                                <div className="ml-auto flex items-center gap-1">
+                                <div className="ml-auto flex flex-wrap items-center gap-1">
                                   <button
                                     type="button"
                                     onClick={() => {
                                       setNewCardTemplateId("");
-                                      setNewCardDescription("");
+                                      setNewCardDescription((cur) =>
+                                        applyCardTemplateSwitch(cur, ""),
+                                      );
                                     }}
                                     className={
                                       newCardTemplateId === ""
@@ -2063,7 +2563,9 @@ export function BoardsRoom() {
                                       type="button"
                                       onClick={() => {
                                         setNewCardTemplateId(t.id);
-                                        setNewCardDescription(t.description);
+                                        setNewCardDescription((cur) =>
+                                          applyCardTemplateSwitch(cur, t.id),
+                                        );
                                       }}
                                       className={
                                         newCardTemplateId === t.id
@@ -2074,6 +2576,20 @@ export function BoardsRoom() {
                                       {t.name}
                                     </button>
                                   ))}
+                                  {newCardTemplateId !== "" &&
+                                  !isUntouchedCardTemplate(newCardDescription) ? (
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setNewCardDescription((cur) =>
+                                          appendCardTemplate(cur, newCardTemplateId),
+                                        )
+                                      }
+                                      className="rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                                    >
+                                      Insert template
+                                    </button>
+                                  ) : null}
                                 </div>
                               </div>
                               <div className="flex items-center justify-end gap-1.5 pt-0.5">
@@ -2438,16 +2954,38 @@ export function BoardsRoom() {
                   </div>
                 ) : null}
                 {inspectorMode === "preview" && !panelArchived ? (
-                  <button
-                    type="button"
-                    title="Pin this card to Focus"
-                    aria-label="Pin to Focus"
-                    className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-xs font-medium text-foreground hover:bg-accent"
-                    onClick={() => void handlePinToFocus(openCard.id)}
-                  >
-                    <Pin size={12} strokeWidth={1.5} aria-hidden="true" />
-                    Focus
-                  </button>
+                  <>
+                    <TransferCardPopover
+                      card={openCard}
+                      boards={boardList}
+                      currentBoardId={boardId}
+                      onTransferred={async (targetBoard) => {
+                        const transferredTitle = openCard.title;
+                        const transferredId = openCard.id;
+                        closePanel();
+                        if (boardId !== null) {
+                          setCards(await desk.listBoardCards(boardId));
+                        }
+                        touchRecentCard(targetBoard.id, transferredId);
+                        pushToast(`Moved "${transferredTitle}" to ${targetBoard.name}.`, "success", {
+                          actionLabel: "Jump to Board",
+                          onAction: () => {
+                            void navigate(`/boards?board=${targetBoard.id}&card=${transferredId}`);
+                          },
+                        });
+                      }}
+                    />
+                    <button
+                      type="button"
+                      title="Pin this card to Focus"
+                      aria-label="Pin to Focus"
+                      className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-xs font-medium text-foreground hover:bg-accent"
+                      onClick={() => void handlePinToFocus(openCard.id)}
+                    >
+                      <Pin size={12} strokeWidth={1.5} aria-hidden="true" />
+                      Focus
+                    </button>
+                  </>
                 ) : null}
                 {inspectorMode === "preview" ? (
                   <button
@@ -2701,14 +3239,13 @@ export function BoardsRoom() {
                     >
                       Description
                     </label>
-                    <textarea
+                    <AutoGrowTextarea
                       id="inspector-description"
-                      rows={5}
                       value={noteDraft}
                       placeholder="Add notes, acceptance criteria, or links…"
                       onChange={(event) => setNoteDraft(event.currentTarget.value)}
                       onBlur={() => void saveDescription(openCard.id)}
-                      className="w-full resize-y rounded border border-border bg-background p-2.5 text-xs leading-relaxed text-foreground outline-none focus:border-primary"
+                      className="p-2.5 text-xs leading-relaxed"
                     />
                   </div>
 
@@ -3012,6 +3549,26 @@ export function BoardsRoom() {
             </footer>
           </aside>
         </>
+      ) : null}
+
+      {editColumnsOpen && activeBoard && boardId !== null ? (
+        <EditColumnsModal
+          boardId={boardId}
+          boardName={activeBoard.name}
+          columns={columns}
+          openCards={cards ?? []}
+          onClose={() => setEditColumnsOpen(false)}
+          onApplied={async (nextCols) => {
+            setColumns(nextCols);
+            const [nextCards, nextArchived] = await Promise.all([
+              desk.listBoardCards(boardId),
+              desk.listArchivedBoardCards(boardId),
+            ]);
+            setCards(nextCards);
+            setArchived(nextArchived);
+            pushToast("Columns updated.", "success");
+          }}
+        />
       ) : null}
 
       {queuePromptCard ? (

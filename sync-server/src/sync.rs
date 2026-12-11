@@ -18,27 +18,14 @@ pub const MIN_CIPHERTEXT_BYTES: usize = 16; // Poly1305 tag minimum
 pub const MAX_PULL_RESPONSE_BYTES: usize = 4 * 1024 * 1024; // 4 MiB cumulative pull budget
 pub const DELTA_METADATA_OVERHEAD_BYTES: i64 = 256;
 
-const ALLOWED_ENTITY_TYPES: &[&str] = &[
-    "board_group",
-    "board_template",
-    "board_assignee",
-    "board",
-    "board_column",
-    "board_card",
-    "board_card_event",
-    "card_diablo_line",
-    "calendar_event",
-    "focus_sitting",
-    "focus_line",
-    "draft",
-    "book",
-    "note",
-    "highlight",
-    "mastery_item",
-];
-
-fn is_valid_entity_type(s: &str) -> bool {
-    ALLOWED_ENTITY_TYPES.contains(&s)
+pub fn is_valid_entity_type(s: &str) -> bool {
+    let bytes = s.as_bytes();
+    !bytes.is_empty()
+        && bytes.len() <= 64
+        && bytes[0].is_ascii_lowercase()
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
 }
 
 fn is_valid_op(s: &str) -> bool {
@@ -533,10 +520,26 @@ mod tests {
     use super::*;
 
     #[test]
-    fn allowed_entity_types_includes_mastery_item_and_rejects_unknown() {
-        assert_eq!(ALLOWED_ENTITY_TYPES.len(), 16);
+    fn is_valid_entity_type_accepts_legacy_and_future_opaque_labels() {
+        assert!(is_valid_entity_type("board_card"));
         assert!(is_valid_entity_type("mastery_item"));
-        assert!(!is_valid_entity_type("unknown_entity"));
+        assert!(is_valid_entity_type("board_assignee"));
+        assert!(is_valid_entity_type("future_widget_v2"));
+        assert!(is_valid_entity_type("a"));
+        let max_len = "a".repeat(64);
+        assert!(is_valid_entity_type(&max_len));
+    }
+
+    #[test]
+    fn is_valid_entity_type_rejects_malformed_labels() {
         assert!(!is_valid_entity_type(""));
+        assert!(!is_valid_entity_type("BoardCard"));
+        assert!(!is_valid_entity_type("../etc"));
+        assert!(!is_valid_entity_type("a b"));
+        assert!(!is_valid_entity_type("1abc"));
+        assert!(!is_valid_entity_type("_leading_underscore"));
+        assert!(!is_valid_entity_type("kebab-case"));
+        let too_long = "a".repeat(65);
+        assert!(!is_valid_entity_type(&too_long));
     }
 }
