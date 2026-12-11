@@ -22,6 +22,7 @@ export function ModelSwitcher({
   const { pushToast } = useDeskToast();
   const instanceId = useId();
   const containerRef = useRef<HTMLDivElement | null>(null);
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
 
   const [open, setOpen] = useState(false);
   const [loading, setLoading] = useState(false);
@@ -31,26 +32,23 @@ export function ModelSwitcher({
 
   const endpoint = agent.endpoint?.trim() ?? "";
   const disabled = endpoint.length === 0 || busy;
+  const isOpen = open && !disabled;
 
-  const close = useCallback(() => {
+  const closeAndReturnFocus = useCallback(() => {
     setOpen(false);
+    triggerRef.current?.focus();
   }, []);
 
   useDismissLayer(
     `${instanceId}-model-switcher`,
     DISMISS_PRIORITY.contextMenu,
-    open,
-    close,
+    isOpen,
+    closeAndReturnFocus,
     { occludesWebview: true },
   );
 
-  // Close when agent becomes disabled (e.g. turn starts or endpoint cleared).
-  if (open && disabled) {
-    setOpen(false);
-  }
-
   useEffect(() => {
-    if (!open) {
+    if (!isOpen) {
       return;
     }
     const handlePointerDown = (event: MouseEvent) => {
@@ -118,7 +116,7 @@ export function ModelSwitcher({
         return;
       }
       if (agent.model === nextModel) {
-        setOpen(false);
+        closeAndReturnFocus();
         return;
       }
       setSaving(nextModel);
@@ -134,7 +132,7 @@ export function ModelSwitcher({
           undefined,
         );
         onModelUpdated(updated);
-        setOpen(false);
+        closeAndReturnFocus();
         pushToast(`Switched ${agent.name} to ${nextModel}.`, "success");
       } catch (err: unknown) {
         const msg = sanitizeDiagnosticsText(errorMessage(err)) || "Could not switch model.";
@@ -144,7 +142,7 @@ export function ModelSwitcher({
         setSaving(null);
       }
     },
-    [disabled, saving, agent, endpoint, desk, onModelUpdated, pushToast],
+    [disabled, saving, agent, endpoint, desk, onModelUpdated, pushToast, closeAndReturnFocus],
   );
 
   const currentModel = agent.model?.trim() ?? "";
@@ -156,10 +154,11 @@ export function ModelSwitcher({
   return (
     <div ref={containerRef} className="relative">
       <button
+        ref={triggerRef}
         type="button"
         disabled={disabled}
         aria-haspopup="dialog"
-        aria-expanded={open}
+        aria-expanded={isOpen}
         aria-label="Switch model"
         title={
           endpoint.length === 0
@@ -180,7 +179,7 @@ export function ModelSwitcher({
         <ChevronDown size={10} className="shrink-0 opacity-70" aria-hidden="true" />
       </button>
 
-      {open ? (
+      {isOpen ? (
         <div
           role="dialog"
           aria-modal="true"

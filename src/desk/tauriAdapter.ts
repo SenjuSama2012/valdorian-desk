@@ -1,5 +1,6 @@
 import { Channel, invoke as tauriInvoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { readVerboseTimingEnabled } from "../diagnostics";
 import { sanitizeDiagnosticsText } from "../diagnosticsFormat";
 
 import type { DeskHost } from "./client";
@@ -116,20 +117,45 @@ function shouldLogIpcError(command: string, now: number): boolean {
 }
 
 function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  return tauriInvoke<T>(command, args).catch((err: unknown) => {
-    const now = Date.now();
-    if (shouldLogIpcError(command, now)) {
-      const rawMsg = err instanceof Error ? err.message : String(err);
-      const message = sanitizeDiagnosticsText(`${command}: ${rawMsg}`);
-      void tauriInvoke<void>("log_frontend_error", {
-        level: "ERROR",
-        source: "ipc",
-        message,
-        stack: null,
-      }).catch(() => undefined);
-    }
-    throw err;
-  });
+  const verbose = !UNLOGGED_DIAGNOSTICS_COMMANDS.has(command) && readVerboseTimingEnabled();
+  const startedAt = verbose ? performance.now() : 0;
+  return tauriInvoke<T>(command, args).then(
+    (result) => {
+      if (verbose) {
+        const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
+        void tauriInvoke<void>("log_frontend_error", {
+          level: "INFO",
+          source: "ipc:timing",
+          message: `op=${command} duration_ms=${durationMs} status=ok`,
+          stack: null,
+        }).catch(() => undefined);
+      }
+      return result;
+    },
+    (err: unknown) => {
+      const now = Date.now();
+      if (verbose) {
+        const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
+        void tauriInvoke<void>("log_frontend_error", {
+          level: "INFO",
+          source: "ipc:timing",
+          message: `op=${command} duration_ms=${durationMs} status=error`,
+          stack: null,
+        }).catch(() => undefined);
+      }
+      if (shouldLogIpcError(command, now)) {
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const message = sanitizeDiagnosticsText(`${command}: ${rawMsg}`);
+        void tauriInvoke<void>("log_frontend_error", {
+          level: "ERROR",
+          source: "ipc",
+          message,
+          stack: null,
+        }).catch(() => undefined);
+      }
+      throw err;
+    },
+  );
 }
 
 function withEvents<T>(
