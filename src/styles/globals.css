@@ -1628,6 +1628,40 @@ html[data-paint="custodes"] [data-slot="sidebar"][data-collapsible="icon"] [data
   box-shadow: inset -2px 0 0 var(--desk-accent, var(--primary));
 }
 
+.desk-status-bar[data-compact="true"] {
+  height: 25px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.desk-status-bar[data-compact="true"] .desk-status-widget {
+  height: 19px;
+  padding: 0 6px;
+  gap: 4px;
+  font-size: 11px;
+}
+
+/* Scrolling marquee for overflowing system media titles/artists */
+@keyframes desk-marquee-slide {
+  0%, 15% {
+    transform: translateX(0);
+  }
+  85%, 100% {
+    transform: translateX(-35%);
+  }
+}
+
+.desk-marquee-viewport {
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.desk-marquee-track {
+  display: inline-block;
+  min-width: 100%;
+  animation: desk-marquee-slide 10s linear infinite alternate;
+}
+
 /* Focus To-Do check-off micro-celebration */
 @keyframes focus-celebrate-pulse {
   0% {
@@ -1651,6 +1685,9 @@ html[data-paint="custodes"] [data-slot="sidebar"][data-collapsible="icon"] [data
 
 @media (prefers-reduced-motion: reduce) {
   .focus-celebrate {
+    animation: none;
+  }
+  .desk-marquee-track {
     animation: none;
   }
 }

@@ -1,4 +1,4 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from "react";
+import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Bot, Lock, Palette, Settings } from "lucide-react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { DeskStatusBar } from "@/components/DeskStatusBar";
@@ -6,9 +6,10 @@ import { ModeToggle } from "@/components/mode-toggle";
 import { ErrorBoundary, RoomErrorBoundary } from "@/components/RoomErrorBoundary";
 import { useDesk } from "@/desk";
 import { AmbientAudioProvider } from "@/focus/ambientAudio";
-import { MediaStatusProvider } from "@/focus/mediaStatus";
+import { AudiobookPlayerProvider, useAudiobookPlayer } from "@/focus/audiobookPlayer";
+import { MediaStatusProvider, useMediaStatus } from "@/focus/mediaStatus";
 import { migrateLegacyFocusOnce } from "@/focus/focusMigration";
-import { FocusTimerProvider } from "@/focus/focusTimer";
+import { FocusTimerProvider, useFocusTimerControls } from "@/focus/focusTimer";
 import {
   Sidebar,
   SidebarContent,
@@ -69,14 +70,16 @@ export function Shell({ localLockEnabled = false, onLockNow }: ShellProps) {
       <DeskToastProvider>
         <FocusTimerProvider>
           <MediaStatusProvider>
-            <AmbientAudioProvider>
-              <McpListenerNotice />
-              <TooltipProvider>
-                <SidebarProvider>
-                  <ShellFrame localLockEnabled={localLockEnabled} onLockNow={onLockNow} />
-                </SidebarProvider>
-              </TooltipProvider>
-            </AmbientAudioProvider>
+            <AudiobookPlayerProvider>
+              <AmbientAudioProvider>
+                <McpListenerNotice />
+                <TooltipProvider>
+                  <SidebarProvider>
+                    <ShellFrame localLockEnabled={localLockEnabled} onLockNow={onLockNow} />
+                  </SidebarProvider>
+                </TooltipProvider>
+              </AmbientAudioProvider>
+            </AudiobookPlayerProvider>
           </MediaStatusProvider>
         </FocusTimerProvider>
       </DeskToastProvider>
@@ -129,10 +132,38 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
   const location = useLocation();
   const navigate = useNavigate();
   const { paint } = useLook();
-  const { toggleSidebar } = useSidebar();
+  const { open: sidebarOpen, setOpen: setSidebarOpen, toggleSidebar } = useSidebar();
+  const focusTimer = useFocusTimerControls();
+  const mediaCtx = useMediaStatus();
+  const audiobook = useAudiobookPlayer();
   const [agentDrawerOpen, setAgentDrawerOpen] = useState(false);
   const [drawerPrompt, setDrawerPrompt] = useState<string | null>(null);
   const [drawerPreferredAgent, setDrawerPreferredAgent] = useState<string | null>(null);
+
+  // Zen Lock: auto-collapse sidebar on Focus Timer start, restore prior state on finish/reset
+  const sidebarOpenRef = useRef(sidebarOpen);
+  sidebarOpenRef.current = sidebarOpen;
+  const zenPriorOpenRef = useRef<boolean | null>(null);
+  const wasTimerRunningRef = useRef(false);
+
+  useEffect(() => {
+    const wasRunning = wasTimerRunningRef.current;
+    wasTimerRunningRef.current = focusTimer.running;
+    if (focusTimer.zenLockEnabled && !wasRunning && focusTimer.running) {
+      if (zenPriorOpenRef.current === null) {
+        zenPriorOpenRef.current = sidebarOpenRef.current;
+      }
+      if (sidebarOpenRef.current) {
+        setSidebarOpen(false);
+      }
+    } else if (!focusTimer.running && !focusTimer.paused && zenPriorOpenRef.current !== null) {
+      const prior = zenPriorOpenRef.current;
+      zenPriorOpenRef.current = null;
+      if (prior) {
+        setSidebarOpen(true);
+      }
+    }
+  }, [focusTimer.zenLockEnabled, focusTimer.running, focusTimer.paused, setSidebarOpen]);
 
   const openAgentDrawer = useCallback(
     (initialPrompt?: string, options?: { preferredAgentName?: string }) => {
@@ -179,8 +210,20 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
       },
       onToggleSidebar: toggleSidebar,
       onToggleAgentDrawer: toggleAgentDrawer,
+      onToggleFocusTimer: focusTimer.toggleStartPause,
+      onToggleSystemMedia: () => {
+        void mediaCtx.control("play-pause");
+      },
+      onToggleAudiobook: audiobook.togglePlay,
     }),
-    [navigate, toggleSidebar, toggleAgentDrawer],
+    [
+      navigate,
+      toggleSidebar,
+      toggleAgentDrawer,
+      focusTimer.toggleStartPause,
+      mediaCtx.control,
+      audiobook.togglePlay,
+    ],
   );
   useGlobalShortcuts(shortcutHandlers);
 

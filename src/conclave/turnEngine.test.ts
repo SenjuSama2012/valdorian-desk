@@ -336,4 +336,42 @@ describe("TurnEngine", () => {
     expect(engine.getState().turnsByTarget.get(key)?.live).toBe("after-cleanup");
     stop();
   });
+
+  test("clearQueue removes all queued prompts for a target and prevents auto-drain on done", async () => {
+    const { engine, emitGlobal, dispatched } = createHarness({ visible: () => true });
+    const stop = engine.start();
+    const target: TurnTarget = { kind: "agent", id: 21 };
+    const key = formatTargetKey(target);
+
+    emitGlobal({
+      turn_id: "t-clear-q",
+      target_key: key,
+      seq: 1,
+      kind: "delta",
+      text: "working",
+      prompt_tokens: 0,
+      completion_tokens: 0,
+    });
+
+    expect(engine.enqueue(target, "follow-up 1")).toBe(true);
+    expect(engine.enqueue(target, "follow-up 2")).toBe(true);
+    expect(engine.getState().queuesByTarget.get(key)).toHaveLength(2);
+
+    engine.clearQueue(key);
+    expect(engine.getState().queuesByTarget.get(key)).toBeUndefined();
+
+    emitGlobal({
+      turn_id: "t-clear-q",
+      target_key: key,
+      seq: 2,
+      kind: "done",
+      text: "",
+      prompt_tokens: 0,
+      completion_tokens: 0,
+      stopped: true,
+    });
+    await new Promise((r) => setTimeout(r, 10));
+    expect(dispatched).toHaveLength(0);
+    stop();
+  });
 });

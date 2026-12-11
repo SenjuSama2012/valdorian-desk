@@ -1,3 +1,4 @@
+mod audiobook;
 mod auth;
 mod calibre_browser;
 mod commands;
@@ -174,6 +175,7 @@ impl HermesState {
 
 pub fn run() -> Result<(), tauri::Error> {
     tauri::Builder::default()
+        .register_uri_scheme_protocol("desk-audio", audiobook::handle_desk_audio_protocol)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -541,6 +543,11 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::system::desk_log_path,
             commands::focus::media_status,
             commands::focus::media_control,
+            commands::focus::media_volume_get,
+            commands::focus::media_volume_set,
+            commands::focus::media_volume_toggle_mute,
+            commands::focus::list_ambient_loops,
+            commands::focus::open_ambient_loops_folder,
             commands::lyceum::vault_list_mounted,
             commands::lyceum::vault_mount,
             commands::lyceum::vault_set_read_only,
@@ -560,6 +567,9 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::library::library_adler_load,
             commands::library::library_adler_save_book,
             commands::library::library_adler_delete_book,
+            commands::library::library_attach_audiobook,
+            commands::library::library_detach_audiobook,
+            commands::library::library_audiobook_save_progress,
             commands::library::library_calibre_save_config,
             commands::library::library_export_dossier_file,
             commands::library::calibre_browser_open,

@@ -1,18 +1,24 @@
-import { useEffect, useState } from "react";
-import { Bot, ChevronDown, ChevronRight, Copy } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
+import { Bot, ChevronDown, ChevronRight, Copy, Download, RefreshCw, Search } from "lucide-react";
+import { useSearchParams } from "react-router";
 import { Button } from "@/components/ui/button";
 import { useDeskToast } from "@/components/ui/toast";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { useOpenAgentDrawer } from "../conclave/deskScope";
 import { useDesk } from "../desk";
 import {
+  clearUnreadErrors,
+  extractLogCategories,
   filterDeskLogEntries,
   formatIssueReportMarkdown,
   formatLogsAsMarkdown,
   parseDeskLogEntries,
+  readVerboseTimingEnabled,
   sanitizeDiagnosticsText,
+  writeVerboseTimingEnabled,
   type LogLevel,
   type LogLevelFilter,
+  type SystemHealthSummary,
 } from "../diagnostics";
 
 const LOG_FILTER_OPTIONS: ReadonlyArray<{ id: LogLevelFilter; label: string }> = [
@@ -21,6 +27,20 @@ const LOG_FILTER_OPTIONS: ReadonlyArray<{ id: LogLevelFilter; label: string }> =
   { id: "WARN", label: "WARN" },
   { id: "ERROR", label: "ERROR" },
 ];
+
+const TAIL_SIZE_OPTIONS = [50, 200, 500] as const;
+type TailSize = (typeof TAIL_SIZE_OPTIONS)[number];
+
+function parseInitialSeverity(raw: string | null): LogLevelFilter {
+  if (!raw) {
+    return "ALL";
+  }
+  const upper = raw.trim().toUpperCase();
+  if (upper === "ERROR" || upper === "WARN" || upper === "INFO" || upper === "ALL") {
+    return upper;
+  }
+  return "ALL";
+}
 
 function logLevelClass(level: LogLevel): string {
   if (level === "ERROR") {
@@ -45,16 +65,28 @@ function filterButtonColorClass(id: LogLevelFilter, active: boolean): string {
   return `${base} text-foreground`;
 }
 
-export function DiagnosticsSection() {
+export type DiagnosticsSectionProps = {
+  healthSummary?: SystemHealthSummary;
+};
+
+export function DiagnosticsSection({ healthSummary }: DiagnosticsSectionProps = {}) {
   const desk = useDesk();
   const { pushToast } = useDeskToast();
   const openAgentDrawer = useOpenAgentDrawer();
+  const [searchParams] = useSearchParams();
 
   const [logPath, setLogPath] = useState("");
   const [appVersion, setAppVersion] = useState("unknown");
   const [lines, setLines] = useState<ReadonlyArray<{ id: string; line: string }>>([]);
   const [loading, setLoading] = useState(true);
-  const [levelFilter, setLevelFilter] = useState<LogLevelFilter>("ALL");
+  const [levelFilter, setLevelFilter] = useState<LogLevelFilter>(() =>
+    parseInitialSeverity(searchParams.get("severity")),
+  );
+  const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
+  const [keyword, setKeyword] = useState("");
+  const [tailSize, setTailSize] = useState<TailSize>(200);
+  const [autoRefresh, setAutoRefresh] = useState(false);
+  const [verboseTiming, setVerboseTiming] = useState(() => readVerboseTimingEnabled());
   const [confirmClear, setConfirmClear] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
 
@@ -66,29 +98,42 @@ export function DiagnosticsSection() {
   const [issueExpected, setIssueExpected] = useState("");
   const [issueActual, setIssueActual] = useState("");
 
-  async function refresh() {
-    setLoading(true);
-    setStatus(null);
-    try {
-      const [path, entries] = await Promise.all([desk.deskLogPath(), desk.readDeskLogs(200)]);
-      setLogPath(path);
-      const seen = new Map<string, number>();
-      setLines(
-        entries.map((line) => {
-          const count = (seen.get(line) ?? 0) + 1;
-          seen.set(line, count);
-          return { id: `${count}:${line}`, line };
-        }),
-      );
-    } catch (err: unknown) {
-      setStatus(err instanceof Error ? err.message : String(err));
-    } finally {
-      setLoading(false);
-    }
-  }
+  const refresh = useCallback(
+    async (options?: { silent?: boolean }) => {
+      if (!options?.silent) {
+        setLoading(true);
+        setStatus(null);
+      }
+      try {
+        const [path, entries] = await Promise.all([
+          desk.deskLogPath(),
+          desk.readDeskLogs(tailSize),
+        ]);
+        setLogPath(path);
+        const seen = new Map<string, number>();
+        setLines(
+          entries.map((line) => {
+            const count = (seen.get(line) ?? 0) + 1;
+            seen.set(line, count);
+            return { id: `${count}:${line}`, line };
+          }),
+        );
+      } catch (err: unknown) {
+        if (!options?.silent) {
+          setStatus(sanitizeDiagnosticsText(err instanceof Error ? err.message : String(err)));
+        }
+      } finally {
+        if (!options?.silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [desk, tailSize],
+  );
 
+  // Clear unread error badge on mount and load initial logs + version
   useEffect(() => {
-    void refresh();
+    clearUnreadErrors();
     let cancelled = false;
     void desk
       .updateStatus()
@@ -101,13 +146,33 @@ export function DiagnosticsSection() {
     return () => {
       cancelled = true;
     };
-  }, []);
+  }, [desk]);
+
+  useEffect(() => {
+    void refresh();
+  }, [refresh]);
+
+  useEffect(() => {
+    if (!autoRefresh) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      void refresh({ silent: true });
+    }, 3_000);
+    return () => window.clearInterval(timer);
+  }, [autoRefresh, refresh]);
 
   const parsedEntries = parseDeskLogEntries(lines.map((item) => item.line)).map((entry, index) => ({
     ...entry,
     id: lines[index]?.id ?? entry.line,
   }));
-  const visibleEntries = filterDeskLogEntries(parsedEntries, levelFilter);
+  const categories = extractLogCategories(parsedEntries);
+  const activeCategory =
+    categoryFilter === "ALL" || categories.includes(categoryFilter) ? categoryFilter : "ALL";
+  const visibleEntries = filterDeskLogEntries(parsedEntries, levelFilter, {
+    category: activeCategory,
+    keyword,
+  });
   const counts: Record<LogLevel, number> = {
     INFO: parsedEntries.filter((entry) => entry.level === "INFO").length,
     WARN: parsedEntries.filter((entry) => entry.level === "WARN").length,
@@ -141,6 +206,7 @@ export function DiagnosticsSection() {
       appVersion,
       logPath,
       lines: visibleEntries.map((entry) => entry.line),
+      health: healthSummary,
     });
   }
 
@@ -152,6 +218,48 @@ export function DiagnosticsSection() {
       pushToast(msg, "success");
     } catch {
       const msg = "Could not access clipboard.";
+      setStatus(msg);
+      pushToast(msg, "error");
+    }
+  }
+
+  async function exportIssueMarkdown() {
+    const markdown = buildIssueMarkdown();
+    const slug = issueTitle
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9]+/g, "-")
+      .replace(/^-+|-+$/g, "")
+      .slice(0, 48);
+    const filename = `${slug || "valdorian-desk-issue"}.md`;
+    try {
+      if (desk.isDesktop) {
+        const target = await desk.saveFile({
+          title: "Export scrubbed issue report",
+          defaultPath: filename,
+          filters: [{ name: "Markdown", extensions: ["md"] }],
+        });
+        if (!target) {
+          return;
+        }
+        await desk.exportDraftMarkdown(target, markdown);
+        const msg = `Exported scrubbed issue report to ${filename}.`;
+        setStatus(msg);
+        pushToast(msg, "success");
+      } else {
+        const blob = new Blob([markdown], { type: "text/markdown;charset=utf-8" });
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = filename;
+        a.click();
+        URL.revokeObjectURL(url);
+        const msg = `Downloaded ${filename}.`;
+        setStatus(msg);
+        pushToast(msg, "success");
+      }
+    } catch (err: unknown) {
+      const msg = sanitizeDiagnosticsText(err instanceof Error ? err.message : String(err));
       setStatus(msg);
       pushToast(msg, "error");
     }
@@ -173,9 +281,10 @@ export function DiagnosticsSection() {
     try {
       await desk.clearDeskLogs();
       setLines([]);
+      clearUnreadErrors();
       setStatus("Cleared diagnostics log.");
     } catch (err: unknown) {
-      setStatus(err instanceof Error ? err.message : String(err));
+      setStatus(sanitizeDiagnosticsText(err instanceof Error ? err.message : String(err)));
     }
   }
 
@@ -184,13 +293,18 @@ export function DiagnosticsSection() {
       <div className="space-y-1">
         <h2>Diagnostics &amp; Issue Reporting</h2>
         <p className="text-xs text-muted-foreground">
-          Exports automatically scrub home paths, private/CGNAT IPs, URL credentials, cookies, and tokens so reports are safe for Forgejo or public GitHub.
+          Exports automatically scrub home paths, private/CGNAT IPs, URL credentials, cookies, and
+          tokens so reports are safe for Forgejo or public GitHub.
         </p>
         <p className="text-xs text-muted-foreground">
-          Log file: <code className="font-mono">{logPath ? sanitizeDiagnosticsText(logPath) : "loading…"}</code>
+          Log file:{" "}
+          <code className="font-mono">
+            {logPath ? sanitizeDiagnosticsText(logPath) : "loading…"}
+          </code>
         </p>
       </div>
 
+      {/* Primary Filter & Action Row */}
       <div className="flex flex-wrap items-center gap-2">
         <div
           className="inline-flex items-center rounded-[var(--desk-radius)] border border-border bg-muted/40 p-0.5"
@@ -216,13 +330,105 @@ export function DiagnosticsSection() {
             );
           })}
         </div>
-        <Button type="button" variant="outline" size="sm" onClick={() => void refresh()} disabled={loading}>
+
+        <select
+          aria-label="Filter diagnostics by category"
+          value={activeCategory}
+          onChange={(event) => setCategoryFilter(event.currentTarget.value)}
+          className="rounded-[var(--desk-radius)] border border-border bg-background px-2 py-1 text-xs text-foreground outline-none focus:border-primary"
+        >
+          <option value="ALL">All categories</option>
+          {categories.map((cat) => (
+            <option key={cat} value={cat}>
+              [{cat}]
+            </option>
+          ))}
+        </select>
+
+        <div className="relative flex min-w-[160px] flex-1 max-w-xs items-center">
+          <Search
+            size={12}
+            className="pointer-events-none absolute left-2 text-muted-foreground"
+            aria-hidden="true"
+          />
+          <input
+            type="search"
+            value={keyword}
+            onChange={(event) => setKeyword(event.currentTarget.value)}
+            placeholder="Filter logs by keyword…"
+            aria-label="Search diagnostics logs"
+            className="w-full rounded-[var(--desk-radius)] border border-border bg-background py-1 pl-7 pr-2 text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-primary"
+          />
+        </div>
+
+        <select
+          aria-label="Log tail size"
+          value={String(tailSize)}
+          onChange={(event) => {
+            const next = Number(event.currentTarget.value);
+            if (next === 50 || next === 200 || next === 500) {
+              setTailSize(next);
+            }
+          }}
+          className="rounded-[var(--desk-radius)] border border-border bg-background px-2 py-1 text-xs text-foreground outline-none focus:border-primary"
+        >
+          {TAIL_SIZE_OPTIONS.map((size) => (
+            <option key={size} value={String(size)}>
+              Last {size} lines
+            </option>
+          ))}
+        </select>
+      </div>
+
+      {/* Secondary Controls Row */}
+      <div className="flex flex-wrap items-center gap-2">
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          onClick={() => void refresh()}
+          disabled={loading}
+        >
+          <RefreshCw
+            size={13}
+            className={`mr-1.5 ${loading ? "animate-spin" : ""}`}
+            aria-hidden="true"
+          />
           {loading ? "Refreshing..." : "Refresh"}
         </Button>
+
+        <label className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--desk-radius)] border border-border bg-background px-2.5 py-1.5 text-xs text-foreground">
+          <input
+            type="checkbox"
+            checked={autoRefresh}
+            onChange={(event) => setAutoRefresh(event.currentTarget.checked)}
+            className="rounded border-border"
+          />
+          <span>Auto-refresh (3s)</span>
+        </label>
+
+        <label
+          className="inline-flex cursor-pointer items-center gap-1.5 rounded-[var(--desk-radius)] border border-border bg-background px-2.5 py-1.5 text-xs text-foreground"
+          title="Logs strictly (op, duration_ms, status) metadata — zero payloads, prose, or headers."
+        >
+          <input
+            type="checkbox"
+            checked={verboseTiming}
+            onChange={(event) => {
+              const next = event.currentTarget.checked;
+              setVerboseTiming(next);
+              writeVerboseTimingEnabled(next);
+            }}
+            className="rounded border-border"
+          />
+          <span>Verbose IPC/Sync timing</span>
+        </label>
+
         <Button type="button" variant="outline" size="sm" onClick={() => void copySanitizedLogs()}>
           <Copy size={13} className="mr-1.5" aria-hidden="true" />
           Copy Sanitized Logs
         </Button>
+
         <Button
           type="button"
           variant="outline"
@@ -273,7 +479,9 @@ export function DiagnosticsSection() {
               />
             </label>
             <label className="block space-y-1">
-              <span className="block text-[11px] font-medium text-muted-foreground">What happened</span>
+              <span className="block text-[11px] font-medium text-muted-foreground">
+                What happened
+              </span>
               <textarea
                 rows={2}
                 value={issueSummary}
@@ -283,7 +491,9 @@ export function DiagnosticsSection() {
               />
             </label>
             <label className="block space-y-1">
-              <span className="block text-[11px] font-medium text-muted-foreground">Steps to reproduce</span>
+              <span className="block text-[11px] font-medium text-muted-foreground">
+                Steps to reproduce
+              </span>
               <textarea
                 rows={2}
                 value={issueSteps}
@@ -294,7 +504,9 @@ export function DiagnosticsSection() {
             </label>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <label className="block space-y-1">
-                <span className="block text-[11px] font-medium text-muted-foreground">Expected</span>
+                <span className="block text-[11px] font-medium text-muted-foreground">
+                  Expected
+                </span>
                 <input
                   value={issueExpected}
                   onChange={(event) => setIssueExpected(event.currentTarget.value)}
@@ -313,9 +525,23 @@ export function DiagnosticsSection() {
               </label>
             </div>
             <div className="flex flex-wrap items-center gap-2 pt-1">
-              <Button type="button" size="sm" variant="outline" onClick={() => void copyIssueMarkdown()}>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void copyIssueMarkdown()}
+              >
                 <Copy size={13} className="mr-1.5" aria-hidden="true" />
                 Copy Issue Markdown
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => void exportIssueMarkdown()}
+              >
+                <Download size={13} className="mr-1.5" aria-hidden="true" />
+                Export .md
               </Button>
               <Button type="button" size="sm" onClick={handToAgentDrawer}>
                 <Bot size={13} className="mr-1.5" aria-hidden="true" />
@@ -337,7 +563,7 @@ export function DiagnosticsSection() {
           <p className="text-muted-foreground">No log entries yet.</p>
         ) : visibleEntries.length === 0 ? (
           <p className="text-muted-foreground">
-            No {levelFilter} log entries in the last {lines.length} lines.
+            No matching log entries in the last {lines.length} lines.
           </p>
         ) : (
           visibleEntries.map((entry) => (

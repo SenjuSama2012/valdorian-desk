@@ -5,6 +5,15 @@ export type LogLevelFilter = "ALL" | LogLevel;
 export type DeskLogEntry = {
   line: string;
   level: LogLevel;
+  category: string;
+};
+
+export type SystemHealthSummary = {
+  appLock: "enabled" | "disabled" | "unknown";
+  sync: "active" | "paused" | "disabled" | "unknown";
+  mcp: "ok" | "error" | "unknown";
+  hermesAgentsConfigured: number;
+  recentErrors: number;
 };
 
 export type IssueReportInput = {
@@ -17,12 +26,13 @@ export type IssueReportInput = {
   logPath: string;
   lines: readonly string[];
   userAgent?: string;
+  health?: SystemHealthSummary;
 };
 
 export const MAX_ISSUE_LOG_LINES = 80;
 export const MAX_ISSUE_LOG_CHARS = 16_384;
 
-const LEVEL_LINE_PATTERN = /^\S+\s+\[(INFO|WARN|WARNING|ERROR|ERR)\]/i;
+const LEVEL_LINE_PATTERN = /^\S+\s+\[(INFO|WARN|WARNING|ERROR|ERR)\](?:\s+\[([^\]]+)\])?/i;
 
 // 1. OS home paths (Linux, macOS, Windows, and JSON/Rust-escaped C:\\Users\\...)
 const HOME_PATH_RE =
@@ -109,6 +119,7 @@ function escapeDetailsClose(text: string): string {
 
 export function parseDeskLogEntries(lines: readonly string[]): DeskLogEntry[] {
   let currentLevel: LogLevel = "INFO";
+  let currentCategory = "general";
   return lines.map((line) => {
     const match = LEVEL_LINE_PATTERN.exec(line);
     if (match?.[1]) {
@@ -120,19 +131,50 @@ export function parseDeskLogEntries(lines: readonly string[]): DeskLogEntry[] {
       } else {
         currentLevel = "INFO";
       }
+      const rawCategory = match[2]?.trim();
+      currentCategory = rawCategory && rawCategory.length > 0 ? rawCategory : "general";
     }
-    return { line, level: currentLevel };
+    return { line, level: currentLevel, category: currentCategory };
   });
 }
+
+export function extractLogCategories(entries: readonly DeskLogEntry[]): string[] {
+  const categories = new Set<string>();
+  for (const entry of entries) {
+    if (entry.category.trim().length > 0) {
+      categories.add(entry.category);
+    }
+  }
+  return Array.from(categories).sort((a, b) => a.localeCompare(b));
+}
+
+export type DeskLogFilterOptions = {
+  category?: string;
+  keyword?: string;
+};
 
 export function filterDeskLogEntries<T extends DeskLogEntry>(
   entries: readonly T[],
   filter: LogLevelFilter,
+  options?: DeskLogFilterOptions,
 ): T[] {
-  if (filter === "ALL") {
+  const category = options?.category && options.category !== "ALL" ? options.category : null;
+  const keyword = options?.keyword ? options.keyword.trim().toLowerCase() : "";
+  if (filter === "ALL" && category === null && keyword.length === 0) {
     return [...entries];
   }
-  return entries.filter((entry) => entry.level === filter);
+  return entries.filter((entry) => {
+    if (filter !== "ALL" && entry.level !== filter) {
+      return false;
+    }
+    if (category !== null && entry.category !== category) {
+      return false;
+    }
+    if (keyword.length > 0 && !entry.line.toLowerCase().includes(keyword)) {
+      return false;
+    }
+    return true;
+  });
 }
 
 export function formatLogsAsMarkdown(logPath: string, lines: readonly string[]): string {
@@ -182,6 +224,18 @@ export function formatIssueReportMarkdown(input: IssueReportInput): string {
   logBody = escapeDetailsClose(logBody);
   const fence = safeFence(logBody);
 
+  const healthSection: string[] = input.health
+    ? [
+        "",
+        "## System Health",
+        `- **App lock:** ${sanitizeDiagnosticsText(input.health.appLock)}`,
+        `- **Sync:** ${sanitizeDiagnosticsText(input.health.sync)}`,
+        `- **Desk MCP:** ${sanitizeDiagnosticsText(input.health.mcp)}`,
+        `- **Hermes agents configured:** ${Math.max(0, Math.floor(input.health.hermesAgentsConfigured))}`,
+        `- **Recent unread errors:** ${Math.max(0, Math.floor(input.health.recentErrors))}`,
+      ]
+    : [];
+
   return [
     `# ${title}`,
     "",
@@ -200,6 +254,7 @@ export function formatIssueReportMarkdown(input: IssueReportInput): string {
     `- **Runtime:** ${userAgent}`,
     `- **Log file:** \`${safePath}\``,
     `- **Captured:** ${new Date().toISOString()}`,
+    ...healthSection,
     "",
     "<details>",
     "<summary>Sanitized Diagnostics</summary>",

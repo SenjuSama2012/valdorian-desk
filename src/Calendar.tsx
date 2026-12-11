@@ -1,25 +1,33 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  AlertTriangle,
   Bot,
   Calendar1,
   CalendarDays,
   CalendarRange,
   Check,
+  ChevronDown,
   ChevronLeft,
   ChevronRight,
   Clock,
   ExternalLink,
+  Inbox,
   PanelRightClose,
   PanelRightOpen,
   Pencil,
   Plus,
   RefreshCw,
+  Sparkles,
   Trash2,
   X,
 } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router";
 import { useDeskToast } from "@/components/ui/toast";
-import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
+import {
+  DISMISS_PRIORITY,
+  useDismissLayer,
+  useHasBlockingModal,
+} from "@/hooks/use-global-shortcuts";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { FactionCorners, FactionSeal, isCustodesSkin } from "./faction/FactionSeam";
 import { useLook } from "./look";
@@ -33,6 +41,7 @@ import {
   useDesk,
   errorMessage,
   type BoardCard,
+  type BoardRecord,
   type CalendarEvent,
 } from "./desk";
 import {
@@ -45,6 +54,7 @@ import {
 import {
   WEEKDAYS,
   addDays,
+  buildPlanTodayPrompt,
   filterCalendarItems,
   formatCalendarMasthead,
   formatDayInspectorHeading,
@@ -55,6 +65,8 @@ import {
   monthGridDays,
   parseCardDragId,
   parseIsoDate,
+  selectOverdueCards,
+  selectUnscheduledCards,
   sortDayItems,
   weekGridDays,
   type CalendarEventKind,
@@ -97,22 +109,31 @@ export function Calendar() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { pushToast } = useDeskToast();
   const openAgentDrawer = useOpenAgentDrawer();
+  const hasBlockingModal = useHasBlockingModal();
 
   const [now, setNow] = useState(() => new Date());
   const today = isoDate(now);
+  const tomorrow = isoDate(addDays(now, 1));
   const currentMinuteOfDay = now.getHours() * 60 + now.getMinutes();
 
   const [cursor, setCursor] = useState(() => new Date());
+  const [miniMonthCursor, setMiniMonthCursor] = useState(() => new Date());
   const [selected, setSelected] = useState(() => isoDate(new Date()));
   const [view, setView] = useState<CalendarView>("month");
   const [layer, setLayer] = useState<CalendarLayerFilter>("all");
   const [inspectorOpen, setInspectorOpen] = useState(true);
+  const [trayOpen, setTrayOpen] = useState(false);
+  const [trayBoardFilter, setTrayBoardFilter] = useState<number | "all">("all");
+  const [overdueOpen, setOverdueOpen] = useState(false);
+  const [movingOverdue, setMovingOverdue] = useState(false);
 
   const [dateStyle] = useState<DateStyle>(() => readDateStyle());
   const [military] = useState(() => readMilitaryTime());
 
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [cards, setCards] = useState<BoardCard[]>([]);
+  const [boards, setBoards] = useState<BoardRecord[]>([]);
+  const [allBoardCards, setAllBoardCards] = useState<BoardCard[]>([]);
   const [queuedCards, setQueuedCards] = useState<BoardCard[]>([]);
   const [error, setError] = useState<string | null>(null);
 
@@ -145,15 +166,21 @@ export function Calendar() {
   }, []);
 
   const loadAll = useCallback(async () => {
-    const [nextEvents, nextCards, nextQueued] = await Promise.all([
+    const [nextEvents, nextCards, nextQueued, nextBoards] = await Promise.all([
       desk.listCalendarEvents(),
       desk.listDatedBoardCards(),
       desk.listQueuedDiabloCards(),
+      desk.listBoards(),
     ]);
+    const boardCardLists = await Promise.all(
+      nextBoards.map((board) => desk.listBoardCards(board.id).catch((): BoardCard[] => [])),
+    );
     setEvents(nextEvents);
     setCards(nextCards);
     setQueuedCards(nextQueued);
-  }, []);
+    setBoards(nextBoards);
+    setAllBoardCards(boardCardLists.flat());
+  }, [desk]);
 
   useEffect(() => {
     void loadAll().catch((err: unknown) => setError(errorMessage(err)));
@@ -339,7 +366,8 @@ export function Calendar() {
   }
 
   async function placeCard(id: number, day: string, hour: number | null | undefined) {
-    const card = cards.find((item) => item.id === id);
+    const card =
+      cards.find((item) => item.id === id) ?? allBoardCards.find((item) => item.id === id);
     if (!card) {
       return;
     }
@@ -349,13 +377,17 @@ export function Calendar() {
         : hour === null
           ? null
           : `${String(hour).padStart(2, "0")}:00`;
+    const needsPromote = card.card_type !== "advanced";
     const dateChanged = card.card_date !== day;
     const timeChanged = hour !== undefined && card.at_time !== nextAt;
-    if (!dateChanged && !timeChanged) {
+    if (!needsPromote && !dateChanged && !timeChanged) {
       return;
     }
     setError(null);
     try {
+      if (needsPromote) {
+        await desk.setBoardCardType(id, "advanced");
+      }
       if (dateChanged) {
         await desk.setBoardCardDate(id, day);
       }
@@ -366,12 +398,35 @@ export function Calendar() {
       setError(errorMessage(err));
     } finally {
       try {
-        const [nextCards, nextQueued] = await Promise.all([
-          desk.listDatedBoardCards(),
-          desk.listQueuedDiabloCards(),
-        ]);
-        setCards(nextCards);
-        setQueuedCards(nextQueued);
+        await loadAll();
+      } catch {
+        // Keep existing error banner if reload also fails.
+      }
+    }
+  }
+
+  async function moveAllOverdueToToday(batch: readonly BoardCard[]) {
+    if (batch.length === 0 || movingOverdue) {
+      return;
+    }
+    setMovingOverdue(true);
+    setError(null);
+    let moved = 0;
+    try {
+      for (const card of batch) {
+        await desk.setBoardCardDate(card.id, today);
+        moved += 1;
+      }
+      pushToast(
+        `Moved ${moved} overdue card${moved === 1 ? "" : "s"} to Today.`,
+        "success",
+      );
+    } catch (err: unknown) {
+      setError(errorMessage(err));
+    } finally {
+      setMovingOverdue(false);
+      try {
+        await loadAll();
       } catch {
         // Keep existing error banner if reload also fails.
       }
@@ -436,7 +491,13 @@ export function Calendar() {
   // Calendar keyboard shortcuts (T = Today, M/W/D = view, ArrowLeft/ArrowRight = step period)
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (event.ctrlKey || event.metaKey || event.altKey || confirm !== null) {
+      if (
+        event.ctrlKey ||
+        event.metaKey ||
+        event.altKey ||
+        confirm !== null ||
+        hasBlockingModal()
+      ) {
         return;
       }
       const target = event.target;
@@ -474,12 +535,17 @@ export function Calendar() {
   });
 
   const monthDays = monthGridDays(cursor);
+  const miniMonthDays = monthGridDays(miniMonthCursor);
   const weekDays = weekGridDays(cursor);
   const masthead = formatCalendarMasthead(view, cursor, selected, weekDays);
   const periodLabel = `${masthead.primary} ${masthead.secondary}`.trim();
   const inspectorHeading = formatDayInspectorHeading(selected);
 
   const selectedDayItems = sortDayItems(filterCalendarItems(events, cards, selected, layer));
+  const todayItems = sortDayItems(filterCalendarItems(events, cards, today, "all"));
+  const overdueCards = selectOverdueCards(cards, today);
+  const allUnscheduledCards = selectUnscheduledCards(allBoardCards, "all");
+  const unscheduledCards = selectUnscheduledCards(allBoardCards, trayBoardFilter);
   const timelineDays = view === "week" ? weekDays : [parseIsoDate(selected) ?? cursor];
 
   function renderPill(item: CalendarItem) {
@@ -676,6 +742,20 @@ export function Calendar() {
         <div className="flex flex-wrap items-center gap-3">
           <button
             type="button"
+            aria-expanded={trayOpen}
+            className={`inline-flex items-center gap-1.5 rounded border px-2.5 py-1 font-medium transition-colors ${
+              trayOpen
+                ? "border-primary/50 bg-primary/10 text-primary"
+                : "border-border bg-background text-foreground hover:bg-accent"
+            }`}
+            onClick={() => setTrayOpen((open) => !open)}
+          >
+            <Inbox size={12} strokeWidth={1.5} aria-hidden="true" />
+            Unscheduled ({allUnscheduledCards.length})
+          </button>
+
+          <button
+            type="button"
             disabled={syncingQueued}
             className="inline-flex items-center gap-1.5 rounded border border-border bg-background px-2.5 py-1 font-medium text-foreground hover:bg-accent disabled:opacity-50"
             onClick={handleSyncClick}
@@ -706,17 +786,100 @@ export function Calendar() {
           </label>
         </div>
 
-        <button
-          type="button"
-          className="inline-flex items-center gap-1.5 rounded border border-primary/40 bg-primary/10 px-2.5 py-1 font-medium text-primary hover:bg-primary/15"
-          onClick={() =>
-            openAgentDrawer(`Calendar (${formatStoredDate(selected, dateStyle)}): `)
-          }
-        >
-          <Bot size={13} strokeWidth={1.5} aria-hidden="true" />
-          Ask Diablo
-        </button>
+        <div className="flex items-center gap-1.5">
+          <button
+            type="button"
+            className="inline-flex items-center gap-1.5 rounded border border-border bg-background px-2.5 py-1 font-medium text-foreground hover:bg-accent"
+            onClick={() =>
+              openAgentDrawer(buildPlanTodayPrompt(today, todayItems, overdueCards))
+            }
+          >
+            <Sparkles size={13} strokeWidth={1.5} aria-hidden="true" />
+            Plan Today
+          </button>
+          <button
+            type="button"
+            className="inline-flex items-center gap-1.5 rounded border border-primary/40 bg-primary/10 px-2.5 py-1 font-medium text-primary hover:bg-primary/15"
+            onClick={() =>
+              openAgentDrawer(`Calendar (${formatStoredDate(selected, dateStyle)}): `)
+            }
+          >
+            <Bot size={13} strokeWidth={1.5} aria-hidden="true" />
+            Ask Diablo
+          </button>
+        </div>
       </div>
+
+      {/* Collapsible Overdue Dated Cards Strip */}
+      {overdueCards.length > 0 ? (
+        <div className="border-b border-[var(--desk-warn)]/35 bg-[var(--desk-warn)]/10 px-4 py-1.5 text-[11px]">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <button
+              type="button"
+              aria-expanded={overdueOpen}
+              onClick={() => setOverdueOpen((open) => !open)}
+              className="inline-flex items-center gap-1.5 font-medium text-[var(--desk-warn)] hover:underline"
+            >
+              {overdueOpen ? (
+                <ChevronDown size={13} aria-hidden="true" />
+              ) : (
+                <ChevronRight size={13} aria-hidden="true" />
+              )}
+              <AlertTriangle size={12} aria-hidden="true" />
+              <span>
+                Overdue ({overdueCards.length} dated board card
+                {overdueCards.length === 1 ? "" : "s"})
+              </span>
+            </button>
+            <button
+              type="button"
+              disabled={movingOverdue}
+              onClick={() => void moveAllOverdueToToday(overdueCards)}
+              className="rounded border border-[var(--desk-warn)]/40 bg-background px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-accent disabled:opacity-50"
+            >
+              {movingOverdue ? "Moving…" : "Move All to Today"}
+            </button>
+          </div>
+          {overdueOpen ? (
+            <ul className="mt-2 max-h-36 space-y-1 overflow-y-auto pr-1">
+              {overdueCards.map((card) => (
+                <li
+                  key={`overdue-${card.id}`}
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/70 bg-background/90 px-2 py-1"
+                >
+                  <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                    <span className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
+                      {card.board_name}
+                    </span>
+                    {card.card_date ? (
+                      <span className="shrink-0 font-mono text-[10px] text-[var(--desk-warn)]">
+                        {formatStoredDate(card.card_date, dateStyle)}
+                      </span>
+                    ) : null}
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void navigate(`/boards?board=${card.board_id}&card=${card.id}`)
+                      }
+                      className="min-w-0 flex-1 truncate text-left font-medium text-foreground hover:underline"
+                    >
+                      {card.title}
+                    </button>
+                  </div>
+                  <button
+                    type="button"
+                    disabled={movingOverdue}
+                    onClick={() => void placeCard(card.id, today, undefined)}
+                    className="shrink-0 rounded border border-border bg-card px-2 py-0.5 text-[10px] font-medium text-foreground hover:bg-accent disabled:opacity-50"
+                  >
+                    Move to Today
+                  </button>
+                </li>
+              ))}
+            </ul>
+          ) : null}
+        </div>
+      ) : null}
 
       {error ? (
         <div
@@ -735,8 +898,110 @@ export function Calendar() {
         </div>
       ) : null}
 
-      {/* Main Split Stage: Calendar Grid + Collapsible Day Inspector */}
+      {/* Main Split Stage: Unscheduled Tray + Calendar Grid + Collapsible Day Inspector */}
       <div className="flex min-h-0 flex-1 overflow-hidden">
+        {/* Collapsible Unscheduled Board Cards Tray */}
+        {trayOpen ? (
+          <aside
+            aria-label="Unscheduled board cards"
+            className="flex w-[264px] shrink-0 flex-col overflow-hidden border-r border-border bg-card/70"
+          >
+            <header className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
+              <div className="min-w-0">
+                <h2 className="truncate text-xs font-semibold text-foreground">
+                  Unscheduled Cards
+                </h2>
+                <p className="text-[10px] text-muted-foreground">
+                  Drag onto a day/hour slot or schedule below
+                </p>
+              </div>
+              <button
+                type="button"
+                aria-label="Close unscheduled tray"
+                className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                onClick={() => setTrayOpen(false)}
+              >
+                <X size={14} strokeWidth={1.5} aria-hidden="true" />
+              </button>
+            </header>
+
+            <div className="border-b border-border px-3 py-2">
+              <select
+                aria-label="Filter unscheduled cards by board"
+                value={trayBoardFilter === "all" ? "all" : String(trayBoardFilter)}
+                onChange={(event) => {
+                  const val = event.currentTarget.value;
+                  if (val === "all") {
+                    setTrayBoardFilter("all");
+                  } else {
+                    const parsedId = Number(val);
+                    setTrayBoardFilter(Number.isInteger(parsedId) ? parsedId : "all");
+                  }
+                }}
+                className="w-full rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground outline-none focus:border-primary"
+              >
+                <option value="all">All boards ({allUnscheduledCards.length})</option>
+                {boards.map((board) => (
+                  <option key={board.id} value={String(board.id)}>
+                    {board.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+
+            <div className="min-h-0 flex-1 space-y-1.5 overflow-y-auto p-2.5">
+              {unscheduledCards.length === 0 ? (
+                <p className="rounded border border-dashed border-border bg-background/50 p-3 text-center text-[11px] text-muted-foreground">
+                  No unscheduled incomplete cards
+                  {trayBoardFilter !== "all" ? " on this board." : "."}
+                </p>
+              ) : (
+                unscheduledCards.map((card) => (
+                  <div
+                    key={`unscheduled-${card.id}`}
+                    draggable
+                    onDragStart={(event) => {
+                      event.dataTransfer.setData("text/plain", `card:${card.id}`);
+                      event.dataTransfer.effectAllowed = "move";
+                    }}
+                    className="cursor-grab space-y-1.5 rounded-[var(--desk-radius)] border border-border bg-background p-2 active:cursor-grabbing"
+                  >
+                    <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                      <span className="rounded bg-primary/15 px-1.5 py-0.5 font-medium text-primary">
+                        {card.board_name}
+                      </span>
+                      {card.priority !== null ? (
+                        <span className="font-mono font-semibold text-muted-foreground">
+                          #{card.priority}
+                        </span>
+                      ) : null}
+                    </div>
+                    <p className="line-clamp-2 text-[11px] font-medium leading-snug text-foreground">
+                      {card.title}
+                    </p>
+                    <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => void placeCard(card.id, today, undefined)}
+                        className="rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-medium text-foreground hover:bg-accent"
+                      >
+                        Today
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => void placeCard(card.id, tomorrow, undefined)}
+                        className="rounded border border-border bg-card px-1.5 py-0.5 text-[10px] font-medium text-foreground hover:bg-accent"
+                      >
+                        Tomorrow
+                      </button>
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+          </aside>
+        ) : null}
+
         {/* Left: Active Calendar View */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           {view === "month" ? (
@@ -1014,6 +1279,107 @@ export function Calendar() {
                 <X size={15} strokeWidth={1.5} aria-hidden="true" />
               </button>
             </header>
+
+            {/* Compact Mini-Month Jump */}
+            <div className="border-b border-border bg-card/60 px-3 py-2.5">
+              <div className="mb-1.5 flex items-center justify-between gap-1">
+                <span className="text-[11px] font-semibold text-foreground">
+                  {miniMonthCursor.toLocaleDateString("en-US", {
+                    month: "long",
+                    year: "numeric",
+                  })}
+                </span>
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    aria-label="Previous mini-month"
+                    onClick={() =>
+                      setMiniMonthCursor(
+                        new Date(
+                          miniMonthCursor.getFullYear(),
+                          miniMonthCursor.getMonth() - 1,
+                          1,
+                        ),
+                      )
+                    }
+                    className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+                  >
+                    <ChevronLeft size={13} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Jump mini-month to today"
+                    onClick={() => {
+                      const current = new Date();
+                      setMiniMonthCursor(current);
+                      selectDay(isoDate(current), { openInspector: true });
+                    }}
+                    className="rounded px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+                  >
+                    Today
+                  </button>
+                  <button
+                    type="button"
+                    aria-label="Next mini-month"
+                    onClick={() =>
+                      setMiniMonthCursor(
+                        new Date(
+                          miniMonthCursor.getFullYear(),
+                          miniMonthCursor.getMonth() + 1,
+                          1,
+                        ),
+                      )
+                    }
+                    className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+                  >
+                    <ChevronRight size={13} aria-hidden="true" />
+                  </button>
+                </div>
+              </div>
+              <div
+                className="grid grid-cols-7 text-center text-[10px] font-medium text-muted-foreground"
+                aria-hidden="true"
+              >
+                {WEEKDAYS.map((wd) => (
+                  <div key={`mini-wd-${wd}`} className="py-0.5">
+                    {wd.slice(0, 1)}
+                  </div>
+                ))}
+              </div>
+              <div className="grid grid-cols-7 gap-0.5 text-center">
+                {miniMonthDays.map((date) => {
+                  const day = isoDate(date);
+                  const inMiniMonth = date.getMonth() === miniMonthCursor.getMonth();
+                  const isToday = day === today;
+                  const isSelected = day === selected;
+                  return (
+                    <button
+                      key={`mini-${day}`}
+                      type="button"
+                      aria-label={`Jump to ${formatStoredDate(day, dateStyle)}`}
+                      aria-current={isSelected ? "date" : undefined}
+                      onClick={() => {
+                        selectDay(day, { openInspector: true });
+                        if (!inMiniMonth) {
+                          setMiniMonthCursor(new Date(date.getFullYear(), date.getMonth(), 1));
+                        }
+                      }}
+                      className={`h-6 rounded text-[10px] transition-colors ${
+                        isSelected
+                          ? "bg-primary font-semibold text-primary-foreground"
+                          : isToday
+                            ? "border border-primary/60 font-semibold text-primary hover:bg-accent"
+                            : inMiniMonth
+                              ? "text-foreground hover:bg-accent"
+                              : "text-muted-foreground/50 hover:bg-accent/60"
+                      }`}
+                    >
+                      {date.getDate()}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
 
             {/* Unified Quick-Add Composer */}
             <form

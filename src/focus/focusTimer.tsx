@@ -11,7 +11,14 @@ import {
 import { useDeskToast } from "@/components/ui/toast";
 import { isoDate } from "../calendar/calendarModel";
 import {
+  getStoredChimeId,
+  playCompletionChime,
+  setStoredChimeId,
+  type ChimeId,
+} from "./chimes";
+import {
   clampGoalMinutes,
+  focusModeOption,
   isFocusMode,
   readDailyFocusLog,
   recordCompletedSitting,
@@ -22,11 +29,20 @@ import {
 
 const LEGACY_TIMER_END_KEY = "desk-focus-timer-end";
 const TIMER_STATE_KEY = "desk-focus-timer-state";
-const CHIME_KEY = "desk-focus-chime";
+const AUTO_CYCLE_KEY = "valdorian.focus.autoCyclePomodoro.v1";
+const ZEN_LOCK_KEY = "valdorian.focus.zenLock.v1";
+const SHORT_BREAK_MINUTES = 5;
+const LONG_BREAK_MINUTES = 15;
+export const POMODORO_ROUNDS_PER_CYCLE = 4;
+
+export type TimerKind = "countdown" | "stopwatch";
 
 type StoredTimerState = {
+  timerKind: TimerKind;
   endAt: number | null;
   pausedRemaining: number | null;
+  startedAt: number | null;
+  pausedElapsed: number | null;
   totalSec: number;
   mode: FocusMode;
 };
@@ -34,14 +50,26 @@ type StoredTimerState = {
 export type FocusTimerControlsValue = {
   running: boolean;
   paused: boolean;
+  timerKind: TimerKind;
   totalSec: number;
   mode: FocusMode;
   pulsing: boolean;
+  chimeId: ChimeId;
   chimeEnabled: boolean;
+  autoCyclePomodoro: boolean;
+  pomodoroRound: number;
+  zenLockEnabled: boolean;
   dailyLog: DailyFocusLog;
   startMinutes: (minutes: number, modeOverride?: FocusMode) => void;
+  startStopwatch: (modeOverride?: FocusMode) => void;
+  stopAndLog: () => void;
+  toggleStartPause: () => void;
   setMode: (mode: FocusMode) => void;
+  setTimerKind: (kind: TimerKind) => void;
+  setChimeId: (id: ChimeId) => void;
   setChimeEnabled: (enabled: boolean) => void;
+  setAutoCyclePomodoro: (enabled: boolean) => void;
+  setZenLockEnabled: (enabled: boolean) => void;
   setGoalMinutes: (minutes: number) => void;
   pause: () => void;
   resume: () => void;
@@ -51,6 +79,7 @@ export type FocusTimerControlsValue = {
 
 export type FocusTimerValue = FocusTimerControlsValue & {
   remainingSec: number;
+  elapsedSec: number;
 };
 
 const FocusTimerControlContext = createContext<FocusTimerControlsValue | null>(null);
@@ -58,24 +87,39 @@ const FocusTimerClockContext = createContext<number | null>(null);
 
 export function formatCountdown(seconds: number): string {
   const clamped = Math.max(0, Math.floor(seconds));
-  const mins = Math.floor(clamped / 60);
+  const hrs = Math.floor(clamped / 3600);
+  const mins = Math.floor((clamped % 3600) / 60);
   const secs = clamped % 60;
+  if (hrs > 0) {
+    return `${hrs}:${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
+  }
   return `${String(mins).padStart(2, "0")}:${String(secs).padStart(2, "0")}`;
 }
 
-function readChimePref(): boolean {
+function readBoolPref(key: string, fallback: boolean): boolean {
   try {
-    const raw = localStorage.getItem(CHIME_KEY);
-    return raw === null ? true : raw !== "off";
+    const raw = localStorage.getItem(key);
+    return raw === null ? fallback : raw === "1";
   } catch {
-    return true;
+    return fallback;
+  }
+}
+
+function writeBoolPref(key: string, value: boolean): void {
+  try {
+    localStorage.setItem(key, value ? "1" : "0");
+  } catch {
+    // Ignore storage errors
   }
 }
 
 function readStoredTimerState(): StoredTimerState {
   const empty: StoredTimerState = {
+    timerKind: "countdown",
     endAt: null,
     pausedRemaining: null,
+    startedAt: null,
+    pausedElapsed: null,
     totalSec: 25 * 60,
     mode: "deep-work",
   };
@@ -89,11 +133,46 @@ function readStoredTimerState(): StoredTimerState {
     if (typeof parsed !== "object" || parsed === null) {
       return empty;
     }
+    const rawKind = Reflect.get(parsed, "timerKind");
+    const timerKind: TimerKind = rawKind === "stopwatch" ? "stopwatch" : "countdown";
     const rawEnd = Reflect.get(parsed, "endAt");
     const rawPaused = Reflect.get(parsed, "pausedRemaining");
+    const rawStarted = Reflect.get(parsed, "startedAt");
+    const rawPausedElapsed = Reflect.get(parsed, "pausedElapsed");
     const rawTotal = Reflect.get(parsed, "totalSec");
     const rawMode = Reflect.get(parsed, "mode");
     const mode: FocusMode = isFocusMode(rawMode) ? rawMode : "deep-work";
+
+    if (timerKind === "stopwatch") {
+      if (typeof rawStarted === "number" && Number.isFinite(rawStarted) && rawStarted <= Date.now()) {
+        return {
+          timerKind: "stopwatch",
+          endAt: null,
+          pausedRemaining: null,
+          startedAt: rawStarted,
+          pausedElapsed: null,
+          totalSec: 1,
+          mode,
+        };
+      }
+      if (
+        typeof rawPausedElapsed === "number" &&
+        Number.isFinite(rawPausedElapsed) &&
+        rawPausedElapsed > 0
+      ) {
+        return {
+          timerKind: "stopwatch",
+          endAt: null,
+          pausedRemaining: null,
+          startedAt: null,
+          pausedElapsed: Math.floor(rawPausedElapsed),
+          totalSec: 1,
+          mode,
+        };
+      }
+      localStorage.removeItem(TIMER_STATE_KEY);
+      return { ...empty, timerKind: "stopwatch", mode };
+    }
 
     if (typeof rawEnd === "number" && Number.isFinite(rawEnd) && rawEnd > Date.now()) {
       const rem = Math.max(1, Math.ceil((rawEnd - Date.now()) / 1000));
@@ -101,7 +180,15 @@ function readStoredTimerState(): StoredTimerState {
         typeof rawTotal === "number" && Number.isFinite(rawTotal)
           ? Math.max(rem, Math.round(rawTotal), 1)
           : rem;
-      return { endAt: rawEnd, pausedRemaining: null, totalSec: total, mode };
+      return {
+        timerKind: "countdown",
+        endAt: rawEnd,
+        pausedRemaining: null,
+        startedAt: null,
+        pausedElapsed: null,
+        totalSec: total,
+        mode,
+      };
     }
     if (typeof rawPaused === "number" && Number.isFinite(rawPaused) && rawPaused > 0) {
       const rem = Math.max(1, Math.round(rawPaused));
@@ -109,7 +196,15 @@ function readStoredTimerState(): StoredTimerState {
         typeof rawTotal === "number" && Number.isFinite(rawTotal)
           ? Math.max(rem, Math.round(rawTotal), 1)
           : rem;
-      return { endAt: null, pausedRemaining: rem, totalSec: total, mode };
+      return {
+        timerKind: "countdown",
+        endAt: null,
+        pausedRemaining: rem,
+        startedAt: null,
+        pausedElapsed: null,
+        totalSec: total,
+        mode,
+      };
     }
     localStorage.removeItem(TIMER_STATE_KEY);
     return { ...empty, mode };
@@ -121,7 +216,13 @@ function readStoredTimerState(): StoredTimerState {
 function persistTimerState(state: StoredTimerState | null): void {
   try {
     localStorage.removeItem(LEGACY_TIMER_END_KEY);
-    if (!state || (state.endAt === null && state.pausedRemaining === null)) {
+    if (
+      !state ||
+      (state.endAt === null &&
+        state.pausedRemaining === null &&
+        state.startedAt === null &&
+        state.pausedElapsed === null)
+    ) {
       localStorage.removeItem(TIMER_STATE_KEY);
       return;
     }
@@ -131,65 +232,55 @@ function persistTimerState(state: StoredTimerState | null): void {
   }
 }
 
-function playCompletionChime(): void {
-  try {
-    const AudioCtx = window.AudioContext;
-    if (typeof AudioCtx !== "function") {
-      return;
-    }
-    const ctx = new AudioCtx();
-    const now = ctx.currentTime;
-
-    const gain = ctx.createGain();
-    gain.gain.setValueAtTime(0.0001, now);
-    gain.gain.exponentialRampToValueAtTime(0.14, now + 0.03);
-    gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.9);
-    gain.connect(ctx.destination);
-
-    const osc1 = ctx.createOscillator();
-    osc1.type = "sine";
-    osc1.frequency.setValueAtTime(523.25, now); // C5
-    osc1.connect(gain);
-    osc1.start(now);
-    osc1.stop(now + 0.35);
-
-    const osc2 = ctx.createOscillator();
-    osc2.type = "sine";
-    osc2.frequency.setValueAtTime(659.25, now + 0.22); // E5
-    osc2.connect(gain);
-    osc2.start(now + 0.22);
-    osc2.stop(now + 0.9);
-    osc2.onended = () => {
-      void ctx.close().catch(() => undefined);
-    };
-  } catch {
-    // AudioContext unavailable or blocked
-  }
-}
-
 export function FocusTimerProvider({ children }: { children: ReactNode }) {
   const { pushToast } = useDeskToast();
   const initial = useMemo(() => readStoredTimerState(), []);
 
+  const [timerKind, setTimerKindState] = useState<TimerKind>(initial.timerKind);
   const [endAt, setEndAt] = useState<number | null>(initial.endAt);
   const [pausedRemaining, setPausedRemaining] = useState<number | null>(initial.pausedRemaining);
+  const [startedAt, setStartedAt] = useState<number | null>(initial.startedAt);
+  const [pausedElapsed, setPausedElapsed] = useState<number | null>(initial.pausedElapsed);
   const [totalSec, setTotalSec] = useState<number>(initial.totalSec);
   const [mode, setModeState] = useState<FocusMode>(initial.mode);
   const [now, setNow] = useState<number>(() => Date.now());
   const [pulsing, setPulsing] = useState(false);
-  const [chimeEnabled, setChimeEnabledState] = useState<boolean>(() => readChimePref());
+  const [chimeId, setChimeIdState] = useState<ChimeId>(() => getStoredChimeId());
+  const [autoCyclePomodoro, setAutoCyclePomodoroState] = useState<boolean>(() =>
+    readBoolPref(AUTO_CYCLE_KEY, false),
+  );
+  const [pomodoroRound, setPomodoroRound] = useState<number>(1);
+  const [zenLockEnabled, setZenLockEnabledState] = useState<boolean>(() =>
+    readBoolPref(ZEN_LOCK_KEY, false),
+  );
   const [dailyLog, setDailyLog] = useState<DailyFocusLog>(() =>
     readDailyFocusLog(isoDate(new Date())),
   );
 
   const notifyRef = useRef(pushToast);
   notifyRef.current = pushToast;
-  const chimeRef = useRef(chimeEnabled);
-  chimeRef.current = chimeEnabled;
+  const chimeIdRef = useRef(chimeId);
+  chimeIdRef.current = chimeId;
   const modeRef = useRef(mode);
   modeRef.current = mode;
   const totalSecRef = useRef(totalSec);
   totalSecRef.current = totalSec;
+  const autoCycleRef = useRef(autoCyclePomodoro);
+  autoCycleRef.current = autoCyclePomodoro;
+  const pomodoroRoundRef = useRef(pomodoroRound);
+  pomodoroRoundRef.current = pomodoroRound;
+  const pomodoroFocusModeRef = useRef<FocusMode>(
+    initial.mode === "break" ? "deep-work" : initial.mode,
+  );
+  const pomodoroFocusMinutesRef = useRef<number>(
+    Math.max(1, Math.round(initial.totalSec / 60)) || 25,
+  );
+  const timerKindRef = useRef(timerKind);
+  timerKindRef.current = timerKind;
+  const startedAtRef = useRef(startedAt);
+  startedAtRef.current = startedAt;
+  const pausedElapsedRef = useRef(pausedElapsed);
+  pausedElapsedRef.current = pausedElapsed;
 
   // Midnight rollover check every 60s so dailyLog resets cleanly if app stays open overnight
   useEffect(() => {
@@ -207,6 +298,7 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
     return () => window.clearInterval(id);
   }, []);
 
+  // Countdown tick & completion (including Auto-Cycling Pomodoro)
   useEffect(() => {
     if (endAt === null) {
       return;
@@ -215,58 +307,224 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
       const current = Date.now();
       setNow(current);
       if (current >= endAt) {
-        setEndAt(null);
-        setPulsing(true);
-        persistTimerState(null);
-
-        const today = isoDate(new Date());
+        const finishedMode = modeRef.current;
         const mins = Math.max(1, Math.round(totalSecRef.current / 60));
+        const today = isoDate(new Date());
+
         setDailyLog((prev) => {
-          const updated = recordCompletedSitting(prev, today, modeRef.current, mins);
+          const updated = recordCompletedSitting(prev, today, finishedMode, mins);
           writeDailyFocusLog(updated);
           return updated;
         });
 
-        if (chimeRef.current) {
-          playCompletionChime();
+        playCompletionChime(chimeIdRef.current);
+
+        if (autoCycleRef.current) {
+          if (finishedMode !== "break") {
+            const round = pomodoroRoundRef.current;
+            const isLongBreak = round >= POMODORO_ROUNDS_PER_CYCLE;
+            const breakMinutes = isLongBreak ? LONG_BREAK_MINUTES : SHORT_BREAK_MINUTES;
+            const breakSec = breakMinutes * 60;
+            const nextTarget = current + breakSec * 1000;
+            setModeState("break");
+            modeRef.current = "break";
+            setTotalSec(breakSec);
+            totalSecRef.current = breakSec;
+            setEndAt(nextTarget);
+            setPausedRemaining(null);
+            setPulsing(false);
+            persistTimerState({
+              timerKind: "countdown",
+              endAt: nextTarget,
+              pausedRemaining: null,
+              startedAt: null,
+              pausedElapsed: null,
+              totalSec: breakSec,
+              mode: "break",
+            });
+            notifyRef.current(
+              isLongBreak
+                ? `Round ${round} of ${POMODORO_ROUNDS_PER_CYCLE} complete! Starting ${LONG_BREAK_MINUTES}m long break.`
+                : `Round ${round} of ${POMODORO_ROUNDS_PER_CYCLE} complete! Starting ${SHORT_BREAK_MINUTES}m break.`,
+              "success",
+            );
+            return;
+          }
+
+          // Break finished -> advance round and start next focus sitting
+          const nextRound =
+            pomodoroRoundRef.current >= POMODORO_ROUNDS_PER_CYCLE
+              ? 1
+              : pomodoroRoundRef.current + 1;
+          const focusMode = pomodoroFocusModeRef.current;
+          const focusMins = pomodoroFocusMinutesRef.current;
+          const focusSec = focusMins * 60;
+          const nextTarget = current + focusSec * 1000;
+          setPomodoroRound(nextRound);
+          pomodoroRoundRef.current = nextRound;
+          setModeState(focusMode);
+          modeRef.current = focusMode;
+          setTotalSec(focusSec);
+          totalSecRef.current = focusSec;
+          setEndAt(nextTarget);
+          setPausedRemaining(null);
+          setPulsing(false);
+          persistTimerState({
+            timerKind: "countdown",
+            endAt: nextTarget,
+            pausedRemaining: null,
+            startedAt: null,
+            pausedElapsed: null,
+            totalSec: focusSec,
+            mode: focusMode,
+          });
+          notifyRef.current(
+            `Break finished! Starting Round ${nextRound} of ${POMODORO_ROUNDS_PER_CYCLE} (${focusMins}m).`,
+            "success",
+          );
+          return;
         }
+
+        setEndAt(null);
+        setPulsing(true);
+        persistTimerState(null);
         notifyRef.current("Focus timer finished (00:00).", "success");
       }
     }, 500);
     return () => window.clearInterval(timer);
   }, [endAt]);
 
+  // Flow Stopwatch tick
+  useEffect(() => {
+    if (startedAt === null) {
+      return;
+    }
+    const timer = window.setInterval(() => {
+      setNow(Date.now());
+    }, 500);
+    return () => window.clearInterval(timer);
+  }, [startedAt]);
+
   const startMinutes = useCallback((minutes: number, modeOverride?: FocusMode) => {
     const clean = Math.max(1, Math.min(240, Math.round(minutes)));
     const nextTotal = clean * 60;
     const nextMode = modeOverride ?? modeRef.current;
     const target = Date.now() + nextTotal * 1000;
+    if (nextMode !== "break") {
+      pomodoroFocusModeRef.current = nextMode;
+      pomodoroFocusMinutesRef.current = clean;
+    }
+    setTimerKindState("countdown");
+    timerKindRef.current = "countdown";
     setModeState(nextMode);
+    modeRef.current = nextMode;
     setTotalSec(nextTotal);
+    totalSecRef.current = nextTotal;
     setEndAt(target);
     setPausedRemaining(null);
+    setStartedAt(null);
+    setPausedElapsed(null);
     setPulsing(false);
     setNow(Date.now());
-    persistTimerState({ endAt: target, pausedRemaining: null, totalSec: nextTotal, mode: nextMode });
+    persistTimerState({
+      timerKind: "countdown",
+      endAt: target,
+      pausedRemaining: null,
+      startedAt: null,
+      pausedElapsed: null,
+      totalSec: nextTotal,
+      mode: nextMode,
+    });
+  }, []);
+
+  const startStopwatch = useCallback((modeOverride?: FocusMode) => {
+    const nextMode = modeOverride ?? (modeRef.current === "break" ? "deep-work" : modeRef.current);
+    const startTs = Date.now();
+    setTimerKindState("stopwatch");
+    timerKindRef.current = "stopwatch";
+    setModeState(nextMode);
+    modeRef.current = nextMode;
+    setEndAt(null);
+    setPausedRemaining(null);
+    setStartedAt(startTs);
+    setPausedElapsed(null);
+    setPulsing(false);
+    setNow(startTs);
+    persistTimerState({
+      timerKind: "stopwatch",
+      endAt: null,
+      pausedRemaining: null,
+      startedAt: startTs,
+      pausedElapsed: null,
+      totalSec: 1,
+      mode: nextMode,
+    });
   }, []);
 
   const setMode = useCallback(
     (nextMode: FocusMode) => {
-      if (endAt !== null || pausedRemaining !== null) {
+      if (
+        endAt !== null ||
+        pausedRemaining !== null ||
+        startedAt !== null ||
+        pausedElapsed !== null
+      ) {
         return;
       }
       setModeState(nextMode);
+      modeRef.current = nextMode;
+      setPomodoroRound(1);
+      pomodoroRoundRef.current = 1;
+      if (nextMode !== "break") {
+        pomodoroFocusModeRef.current = nextMode;
+        pomodoroFocusMinutesRef.current = focusModeOption(nextMode).defaultMinutes;
+      }
     },
-    [endAt, pausedRemaining],
+    [endAt, pausedRemaining, startedAt, pausedElapsed],
   );
 
-  const setChimeEnabled = useCallback((enabled: boolean) => {
-    setChimeEnabledState(enabled);
-    try {
-      localStorage.setItem(CHIME_KEY, enabled ? "on" : "off");
-    } catch {
-      // Ignore storage errors
+  const setTimerKind = useCallback(
+    (kind: TimerKind) => {
+      if (
+        endAt !== null ||
+        pausedRemaining !== null ||
+        startedAt !== null ||
+        pausedElapsed !== null
+      ) {
+        return;
+      }
+      setTimerKindState(kind);
+      timerKindRef.current = kind;
+    },
+    [endAt, pausedRemaining, startedAt, pausedElapsed],
+  );
+
+  const setChimeId = useCallback((id: ChimeId) => {
+    setChimeIdState(id);
+    chimeIdRef.current = id;
+    setStoredChimeId(id);
+  }, []);
+
+  const setChimeEnabled = useCallback(
+    (enabled: boolean) => {
+      setChimeId(enabled ? (chimeIdRef.current === "silent" ? "chime" : chimeIdRef.current) : "silent");
+    },
+    [setChimeId],
+  );
+
+  const setAutoCyclePomodoro = useCallback((enabled: boolean) => {
+    setAutoCyclePomodoroState(enabled);
+    autoCycleRef.current = enabled;
+    writeBoolPref(AUTO_CYCLE_KEY, enabled);
+    if (!enabled) {
+      setPomodoroRound(1);
+      pomodoroRoundRef.current = 1;
     }
+  }, []);
+
+  const setZenLockEnabled = useCallback((enabled: boolean) => {
+    setZenLockEnabledState(enabled);
+    writeBoolPref(ZEN_LOCK_KEY, enabled);
   }, []);
 
   const setGoalMinutes = useCallback((minutes: number) => {
@@ -284,6 +542,25 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const pause = useCallback(() => {
+    if (timerKindRef.current === "stopwatch") {
+      if (startedAtRef.current === null) {
+        return;
+      }
+      const elapsed = Math.max(0, Math.floor((Date.now() - startedAtRef.current) / 1000));
+      setStartedAt(null);
+      setPausedElapsed(elapsed);
+      persistTimerState({
+        timerKind: "stopwatch",
+        endAt: null,
+        pausedRemaining: null,
+        startedAt: null,
+        pausedElapsed: elapsed,
+        totalSec: 1,
+        mode: modeRef.current,
+      });
+      return;
+    }
+
     if (endAt === null) {
       return;
     }
@@ -293,14 +570,38 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
     setPausedRemaining(left);
     setTotalSec(safeTotal);
     persistTimerState({
+      timerKind: "countdown",
       endAt: null,
       pausedRemaining: left,
+      startedAt: null,
+      pausedElapsed: null,
       totalSec: safeTotal,
       mode: modeRef.current,
     });
   }, [endAt]);
 
   const resume = useCallback(() => {
+    if (timerKindRef.current === "stopwatch") {
+      if (pausedElapsedRef.current === null) {
+        return;
+      }
+      const resumedStart = Date.now() - pausedElapsedRef.current * 1000;
+      setStartedAt(resumedStart);
+      setPausedElapsed(null);
+      setPulsing(false);
+      setNow(Date.now());
+      persistTimerState({
+        timerKind: "stopwatch",
+        endAt: null,
+        pausedRemaining: null,
+        startedAt: resumedStart,
+        pausedElapsed: null,
+        totalSec: 1,
+        mode: modeRef.current,
+      });
+      return;
+    }
+
     if (pausedRemaining === null || pausedRemaining <= 0) {
       return;
     }
@@ -311,8 +612,11 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
     setPulsing(false);
     setNow(Date.now());
     persistTimerState({
+      timerKind: "countdown",
       endAt: target,
       pausedRemaining: null,
+      startedAt: null,
+      pausedElapsed: null,
       totalSec: safeTotal,
       mode: modeRef.current,
     });
@@ -321,28 +625,99 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
   const reset = useCallback(() => {
     setEndAt(null);
     setPausedRemaining(null);
+    setStartedAt(null);
+    setPausedElapsed(null);
     setPulsing(false);
+    setPomodoroRound(1);
+    pomodoroRoundRef.current = 1;
     persistTimerState(null);
   }, []);
+
+  const stopAndLog = useCallback(() => {
+    if (timerKindRef.current !== "stopwatch") {
+      return;
+    }
+    const elapsed =
+      startedAtRef.current !== null
+        ? Math.max(0, Math.floor((Date.now() - startedAtRef.current) / 1000))
+        : (pausedElapsedRef.current ?? 0);
+    const loggedMinutes = Math.max(1, Math.round(elapsed / 60));
+    const today = isoDate(new Date());
+    const effectiveMode: FocusMode = modeRef.current === "break" ? "deep-work" : modeRef.current;
+
+    setDailyLog((prev) => {
+      const updated = recordCompletedSitting(prev, today, effectiveMode, loggedMinutes);
+      writeDailyFocusLog(updated);
+      return updated;
+    });
+    playCompletionChime(chimeIdRef.current);
+    setStartedAt(null);
+    setPausedElapsed(null);
+    setPulsing(false);
+    persistTimerState(null);
+    notifyRef.current(`Logged ${loggedMinutes}m flow sitting.`, "success");
+  }, []);
+
+  const toggleStartPause = useCallback(() => {
+    if (timerKindRef.current === "stopwatch") {
+      if (startedAtRef.current !== null) {
+        pause();
+      } else if (pausedElapsedRef.current !== null) {
+        resume();
+      } else {
+        startStopwatch(modeRef.current);
+      }
+      return;
+    }
+    if (endAt !== null) {
+      pause();
+    } else if (pausedRemaining !== null) {
+      resume();
+    } else {
+      const opt = focusModeOption(modeRef.current);
+      startMinutes(opt.defaultMinutes, modeRef.current);
+    }
+  }, [endAt, pausedRemaining, pause, resume, startMinutes, startStopwatch]);
 
   const clearPulse = useCallback(() => setPulsing(false), []);
 
   const remainingSec =
     endAt !== null ? Math.max(0, Math.ceil((endAt - now) / 1000)) : (pausedRemaining ?? 0);
+  const elapsedSec =
+    startedAt !== null ? Math.max(0, Math.floor((now - startedAt) / 1000)) : (pausedElapsed ?? 0);
+  const clockDisplaySec = timerKind === "stopwatch" ? elapsedSec : remainingSec;
   const stableTotalSec = Math.max(totalSec, 1);
+
+  const running = timerKind === "stopwatch" ? startedAt !== null : endAt !== null;
+  const paused =
+    timerKind === "stopwatch"
+      ? startedAt === null && pausedElapsed !== null
+      : endAt === null && pausedRemaining !== null;
 
   const controlsValue = useMemo<FocusTimerControlsValue>(
     () => ({
-      running: endAt !== null,
-      paused: endAt === null && pausedRemaining !== null,
+      running,
+      paused,
+      timerKind,
       totalSec: stableTotalSec,
       mode,
       pulsing,
-      chimeEnabled,
+      chimeId,
+      chimeEnabled: chimeId !== "silent",
+      autoCyclePomodoro,
+      pomodoroRound,
+      zenLockEnabled,
       dailyLog,
       startMinutes,
+      startStopwatch,
+      stopAndLog,
+      toggleStartPause,
       setMode,
+      setTimerKind,
+      setChimeId,
       setChimeEnabled,
+      setAutoCyclePomodoro,
+      setZenLockEnabled,
       setGoalMinutes,
       pause,
       resume,
@@ -350,16 +725,27 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
       clearPulse,
     }),
     [
-      endAt,
-      pausedRemaining,
+      running,
+      paused,
+      timerKind,
       stableTotalSec,
       mode,
       pulsing,
-      chimeEnabled,
+      chimeId,
+      autoCyclePomodoro,
+      pomodoroRound,
+      zenLockEnabled,
       dailyLog,
       startMinutes,
+      startStopwatch,
+      stopAndLog,
+      toggleStartPause,
       setMode,
+      setTimerKind,
+      setChimeId,
       setChimeEnabled,
+      setAutoCyclePomodoro,
+      setZenLockEnabled,
       setGoalMinutes,
       pause,
       resume,
@@ -370,7 +756,7 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
 
   return (
     <FocusTimerControlContext.Provider value={controlsValue}>
-      <FocusTimerClockContext.Provider value={remainingSec}>
+      <FocusTimerClockContext.Provider value={clockDisplaySec}>
         {children}
       </FocusTimerClockContext.Provider>
     </FocusTimerControlContext.Provider>
@@ -395,13 +781,14 @@ export function useFocusTimerClock(): number {
 
 export function useFocusTimer(): FocusTimerValue {
   const controls = useFocusTimerControls();
-  const remainingSec = useFocusTimerClock();
+  const clockSec = useFocusTimerClock();
   return useMemo<FocusTimerValue>(
     () => ({
       ...controls,
-      remainingSec,
-      totalSec: Math.max(controls.totalSec, remainingSec, 1),
+      remainingSec: controls.timerKind === "countdown" ? clockSec : 0,
+      elapsedSec: controls.timerKind === "stopwatch" ? clockSec : 0,
+      totalSec: Math.max(controls.totalSec, controls.timerKind === "countdown" ? clockSec : 1, 1),
     }),
-    [controls, remainingSec],
+    [controls, clockSec],
   );
 }

@@ -476,6 +476,10 @@ export class TurnEngine {
     });
   }
 
+  clearQueue(targetKey: string): void {
+    this.apply({ type: "CLEAR_QUEUE", targetKey });
+  }
+
   async cancel(target: TurnTarget): Promise<void> {
     const targetKey = formatTargetKey(target);
     const active = this.state.turnsByTarget.get(targetKey);

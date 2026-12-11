@@ -14,9 +14,10 @@ use std::time::{Duration, Instant};
 use notify::event::{EventKind, ModifyKind};
 use notify::{Event, RecommendedWatcher, RecursiveMode, Watcher};
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::auth::AppLockState;
+use crate::diagnostics::DiagnosticsLog;
 use crate::vaults::{is_markdown_path, is_skipped_segment, MountedVault};
 
 pub(crate) const MAX_WATCHED_DIRS: usize = 2_000;
@@ -93,25 +94,50 @@ impl VaultWatcherState {
         // Stop any prior watcher first
         self.stop();
 
+        let diag = app.state::<DiagnosticsLog>();
         let root = Path::new(&vault.root_path);
-        let root_meta = fs::symlink_metadata(root)
-            .map_err(|_| "Could not watch vault folder for external changes.".to_string())?;
+        let root_meta = fs::symlink_metadata(root).map_err(|_| {
+            diag.record(
+                "WARN",
+                "vault-watcher",
+                "Vault watcher init failed: root folder could not be inspected.",
+            );
+            "Could not watch vault folder for external changes.".to_string()
+        })?;
         if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+            diag.record(
+                "WARN",
+                "vault-watcher",
+                "Vault watcher init rejected: root path is not a regular directory.",
+            );
             return Err("Could not watch vault folder for external changes.".to_string());
         }
-        let canonical_root = fs::canonicalize(root)
-            .map_err(|_| "Could not watch vault folder for external changes.".to_string())?;
+        let canonical_root = fs::canonicalize(root).map_err(|_| {
+            diag.record(
+                "WARN",
+                "vault-watcher",
+                "Vault watcher init failed: root folder could not be canonicalized.",
+            );
+            "Could not watch vault folder for external changes.".to_string()
+        })?;
 
         let (tx, rx) = mpsc::channel::<notify::Result<Event>>();
         let watcher = notify::recommended_watcher(move |res| {
             let _ = tx.send(res);
         })
-        .map_err(|_| "Could not watch vault folder for external changes.".to_string())?;
+        .map_err(|err| {
+            diag.record(
+                "WARN",
+                "vault-watcher",
+                classify_notify_error_message(&err, "init"),
+            );
+            "Could not watch vault folder for external changes.".to_string()
+        })?;
 
         let watcher = Arc::new(Mutex::new(watcher));
         let watched_dirs = Arc::new(Mutex::new(HashSet::<PathBuf>::new()));
 
-        register_safe_subtree(&watcher, &watched_dirs, &canonical_root)?;
+        register_safe_subtree(&watcher, &watched_dirs, &canonical_root, Some(&diag))?;
 
         let cancelled = Arc::new(AtomicBool::new(false));
         let thread_cancel = Arc::clone(&cancelled);
@@ -157,10 +183,12 @@ impl VaultWatcherState {
                                     if matches!(event.kind, EventKind::Remove(_)) {
                                         unwatch_removed_subtree(&thread_watcher, &thread_dirs, &dir_path);
                                     } else if dir_path.is_dir() {
+                                        let thread_diag = app.state::<DiagnosticsLog>();
                                         let _ = register_safe_subtree(
                                             &thread_watcher,
                                             &thread_dirs,
                                             &dir_path,
+                                            Some(&thread_diag),
                                         );
                                     }
                                 }
@@ -289,10 +317,24 @@ pub(crate) fn classify_event_path(canonical_root: &Path, event_path: &Path) -> C
     }
 }
 
+fn classify_notify_error_message(err: &notify::Error, phase: &str) -> &'static str {
+    match &err.kind {
+        notify::ErrorKind::MaxFilesWatch => {
+            "Vault watcher hit OS watch limit (ENOSPC); some subdirectories are not watched."
+        }
+        notify::ErrorKind::Io(io_err) if io_err.raw_os_error() == Some(28) => {
+            "Vault watcher hit OS watch limit (ENOSPC); some subdirectories are not watched."
+        }
+        _ if phase == "init" => "Vault watcher failed to initialize OS file watcher.",
+        _ => "Vault watcher encountered a partial watch registration failure.",
+    }
+}
+
 fn register_safe_subtree(
     watcher: &Arc<Mutex<RecommendedWatcher>>,
     watched_dirs: &Arc<Mutex<HashSet<PathBuf>>>,
     start_dir: &Path,
+    diag: Option<&DiagnosticsLog>,
 ) -> Result<(), String> {
     let mut stack = vec![start_dir.to_path_buf()];
     while let Some(dir) = stack.pop() {
@@ -311,12 +353,26 @@ fn register_safe_subtree(
                 continue;
             }
             if dirs.len() >= MAX_WATCHED_DIRS {
+                if let Some(log) = diag {
+                    log.record(
+                        "WARN",
+                        "vault-watcher",
+                        "Vault watcher reached directory watch cap (2000); remaining subdirectories are not watched.",
+                    );
+                }
                 break;
             }
             let mut w = watcher
                 .lock()
                 .map_err(|_| "Could not watch vault folder for external changes.".to_string())?;
-            if w.watch(&dir, RecursiveMode::NonRecursive).is_err() {
+            if let Err(err) = w.watch(&dir, RecursiveMode::NonRecursive) {
+                if let Some(log) = diag {
+                    log.record(
+                        "WARN",
+                        "vault-watcher",
+                        classify_notify_error_message(&err, "watch"),
+                    );
+                }
                 if dirs.is_empty() {
                     return Err("Could not watch vault folder for external changes.".to_string());
                 }

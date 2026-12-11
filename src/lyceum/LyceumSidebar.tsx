@@ -170,7 +170,7 @@ export function LyceumSidebar({
                 <FileText size={12} className="shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span className="truncate">{item.title}</span>
               </button>
-              <div className="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100">
+              <div className="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
                 <button
                   type="button"
                   aria-label={isPinned ? `Unpin ${item.title}` : `Pin ${item.title}`}

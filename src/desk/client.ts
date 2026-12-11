@@ -7,6 +7,7 @@ import type {
   AgentMessage,
   AgentStreamPayload,
   AgentSummary,
+  AmbientLoopEntry,
   ApprovalDecisionResult,
   AssigneeOption,
   BoardAssignee,
@@ -16,6 +17,7 @@ import type {
   BoardRecord,
   BoardTemplate,
   BookAdlerState,
+  BookAudiobookState,
   BookSourceKind,
   CalibreConfig,
   CalibreEndpointKey,
@@ -63,6 +65,7 @@ import type {
   PriorityShift,
   RecoveryKeyDto,
   SyncStatusDto,
+  SystemVolumeSnapshot,
   TotpConfirmDto,
   TotpSetupDto,
   UnlockOutcomeDto,
@@ -363,9 +366,14 @@ export interface DeskClient {
   clearDeskLogs(): Promise<void>;
   deskLogPath(): Promise<string>;
 
-  // System media (MPRIS2 on Linux)
+  // System media (MPRIS2 & PipeWire on Linux) & local ambient loops
   mediaStatus(preferredBus?: string | null): Promise<MediaStatusSnapshot>;
   mediaControl(busName: string, action: MediaAction): Promise<MediaStatusSnapshot>;
+  mediaVolumeGet(): Promise<SystemVolumeSnapshot>;
+  mediaVolumeSet(volume: number): Promise<SystemVolumeSnapshot>;
+  mediaVolumeToggleMute(): Promise<SystemVolumeSnapshot>;
+  listAmbientLoops(): Promise<AmbientLoopEntry[]>;
+  openAmbientLoopsFolder(): Promise<void>;
 
   // Mounted local Obsidian vaults (Lyceum)
   vaultListMounted(): Promise<MountedVault[]>;
@@ -403,6 +411,14 @@ export interface DeskClient {
   libraryAdlerLoad(): Promise<LibraryAdlerSnapshot>;
   libraryAdlerSaveBook(bookId: number, bookState: BookAdlerState): Promise<BookAdlerState>;
   libraryAdlerDeleteBook(bookId: number): Promise<void>;
+  libraryAttachAudiobook(bookId: number, path: string): Promise<BookAdlerState>;
+  libraryDetachAudiobook(bookId: number): Promise<BookAdlerState>;
+  libraryAudiobookSaveProgress(
+    bookId: number,
+    trackIndex: number,
+    positionSeconds: number,
+    playbackRate: number,
+  ): Promise<BookAudiobookState>;
   libraryCalibreSaveConfig(
     primaryUrl: string,
     lanUrl: string,

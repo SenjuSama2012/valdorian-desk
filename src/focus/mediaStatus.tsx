@@ -13,7 +13,9 @@ import {
   useDesk,
   errorMessage,
   type MediaAction,
+  type MediaPlayerInfo,
   type MediaStatusSnapshot,
+  type SystemVolumeSnapshot,
 } from "../desk";
 
 const PREFERRED_BUS_KEY = "desk-media-preferred-bus";
@@ -24,6 +26,12 @@ export const EMPTY_MEDIA: MediaStatusSnapshot = {
   supported: false,
   active_bus: null,
   players: [],
+};
+
+export const EMPTY_SYSTEM_VOLUME: SystemVolumeSnapshot = {
+  supported: false,
+  volume: 1,
+  muted: false,
 };
 
 export function mediaSnapshotsEqual(a: MediaStatusSnapshot, b: MediaStatusSnapshot): boolean {
@@ -47,7 +55,10 @@ export function mediaSnapshotsEqual(a: MediaStatusSnapshot, b: MediaStatusSnapsh
       pa.name !== pb.name ||
       pa.status !== pb.status ||
       pa.title !== pb.title ||
-      pa.artist !== pb.artist
+      pa.artist !== pb.artist ||
+      (pa.length_us ?? null) !== (pb.length_us ?? null) ||
+      (pa.position_us ?? null) !== (pb.position_us ?? null) ||
+      (pa.art_url ?? null) !== (pb.art_url ?? null)
     ) {
       return false;
     }
@@ -73,11 +84,17 @@ function isWindowActive(): boolean {
 
 export type MediaStatusValue = {
   media: MediaStatusSnapshot;
+  activePlayer: MediaPlayerInfo | null;
   mediaChecked: boolean;
   preferredBus: string | null;
   setPreferredBus: (bus: string) => void;
   sendMediaAction: (action: MediaAction) => Promise<void>;
+  control: (action: MediaAction) => Promise<void>;
   refreshMedia: () => Promise<void>;
+  systemVolume: SystemVolumeSnapshot;
+  refreshSystemVolume: () => Promise<void>;
+  setSystemVolume: (volume: number) => Promise<void>;
+  toggleSystemMute: () => Promise<void>;
 };
 
 type FastPollControl = {
@@ -91,6 +108,7 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
   const desk = useDesk();
   const { pushToast } = useDeskToast();
   const [media, setMedia] = useState<MediaStatusSnapshot>(EMPTY_MEDIA);
+  const [systemVolume, setSystemVolumeState] = useState<SystemVolumeSnapshot>(EMPTY_SYSTEM_VOLUME);
   const [mediaChecked, setMediaChecked] = useState<boolean>(() => !desk.isDesktop);
   const [preferredBus, setPreferredBusState] = useState<string | null>(() => readPreferredBus());
   const [fastPollActive, setFastPollActive] = useState(false);
@@ -101,10 +119,61 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
   const pollInFlightRef = useRef(false);
   const pollingDisabledRef = useRef(!desk.isDesktop);
   const fastCountRef = useRef(0);
+  const volumeSupportedRef = useRef(desk.isDesktop);
 
   const applySnapshot = useCallback((snapshot: MediaStatusSnapshot) => {
     setMedia((prev) => (mediaSnapshotsEqual(prev, snapshot) ? prev : snapshot));
   }, []);
+
+  const refreshSystemVolume = useCallback(async () => {
+    if (!desk.isDesktop || !volumeSupportedRef.current) {
+      return;
+    }
+    try {
+      const snap = await desk.mediaVolumeGet();
+      if (!snap.supported) {
+        volumeSupportedRef.current = false;
+      }
+      setSystemVolumeState((prev) =>
+        prev.supported === snap.supported &&
+        Math.abs(prev.volume - snap.volume) < 0.005 &&
+        prev.muted === snap.muted
+          ? prev
+          : snap,
+      );
+    } catch {
+      // Ignore transient volume poll errors
+    }
+  }, [desk]);
+
+  const setSystemVolume = useCallback(
+    async (volume: number) => {
+      if (!desk.isDesktop || !volumeSupportedRef.current) {
+        return;
+      }
+      const clamped = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 0;
+      setSystemVolumeState((prev) => ({ ...prev, volume: clamped }));
+      try {
+        const snap = await desk.mediaVolumeSet(clamped);
+        setSystemVolumeState(snap);
+      } catch (err: unknown) {
+        pushToast(`Volume update failed: ${errorMessage(err)}`, "error");
+      }
+    },
+    [desk, pushToast],
+  );
+
+  const toggleSystemMute = useCallback(async () => {
+    if (!desk.isDesktop || !volumeSupportedRef.current) {
+      return;
+    }
+    try {
+      const snap = await desk.mediaVolumeToggleMute();
+      setSystemVolumeState(snap);
+    } catch (err: unknown) {
+      pushToast(`Mute toggle failed: ${errorMessage(err)}`, "error");
+    }
+  }, [desk, pushToast]);
 
   const refreshMedia = useCallback(
     async (busOverride?: string | null) => {
@@ -146,7 +215,8 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
       return;
     }
     void refreshMedia();
-  }, [desk, refreshMedia]);
+    void refreshSystemVolume();
+  }, [desk, refreshMedia, refreshSystemVolume]);
 
   // Visibility- and focus-gated polling loop
   useEffect(() => {
@@ -215,6 +285,9 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
       if (!pollingDisabledRef.current && isWindowActive()) {
         void refreshMedia();
       }
+      if (volumeSupportedRef.current) {
+        void refreshSystemVolume();
+      }
     }
     let released = false;
     return () => {
@@ -270,16 +343,40 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
 
   const refreshPublic = useCallback(() => refreshMedia(), [refreshMedia]);
 
+  const activePlayer = useMemo<MediaPlayerInfo | null>(
+    () =>
+      media.players.find((p) => p.bus_name === media.active_bus) ?? media.players[0] ?? null,
+    [media],
+  );
+
   const value = useMemo<MediaStatusValue>(
     () => ({
       media,
+      activePlayer,
       mediaChecked,
       preferredBus,
       setPreferredBus,
       sendMediaAction,
+      control: sendMediaAction,
       refreshMedia: refreshPublic,
+      systemVolume,
+      refreshSystemVolume,
+      setSystemVolume,
+      toggleSystemMute,
     }),
-    [media, mediaChecked, preferredBus, setPreferredBus, sendMediaAction, refreshPublic],
+    [
+      media,
+      activePlayer,
+      mediaChecked,
+      preferredBus,
+      setPreferredBus,
+      sendMediaAction,
+      refreshPublic,
+      systemVolume,
+      refreshSystemVolume,
+      setSystemVolume,
+      toggleSystemMute,
+    ],
   );
 
   const fastControl = useMemo<FastPollControl>(() => ({ acquireFastPoll }), [acquireFastPoll]);

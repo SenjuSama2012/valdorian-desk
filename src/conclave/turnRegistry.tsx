@@ -224,6 +224,7 @@ export function useTurnTarget(target: TurnTarget | null): {
   enqueue: (content: string, contextPrefix?: string | null) => boolean;
   removeQueuedPrompt: (promptId: string) => void;
   updateQueuedPrompt: (promptId: string, content: string) => void;
+  clearQueue: () => void;
   cancel: () => Promise<void>;
   respondApproval: (
     runId: string,
@@ -289,6 +290,12 @@ export function useTurnTarget(target: TurnTarget | null): {
     [engine, stableTarget],
   );
 
+  const clearQueue = useCallback(() => {
+    if (stableTarget) {
+      engine.clearQueue(formatTargetKey(stableTarget));
+    }
+  }, [engine, stableTarget]);
+
   const cancel = useCallback(async () => {
     if (stableTarget) {
       await engine.cancel(stableTarget);
@@ -325,6 +332,7 @@ export function useTurnTarget(target: TurnTarget | null): {
     enqueue,
     removeQueuedPrompt,
     updateQueuedPrompt,
+    clearQueue,
     cancel,
     respondApproval,
     clearError,

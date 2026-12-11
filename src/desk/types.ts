@@ -377,7 +377,7 @@ export type ReaderHighlight = {
   location: string;
 };
 
-export type MediaAction = "play-pause" | "next" | "previous";
+export type MediaAction = "play-pause" | "pause" | "next" | "previous";
 
 export type MediaPlayerInfo = {
   bus_name: string;
@@ -385,12 +385,27 @@ export type MediaPlayerInfo = {
   status: string;
   title: string;
   artist: string;
+  length_us?: number | null;
+  position_us?: number | null;
+  art_url?: string | null;
 };
 
 export type MediaStatusSnapshot = {
   supported: boolean;
   active_bus: string | null;
   players: MediaPlayerInfo[];
+};
+
+export type SystemVolumeSnapshot = {
+  supported: boolean;
+  volume: number;
+  muted: boolean;
+};
+
+export type AmbientLoopEntry = {
+  filename: string;
+  label: string;
+  sizeBytes: number;
 };
 
 export type MountedVault = {
@@ -492,6 +507,22 @@ export type MarkMeta = {
   topics: string[];
 };
 
+export type AudiobookTrack = {
+  index: number;
+  title: string;
+  relName: string;
+  sizeBytes: number;
+};
+
+export type BookAudiobookState = {
+  sourceKind: string;
+  sourcePath: string;
+  tracks: AudiobookTrack[];
+  trackIndex: number;
+  positionSeconds: number;
+  playbackRate: number;
+};
+
 export type BookAdlerState = {
   pinned: boolean;
   description: string;
@@ -508,6 +539,7 @@ export type BookAdlerState = {
   returnPins: ReturnPin[];
   sittings: ReadingSitting[];
   markMetas: Record<string, MarkMeta>;
+  audiobook?: BookAudiobookState | null;
 };
 
 export type LibraryAdlerSnapshot = {

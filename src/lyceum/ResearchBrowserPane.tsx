@@ -352,11 +352,15 @@ export function ResearchBrowserPane({
 
           <div className="space-y-3 text-xs">
             <div>
-              <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
+              <label
+                htmlFor="research-browser-homepage"
+                className="mb-1 block text-[11px] font-medium text-muted-foreground"
+              >
                 Default Homepage
               </label>
               <div className="flex items-center gap-1.5">
                 <input
+                  id="research-browser-homepage"
                   type="text"
                   value={homeDraft}
                   onChange={(e) => setHomeDraft(e.target.value)}
@@ -381,11 +385,18 @@ export function ResearchBrowserPane({
             </div>
 
             <div className="border-t border-border pt-2">
-              <label className="mb-1 block text-[11px] font-medium text-muted-foreground">
+              <label
+                htmlFor="research-browser-bookmark-url"
+                className="mb-1 block text-[11px] font-medium text-muted-foreground"
+              >
                 Add Quick Bookmark ({prefs.bookmarks.length}/{MAX_RESEARCH_BOOKMARKS})
               </label>
               <div className="flex flex-wrap items-center gap-1.5">
+                <label htmlFor="research-browser-bookmark-label" className="sr-only">
+                  Bookmark label
+                </label>
                 <input
+                  id="research-browser-bookmark-label"
                   type="text"
                   value={bmLabelDraft}
                   onChange={(e) => setBmLabelDraft(e.target.value)}
@@ -393,6 +404,7 @@ export function ResearchBrowserPane({
                   className="w-28 rounded border border-border bg-background px-2 py-1 text-xs text-foreground focus:border-primary focus:outline-none"
                 />
                 <input
+                  id="research-browser-bookmark-url"
                   type="text"
                   value={bmUrlDraft}
                   onChange={(e) => setBmUrlDraft(e.target.value)}
@@ -409,6 +421,33 @@ export function ResearchBrowserPane({
                   Add
                 </button>
               </div>
+
+              {prefs.bookmarks.length > 0 ? (
+                <ul
+                  aria-label="Saved quick bookmarks"
+                  className="mt-2 max-h-32 space-y-1 overflow-y-auto border-t border-border/60 pt-2"
+                >
+                  {prefs.bookmarks.map((bm) => (
+                    <li
+                      key={`pref-bm-${bm.id}`}
+                      className="flex items-center justify-between gap-2 rounded border border-border/70 bg-background/70 px-2 py-1 text-[11px]"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-medium text-foreground">{bm.label}</div>
+                        <div className="truncate text-[10px] text-muted-foreground">{bm.url}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => onUpdatePrefs(removeResearchBookmark(prefs, bm.id))}
+                        aria-label={`Remove saved bookmark ${bm.label}`}
+                        className="shrink-0 rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+                      >
+                        Remove
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
             </div>
           </div>
         </div>

@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { useSearchParams } from "react-router";
 import { useDeskToast } from "@/components/ui/toast";
+import { useAudiobookPlayer } from "./focus/audiobookPlayer";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useOpenAgentDrawer, usePublishScope, useStoreRefresh } from "./conclave/deskScope";
 import {
@@ -40,14 +42,18 @@ function inferKindFromPath(path: string): BookSourceKind | null {
 }
 
 function titleFromPath(path: string): string {
-  const base = path.split(/[\\/]/).pop() ?? "Untitled";
-  return base.replace(/\.(pdf|epub|md)$/i, "");
+  const base = path.split(/[\\/]/).filter(Boolean).pop() ?? "Untitled";
+  return base.replace(/\.(pdf|epub|md|m4b|mp3|ogg|opus|flac|wav)$/i, "");
 }
+
+const AUDIO_FILE_EXTENSIONS = ["m4b", "mp3", "ogg", "opus", "flac", "wav"];
 
 export function Reader() {
   const desk = useDesk();
   const { pushToast } = useDeskToast();
   const openAgentDrawer = useOpenAgentDrawer();
+  const audiobook = useAudiobookPlayer();
+  const [searchParams, setSearchParams] = useSearchParams();
 
   const [space, setSpace] = useState<LibrarySpace>("hall");
   const [carrelSource, setCarrelSource] = useState<CarrelSourceMode>("local");
@@ -101,6 +107,26 @@ export function Reader() {
   useStoreRefresh(() => {
     void loadInitial();
   });
+
+  // Support Status Bar Jump-to-Book via /library?book=<id>
+  const requestedBookParam = searchParams.get("book");
+  useEffect(() => {
+    if (!requestedBookParam || books.length === 0) {
+      return;
+    }
+    const parsedId = Number(requestedBookParam);
+    if (!Number.isInteger(parsedId) || parsedId <= 0) {
+      return;
+    }
+    if (books.some((b) => b.id === parsedId)) {
+      setBookId(parsedId);
+      setCarrelSource("local");
+      setSpace("carrel");
+      const next = new URLSearchParams(searchParams);
+      next.delete("book");
+      setSearchParams(next, { replace: true });
+    }
+  }, [requestedBookParam, books, searchParams, setSearchParams]);
 
   // Unmount cleanup: clear pending timers (Calibre-Web child webview is closed by EmbeddedWebviewDock)
   useEffect(() => {
@@ -295,6 +321,86 @@ export function Reader() {
     }
   }
 
+  async function handleAttachAudiobook(targetBookId: number, mode: "file" | "folder") {
+    if (!desk.isDesktop) {
+      pushToast("Attaching local audiobooks requires the desktop app.", "info");
+      return;
+    }
+    try {
+      const picked =
+        mode === "folder"
+          ? await desk.pickDirectory({ title: "Select Audiobook Chapter Folder" })
+          : await desk.pickFile({
+              title: "Select Audiobook File",
+              filters: [{ name: "Audio Files", extensions: AUDIO_FILE_EXTENSIONS }],
+            });
+      if (!picked) {
+        return;
+      }
+      const updatedAdler = await desk.libraryAttachAudiobook(targetBookId, picked);
+      const nextMap = { ...latestAdlerRef.current, [String(targetBookId)]: updatedAdler };
+      latestAdlerRef.current = nextMap;
+      setAdlerByBook(nextMap);
+      const count = updatedAdler.audiobook?.tracks.length ?? 0;
+      pushToast(
+        `Attached audiobook (${count} track${count === 1 ? "" : "s"}).`,
+        "success",
+      );
+    } catch (err: unknown) {
+      pushToast(errorMessage(err), "error");
+    }
+  }
+
+  async function handleDetachAudiobook(targetBookId: number) {
+    try {
+      const updatedAdler = await desk.libraryDetachAudiobook(targetBookId);
+      audiobook.clearIfBookMatches(targetBookId);
+      const nextMap = { ...latestAdlerRef.current, [String(targetBookId)]: updatedAdler };
+      latestAdlerRef.current = nextMap;
+      setAdlerByBook(nextMap);
+      pushToast("Audiobook detached.", "info");
+    } catch (err: unknown) {
+      pushToast(errorMessage(err), "error");
+    }
+  }
+
+  async function handleAddAudiobookBook(mode: "file" | "folder") {
+    if (!desk.isDesktop) {
+      pushToast("Adding local audiobooks requires the desktop app.", "info");
+      return;
+    }
+    try {
+      const picked =
+        mode === "folder"
+          ? await desk.pickDirectory({ title: "Add Audiobook Chapter Folder" })
+          : await desk.pickFile({
+              title: "Add Audiobook File",
+              filters: [{ name: "Audio Files", extensions: AUDIO_FILE_EXTENSIONS }],
+            });
+      if (!picked) {
+        return;
+      }
+      const title = titleFromPath(picked);
+      const created = await desk.addBookWithSource(title, "", "manual", "", "");
+      try {
+        const updatedAdler = await desk.libraryAttachAudiobook(created.id, picked);
+        const nextBooks = [created, ...booksRef.current];
+        booksRef.current = nextBooks;
+        setBooks(nextBooks);
+        const nextMap = { ...latestAdlerRef.current, [String(created.id)]: updatedAdler };
+        latestAdlerRef.current = nextMap;
+        setAdlerByBook(nextMap);
+        setBookId(created.id);
+        pushToast(`Added audiobook "${created.title}".`, "success");
+      } catch (attachErr: unknown) {
+        await desk.deleteBook(created.id).catch(() => undefined);
+        throw attachErr;
+      }
+    } catch (err: unknown) {
+      pushToast(errorMessage(err), "error");
+    }
+  }
+
   async function handleUpdateBook(
     book: ReaderBook,
     patch: { title: string; author: string; status: string; url: string },
@@ -436,6 +542,9 @@ export function Reader() {
             setSpace("carrel");
           }}
           onImportLocalBook={() => void handleImportLocalBook()}
+          onAddAudiobook={(mode) => void handleAddAudiobookBook(mode)}
+          onAttachAudiobook={(id, mode) => void handleAttachAudiobook(id, mode)}
+          onDetachAudiobook={(id) => void handleDetachAudiobook(id)}
           onAddReferenceBook={handleAddReferenceBook}
           onUpdateBook={handleUpdateBook}
           onDeleteBookRequest={setConfirmDelete}

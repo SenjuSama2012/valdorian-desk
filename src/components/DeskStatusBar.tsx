@@ -1,6 +1,9 @@
 import { useCallback, useRef, useState, type DragEvent } from "react";
+import { Maximize2, Minimize2 } from "lucide-react";
 import { FactionEmblem } from "@/emblems";
 import { useLook } from "@/look";
+import { AudiobookWidget } from "./status-bar/AudiobookWidget";
+import { DiagnosticsErrorDot } from "./status-bar/DiagnosticsErrorDot";
 import { FocusSheetWidget } from "./status-bar/FocusSheetWidget";
 import { FocusTimerWidget } from "./status-bar/FocusTimerWidget";
 import { HermesWidget, type SharedWidgetProps } from "./status-bar/HermesWidget";
@@ -20,6 +23,18 @@ import {
 
 export type { StatusWidgetId } from "./status-bar/statusBarModel";
 
+export const STATUS_BAR_COMPACT_KEY = "valdorian.statusBar.compact.v1";
+
+function readCompactPref(): boolean {
+  try {
+    return localStorage.getItem(STATUS_BAR_COMPACT_KEY) === "1";
+  } catch {
+    return false;
+  }
+}
+
+type OpenPopoverId = StatusWidgetId | "audiobook" | null;
+
 type DragIndicator = {
   targetId: StatusWidgetId;
   edge: DropEdge;
@@ -28,14 +43,27 @@ type DragIndicator = {
 export function DeskStatusBar() {
   const { paint } = useLook();
   const [order, setOrder] = useState<StatusWidgetId[]>(() => loadWidgetOrder());
-  const [openWidget, setOpenWidget] = useState<StatusWidgetId | null>(null);
+  const [openWidget, setOpenWidget] = useState<OpenPopoverId>(null);
   const [draggingId, setDraggingId] = useState<StatusWidgetId | null>(null);
   const [dropIndicator, setDropIndicator] = useState<DragIndicator | null>(null);
+  const [compact, setCompact] = useState<boolean>(() => readCompactPref());
 
   const [barEl, setBarEl] = useState<HTMLElement | null>(null);
   const triggerRefs = useRef<Partial<Record<StatusWidgetId, HTMLButtonElement | null>>>({});
 
   const closePopover = useCallback(() => setOpenWidget(null), []);
+
+  const toggleCompact = useCallback(() => {
+    setCompact((prev) => {
+      const next = !prev;
+      try {
+        localStorage.setItem(STATUS_BAR_COMPACT_KEY, next ? "1" : "0");
+      } catch {
+        // Ignore storage errors
+      }
+      return next;
+    });
+  }, []);
 
   const handleMove = useCallback((id: StatusWidgetId, delta: -1 | 1) => {
     setOrder((current) => {
@@ -117,7 +145,12 @@ export function DeskStatusBar() {
   }
 
   return (
-    <footer ref={setBarEl} className="desk-status-bar relative" aria-label="Desk Status Bar">
+    <footer
+      ref={setBarEl}
+      data-compact={compact ? "true" : undefined}
+      className="desk-status-bar relative"
+      aria-label="Desk Status Bar"
+    >
       <div className="desk-status-widgets">
         <FactionEmblem paint={paint} className="h-3.5 w-3.5 shrink-0 text-[var(--mark)]" />
         {order.map((id) => {
@@ -133,9 +166,34 @@ export function DeskStatusBar() {
         })}
       </div>
 
-      <span className="hidden shrink-0 text-[11px] opacity-75 lg:inline">
-        Ctrl+1–7 rooms · Ctrl+J agents
-      </span>
+      <div className="flex shrink-0 items-center gap-1.5">
+        <AudiobookWidget
+          open={openWidget === "audiobook"}
+          barEl={barEl}
+          onToggle={() => setOpenWidget((cur) => (cur === "audiobook" ? null : "audiobook"))}
+          onClose={closePopover}
+        />
+        <DiagnosticsErrorDot />
+        {!compact ? (
+          <span className="hidden shrink-0 text-[11px] opacity-75 lg:inline">
+            Ctrl+1–7 rooms · Ctrl+J agents · Alt+T timer
+          </span>
+        ) : null}
+        <button
+          type="button"
+          aria-pressed={compact}
+          aria-label={compact ? "Expand status bar density" : "Compact status bar density"}
+          title={compact ? "Normal status bar" : "Compact status bar"}
+          onClick={toggleCompact}
+          className="desk-status-widget"
+        >
+          {compact ? (
+            <Maximize2 size={11} aria-hidden="true" />
+          ) : (
+            <Minimize2 size={11} aria-hidden="true" />
+          )}
+        </button>
+      </div>
     </footer>
   );
 }

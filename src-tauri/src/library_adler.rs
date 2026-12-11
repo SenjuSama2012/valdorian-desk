@@ -125,6 +125,26 @@ impl Default for MarkMeta {
     }
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct AudiobookTrack {
+    pub index: usize,
+    pub title: String,
+    pub rel_name: String,
+    pub size_bytes: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct BookAudiobookState {
+    pub source_kind: String,
+    pub source_path: String,
+    pub tracks: Vec<AudiobookTrack>,
+    pub track_index: usize,
+    pub position_seconds: f64,
+    pub playback_rate: f64,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase", default)]
 pub struct BookAdlerState {
@@ -143,6 +163,8 @@ pub struct BookAdlerState {
     pub return_pins: Vec<ReturnPin>,
     pub sittings: Vec<ReadingSitting>,
     pub mark_metas: HashMap<String, MarkMeta>,
+    #[serde(default)]
+    pub audiobook: Option<BookAudiobookState>,
 }
 
 impl Default for BookAdlerState {
@@ -163,6 +185,7 @@ impl Default for BookAdlerState {
             return_pins: Vec::new(),
             sittings: Vec::new(),
             mark_metas: HashMap::new(),
+            audiobook: None,
         }
     }
 }
@@ -457,17 +480,110 @@ impl LibraryAdlerStore {
         if book_id <= 0 {
             return Err("Invalid book ID.".to_string());
         }
-        validate_book_state(&mut book_state)?;
         let mut guard = self
             .state
             .lock()
             .map_err(|_| "Library study store lock poisoned.".to_string())?;
+        // Overwrite audiobook with the server-authoritative value before validation so JS
+        // can never forge source_path/tracks, trip MAX_BOOK_BYTES, or clobber live progress.
+        book_state.audiobook = guard
+            .books
+            .get(&book_id)
+            .and_then(|existing| existing.audiobook.clone());
+        validate_book_state(&mut book_state)?;
         let mut staged = guard.clone();
         staged.schema_version = SCHEMA_VERSION;
         staged.books.insert(book_id, book_state.clone());
         self.persist_snapshot(&staged)?;
         *guard = staged;
         Ok(book_state)
+    }
+
+    pub fn attach_audiobook(
+        &self,
+        book_id: i64,
+        state: BookAudiobookState,
+    ) -> Result<BookAdlerState, String> {
+        if book_id <= 0 {
+            return Err("Invalid book ID.".to_string());
+        }
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| "Library study store lock poisoned.".to_string())?;
+        let mut staged = guard.clone();
+        staged.schema_version = SCHEMA_VERSION;
+        let entry = staged.books.entry(book_id).or_default();
+        entry.audiobook = Some(state);
+        validate_book_state(entry)?;
+        let updated = entry.clone();
+        self.persist_snapshot(&staged)?;
+        *guard = staged;
+        Ok(updated)
+    }
+
+    pub fn detach_audiobook(&self, book_id: i64) -> Result<BookAdlerState, String> {
+        if book_id <= 0 {
+            return Err("Invalid book ID.".to_string());
+        }
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| "Library study store lock poisoned.".to_string())?;
+        let mut staged = guard.clone();
+        staged.schema_version = SCHEMA_VERSION;
+        let entry = staged.books.entry(book_id).or_default();
+        entry.audiobook = None;
+        let updated = entry.clone();
+        self.persist_snapshot(&staged)?;
+        *guard = staged;
+        Ok(updated)
+    }
+
+    pub fn save_audiobook_progress(
+        &self,
+        book_id: i64,
+        track_index: usize,
+        position_seconds: f64,
+        playback_rate: f64,
+    ) -> Result<BookAudiobookState, String> {
+        if book_id <= 0 {
+            return Err("Invalid book ID.".to_string());
+        }
+        if !position_seconds.is_finite() || position_seconds < 0.0 {
+            return Err("Audiobook position must be a finite non-negative number.".to_string());
+        }
+        if !playback_rate.is_finite() {
+            return Err("Audiobook playback rate must be a finite number.".to_string());
+        }
+        let clamped_rate = playback_rate.clamp(0.5, 3.0);
+
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| "Library study store lock poisoned.".to_string())?;
+        let mut staged = guard.clone();
+        let Some(book) = staged.books.get_mut(&book_id) else {
+            return Err("No audiobook attached to this book.".to_string());
+        };
+        let Some(ref mut ab) = book.audiobook else {
+            return Err("No audiobook attached to this book.".to_string());
+        };
+        if track_index >= ab.tracks.len() {
+            return Err("Audiobook track index is out of range.".to_string());
+        }
+        ab.track_index = track_index;
+        ab.position_seconds = position_seconds;
+        ab.playback_rate = clamped_rate;
+        let updated = ab.clone();
+        self.persist_snapshot(&staged)?;
+        *guard = staged;
+        Ok(updated)
+    }
+
+    pub fn get_audiobook(&self, book_id: i64) -> Option<BookAudiobookState> {
+        let guard = self.state.lock().ok()?;
+        guard.books.get(&book_id).and_then(|b| b.audiobook.clone())
     }
 
     pub fn delete_book(&self, book_id: i64) -> Result<(), String> {
@@ -816,5 +932,125 @@ mod tests {
 
         let _ = fs::remove_dir_all(&app_dir);
         let _ = fs::remove_dir_all(&out_dir);
+    }
+
+    #[test]
+    fn save_book_preserves_server_authoritative_audiobook_and_blocks_forgery() {
+        let dir = temp_dir("audiobook-preserve");
+        let store = LibraryAdlerStore::open(&dir, None);
+
+        // Even if JS attempts to forge an audiobook via save_book on a book without one, it is stripped
+        let mut forged = BookAdlerState::default();
+        forged.audiobook = Some(BookAudiobookState {
+            source_kind: "file".to_string(),
+            source_path: "/etc/passwd".to_string(),
+            tracks: vec![AudiobookTrack {
+                index: 0,
+                title: "evil".to_string(),
+                rel_name: "passwd".to_string(),
+                size_bytes: 123,
+            }],
+            track_index: 0,
+            position_seconds: 0.0,
+            playback_rate: 1.0,
+        });
+        let saved = store.save_book(7, forged).expect("save_book should strip forged audiobook");
+        assert!(saved.audiobook.is_none());
+        assert!(store.get_audiobook(7).is_none());
+
+        // Attach via server-authoritative API
+        let real = BookAudiobookState {
+            source_kind: "folder".to_string(),
+            source_path: "/books/meditations".to_string(),
+            tracks: vec![
+                AudiobookTrack {
+                    index: 0,
+                    title: "01 Intro".to_string(),
+                    rel_name: "01 Intro.mp3".to_string(),
+                    size_bytes: 1024,
+                },
+                AudiobookTrack {
+                    index: 1,
+                    title: "02 Book I".to_string(),
+                    rel_name: "02 Book I.mp3".to_string(),
+                    size_bytes: 2048,
+                },
+            ],
+            track_index: 0,
+            position_seconds: 0.0,
+            playback_rate: 1.0,
+        };
+        let attached = store.attach_audiobook(7, real.clone()).expect("attach");
+        assert_eq!(attached.audiobook, Some(real.clone()));
+
+        // Subsequent save_book with None or forged audiobook must preserve the server-stored audiobook
+        let mut updated = BookAdlerState::default();
+        updated.pinned = true;
+        updated.audiobook = None;
+        let saved2 = store.save_book(7, updated).expect("save_book preserves audiobook");
+        assert!(saved2.pinned);
+        assert_eq!(saved2.audiobook, Some(real.clone()));
+
+        // Detach clears audiobook
+        let detached = store.detach_audiobook(7).expect("detach");
+        assert!(detached.audiobook.is_none());
+        assert!(store.get_audiobook(7).is_none());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_audiobook_progress_validates_bounds_and_clamps_playback_rate() {
+        let dir = temp_dir("audiobook-progress");
+        let store = LibraryAdlerStore::open(&dir, None);
+
+        // Fails when no audiobook attached
+        assert!(store.save_audiobook_progress(9, 0, 12.0, 1.0).is_err());
+
+        let ab = BookAudiobookState {
+            source_kind: "folder".to_string(),
+            source_path: "/books/republic".to_string(),
+            tracks: vec![
+                AudiobookTrack {
+                    index: 0,
+                    title: "Ch 1".to_string(),
+                    rel_name: "01.mp3".to_string(),
+                    size_bytes: 512,
+                },
+                AudiobookTrack {
+                    index: 1,
+                    title: "Ch 2".to_string(),
+                    rel_name: "02.mp3".to_string(),
+                    size_bytes: 512,
+                },
+            ],
+            track_index: 0,
+            position_seconds: 0.0,
+            playback_rate: 1.0,
+        };
+        store.attach_audiobook(9, ab).expect("attach");
+
+        // Out-of-range track index rejected
+        assert!(store.save_audiobook_progress(9, 2, 10.0, 1.0).is_err());
+        // Negative / NaN / infinite position rejected
+        assert!(store.save_audiobook_progress(9, 0, -1.0, 1.0).is_err());
+        assert!(store.save_audiobook_progress(9, 0, f64::NAN, 1.0).is_err());
+        assert!(store.save_audiobook_progress(9, 0, f64::INFINITY, 1.0).is_err());
+        // Non-finite playback_rate rejected
+        assert!(store.save_audiobook_progress(9, 0, 5.0, f64::NAN).is_err());
+        assert!(store.save_audiobook_progress(9, 0, 5.0, f64::INFINITY).is_err());
+
+        // Valid update clamps playback_rate to 0.5..=3.0
+        let high = store.save_audiobook_progress(9, 1, 42.5, 9.0).expect("clamp high");
+        assert_eq!(high.track_index, 1);
+        assert_eq!(high.position_seconds, 42.5);
+        assert_eq!(high.playback_rate, 3.0);
+
+        let low = store.save_audiobook_progress(9, 0, 0.0, 0.1).expect("clamp low");
+        assert_eq!(low.track_index, 0);
+        assert_eq!(low.position_seconds, 0.0);
+        assert_eq!(low.playback_rate, 0.5);
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

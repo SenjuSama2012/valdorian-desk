@@ -1,13 +1,23 @@
 import { describe, expect, test } from "bun:test";
 import {
+  clearUnreadErrors,
+  createErrorBridgeGate,
+  DIAGNOSTICS_DEDUPE_WINDOW_MS,
+  DIAGNOSTICS_MAX_PER_MINUTE,
+  DIAGNOSTICS_RATE_WINDOW_MS,
+  extractLogCategories,
   filterDeskLogEntries,
   formatIssueReportMarkdown,
   formatLogsAsMarkdown,
+  getUnreadErrorCount,
   MAX_ISSUE_LOG_CHARS,
   MAX_ISSUE_LOG_LINES,
   parseDeskLogEntries,
+  recordUnreadError,
   sanitizeDiagnosticsText,
-} from "./diagnosticsFormat";
+  setDiagnosticsAppLocked,
+  subscribeUnreadErrors,
+} from "./diagnostics";
 
 describe("parseDeskLogEntries & filterDeskLogEntries", () => {
   const sampleLines = [
@@ -42,6 +52,21 @@ describe("parseDeskLogEntries & filterDeskLogEntries", () => {
     expect(filterDeskLogEntries(entries, "INFO")).toHaveLength(2);
     expect(filterDeskLogEntries(entries, "WARN")).toHaveLength(1);
     expect(filterDeskLogEntries(entries, "ERROR")).toHaveLength(3);
+  });
+
+  test("extracts [source] category, inherits on continuations, and filters by category + keyword", () => {
+    const entries = parseDeskLogEntries(sampleLines);
+    expect(entries.map((entry) => entry.category)).toEqual([
+      "desk",
+      "hermes",
+      "room:library",
+      "room:library",
+      "room:library",
+      "desk",
+    ]);
+    expect(extractLogCategories(entries)).toEqual(["desk", "hermes", "room:library"]);
+    expect(filterDeskLogEntries(entries, "ALL", { category: "hermes" })).toHaveLength(1);
+    expect(filterDeskLogEntries(entries, "ERROR", { category: "room:library", keyword: "reader" })).toHaveLength(1);
   });
 });
 
@@ -174,5 +199,72 @@ describe("formatLogsAsMarkdown & formatIssueReportMarkdown", () => {
     });
     expect(capped).toContain("# Bug Report");
     expect(capped).toContain("...(truncated)");
+  });
+
+  test("includes strictly boolean/enum System Health summary block when provided", () => {
+    const report = formatIssueReportMarkdown({
+      title: "Health check",
+      summary: "Test",
+      steps: "1. Open settings",
+      expected: "Clean",
+      actual: "Clean",
+      appVersion: "0.3.0",
+      logPath: ["", "home", "alice", "desk.log"].join("/"),
+      lines: [],
+      userAgent: "Linux Test",
+      health: {
+        appLock: "enabled",
+        sync: "active",
+        mcp: "ok",
+        hermesAgentsConfigured: 2,
+        recentErrors: 1,
+      },
+    });
+    expect(report).toContain("## System Health");
+    expect(report).toContain("- **App lock:** enabled");
+    expect(report).toContain("- **Sync:** active");
+    expect(report).toContain("- **Desk MCP:** ok");
+    expect(report).toContain("- **Hermes agents configured:** 2");
+    expect(report).toContain("- **Recent unread errors:** 1");
+  });
+});
+
+describe("global error bridge gate & unread error counter", () => {
+  test("deduplicates identical (source, message) within 5 seconds and allows after window", () => {
+    const gate = createErrorBridgeGate();
+    const t0 = 1_000_000;
+    expect(gate.shouldEmit("window", "TypeError: boom", t0)).toBe(true);
+    expect(gate.shouldEmit("window", "TypeError: boom", t0 + 1_000)).toBe(false);
+    expect(gate.shouldEmit("promise", "TypeError: boom", t0 + 1_000)).toBe(true);
+    expect(gate.shouldEmit("window", "TypeError: boom", t0 + DIAGNOSTICS_DEDUPE_WINDOW_MS)).toBe(true);
+  });
+
+  test("enforces hard 20 events/minute rate cap and recovers after 60 seconds", () => {
+    const gate = createErrorBridgeGate();
+    const t0 = 2_000_000;
+    for (let i = 0; i < DIAGNOSTICS_MAX_PER_MINUTE; i += 1) {
+      expect(gate.shouldEmit("window", `err-${i}`, t0 + i * 10)).toBe(true);
+    }
+    expect(gate.shouldEmit("window", "err-overflow", t0 + 5_000)).toBe(false);
+    expect(
+      gate.shouldEmit("window", "err-after-window", t0 + DIAGNOSTICS_RATE_WINDOW_MS + 500),
+    ).toBe(true);
+  });
+
+  test("tracks unread error count and notifies subscribers cleanly", () => {
+    clearUnreadErrors();
+    setDiagnosticsAppLocked(false);
+    const seen: number[] = [];
+    const unsubscribe = subscribeUnreadErrors((count) => seen.push(count));
+    expect(getUnreadErrorCount()).toBe(0);
+    recordUnreadError();
+    recordUnreadError();
+    expect(getUnreadErrorCount()).toBe(2);
+    clearUnreadErrors();
+    expect(getUnreadErrorCount()).toBe(0);
+    unsubscribe();
+    recordUnreadError();
+    expect(seen).toEqual([1, 2, 0]);
+    clearUnreadErrors();
   });
 });

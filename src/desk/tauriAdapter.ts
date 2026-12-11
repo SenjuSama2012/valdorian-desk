@@ -23,6 +23,7 @@ import type {
   AgentMessage,
   AgentStreamPayload,
   AgentSummary,
+  AmbientLoopEntry,
   ApprovalDecisionResult,
   AssigneeOption,
   BoardAssignee,
@@ -32,6 +33,7 @@ import type {
   BoardRecord,
   BoardTemplate,
   BookAdlerState,
+  BookAudiobookState,
   CalibreConfig,
   CalendarEvent,
   CardDiabloLine,
@@ -71,6 +73,7 @@ import type {
   OnboardingStateDto,
   RecoveryKeyDto,
   SyncStatusDto,
+  SystemVolumeSnapshot,
   TotpConfirmDto,
   TotpSetupDto,
   UnlockOutcomeDto,
@@ -702,6 +705,11 @@ export function createTauriDeskClient(): DeskHost {
       invoke<MediaStatusSnapshot>("media_status", { preferredBus: preferredBus ?? null }),
     mediaControl: (busName, action) =>
       invoke<MediaStatusSnapshot>("media_control", { busName, action }),
+    mediaVolumeGet: () => invoke<SystemVolumeSnapshot>("media_volume_get"),
+    mediaVolumeSet: (volume) => invoke<SystemVolumeSnapshot>("media_volume_set", { volume }),
+    mediaVolumeToggleMute: () => invoke<SystemVolumeSnapshot>("media_volume_toggle_mute"),
+    listAmbientLoops: () => invoke<AmbientLoopEntry[]>("list_ambient_loops"),
+    openAmbientLoopsFolder: () => invoke<void>("open_ambient_loops_folder"),
 
     vaultListMounted: () => invoke<MountedVault[]>("vault_list_mounted"),
     vaultMount: (name, rootPath, readOnly) =>
@@ -747,6 +755,17 @@ export function createTauriDeskClient(): DeskHost {
       invoke<BookAdlerState>("library_adler_save_book", { bookId, bookState }),
     libraryAdlerDeleteBook: (bookId) =>
       invoke<void>("library_adler_delete_book", { bookId }),
+    libraryAttachAudiobook: (bookId, path) =>
+      invoke<BookAdlerState>("library_attach_audiobook", { bookId, path }),
+    libraryDetachAudiobook: (bookId) =>
+      invoke<BookAdlerState>("library_detach_audiobook", { bookId }),
+    libraryAudiobookSaveProgress: (bookId, trackIndex, positionSeconds, playbackRate) =>
+      invoke<BookAudiobookState>("library_audiobook_save_progress", {
+        bookId,
+        trackIndex,
+        positionSeconds,
+        playbackRate,
+      }),
     libraryCalibreSaveConfig: (primaryUrl, lanUrl, activeEndpoint) =>
       invoke<CalibreConfig>("library_calibre_save_config", {
         primaryUrl,

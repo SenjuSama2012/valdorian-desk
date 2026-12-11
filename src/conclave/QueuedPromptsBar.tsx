@@ -1,5 +1,5 @@
 import { useState } from "react";
-import { Check, Pencil, X } from "lucide-react";
+import { Check, Pencil, Square, X } from "lucide-react";
 import type { QueuedPrompt } from "./turnRegistryReducer";
 
 export function QueuedPromptsBar({
@@ -7,11 +7,13 @@ export function QueuedPromptsBar({
   paused,
   onUpdate,
   onRemove,
+  onStopAndClearQueue,
 }: {
   prompts: readonly QueuedPrompt[];
   paused: boolean;
   onUpdate: (promptId: string, content: string) => void;
   onRemove: (promptId: string) => void;
+  onStopAndClearQueue?: () => void;
 }) {
   const [editingId, setEditingId] = useState<string | null>(null);
   const [editingText, setEditingText] = useState("");
@@ -25,11 +27,22 @@ export function QueuedPromptsBar({
       className="mb-1.5 space-y-1 rounded-[var(--desk-radius)] border border-border/80 bg-muted/40 p-2"
       aria-label="Queued follow-up messages"
     >
-      <div className="flex items-center justify-between text-[10px] text-muted-foreground">
-        <span className="font-medium">
+      <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+        <span className="truncate font-medium">
           Queued follow-ups ({prompts.length}/10)
           {paused ? " · Paused (edit or send manually)" : " · Auto-sends when turn finishes"}
         </span>
+        {onStopAndClearQueue ? (
+          <button
+            type="button"
+            onClick={onStopAndClearQueue}
+            aria-label="Stop and clear queue"
+            className="inline-flex shrink-0 items-center gap-1 rounded-[var(--desk-radius)] border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-[10px] font-medium text-destructive transition-colors hover:bg-destructive/20"
+          >
+            <Square size={9} aria-hidden="true" />
+            <span>Stop &amp; Clear Queue</span>
+          </button>
+        ) : null}
       </div>
       <div className="flex flex-col gap-1">
         {prompts.map((item) => {
