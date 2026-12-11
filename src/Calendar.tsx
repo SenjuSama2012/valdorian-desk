@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertTriangle,
   Bot,
@@ -25,6 +25,7 @@ import { useNavigate, useSearchParams } from "react-router";
 import { DeskContextMenuWrapper, type DeskContextAction } from "@/components/ui/context-menu";
 import { useDeskToast } from "@/components/ui/toast";
 import { formatEntityLink } from "@/desk/entityLinks";
+import { parseQuickCapture } from "@/desk/quickCapture";
 import {
   DISMISS_PRIORITY,
   useDismissLayer,
@@ -314,6 +315,16 @@ export function Calendar() {
     setFocusQuickAddTick((tick) => tick + 1);
   }
 
+  // Natural-language quick-add parsing preview
+  const parsedQuickAdd = useMemo(
+    () => (text.trim().length > 0 ? parseQuickCapture(text, now) : null),
+    [text, now],
+  );
+  const quickAddHasNl =
+    parsedQuickAdd !== null &&
+    parsedQuickAdd.title.length > 0 &&
+    (parsedQuickAdd.date !== null || parsedQuickAdd.time !== null);
+
   async function addEntry() {
     const body = text.trim();
     if (body.length === 0) {
@@ -321,11 +332,27 @@ export function Calendar() {
     }
     setError(null);
     try {
-      const when = at.trim().length > 0 ? at.trim() : null;
-      const updated = await desk.addCalendarEvent(selected, kind, body, when);
+      const targetDay = quickAddHasNl && parsedQuickAdd.date ? parsedQuickAdd.date : selected;
+      const targetTime =
+        quickAddHasNl && parsedQuickAdd.time
+          ? parsedQuickAdd.time
+          : at.trim().length > 0
+            ? at.trim()
+            : null;
+      const targetTitle = quickAddHasNl ? parsedQuickAdd.title : body;
+      const updated = await desk.addCalendarEvent(targetDay, kind, targetTitle, targetTime);
       setEvents(updated);
       setText("");
       setAt("");
+      if (targetDay !== selected) {
+        selectDay(targetDay, { openInspector: true });
+        pushToast(
+          `Scheduled "${targetTitle}" on ${formatStoredDate(targetDay, dateStyle)}${
+            targetTime ? ` at ${formatStoredTime(targetTime, military)}` : ""
+          }.`,
+          "success",
+        );
+      }
     } catch (err: unknown) {
       setError(errorMessage(err));
     }
@@ -1464,10 +1491,28 @@ export function Calendar() {
                 ref={quickAddInputRef}
                 value={text}
                 onChange={(event) => setText(event.currentTarget.value)}
-                placeholder={`Add a ${kind} for ${formatStoredDate(selected, dateStyle)}…`}
+                placeholder={`Add a ${kind} (e.g. "Backup Fri 14:00")…`}
                 aria-label="New calendar entry"
                 className="w-full rounded border border-border bg-background px-2.5 py-1.5 text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-primary"
               />
+              {quickAddHasNl && parsedQuickAdd ? (
+                <div
+                  aria-live="polite"
+                  className="flex flex-wrap items-center gap-1.5 rounded border border-primary/30 bg-primary/10 px-2 py-1 text-[11px] text-foreground"
+                >
+                  <Sparkles size={11} className="shrink-0 text-primary" aria-hidden="true" />
+                  <span className="truncate font-medium">{parsedQuickAdd.title}</span>
+                  <span className="text-muted-foreground">·</span>
+                  <span className="shrink-0 font-medium text-primary">
+                    {formatStoredDate(parsedQuickAdd.date ?? selected, dateStyle)}
+                  </span>
+                  {parsedQuickAdd.time ? (
+                    <span className="shrink-0 font-mono text-primary">
+                      {formatStoredTime(parsedQuickAdd.time, military)}
+                    </span>
+                  ) : null}
+                </div>
+              ) : null}
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div
                   className="inline-flex rounded border border-border bg-background p-0.5"

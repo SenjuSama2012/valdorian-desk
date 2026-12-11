@@ -44,6 +44,19 @@ describe("quickCapture parser & executor", () => {
     });
   });
 
+  test("WEEKDAY_INDEX ignores Object.prototype keys like constructor, toString, valueOf", () => {
+    for (const word of ["constructor", "toString", "valueOf", "__proto__", "hasOwnProperty"]) {
+      const parsed = parseQuickCapture(`Fix ${word} bug`, friday);
+      expect(parsed.date).toBeNull();
+      expect(parsed.time).toBeNull();
+      expect(parsed.title).toBe(`Fix ${word} bug`);
+    }
+    const withTime = parseQuickCapture("Proxmox backup Fri 14:00", friday);
+    expect(withTime.title).toBe("Proxmox backup");
+    expect(withTime.date).toBe("2026-12-18");
+    expect(withTime.time).toBe("14:00");
+  });
+
   test("executeQuickCapture creates board card or calendar event", async () => {
     const desk = createPreviewDeskClient();
     const cardRes = await executeQuickCapture(

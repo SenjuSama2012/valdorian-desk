@@ -1,5 +1,6 @@
 import {
   Fragment,
+  useEffect,
   useRef,
   useState,
   type KeyboardEvent as ReactKeyboardEvent,
@@ -19,10 +20,19 @@ import {
   Save,
   Send,
   Sparkles,
+  Target,
   X,
 } from "lucide-react";
 import { BoardTargetPicker } from "@/boards/BoardTargetPicker";
 import type { BoardRecord } from "@/desk";
+import {
+  computeWordGoalPercent,
+  computeWritingPace,
+  readLyceumWordGoals,
+  sanitizeWordGoalKey,
+  setLyceumWordGoalEntry,
+  writeLyceumWordGoals,
+} from "@/desk/tierCHelpers";
 import { Markdown, setFenceLanguage } from "@/markdown";
 import type { CodeMirrorEditorHandle } from "./CodeMirrorEditor";
 import { LazyCodeMirrorEditor } from "./LazyCodeMirrorEditor";
@@ -127,6 +137,13 @@ export function LyceumEditorPanes({
 }: LyceumEditorPanesProps) {
   const [propsOpenByPane, setPropsOpenByPane] = useState<Readonly<Record<string, boolean>>>({});
   const [pushPickerOpen, setPushPickerOpen] = useState(false);
+  const [wordGoals, setWordGoals] = useState<Record<string, number>>(() => readLyceumWordGoals());
+  const [editingGoalPaneId, setEditingGoalPaneId] = useState<string | null>(null);
+  const [goalInputText, setGoalInputText] = useState("");
+  const [paceTickMs, setPaceTickMs] = useState<number>(() => Date.now());
+  const sessionStartsRef = useRef<Map<string, { startWords: number; startedAt: number }>>(
+    new Map(),
+  );
   const containerRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
 
@@ -135,6 +152,54 @@ export function LyceumEditorPanes({
       ? panes.filter((p) => p.id === activePaneId)
       : panes.slice(0, 1)
     : panes;
+
+  useEffect(() => {
+    const nowMs = Date.now();
+    for (const pane of visiblePanes) {
+      const buf = pane.activeKey ? (buffers[pane.activeKey] ?? null) : null;
+      if (!buf) {
+        continue;
+      }
+      const gKey = sanitizeWordGoalKey(buf.ref);
+      if (gKey && !sessionStartsRef.current.has(gKey)) {
+        sessionStartsRef.current.set(gKey, {
+          startWords: computeWritingStats(buf.body).words,
+          startedAt: nowMs,
+        });
+      }
+    }
+  }, [visiblePanes, buffers]);
+
+  useEffect(() => {
+    const id = window.setInterval(() => {
+      setPaceTickMs(Date.now());
+    }, 15_000);
+    return () => window.clearInterval(id);
+  }, []);
+
+  function openGoalEditor(paneId: string, existingGoal: number | undefined) {
+    setEditingGoalPaneId(paneId);
+    setGoalInputText(existingGoal !== undefined ? String(existingGoal) : "1500");
+  }
+
+  function saveGoalEditor(goalKey: string | null) {
+    if (goalKey) {
+      const parsed = Number.parseInt(goalInputText.trim(), 10);
+      const nextTarget =
+        Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 1_000_000 ? parsed : null;
+      setWordGoals((prev) => writeLyceumWordGoals(setLyceumWordGoalEntry(prev, goalKey, nextTarget)));
+    }
+    setEditingGoalPaneId(null);
+    setGoalInputText("");
+  }
+
+  function clearGoalEditor(goalKey: string | null) {
+    if (goalKey) {
+      setWordGoals((prev) => writeLyceumWordGoals(setLyceumWordGoalEntry(prev, goalKey, null)));
+    }
+    setEditingGoalPaneId(null);
+    setGoalInputText("");
+  }
 
   const normalizedRatios = normalizeSplitRatios(splitRatios, visiblePanes.length);
 
@@ -579,23 +644,146 @@ export function LyceumEditorPanes({
                     />
                   )}
 
-                  {/* Quiet Pane Footer */}
-                  <footer className="flex items-center justify-between gap-2 border-t border-border/70 bg-card/30 px-4 py-1 text-[11px] text-muted-foreground">
-                    <span>
-                      {stats ? `${stats.words} words · ${stats.readingMinutes} min read` : ""}
-                    </span>
-                    <span>
-                      {buf.detached
-                        ? "Removed on disk"
-                        : buf.readOnly
-                          ? `${buf.vaultName ?? "Vault"} · Read-Only`
-                          : buf.saving
-                            ? "Saving…"
-                            : buf.dirty
-                              ? "Unsaved changes"
-                              : "Saved"}
-                    </span>
-                  </footer>
+                  {/* Quiet Pane Footer with Writing Session Goal & Pace Meter (#140) */}
+                  {(() => {
+                    const goalKey = sanitizeWordGoalKey(buf.ref);
+                    const targetWords =
+                      goalKey && Object.prototype.hasOwnProperty.call(wordGoals, goalKey)
+                        ? wordGoals[goalKey]
+                        : undefined;
+                    const sessionStart = goalKey ? sessionStartsRef.current.get(goalKey) : undefined;
+                    const wpm =
+                      stats && sessionStart
+                        ? computeWritingPace(
+                            stats.words,
+                            sessionStart.startWords,
+                            paceTickMs - sessionStart.startedAt,
+                          )
+                        : null;
+                    const goalPct =
+                      stats && targetWords !== undefined
+                        ? computeWordGoalPercent(stats.words, targetWords)
+                        : null;
+                    const isEditingGoal = editingGoalPaneId === pane.id;
+
+                    return (
+                      <footer className="flex flex-wrap items-center justify-between gap-2 border-t border-border/70 bg-card/30 px-4 py-1 text-[11px] text-muted-foreground">
+                        <div className="flex flex-wrap items-center gap-2">
+                          {isEditingGoal ? (
+                            <form
+                              className="inline-flex items-center gap-1"
+                              onSubmit={(event) => {
+                                event.preventDefault();
+                                saveGoalEditor(goalKey);
+                              }}
+                            >
+                              <label htmlFor={`word-goal-${pane.id}`} className="sr-only">
+                                Word goal target
+                              </label>
+                              <input
+                                id={`word-goal-${pane.id}`}
+                                type="number"
+                                min={1}
+                                max={1_000_000}
+                                autoFocus
+                                value={goalInputText}
+                                onChange={(event) => setGoalInputText(event.target.value)}
+                                onKeyDown={(event) => {
+                                  if (event.key === "Escape") {
+                                    event.stopPropagation();
+                                    setEditingGoalPaneId(null);
+                                  }
+                                }}
+                                placeholder="Words"
+                                className="w-20 rounded border border-primary bg-background px-1.5 py-0.5 text-[11px] text-foreground outline-none"
+                              />
+                              <button
+                                type="submit"
+                                className="rounded bg-primary px-1.5 py-0.5 text-[10px] font-medium text-primary-foreground"
+                              >
+                                Set
+                              </button>
+                              {targetWords !== undefined ? (
+                                <button
+                                  type="button"
+                                  onClick={() => clearGoalEditor(goalKey)}
+                                  className="rounded border border-border bg-background px-1.5 py-0.5 text-[10px] hover:bg-accent hover:text-foreground"
+                                >
+                                  Clear
+                                </button>
+                              ) : null}
+                              <button
+                                type="button"
+                                onClick={() => setEditingGoalPaneId(null)}
+                                className="rounded border border-border bg-background px-1.5 py-0.5 text-[10px] hover:bg-accent hover:text-foreground"
+                              >
+                                Cancel
+                              </button>
+                            </form>
+                          ) : stats && targetWords !== undefined && goalPct !== null ? (
+                            <button
+                              type="button"
+                              onClick={() => openGoalEditor(pane.id, targetWords)}
+                              title="Click to edit or clear word goal"
+                              className="inline-flex items-center gap-1.5 rounded border border-primary/35 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                            >
+                              <Target size={11} className="shrink-0 text-primary" aria-hidden="true" />
+                              <span>
+                                {stats.words.toLocaleString()} / {targetWords.toLocaleString()} words ·{" "}
+                                {goalPct}%
+                              </span>
+                              <span
+                                aria-hidden="true"
+                                className="h-1.5 w-12 overflow-hidden rounded-full bg-muted"
+                              >
+                                <span
+                                  className="block h-full rounded-full bg-primary transition-[width] duration-300"
+                                  style={{ width: `${goalPct}%` }}
+                                />
+                              </span>
+                            </button>
+                          ) : stats ? (
+                            <>
+                              <span>
+                                {stats.words.toLocaleString()} words · {stats.readingMinutes} min read
+                              </span>
+                              {goalKey ? (
+                                <button
+                                  type="button"
+                                  onClick={() => openGoalEditor(pane.id, undefined)}
+                                  className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                >
+                                  <Target size={10} aria-hidden="true" />
+                                  Set goal
+                                </button>
+                              ) : null}
+                            </>
+                          ) : null}
+
+                          {wpm !== null ? (
+                            <span
+                              title="Live writing session pace"
+                              className="rounded border border-border bg-background px-1.5 py-0.5 font-mono text-[10px] text-foreground"
+                            >
+                              {wpm} wpm
+                            </span>
+                          ) : null}
+                        </div>
+
+                        <span>
+                          {buf.detached
+                            ? "Removed on disk"
+                            : buf.readOnly
+                              ? `${buf.vaultName ?? "Vault"} · Read-Only`
+                              : buf.saving
+                                ? "Saving…"
+                                : buf.dirty
+                                  ? "Unsaved changes"
+                                  : "Saved"}
+                        </span>
+                      </footer>
+                    );
+                  })()}
                 </>
               )}
             </section>

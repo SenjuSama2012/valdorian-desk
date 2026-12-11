@@ -156,7 +156,7 @@ export function AthenaeumHall({
             )
             .then(
               () => pushToast(`Pinned "${book.title}" to Focus.`, "success"),
-              (err: unknown) => pushToast(errorMessage(err), "error"),
+              (err: unknown) => pushToast(sanitizeDiagnosticsText(errorMessage(err)), "error"),
             );
         },
       },
@@ -322,7 +322,7 @@ export function AthenaeumHall({
       setAllHighlights(nextH);
       setAllNotes(nextN);
     } catch (err: unknown) {
-      pushToast(errorMessage(err), "error");
+      pushToast(sanitizeDiagnosticsText(errorMessage(err)), "error");
     } finally {
       setSyntopicalLoading(false);
     }
@@ -621,7 +621,9 @@ export function AthenaeumHall({
                             pushToast(`Exported #${activeTopicGroup.topic} to Lyceum.`, "success");
                             void navigate(`/lyceum?draft=${created.id}`);
                           })
-                          .catch((err: unknown) => pushToast(errorMessage(err), "error"));
+                          .catch((err: unknown) =>
+                            pushToast(sanitizeDiagnosticsText(errorMessage(err)), "error"),
+                          );
                       }}
                       className="inline-flex items-center gap-1.5 rounded bg-primary px-3 py-1.5 font-medium text-primary-foreground hover:opacity-90"
                     >

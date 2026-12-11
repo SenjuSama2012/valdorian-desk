@@ -266,14 +266,16 @@ export function AdlerStudyRail({
     setLyceumTargetsLoading(true);
     try {
       const [vaults, draftList] = await Promise.all([
-        desk.vaultListMounted().catch(() => [] as MountedVault[]),
-        desk.listDrafts().catch(() => [] as DraftRecord[]),
+        desk.vaultListMounted().catch((): MountedVault[] => []),
+        desk.listDrafts().catch((): DraftRecord[] => []),
       ]);
       const writableVault = vaults.find((v) => !v.read_only) ?? null;
       setLyceumVault(writableVault);
       setLyceumDrafts(draftList.slice(0, 30));
       if (writableVault) {
-        const files = await desk.vaultListFiles(writableVault.id).catch(() => [] as VaultFileEntry[]);
+        const files = await desk
+          .vaultListFiles(writableVault.id)
+          .catch((): VaultFileEntry[] => []);
         setLyceumVaultFiles(files.slice(0, 40));
         if (files[0]) {
           setLyceumDest(`vault:${files[0].rel_path}`);
@@ -445,7 +447,7 @@ export function AdlerStudyRail({
       await desk.addFocusLine(`[${book.title}] ${clean}`);
       pushToast("Added action to Focus Today.", "success");
     } catch (err: unknown) {
-      pushToast(errorMessage(err), "error");
+      pushToast(sanitizeDiagnosticsText(errorMessage(err)), "error");
     }
   }
 
@@ -471,7 +473,7 @@ export function AdlerStudyRail({
       );
       pushToast("Pushed card to Boards.", "success");
     } catch (err: unknown) {
-      pushToast(errorMessage(err), "error");
+      pushToast(sanitizeDiagnosticsText(errorMessage(err)), "error");
     }
   }
 

@@ -145,14 +145,15 @@ export function McpSection() {
   } | null>(null);
   const [telemetryRows, setTelemetryRows] = useState<AgentTelemetryRow[]>([]);
   const [telemetryLoading, setTelemetryLoading] = useState(false);
+  const [confirmRevokeAgentId, setConfirmRevokeAgentId] = useState<number | null>(null);
 
   const loadTrustAndTelemetry = useCallback(async () => {
     setTelemetryLoading(true);
     try {
       const [policy, agentsList, telemetry] = await Promise.all([
         desk.mcpTrustGetPolicy().catch(() => null),
-        desk.listAgents().catch(() => [] as AgentSummary[]),
-        desk.agentTelemetrySummary().catch(() => [] as AgentTelemetryRow[]),
+        desk.listAgents().catch((): AgentSummary[] => []),
+        desk.agentTelemetrySummary().catch((): AgentTelemetryRow[] => []),
       ]);
       if (policy) {
         setTrustPolicy(policy);
@@ -179,7 +180,7 @@ export function McpSection() {
           return msg ? sanitizeDiagnosticsText(msg) : null;
         })
         .catch(() => null),
-      desk.detectMeshBindIps().catch(() => [] as string[]),
+      desk.detectMeshBindIps().catch((): string[] => []),
     ])
       .then(([settings, err, meshIps]) => {
         if (cancelled) {
@@ -998,15 +999,39 @@ export function McpSection() {
                           {activeToken ? "Rotate Token" : "Generate Token"}
                         </button>
                         {activeToken ? (
-                          <button
-                            type="button"
-                            disabled={trustBusy}
-                            onClick={() => void handleRevokeAgentToken(agent)}
-                            className="inline-flex items-center gap-1 rounded border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px] font-medium text-destructive hover:bg-destructive/20 disabled:opacity-50"
-                          >
-                            <Trash2 size={11} aria-hidden="true" />
-                            Revoke
-                          </button>
+                          confirmRevokeAgentId === agent.id ? (
+                            <span className="inline-flex items-center gap-1">
+                              <button
+                                type="button"
+                                disabled={trustBusy}
+                                onClick={() => {
+                                  setConfirmRevokeAgentId(null);
+                                  void handleRevokeAgentToken(agent);
+                                }}
+                                className="inline-flex items-center gap-1 rounded border border-destructive bg-destructive px-2 py-1 text-[11px] font-medium text-destructive-foreground hover:opacity-90 disabled:opacity-50"
+                              >
+                                Confirm?
+                              </button>
+                              <button
+                                type="button"
+                                disabled={trustBusy}
+                                onClick={() => setConfirmRevokeAgentId(null)}
+                                className="rounded border border-border px-1.5 py-1 text-[11px] text-muted-foreground hover:bg-accent"
+                              >
+                                Cancel
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              disabled={trustBusy}
+                              onClick={() => setConfirmRevokeAgentId(agent.id)}
+                              className="inline-flex items-center gap-1 rounded border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px] font-medium text-destructive hover:bg-destructive/20 disabled:opacity-50"
+                            >
+                              <Trash2 size={11} aria-hidden="true" />
+                              Revoke
+                            </button>
+                          )
                         ) : null}
                       </div>
                     </div>
