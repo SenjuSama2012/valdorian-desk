@@ -1,0 +1,59 @@
+use std::sync::Arc;
+
+use crate::HostState;
+use crate::auth::AppLockState;
+
+#[tauri::command]
+pub(crate) fn mastery_list_items(
+    state: tauri::State<'_, HostState>,
+    app_lock: tauri::State<'_, Arc<AppLockState>>,
+    limit: Option<i64>,
+) -> Result<Vec<focus_core::MasteryItem>, String> {
+    app_lock.require_unlocked()?;
+    state.with_store(|store| store.list_mastery_items(limit))
+}
+
+#[tauri::command]
+pub(crate) fn mastery_list_due_items(
+    state: tauri::State<'_, HostState>,
+    app_lock: tauri::State<'_, Arc<AppLockState>>,
+    now_iso: String,
+    limit: Option<i64>,
+) -> Result<Vec<focus_core::MasteryItem>, String> {
+    app_lock.require_unlocked()?;
+    state.with_store(|store| store.list_due_mastery_items(&now_iso, limit))
+}
+
+#[tauri::command]
+pub(crate) fn mastery_upsert_item(
+    state: tauri::State<'_, HostState>,
+    app_lock: tauri::State<'_, Arc<AppLockState>>,
+    input: focus_core::MasteryItemInput,
+) -> Result<focus_core::MasteryItem, String> {
+    app_lock.require_unlocked()?;
+    state.with_store(|store| store.upsert_mastery_item(&input))
+}
+
+#[tauri::command]
+pub(crate) fn mastery_record_review(
+    state: tauri::State<'_, HostState>,
+    app_lock: tauri::State<'_, Arc<AppLockState>>,
+    id: i64,
+    rating: i64,
+    advance_rung: bool,
+    now_iso: String,
+) -> Result<focus_core::MasteryItem, String> {
+    app_lock.require_unlocked()?;
+    let parsed_rating = focus_core::MasteryRating::from_i64(rating)?;
+    state.with_store(|store| store.record_mastery_review(id, parsed_rating, advance_rung, &now_iso))
+}
+
+#[tauri::command]
+pub(crate) fn mastery_delete_item(
+    state: tauri::State<'_, HostState>,
+    app_lock: tauri::State<'_, Arc<AppLockState>>,
+    id: i64,
+) -> Result<(), String> {
+    app_lock.require_unlocked()?;
+    state.with_store(|store| store.delete_mastery_item(id))
+}

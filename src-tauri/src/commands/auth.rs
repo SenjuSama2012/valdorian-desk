@@ -737,6 +737,7 @@ pub(crate) async fn local_lock_disable(
 pub(crate) fn local_lock_lock_now(
     app: AppHandle,
     host: tauri::State<'_, HostState>,
+    hermes: tauri::State<'_, crate::HermesState>,
     watcher: tauri::State<'_, crate::vault_watcher::VaultWatcherState>,
 ) -> Result<(), String> {
     host.require_unlocked()?;
@@ -744,8 +745,17 @@ pub(crate) fn local_lock_lock_now(
         return Err("Local App Lock is not enabled".to_string());
     }
     // Set locked = true FIRST so no concurrent *_browser_open or watcher emit can race in,
-    // then close Research & Calibre webviews and stop the vault watcher.
+    // then cancel active turns (including council runs), clear detach undo stash,
+    // close Research & Calibre webviews, and stop the vault watcher.
     host.set_locked(true);
+    let cancelled = host.active_runs().cancel_all_runs();
+    if !cancelled.is_empty() {
+        let gateway = hermes.maybe_port().ok().flatten();
+        crate::turn_engine::spawn_best_effort_stops(gateway, cancelled);
+    }
+    if let Some(adler) = host.adler() {
+        adler.clear_detach_undo();
+    }
     watcher.stop();
     let _ = crate::research_browser::close_research_browser(&app);
     let _ = crate::calibre_browser::close_calibre_browser(&app);

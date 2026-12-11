@@ -26,25 +26,36 @@ use crate::hermes::{
 
 const MAX_ACTIVE_RUNS: usize = 32;
 const MAX_TURN_ID_BYTES: usize = 128;
+const MAX_COUNCIL_TURN_ID_CHARS: usize = 64;
+const MAX_COUNCIL_SESSION_ID_CHARS: usize = 64;
+const MAX_COUNCIL_ROLE_LENS_CHARS: usize = 200;
+const MAX_COUNCIL_PROMPT_BYTES: usize = 64 * 1024;
+const MAX_COUNCIL_SEATS_PER_SESSION: usize = 3;
+const MAX_GLOBAL_COUNCIL_RUNS: usize = 6;
 const MAX_LIVE_CONTENT_BYTES: usize = 2 * 1024 * 1024;
 const MAX_LIVE_REASONING_BYTES: usize = 256 * 1024;
 const MAX_LIVE_TOOLS: usize = 64;
 const NOT_CONFIGURED: &str = "Hermes client not configured";
 
 /// Conversation target for one turn.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum TurnTarget {
     Agent(i64),
     Drawer { thread_id: i64 },
     Room { room_id: i64 },
+    Council { session_id: String, agent_id: i64 },
 }
 
 impl TurnTarget {
-    pub(crate) fn key(self) -> String {
+    pub(crate) fn key(&self) -> String {
         match self {
             Self::Agent(id) => format!("agent:{id}"),
             Self::Drawer { thread_id } => format!("drawer:{thread_id}"),
             Self::Room { room_id } => format!("room:{room_id}"),
+            Self::Council {
+                session_id,
+                agent_id,
+            } => format!("council:{session_id}:{agent_id}"),
         }
     }
 }
@@ -604,6 +615,109 @@ impl ActiveRunRegistry {
         }
         targets
     }
+
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn begin_council_turn(
+        self: &Arc<Self>,
+        turn_id: &str,
+        session_id: &str,
+        agent_id: i64,
+        agent_name: String,
+        endpoint: String,
+        profile: Option<String>,
+        env_path: Option<String>,
+    ) -> Result<(ActiveTurnGuard, TurnCancel, Arc<Notify>), String> {
+        let clean_turn = turn_id.trim();
+        if clean_turn.is_empty() || clean_turn.chars().count() > MAX_COUNCIL_TURN_ID_CHARS {
+            return Err("Invalid council turn_id.".to_string());
+        }
+        let target_key = TurnTarget::Council {
+            session_id: session_id.to_string(),
+            agent_id,
+        }
+        .key();
+        let session_prefix = format!("council:{session_id}:");
+
+        let mut guard = self
+            .inner
+            .lock()
+            .map_err(|_| "Active run lock poisoned.".to_string())?;
+        if guard.runs.len() >= MAX_ACTIVE_RUNS {
+            return Err("Too many active turns running.".to_string());
+        }
+        let global_council = guard
+            .runs
+            .values()
+            .filter(|m| m.target_key.starts_with("council:"))
+            .count();
+        if global_council >= MAX_GLOBAL_COUNCIL_RUNS {
+            return Err("Maximum concurrent council turns reached globally (6).".to_string());
+        }
+        let session_council = guard
+            .runs
+            .values()
+            .filter(|m| m.target_key.starts_with(&session_prefix))
+            .count();
+        if session_council >= MAX_COUNCIL_SEATS_PER_SESSION {
+            return Err("Maximum concurrent seats reached for this council session (3).".to_string());
+        }
+        if guard.runs.contains_key(clean_turn) {
+            return Err("Turn ID already active".to_string());
+        }
+        if guard.by_target.contains_key(&target_key) {
+            return Err("A turn is already running for this council seat.".to_string());
+        }
+        let (cancel_tx, cancel_rx) = idle_cancel();
+        let approval_wakeup = Arc::new(Notify::new());
+        let meta = ActiveRunMeta {
+            turn_id: clean_turn.to_string(),
+            target_key: target_key.clone(),
+            agent_id,
+            agent_name,
+            endpoint,
+            profile,
+            env_path,
+            run_id: None,
+            pending_approval: None,
+            approval_wakeup: Arc::clone(&approval_wakeup),
+            live_content: String::new(),
+            live_reasoning: String::new(),
+            live_tools: Vec::new(),
+            started_at_ms: now_unix_ms(),
+            cancel_tx,
+        };
+        guard.runs.insert(clean_turn.to_string(), meta);
+        guard.by_target.insert(target_key, clean_turn.to_string());
+        Ok((
+            ActiveTurnGuard {
+                registry: Arc::clone(self),
+                turn_id: clean_turn.to_string(),
+            },
+            cancel_rx,
+            approval_wakeup,
+        ))
+    }
+
+    pub(crate) fn cancel_all_runs(&self) -> Vec<StopTarget> {
+        let Ok(mut guard) = self.inner.lock() else {
+            return Vec::new();
+        };
+        let mut targets = Vec::new();
+        for meta in guard.runs.values_mut() {
+            let _ = meta.cancel_tx.send(true);
+            meta.pending_approval = None;
+            meta.approval_wakeup.notify_one();
+            if let Some(run_id) = meta.run_id.clone() {
+                targets.push(StopTarget {
+                    endpoint: meta.endpoint.clone(),
+                    profile: meta.profile.clone(),
+                    env_path: meta.env_path.clone(),
+                    run_id,
+                });
+            }
+        }
+        targets
+    }
 }
 
 /// Spawns best-effort async `/stop` requests for cancelled turns.
@@ -700,6 +814,42 @@ pub(crate) async fn execute_gateway_stream(
     idle_timeout: Duration,
     poll_period: Duration,
 ) -> Result<TurnText, String> {
+    execute_gateway_stream_inner(
+        gateway,
+        agent,
+        turns,
+        session_id,
+        turn_id,
+        target_key,
+        registry,
+        approval_wakeup,
+        cancel,
+        sink,
+        seq,
+        idle_timeout,
+        poll_period,
+        false,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn execute_gateway_stream_inner(
+    gateway: &Arc<dyn HermesGateway>,
+    agent: &AgentSummary,
+    turns: &[(String, String)],
+    session_id: Option<&str>,
+    turn_id: &str,
+    target_key: &str,
+    registry: &Arc<ActiveRunRegistry>,
+    approval_wakeup: &Arc<Notify>,
+    cancel: &mut TurnCancel,
+    sink: &Arc<dyn StreamSink>,
+    seq: &Arc<AtomicU64>,
+    idle_timeout: Duration,
+    poll_period: Duration,
+    auto_deny_approvals: bool,
+) -> Result<TurnText, String> {
     let started = Instant::now();
     if turn_stopped(cancel) {
         return Ok(TurnText {
@@ -789,16 +939,38 @@ pub(crate) async fn execute_gateway_stream(
                         )
                         .await
                     {
-                        reconcile_polled_status(
-                            polled,
-                            &agent.name,
-                            turn_id,
-                            registry,
-                            &mut seen_approval_requests,
-                            &emit_live,
-                            &mut idle_deadline,
-                            idle_timeout,
-                        )?;
+                        if auto_deny_approvals {
+                            if let Some(item) = polled.pending_approval {
+                                if let Ok(valid_run) = validate_run_id(&item.payload.run_id) {
+                                    let _ = gateway
+                                        .respond_approval(
+                                            &endpoint,
+                                            agent.profile.as_deref(),
+                                            agent.env_path.as_deref(),
+                                            &valid_run,
+                                            "deny",
+                                            item.hermes_request_id.as_deref(),
+                                            item.execution_generation,
+                                        )
+                                        .await;
+                                    emit_live(StreamEvent::approval_resolved(
+                                        item.payload.approval_id,
+                                        "denied".to_string(),
+                                    ));
+                                }
+                            }
+                        } else {
+                            reconcile_polled_status(
+                                polled,
+                                &agent.name,
+                                turn_id,
+                                registry,
+                                &mut seen_approval_requests,
+                                &emit_live,
+                                &mut idle_deadline,
+                                idle_timeout,
+                            )?;
+                        }
                     }
                 }
             }
@@ -871,6 +1043,27 @@ pub(crate) async fn execute_gateway_stream(
                         hermes_request_id,
                         execution_generation,
                     } => {
+                        let valid_run = validate_run_id(&payload.run_id)?;
+                        registry.bind_run_id(turn_id, &valid_run)?;
+                        acc.bound_run_id = Some(valid_run.clone());
+                        if auto_deny_approvals {
+                            let _ = gateway
+                                .respond_approval(
+                                    &endpoint,
+                                    agent.profile.as_deref(),
+                                    agent.env_path.as_deref(),
+                                    &valid_run,
+                                    "deny",
+                                    hermes_request_id.as_deref(),
+                                    execution_generation,
+                                )
+                                .await;
+                            emit_live(StreamEvent::approval_resolved(
+                                payload.approval_id,
+                                "denied".to_string(),
+                            ));
+                            continue;
+                        }
                         if let Some(ref req_id) = hermes_request_id {
                             if seen_approval_requests.iter().any(|s| s == req_id) {
                                 continue;
@@ -882,9 +1075,6 @@ pub(crate) async fn execute_gateway_stream(
                         if payload.agent_name.trim().is_empty() {
                             payload.agent_name = sanitize_approval_text(&agent.name);
                         }
-                        let valid_run = validate_run_id(&payload.run_id)?;
-                        registry.bind_run_id(turn_id, &valid_run)?;
-                        acc.bound_run_id = Some(valid_run.clone());
                         let expires_at_ms = payload.expires_at_ms;
                         registry.register_pending_approval(
                             turn_id,
@@ -1409,6 +1599,141 @@ pub(crate) async fn run_room_turn(
         }
     }
     result
+}
+
+pub(crate) fn validate_council_inputs(
+    turn_id: &str,
+    session_id: &str,
+    agent_id: i64,
+    role_lens: &str,
+    prompt: &str,
+) -> Result<(String, String, String, String), String> {
+    let clean_turn = turn_id.trim();
+    if clean_turn.is_empty() || clean_turn.chars().count() > MAX_COUNCIL_TURN_ID_CHARS {
+        return Err("Council turn_id must be 1 to 64 characters.".to_string());
+    }
+    let clean_session = session_id.trim();
+    if clean_session.is_empty()
+        || clean_session.len() > MAX_COUNCIL_SESSION_ID_CHARS
+        || !clean_session
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+    {
+        return Err(
+            "Council session_id must match ^[a-zA-Z0-9_-]{1,64}$.".to_string()
+        );
+    }
+    if agent_id <= 0 {
+        return Err("Council agent_id must be positive.".to_string());
+    }
+    let clean_lens = role_lens.trim();
+    if clean_lens.chars().count() > MAX_COUNCIL_ROLE_LENS_CHARS
+        || clean_lens.chars().any(char::is_control)
+    {
+        return Err(
+            "Council role_lens must be 200 characters or fewer with no control characters."
+                .to_string(),
+        );
+    }
+    let clean_prompt = prompt.trim();
+    if clean_prompt.is_empty() || clean_prompt.len() > MAX_COUNCIL_PROMPT_BYTES {
+        return Err("Council prompt must be non-empty and at most 64 KiB.".to_string());
+    }
+    Ok((
+        clean_turn.to_string(),
+        clean_session.to_string(),
+        clean_lens.to_string(),
+        clean_prompt.to_string(),
+    ))
+}
+
+/// Runs an ephemeral `TurnTarget::Council` turn (`session_id: None`, auto-denies all approval
+/// requests, never mutates `agent_messages` or `hermes_session_id`).
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_council_turn(
+    state: &HostState,
+    gateway: Arc<dyn HermesGateway>,
+    turn_id: String,
+    session_id: String,
+    agent_id: i64,
+    role_lens: String,
+    prompt: String,
+    sink: Arc<dyn StreamSink>,
+) -> Result<(), String> {
+    state.require_unlocked()?;
+    let (clean_turn, clean_session, clean_lens, clean_prompt) =
+        validate_council_inputs(&turn_id, &session_id, agent_id, &role_lens, &prompt)?;
+
+    let agent = state.with_store(|store| {
+        store
+            .list_agents()?
+            .into_iter()
+            .find(|a| a.id == agent_id)
+            .ok_or_else(|| format!("No agent with id {agent_id}"))
+    })?;
+    let target_key = TurnTarget::Council {
+        session_id: clean_session.clone(),
+        agent_id,
+    }
+    .key();
+
+    let registry = state.active_runs();
+    let (guard, mut cancel, approval_wakeup) = registry.begin_council_turn(
+        &clean_turn,
+        &clean_session,
+        agent.id,
+        agent.name.clone(),
+        agent.endpoint.clone().unwrap_or_default(),
+        agent.profile.clone(),
+        agent.env_path.clone(),
+    )?;
+    let seq = Arc::new(AtomicU64::new(1));
+
+    let mut turns: Vec<(String, String)> = Vec::with_capacity(2);
+    if !clean_lens.is_empty() {
+        turns.push(("system".to_string(), format!("Role lens: {clean_lens}")));
+    }
+    turns.push(("user".to_string(), clean_prompt));
+
+    let result = execute_gateway_stream_inner(
+        &gateway,
+        &agent,
+        &turns,
+        None,
+        &clean_turn,
+        &target_key,
+        &registry,
+        &approval_wakeup,
+        &mut cancel,
+        &sink,
+        &seq,
+        Duration::from_secs(STREAM_IDLE_TIMEOUT_SECS),
+        Duration::from_secs(2),
+        true,
+    )
+    .await;
+
+    drop(guard);
+    match result {
+        Ok(turn) => {
+            emit_terminal_to_sink(
+                &sink,
+                &clean_turn,
+                &target_key,
+                StreamEvent::done(turn.stopped),
+            );
+            Ok(())
+        }
+        Err(err) => {
+            emit_terminal_to_sink(
+                &sink,
+                &clean_turn,
+                &target_key,
+                StreamEvent::error(err.clone()),
+            );
+            Err(err)
+        }
+    }
 }
 
 /// Answers an in-flight Hermes approval request using the exact 3-key payload.
@@ -2373,5 +2698,147 @@ pub(crate) mod tests {
         .expect_err("locked desk must reject run_agent_turn");
         assert!(err.contains("locked"));
         assert!(sink.live.lock().expect("live").is_empty());
+    }
+
+    #[tokio::test]
+    async fn council_turn_validates_caps_auto_denies_approvals_and_never_mutates_history() {
+        // Input validation
+        assert!(validate_council_inputs("", "sess_1", 1, "Architect", "hi").is_err());
+        assert!(validate_council_inputs("t1", "bad/sess", 1, "Architect", "hi").is_err());
+        assert!(validate_council_inputs("t1", "sess_1", 0, "Architect", "hi").is_err());
+        assert!(validate_council_inputs("t1", "sess_1", 1, "Bad\nLens", "hi").is_err());
+        assert!(validate_council_inputs("t1", "sess_1", 1, "Lens", &"a".repeat(65_537)).is_err());
+
+        // Seat cap <= 3 per session and <= 6 globally
+        let reg = ActiveRunRegistry::new();
+        let mut guards = Vec::new();
+        for seat in 1..=3 {
+            let (g, _, _) = reg
+                .begin_council_turn(
+                    &format!("ct-a-{seat}"),
+                    "sessA",
+                    seat,
+                    format!("Agent{seat}"),
+                    "http://127.0.0.1:8642/v1".to_string(),
+                    None,
+                    None,
+                )
+                .expect("seat within session cap");
+            guards.push(g);
+        }
+        assert!(
+            reg.begin_council_turn(
+                "ct-a-4",
+                "sessA",
+                4,
+                "Agent4".to_string(),
+                "http://127.0.0.1:8642/v1".to_string(),
+                None,
+                None,
+            )
+            .is_err(),
+            "4th seat in same council session must be rejected"
+        );
+        for seat in 1..=3 {
+            let (g, _, _) = reg
+                .begin_council_turn(
+                    &format!("ct-b-{seat}"),
+                    "sessB",
+                    seat,
+                    format!("Agent{seat}"),
+                    "http://127.0.0.1:8642/v1".to_string(),
+                    None,
+                    None,
+                )
+                .expect("seat within global cap");
+            guards.push(g);
+        }
+        assert!(
+            reg.begin_council_turn(
+                "ct-c-1",
+                "sessC",
+                1,
+                "Agent1".to_string(),
+                "http://127.0.0.1:8642/v1".to_string(),
+                None,
+                None,
+            )
+            .is_err(),
+            "7th global council run must be rejected"
+        );
+        // cancel_all_runs cancels every active run
+        let _ = reg.cancel_all_runs();
+        drop(guards);
+
+        // Ephemeral run: auto-denies ApprovalRequested, passes session_id=None, never mutates agent_messages/hermes_session_id
+        let host = temp_host("council-ephemeral");
+        let agent = host
+            .with_store(|s| {
+                s.insert_agent(
+                    "Skeptic",
+                    "critic",
+                    Some("http://127.0.0.1:8642/v1"),
+                    Some(8642),
+                    Some("hermes-agent"),
+                    Some("default"),
+                    None,
+                )
+            })
+            .expect("agent");
+        let gw = Arc::new(MockGateway::with_turns(vec![vec![
+            GatewayEvent::ApprovalRequested {
+                payload: ApprovalRequestPayload {
+                    approval_id: "appr-council-1".to_string(),
+                    run_id: "run-council-1".to_string(),
+                    agent_name: agent.name.clone(),
+                    host_label: "127.0.0.1:8642".to_string(),
+                    tool: "terminal".to_string(),
+                    risk: "high".to_string(),
+                    command: "rm -rf /tmp/x".to_string(),
+                    description: "Remove temp file".to_string(),
+                    choices: vec!["once".to_string(), "deny".to_string()],
+                    expires_at_ms: now_unix_ms() + 60_000,
+                },
+                hermes_request_id: Some("hreq-1".to_string()),
+                execution_generation: Some(1),
+            },
+            GatewayEvent::Delta("Critique text".to_string()),
+            GatewayEvent::Done,
+        ]]));
+        let sink = Arc::new(VecStreamSink::default());
+        run_council_turn(
+            &host,
+            gw.clone(),
+            "ct-run-1".to_string(),
+            "council_01".to_string(),
+            agent.id,
+            "Skeptic".to_string(),
+            "Stress-test this plan.".to_string(),
+            sink.clone(),
+        )
+        .await
+        .expect("council turn");
+
+        // Approval was auto-denied (never emitted ApprovalRequest to UI)
+        let live = sink.live.lock().expect("live");
+        assert!(
+            !live.iter().any(|ev| ev.kind == "approval_request"),
+            "council turn must auto-deny and never forward ApprovalRequest to UI"
+        );
+        assert!(
+            live.iter()
+                .any(|ev| ev.kind == "approval_resolved" && ev.approval_choice.as_deref() == Some("denied"))
+        );
+
+        // Zero mutation to agent_messages or hermes_session_id
+        let msgs = host.with_store(|s| s.agent_thread(agent.id)).expect("thread");
+        assert!(msgs.is_empty());
+        let after_agent = host
+            .with_store(|s| s.list_agents())
+            .expect("agents")
+            .into_iter()
+            .find(|a| a.id == agent.id)
+            .expect("agent");
+        assert_eq!(after_agent.hermes_session_id, None);
     }
 }

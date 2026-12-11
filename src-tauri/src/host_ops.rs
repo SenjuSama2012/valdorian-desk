@@ -146,6 +146,14 @@ impl HostState {
             })
             .map_err(E::from)??;
         self.notify_sync_write();
+        if let Some(trust) = self.mcp_trust() {
+            if let Err(err) = trust.revoke_agent_token(id) {
+                eprintln!(
+                    "mcp trust revoke_agent_token failed for agent {id}: {}",
+                    crate::diagnostics::redact_secrets(&err)
+                );
+            }
+        }
         let targets = self.active_runs().cancel_runs_for_agent(id);
         turn_engine::spawn_best_effort_stops(gateway, targets);
         Ok(out)

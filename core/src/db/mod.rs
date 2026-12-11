@@ -4,6 +4,7 @@ mod boards;
 mod calendar;
 mod cards;
 mod focus;
+mod mastery;
 mod onboarding;
 mod platform;
 mod reader;
@@ -14,13 +15,18 @@ mod writer;
 
 pub use auth::{LocalAppLockRow, SyncAccountState, is_valid_idle_timeout};
 pub use cards::{diablo_calendar_body, diablo_calendar_message};
+pub use mastery::{
+    AgentTelemetryRow, FsrsReviewUpdate, MasteryItem, MasteryItemInput, MasteryRating,
+    UtcTimestamp, compute_fsrs_review, parse_rfc3339_utc, validate_mastery_fields,
+    validate_mastery_source_ref, validate_rfc3339_ts,
+};
 pub use onboarding::OnboardingStateRow;
 pub use sync::{
     ApplyOutcome, DecryptedRemoteDelta, OutboxDelta, SyncCursorState, clamp_remote_hlc, next_hlc,
 };
 pub use sync_codec::{
-    BoardAssigneePayload, BoardTemplatePayload, EntityType, SyncCodec, SyncOp, SyncPayload,
-    derive_conflict_sync_id, is_valid_source_url,
+    BoardAssigneePayload, BoardTemplatePayload, EntityType, MasteryItemPayload, SyncCodec, SyncOp,
+    SyncPayload, derive_conflict_sync_id, is_valid_source_url,
 };
 
 use std::path::Path;

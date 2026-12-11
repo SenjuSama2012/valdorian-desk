@@ -31,6 +31,7 @@ struct HostStateInner {
     app_lock: Arc<auth::AppLockState>,
     sync_write_notify: Option<Arc<tokio::sync::Notify>>,
     adler: Option<Arc<library_adler::LibraryAdlerStore>>,
+    mcp_trust: Option<Arc<mcp::McpTrustStore>>,
 }
 
 #[derive(Clone)]
@@ -49,6 +50,7 @@ impl HostState {
             app_lock: Arc::new(auth::AppLockState::new(false)),
             sync_write_notify: None,
             adler: None,
+            mcp_trust: None,
         }))
     }
 
@@ -79,12 +81,25 @@ impl HostState {
         Self(Arc::new(inner))
     }
 
+    pub(crate) fn with_mcp_trust(self, mcp_trust: Arc<mcp::McpTrustStore>) -> Self {
+        let mut inner = match Arc::try_unwrap(self.0) {
+            Ok(inner) => inner,
+            Err(_) => unreachable!("with_mcp_trust must be called before cloning HostState"),
+        };
+        inner.mcp_trust = Some(mcp_trust);
+        Self(Arc::new(inner))
+    }
+
     pub(crate) fn active_runs(&self) -> Arc<turn_engine::ActiveRunRegistry> {
         Arc::clone(&self.0.active_runs)
     }
 
     pub(crate) fn adler(&self) -> Option<Arc<library_adler::LibraryAdlerStore>> {
         self.0.adler.as_ref().map(Arc::clone)
+    }
+
+    pub(crate) fn mcp_trust(&self) -> Option<Arc<mcp::McpTrustStore>> {
+        self.0.mcp_trust.as_ref().map(Arc::clone)
     }
 
     pub(crate) fn notify_sync_write(&self) {
@@ -209,10 +224,12 @@ pub fn run() -> Result<(), tauri::Error> {
             let write_notify = sync_state.write_notifier();
             let focus_notify = sync_state.focus_notifier();
             let adler_store = Arc::new(library_adler::LibraryAdlerStore::open(&dir, Some(&diag)));
+            let mcp_trust = Arc::new(mcp::McpTrustStore::open(&dir));
             let state = state
                 .with_app_lock(app_lock.clone())
                 .with_sync_notify(write_notify.clone())
-                .with_adler(Arc::clone(&adler_store));
+                .with_adler(Arc::clone(&adler_store))
+                .with_mcp_trust(Arc::clone(&mcp_trust));
             let proposal_engine = mcp::ProposalEngine::new(
                 state.clone(),
                 Arc::new(mcp::TauriDeskEvents(app.handle().clone())) as Arc<dyn mcp::DeskEvents>,
@@ -226,6 +243,7 @@ pub fn run() -> Result<(), tauri::Error> {
             app.manage(HermesState(Mutex::new(hermes_port.clone())));
             app.manage(proposal_engine);
             app.manage(mcp::McpRuntime::new());
+            app.manage(mcp_trust);
             app.manage(vaults::VaultRegistry::open(&dir));
             app.manage(vault_watcher::VaultWatcherState::new());
             app.manage(adler_store);
@@ -600,7 +618,21 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::auth::sync_now,
             commands::auth::onboarding_get_state,
             commands::auth::onboarding_complete,
-            commands::auth::onboarding_reset
+            commands::auth::onboarding_reset,
+            commands::system::mcp_trust_get_policy,
+            commands::system::mcp_trust_set_global_tier,
+            commands::system::mcp_trust_create_agent_token,
+            commands::system::mcp_trust_revoke_agent_token,
+            commands::conclave::agent_telemetry_summary,
+            commands::conclave::stream_council_turn,
+            commands::mastery::mastery_list_items,
+            commands::mastery::mastery_list_due_items,
+            commands::mastery::mastery_upsert_item,
+            commands::mastery::mastery_record_review,
+            commands::mastery::mastery_delete_item,
+            commands::library::library_undo_detach_audiobook,
+            commands::library::library_audiobook_add_bookmark,
+            commands::library::library_audiobook_delete_bookmark
         ])
         .run(tauri::generate_context!())
 }

@@ -34,6 +34,7 @@ const ALLOWED_ENTITY_TYPES: &[&str] = &[
     "book",
     "note",
     "highlight",
+    "mastery_item",
 ];
 
 fn is_valid_entity_type(s: &str) -> bool {
@@ -524,5 +525,18 @@ pub async fn sync_status(State(state): State<AppState>, headers: HeaderMap) -> R
     match res {
         Ok(resp) => Json(resp).into_response(),
         Err(_) => json_error(StatusCode::INTERNAL_SERVER_ERROR, "Internal error"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn allowed_entity_types_includes_mastery_item_and_rejects_unknown() {
+        assert_eq!(ALLOWED_ENTITY_TYPES.len(), 16);
+        assert!(is_valid_entity_type("mastery_item"));
+        assert!(!is_valid_entity_type("unknown_entity"));
+        assert!(!is_valid_entity_type(""));
     }
 }

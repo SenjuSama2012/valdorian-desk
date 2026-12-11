@@ -6,7 +6,7 @@ use serde_json::{Map, Value, json};
 
 use super::proposals::{ConfirmFail, Proposal, ProposalDraft, StoreChange, VersionSnapshot, snapshot_matches};
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum ToolClass {
     Read,
     Write,
