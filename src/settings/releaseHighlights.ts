@@ -10,6 +10,18 @@ const PREVIOUS_VERSION_KEY = "desk-previous-version";
 
 export const RELEASE_HIGHLIGHTS: readonly ReleaseHighlight[] = [
   {
+    version: "0.8.0",
+    headline: "Hyprland Docked Browser Fix, Opaque Sync & Daily-Driver Ergonomics",
+    summary:
+      "Hardens Linux/Hyprland docked browsers and sync forward-compatibility while upgrading Boards, Chat, Home, Focus, Calendar, and Lyceum.",
+    highlights: [
+      "Hyprland / Linux Docked Browser Fix: self-calibrating viewport-to-container dock bounds (eliminating 0.8x fractional-scaling offset), NVIDIA-gated WEBKIT_DISABLE_DMABUF_RENDERER=1 crash mitigation, and shared auto-reload recovery across all child & companion webviews.",
+      "Sync Forward-Compatibility: opaque entity_type validation on valdorian-sync plus resilient batch partitioning and plain-language amber 'held' notices in Desk so older sync servers never stall your workspace on an app update.",
+      "Boards & Chat Upgrades: Edit Columns & Insert Template modal with live visual preview + arrow/drag reorder, Transfer Card Between Boards (UI + Desk MCP), persistent Room UI State, Recently Touched Cards rail, Per-Column Sort, non-clobbering Card Type Switch, auto-growing description boxes, collapsible Assignee categories, and Host-grouped + sorted Chat agents.",
+      "Daily-Driver Power-Ups: Home Smart Next-Up countdown & Pinned Scratchpad (Promote to Card / Draft), Focus sitting estimates + direct Play, Calendar natural-language quick-add, Lyceum per-draft word goals & live wpm pace meter, fail-closed MCP trust, and portaled Update Offer modal.",
+    ],
+  },
+  {
     version: "0.7.0",
     headline: "Desk OS Command Layer, First Principles & Adler Mastery Engine",
     summary:
