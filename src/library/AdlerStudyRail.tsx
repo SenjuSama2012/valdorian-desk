@@ -3,9 +3,14 @@ import {
   Bookmark,
   BookOpen,
   Check,
+  ChevronDown,
+  ChevronRight,
   ClipboardPaste,
   Copy,
+  FileText,
+  GraduationCap,
   ListChecks,
+  Loader2,
   Lock,
   Pause,
   Play,
@@ -13,27 +18,41 @@ import {
   RotateCcw,
   Send,
   Sparkles,
+  Square,
   Trash2,
   X,
 } from "lucide-react";
 import { createBoardCardWithDescription } from "@/boards/BoardTargetPicker";
 import { useDeskToast } from "@/components/ui/toast";
+import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
+import { Markdown } from "@/markdown";
 import { isoDate } from "../calendar/calendarModel";
 import {
   useDesk,
   errorMessage,
   type AdlerLevel,
+  type AgentSummary,
   type BoardRecord,
   type BookAdlerState,
   type BookGenre,
   type CriticismCriterion,
+  type DraftRecord,
   type MarkInk,
   type MarkRole,
+  type MountedVault,
   type PyramidTier,
   type ReaderBook,
   type ReaderHighlight,
   type ReaderNote,
+  type VaultFileEntry,
 } from "../desk";
+import {
+  actionsForAdlerLevel,
+  buildAdlerCoachPrompt,
+  canSelectDisagreeVerdict,
+  formatQuoteToLyceumBlock,
+  type AdlerCoachActionId,
+} from "./adlerCoach";
 import { FactionCorners, isCustodesSkin } from "../faction/FactionSeam";
 import { useLook } from "../look";
 import {
@@ -141,6 +160,187 @@ export function AdlerStudyRail({
   const [pinLoc, setPinLoc] = useState("");
   const [recallText, setRecallText] = useState("");
   const [sittingMinutes, setSittingMinutes] = useState("25");
+
+  // Level-aware Adler Coach (ephemeral streamCouncilTurn)
+  const [agents, setAgents] = useState<AgentSummary[]>([]);
+  const [coachResult, setCoachResult] = useState<{
+    actionLabel: string;
+    content: string;
+    streaming: boolean;
+    error: string | null;
+    collapsed: boolean;
+    turnId: string;
+  } | null>(null);
+
+  // Quote-to-Lyceum picker state
+  const [lyceumPickerHighlight, setLyceumPickerHighlight] = useState<ReaderHighlight | null>(null);
+  const [lyceumTargetsLoading, setLyceumTargetsLoading] = useState(false);
+  const [lyceumVault, setLyceumVault] = useState<MountedVault | null>(null);
+  const [lyceumVaultFiles, setLyceumVaultFiles] = useState<VaultFileEntry[]>([]);
+  const [lyceumDrafts, setLyceumDrafts] = useState<DraftRecord[]>([]);
+  const [lyceumDest, setLyceumDest] = useState<string>("new-draft");
+  const [lyceumSending, setLyceumSending] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    void desk
+      .listAgents()
+      .then((list) => {
+        if (!cancelled) setAgents(list);
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [desk]);
+
+  const levelCoachActions = actionsForAdlerLevel(adler.adlerLevel);
+
+  async function runAdlerCoach(actionId: AdlerCoachActionId) {
+    const agent =
+      agents.find((a) => a.name.toLowerCase() === "raphael") ?? agents[0];
+    if (!agent) {
+      pushToast("No Hermes agent configured for Adler Coach.", "error");
+      return;
+    }
+    const action = levelCoachActions.find((a) => a.id === actionId) ?? levelCoachActions[0];
+    const built = buildAdlerCoachPrompt({
+      actionId,
+      book,
+      adler,
+      highlights,
+      notes,
+    });
+    const turnId = `adler-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const sessionId = `library-adler-${book.id}-${Date.now()}`;
+    setCoachResult({
+      actionLabel: action?.label ?? "Adler Coach",
+      content: "",
+      streaming: true,
+      error: null,
+      collapsed: false,
+      turnId,
+    });
+    try {
+      await desk.streamCouncilTurn(
+        turnId,
+        sessionId,
+        agent.id,
+        built.roleLens,
+        built.prompt,
+        (ev) => {
+          if (ev.turn_id !== turnId) return;
+          if (ev.kind === "delta" && ev.text) {
+            setCoachResult((prev) =>
+              prev && prev.turnId === turnId
+                ? { ...prev, content: `${prev.content}${ev.text}` }
+                : prev,
+            );
+          } else if (ev.kind === "error") {
+            setCoachResult((prev) =>
+              prev && prev.turnId === turnId
+                ? { ...prev, streaming: false, error: sanitizeDiagnosticsText(ev.text || "Stream error") }
+                : prev,
+            );
+          } else if (ev.kind === "done") {
+            setCoachResult((prev) =>
+              prev && prev.turnId === turnId ? { ...prev, streaming: false } : prev,
+            );
+          }
+        },
+      );
+      setCoachResult((prev) =>
+        prev && prev.turnId === turnId ? { ...prev, streaming: false } : prev,
+      );
+    } catch (err: unknown) {
+      setCoachResult((prev) =>
+        prev && prev.turnId === turnId
+          ? { ...prev, streaming: false, error: sanitizeDiagnosticsText(errorMessage(err)) }
+          : prev,
+      );
+    }
+  }
+
+  async function openQuoteToLyceum(h: ReaderHighlight) {
+    setLyceumPickerHighlight(h);
+    setLyceumTargetsLoading(true);
+    try {
+      const [vaults, draftList] = await Promise.all([
+        desk.vaultListMounted().catch(() => [] as MountedVault[]),
+        desk.listDrafts().catch(() => [] as DraftRecord[]),
+      ]);
+      const writableVault = vaults.find((v) => !v.read_only) ?? null;
+      setLyceumVault(writableVault);
+      setLyceumDrafts(draftList.slice(0, 30));
+      if (writableVault) {
+        const files = await desk.vaultListFiles(writableVault.id).catch(() => [] as VaultFileEntry[]);
+        setLyceumVaultFiles(files.slice(0, 40));
+        if (files[0]) {
+          setLyceumDest(`vault:${files[0].rel_path}`);
+        } else {
+          setLyceumDest("new-draft");
+        }
+      } else {
+        setLyceumVaultFiles([]);
+        setLyceumDest(draftList[0] ? `draft:${draftList[0].id}` : "new-draft");
+      }
+    } finally {
+      setLyceumTargetsLoading(false);
+    }
+  }
+
+  async function confirmSendQuoteToLyceum() {
+    if (!lyceumPickerHighlight) return;
+    const h = lyceumPickerHighlight;
+    const meta = adler.markMetas[highlightMetaKey(h.id)] ?? defaultMarkMeta();
+    const block = formatQuoteToLyceumBlock({
+      bookId: book.id,
+      bookTitle: book.title,
+      bookAuthor: book.author,
+      quote: h.text,
+      location: h.location,
+      synthesis: meta.synthesis,
+    });
+    setLyceumSending(true);
+    try {
+      if (lyceumDest.startsWith("vault:") && lyceumVault) {
+        const relPath = lyceumDest.slice("vault:".length);
+        const existing = await desk.vaultReadNote(lyceumVault.id, relPath);
+        await desk.vaultWriteNote(
+          lyceumVault.id,
+          relPath,
+          `${existing.body.trimEnd()}\n${block}`,
+          existing.mtime_ms,
+        );
+        pushToast(`Appended quote to ${existing.title} in ${lyceumVault.name}.`, "success");
+      } else if (lyceumDest.startsWith("draft:")) {
+        const draftId = Number(lyceumDest.slice("draft:".length));
+        const existing = await desk.getDraft(draftId);
+        await desk.saveDraftMeta(
+          existing.id,
+          existing.title,
+          `${existing.body.trimEnd()}\n${block}`,
+          existing.folder,
+          existing.tags,
+        );
+        pushToast(`Appended quote to draft "${existing.title}".`, "success");
+      } else {
+        const created = await desk.saveDraftMeta(
+          null,
+          `Reading Notes — ${book.title}`,
+          `# Reading Notes — ${book.title}\n${block}`,
+          "Reading",
+          ["quote", "reading"],
+        );
+        pushToast(`Created Lyceum draft "${created.title}".`, "success");
+      }
+      setLyceumPickerHighlight(null);
+    } catch (err: unknown) {
+      pushToast(sanitizeDiagnosticsText(errorMessage(err)), "error");
+    } finally {
+      setLyceumSending(false);
+    }
+  }
 
   const finishAndLogXray = useCallback(
     (elapsedSeconds: number) => {
@@ -391,6 +591,122 @@ export function AdlerStudyRail({
           </select>
         </div>
 
+        {/* Level-Aware Grounded Adler Coach (Ephemeral Council Turn) */}
+        <div className="space-y-1.5 pt-0.5">
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="text-[10px] font-semibold text-primary">Adler Coach:</span>
+            {levelCoachActions.map((act) => (
+              <button
+                key={act.id}
+                type="button"
+                title={act.description}
+                disabled={agents.length === 0 || coachResult?.streaming === true}
+                onClick={() => void runAdlerCoach(act.id)}
+                className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-primary hover:bg-primary/20 disabled:opacity-40"
+              >
+                <Sparkles size={9} aria-hidden="true" />
+                {act.label}
+              </button>
+            ))}
+          </div>
+          {coachResult ? (
+            <div className="rounded border border-border bg-background/80 text-[11px]">
+              <div className="flex items-center justify-between gap-1 border-b border-border/60 px-2 py-1">
+                <button
+                  type="button"
+                  onClick={() =>
+                    setCoachResult((prev) => (prev ? { ...prev, collapsed: !prev.collapsed } : null))
+                  }
+                  className="flex min-w-0 flex-1 items-center gap-1 text-left font-medium text-foreground"
+                >
+                  {coachResult.collapsed ? (
+                    <ChevronRight size={11} aria-hidden="true" />
+                  ) : (
+                    <ChevronDown size={11} aria-hidden="true" />
+                  )}
+                  <span className="truncate">{coachResult.actionLabel}</span>
+                </button>
+                <div className="flex items-center gap-1">
+                  {coachResult.streaming ? (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void desk.cancelAgentTurn(coachResult.turnId).catch(() => undefined);
+                        setCoachResult((prev) => (prev ? { ...prev, streaming: false } : null));
+                      }}
+                      className="inline-flex items-center gap-0.5 rounded border border-destructive/40 px-1 py-0.5 text-[10px] text-destructive"
+                    >
+                      <Square size={8} aria-hidden="true" />
+                      Stop
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      aria-label="Close Adler Coach preview"
+                      onClick={() => setCoachResult(null)}
+                      className="rounded p-0.5 text-muted-foreground hover:bg-accent"
+                    >
+                      <X size={11} aria-hidden="true" />
+                    </button>
+                  )}
+                </div>
+              </div>
+              {!coachResult.collapsed ? (
+                <div className="max-h-48 space-y-1.5 overflow-y-auto p-2">
+                  {coachResult.streaming && !coachResult.content ? (
+                    <div className="flex items-center gap-1.5 text-muted-foreground">
+                      <Loader2 size={11} className="animate-spin" aria-hidden="true" />
+                      <span>Coaching…</span>
+                    </div>
+                  ) : null}
+                  {coachResult.error ? (
+                    <p className="text-destructive">{coachResult.error}</p>
+                  ) : null}
+                  {coachResult.content ? <Markdown source={coachResult.content} /> : null}
+                  {!coachResult.streaming && coachResult.content ? (
+                    <div className="flex flex-wrap gap-1 border-t border-border/60 pt-1">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void onAddNote(
+                            `[${coachResult.actionLabel}]\n${coachResult.content.trim()}`,
+                            defaultLocationForMode(isCalibreMode, adler.lastLocation),
+                          );
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-border bg-card px-1.5 py-0.5 text-[10px] hover:bg-accent"
+                      >
+                        <Plus size={10} aria-hidden="true" />
+                        Promote to Margin Note
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void desk
+                            .upsertMasteryItem({
+                              title: `${book.title}: ${coachResult.actionLabel}`.slice(0, 200),
+                              prompt: `From "${book.title}" (${adler.adlerLevel}): answer the key Adlerian check from ${coachResult.actionLabel}.`,
+                              referenceAnswer: coachResult.content.slice(0, 7500),
+                              sourceRef: `book:${book.id}`,
+                              rung: 1,
+                            })
+                            .then(() => pushToast("Added to Mastery Ladder.", "success"))
+                            .catch((err: unknown) =>
+                              pushToast(sanitizeDiagnosticsText(errorMessage(err)), "error"),
+                            );
+                        }}
+                        className="inline-flex items-center gap-1 rounded border border-border bg-card px-1.5 py-0.5 text-[10px] hover:bg-accent"
+                      >
+                        <GraduationCap size={10} aria-hidden="true" />
+                        Mastery
+                      </button>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+        </div>
+
         {/* Dual-Track Raphael (Socratic) & Luminous (Wiki) Prompt Chips */}
         <div className="space-y-1 pt-0.5">
           <div className="flex flex-wrap items-center gap-1">
@@ -621,6 +937,15 @@ export function AdlerStudyRail({
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
+                          title="Send Quote to Lyceum (with Empty Reflection Box)"
+                          aria-label="Send quote to Lyceum"
+                          onClick={() => void openQuoteToLyceum(h)}
+                          className="rounded p-1 hover:bg-accent hover:text-foreground"
+                        >
+                          <FileText size={11} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
                           title="Copy formatted citation"
                           aria-label="Copy formatted citation"
                           onClick={() => {
@@ -680,6 +1005,62 @@ export function AdlerStudyRail({
                         </button>
                       </div>
                     </div>
+                    {lyceumPickerHighlight?.id === h.id ? (
+                      <div className="space-y-1.5 rounded border border-primary/40 bg-card p-2 text-[11px]">
+                        <div className="flex items-center justify-between">
+                          <span className="font-medium text-foreground">Send Quote to Lyceum</span>
+                          <button
+                            type="button"
+                            aria-label="Cancel Quote-to-Lyceum"
+                            onClick={() => setLyceumPickerHighlight(null)}
+                            className="rounded p-0.5 hover:bg-accent"
+                          >
+                            <X size={11} aria-hidden="true" />
+                          </button>
+                        </div>
+                        {lyceumTargetsLoading ? (
+                          <p className="text-muted-foreground">Loading vault notes &amp; drafts…</p>
+                        ) : (
+                          <>
+                            <select
+                              aria-label="Select Lyceum destination"
+                              value={lyceumDest}
+                              onChange={(e) => setLyceumDest(e.target.value)}
+                              className="w-full rounded border border-border bg-background px-1.5 py-1 text-[11px]"
+                            >
+                              <option value="new-draft">+ New Lyceum Draft</option>
+                              {lyceumVault && lyceumVaultFiles.length > 0 ? (
+                                <optgroup label={`Vault: ${lyceumVault.name}`}>
+                                  {lyceumVaultFiles.map((f) => (
+                                    <option key={f.rel_path} value={`vault:${f.rel_path}`}>
+                                      {f.title} ({f.rel_path})
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              ) : null}
+                              {lyceumDrafts.length > 0 ? (
+                                <optgroup label="Local Drafts">
+                                  {lyceumDrafts.map((d) => (
+                                    <option key={d.id} value={`draft:${d.id}`}>
+                                      {d.title || "Untitled Draft"}
+                                    </option>
+                                  ))}
+                                </optgroup>
+                              ) : null}
+                            </select>
+                            <button
+                              type="button"
+                              disabled={lyceumSending}
+                              onClick={() => void confirmSendQuoteToLyceum()}
+                              className="inline-flex w-full items-center justify-center gap-1 rounded bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
+                            >
+                              <FileText size={11} aria-hidden="true" />
+                              {lyceumSending ? "Sending…" : "Append Citation + Empty Box"}
+                            </button>
+                          </>
+                        )}
+                      </div>
+                    ) : null}
                   </div>
                 );
               })}
@@ -851,60 +1232,91 @@ export function AdlerStudyRail({
                   />
                   <span>Rule 9: I can state the author&apos;s argument in my own words.</span>
                 </label>
-                <div className="flex gap-1">
-                  {(["agree", "disagree", "suspend"] as const).map((v) => (
-                    <button
-                      key={v}
-                      type="button"
-                      disabled={!verdictUnlocked}
-                      onClick={() =>
-                        onUpdateAdler((cur) => ({
-                          ...cur,
-                          fourQuestions: { ...cur.fourQuestions, verdict: v },
-                        }))
-                      }
-                      className={`flex-1 rounded border px-2 py-1 text-[11px] capitalize disabled:opacity-40 ${
-                        adler.fourQuestions.verdict === v
-                          ? "border-primary bg-primary text-primary-foreground"
-                          : "border-border bg-background hover:bg-accent"
-                      }`}
-                    >
-                      {v}
-                    </button>
-                  ))}
-                </div>
-                {verdictUnlocked &&
-                (adler.fourQuestions.verdict === "disagree" || adler.fourQuestions.verdict === "suspend") ? (
-                  <div className="flex flex-wrap gap-1 pt-1">
-                    {CRITICISM_CRITERIA.map((c) => {
-                      const active = adler.fourQuestions.criteria.includes(c.id);
-                      return (
-                        <button
-                          key={c.id}
-                          type="button"
-                          onClick={() =>
-                            onUpdateAdler((cur) => {
-                              const prev = cur.fourQuestions.criteria;
-                              const next: CriticismCriterion[] = active
-                                ? prev.filter((item) => item !== c.id)
-                                : [...prev, c.id];
-                              return {
-                                ...cur,
-                                fourQuestions: { ...cur.fourQuestions, criteria: next },
-                              };
-                            })
-                          }
-                          className={`rounded border px-1.5 py-0.5 text-[10px] ${
-                            active
-                              ? "border-primary bg-accent font-medium text-foreground"
-                              : "border-border bg-background text-muted-foreground"
-                          }`}
-                        >
-                          {c.label}
-                        </button>
-                      );
-                    })}
+                {verdictUnlocked ? (
+                  <div className="space-y-1 pt-1">
+                    <span className="block text-[10px] text-muted-foreground">
+                      Rules 11–15 Criteria (required before Disagree):
+                    </span>
+                    <div className="flex flex-wrap gap-1">
+                      {CRITICISM_CRITERIA.map((c) => {
+                        const active = adler.fourQuestions.criteria.includes(c.id);
+                        return (
+                          <button
+                            key={c.id}
+                            type="button"
+                            onClick={() =>
+                              onUpdateAdler((cur) => {
+                                const prev = cur.fourQuestions.criteria;
+                                const next: CriticismCriterion[] = active
+                                  ? prev.filter((item) => item !== c.id)
+                                  : [...prev, c.id];
+                                const nextVerdict =
+                                  cur.fourQuestions.verdict === "disagree" && next.length === 0
+                                    ? ""
+                                    : cur.fourQuestions.verdict;
+                                return {
+                                  ...cur,
+                                  fourQuestions: {
+                                    ...cur.fourQuestions,
+                                    criteria: next,
+                                    verdict: nextVerdict,
+                                  },
+                                };
+                              })
+                            }
+                            className={`rounded border px-1.5 py-0.5 text-[10px] ${
+                              active
+                                ? "border-primary bg-accent font-medium text-foreground"
+                                : "border-border bg-background text-muted-foreground"
+                            }`}
+                          >
+                            {c.label}
+                          </button>
+                        );
+                      })}
+                    </div>
                   </div>
+                ) : null}
+                <div className="flex gap-1">
+                  {(["agree", "disagree", "suspend"] as const).map((v) => {
+                    const disagreeBlocked =
+                      v === "disagree" && !canSelectDisagreeVerdict(adler.fourQuestions);
+                    return (
+                      <button
+                        key={v}
+                        type="button"
+                        disabled={!verdictUnlocked || disagreeBlocked}
+                        title={
+                          disagreeBlocked && verdictUnlocked
+                            ? "Select at least one Adler Rule 11–15 criterion above before disagreeing"
+                            : undefined
+                        }
+                        onClick={() =>
+                          onUpdateAdler((cur) => {
+                            if (v === "disagree" && !canSelectDisagreeVerdict(cur.fourQuestions)) {
+                              return cur;
+                            }
+                            return {
+                              ...cur,
+                              fourQuestions: { ...cur.fourQuestions, verdict: v },
+                            };
+                          })
+                        }
+                        className={`flex-1 rounded border px-2 py-1 text-[11px] capitalize disabled:opacity-40 ${
+                          adler.fourQuestions.verdict === v
+                            ? "border-primary bg-primary text-primary-foreground"
+                            : "border-border bg-background hover:bg-accent"
+                        }`}
+                      >
+                        {v}
+                      </button>
+                    );
+                  })}
+                </div>
+                {verdictUnlocked && adler.fourQuestions.criteria.length === 0 ? (
+                  <p className="text-[10px] text-amber-600 dark:text-amber-400">
+                    Rule 11–15 Guard: select at least one criterion above (Uninformed, Misinformed, Illogical, or Incomplete) to unlock Disagree.
+                  </p>
                 ) : null}
                 <textarea
                   rows={2}

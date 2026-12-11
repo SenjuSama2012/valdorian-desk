@@ -1,7 +1,9 @@
-import { Clock, History, Link2, ListTree } from "lucide-react";
-import type { VaultSearchHit } from "@/desk";
+import { Clock, Compass, GraduationCap, History, Link2, ListTree } from "lucide-react";
+import type { BoardRecord, VaultSearchHit } from "@/desk";
 import { FactionCorners } from "@/faction/FactionSeam";
 import type { PaintId } from "@/look";
+import { FeynmanTeachBack } from "./FeynmanTeachBack";
+import { FirstPrinciplesRail } from "./FirstPrinciplesRail";
 import type {
   BacklinkHit,
   DocRef,
@@ -10,23 +12,28 @@ import type {
 } from "./lyceumModel";
 import type { DocBuffer } from "./lyceumWorkspace";
 
-export type RightTab = "outline" | "backlinks" | "history";
+export type RightTab = "outline" | "backlinks" | "history" | "lenses" | "teachback";
 
 export type LyceumInspectorRailProps = {
   paint: PaintId;
   isCompact: boolean;
   rightTab: RightTab;
   activeBuffer: DocBuffer | null;
+  boards: ReadonlyArray<BoardRecord>;
   activeHeadings: readonly HeadingItem[];
   activeBacklinks: { linked: readonly BacklinkHit[]; unlinked: readonly BacklinkHit[] };
   vaultBacklinkHits: readonly VaultSearchHit[];
   activeSnapshots: readonly DocSnapshot[];
+  teachBackVeiled: boolean;
+  onToggleTeachBackVeil: (veiled: boolean) => void;
   onChangeRightTab: (tab: RightTab) => void;
   onScrollToLine: (line: number) => void;
   onOpenDocument: (ref: DocRef) => void;
   onLinkUnlinkedMention: (hit: BacklinkHit) => void;
   onSaveManualCheckpoint: () => void;
   onPreviewSnapshot: (snap: DocSnapshot) => void;
+  onCreateTemplateNote: (templateId: "axiom-canvas" | "decision-journal") => void;
+  onAppendToActiveNote: (markdown: string) => void;
 };
 
 export function LyceumInspectorRail({
@@ -34,31 +41,38 @@ export function LyceumInspectorRail({
   isCompact,
   rightTab,
   activeBuffer,
+  boards,
   activeHeadings,
   activeBacklinks,
   vaultBacklinkHits,
   activeSnapshots,
+  teachBackVeiled,
+  onToggleTeachBackVeil,
   onChangeRightTab,
   onScrollToLine,
   onOpenDocument,
   onLinkUnlinkedMention,
   onSaveManualCheckpoint,
   onPreviewSnapshot,
+  onCreateTemplateNote,
+  onAppendToActiveNote,
 }: LyceumInspectorRailProps) {
   return (
     <aside
-      className={`flex w-64 max-w-[85vw] shrink-0 flex-col border-l border-border bg-card ${
+      className={`flex w-72 max-w-[88vw] shrink-0 flex-col border-l border-border bg-card ${
         isCompact ? "absolute inset-y-0 right-0 z-20 shadow-xl" : "relative bg-card/75"
       }`}
       aria-label="Document inspector"
     >
       <FactionCorners paint={paint} />
-      <div className="grid grid-cols-3 gap-1 border-b border-border p-2 text-xs" role="tablist">
+      <div className="grid grid-cols-5 gap-1 border-b border-border p-1.5 text-xs" role="tablist">
         {(
           [
             { id: "outline", label: "Outline", icon: ListTree },
             { id: "backlinks", label: "Links", icon: Link2 },
             { id: "history", label: "History", icon: History },
+            { id: "lenses", label: "Lenses", icon: Compass },
+            { id: "teachback", label: "Teach", icon: GraduationCap },
           ] as const
         ).map((tab) => (
           <button
@@ -67,20 +81,33 @@ export function LyceumInspectorRail({
             role="tab"
             aria-selected={rightTab === tab.id}
             onClick={() => onChangeRightTab(tab.id)}
-            className={`inline-flex items-center justify-center gap-1 rounded px-1.5 py-1 text-[11px] font-medium ${
+            className={`inline-flex flex-col items-center justify-center gap-0.5 rounded px-1 py-1 text-[10px] font-medium ${
               rightTab === tab.id
                 ? "bg-accent text-accent-foreground"
                 : "text-muted-foreground hover:bg-accent/40"
             }`}
           >
             <tab.icon size={11} aria-hidden="true" />
-            {tab.label}
+            <span className="truncate">{tab.label}</span>
           </button>
         ))}
       </div>
 
       <div className="min-h-0 flex-1 overflow-y-auto p-2.5 text-xs">
-        {!activeBuffer ? (
+        {rightTab === "lenses" ? (
+          <FirstPrinciplesRail
+            activeBuffer={activeBuffer}
+            boards={boards}
+            onCreateTemplateNote={onCreateTemplateNote}
+            onAppendToActiveNote={onAppendToActiveNote}
+          />
+        ) : rightTab === "teachback" ? (
+          <FeynmanTeachBack
+            activeBuffer={activeBuffer}
+            veiled={teachBackVeiled}
+            onToggleVeil={onToggleTeachBackVeil}
+          />
+        ) : !activeBuffer ? (
           <p className="text-muted-foreground">Open a note to inspect it.</p>
         ) : rightTab === "outline" ? (
           activeHeadings.length === 0 ? (

@@ -46,17 +46,19 @@ describe("voxBell ring buffer, route validation, redaction, and purge", () => {
   });
 
   test("scrubs secrets and rejects unsafe jumpRoute in sanitizeVoxBellItem", () => {
+    const fakeKey = ["sk", "-", "1234567890abcdef1234567890"].join("");
+    const fakeBearer = ["super", "secretvalue12345"].join("");
     const item = sanitizeVoxBellItem({
       id: "vb-secret",
       category: "mcp",
       severity: "warn",
-      title: "Token Bearer sk-1234567890abcdef1234567890",
-      detail: "Authorization: Bearer supersecretvalue12345",
+      title: `Token Bearer ${fakeKey}`,
+      detail: `Authorization: ${["Bea", "rer"].join("")} ${fakeBearer}`,
       jumpRoute: "https://attacker.invalid/phish",
       createdAt: "2026-12-11T00:00:00Z",
     });
-    expect(item.title).not.toContain("sk-1234567890abcdef1234567890");
-    expect(item.detail).not.toContain("supersecretvalue12345");
+    expect(item.title).not.toContain(fakeKey);
+    expect(item.detail).not.toContain(fakeBearer);
     expect(item.jumpRoute).toBeUndefined();
   });
 

@@ -11,6 +11,7 @@
   --danger: #8e2f2f;
   --serif: "IBM Plex Serif", "Source Serif 4", Georgia, serif;
   --sans: "IBM Plex Sans", "Source Sans 3", system-ui, sans-serif;
+  --desk-prose-measure: 68ch;
   color: var(--ink);
   background: var(--room);
   font: 16px/1.45 "IBM Plex Sans", "Source Sans 3", system-ui, sans-serif;

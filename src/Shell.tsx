@@ -6,6 +6,7 @@ import { DeskStatusBar } from "@/components/DeskStatusBar";
 import { ModeToggle } from "@/components/mode-toggle";
 import { ErrorBoundary, RoomErrorBoundary } from "@/components/RoomErrorBoundary";
 import { ShortcutSheetModal } from "@/components/ShortcutSheetModal";
+import { MasteryDrillModal } from "@/mastery/MasteryDrillModal";
 import { useDesk } from "@/desk";
 import { CommandUndoProvider } from "@/desk/commandUndo";
 import { isSafeVoxRoute, VoxBellProvider, useVoxBell } from "@/desk/voxBell";
@@ -456,6 +457,7 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
         open={shortcutSheetOpen}
         onClose={() => setShortcutSheetOpen(false)}
       />
+      <MasteryDrillModal />
     </SidebarInset>
       </TurnRegistryProvider>
     </DeskScopeProvider>

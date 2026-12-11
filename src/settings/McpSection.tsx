@@ -1,5 +1,6 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
+  Activity,
   AlertTriangle,
   Check,
   CheckCircle2,
@@ -8,14 +9,26 @@ import {
   Copy,
   Cpu,
   KeyRound,
+  Lock,
   MessageSquare,
   Plug,
   Radar,
+  RefreshCw,
   ShieldCheck,
   Sparkles,
+  Trash2,
+  X,
 } from "lucide-react";
 import { useOpenAgentDrawer } from "../conclave/deskScope";
-import { useDesk } from "../desk";
+import {
+  errorMessage,
+  useDesk,
+  type AgentSummary,
+  type AgentTelemetryRow,
+  type CreatedAgentToken,
+  type McpTrustPolicyView,
+  type McpTrustTier,
+} from "../desk";
 import { sanitizeDiagnosticsText } from "../diagnosticsFormat";
 import { listenerErrorMessage } from "../mcpListenerError";
 import {
@@ -29,6 +42,37 @@ import { copySecretWithAutoClear } from "../sync/clipboardGuard";
 import { usePairingCountdown } from "../sync/usePairingCountdown";
 
 type SetupTarget = "local" | "remote";
+
+const TRUST_TIER_OPTIONS: readonly {
+  readonly id: McpTrustTier;
+  readonly label: string;
+  readonly description: string;
+}[] = [
+  {
+    id: "standard",
+    label: "Standard",
+    description: "Reads & writes execute; deletes/confirm tools require in-app approval.",
+  },
+  {
+    id: "boards_calendar_write",
+    label: "Boards & Calendar Only",
+    description: "Reads allowed; writes restricted to non-destructive Board & Calendar tools.",
+  },
+  {
+    id: "read_only",
+    label: "Read-Only",
+    description: "Strict read-only mode; all write and confirm tools are denied.",
+  },
+] as const;
+
+function trustTierLabel(tier: McpTrustTier): string {
+  return TRUST_TIER_OPTIONS.find((opt) => opt.id === tier)?.label ?? tier;
+}
+
+function formatTelemetryElapsed(ms: number): string {
+  if (!Number.isFinite(ms) || ms <= 0) return "0.0s";
+  return `${(ms / 1000).toFixed(1)}s`;
+}
 
 function buildHermesMcpSnippet(url: string, target: SetupTarget): string {
   const tokenPlaceholder =
@@ -87,6 +131,42 @@ export function McpSection() {
   const { secondsLeft: pairingSecondsLeft, start: startPairingCountdown } = usePairingCountdown(
     () => setPairingCode(null),
   );
+
+  // Phase 11: MCP Trust Policy, Per-Agent Tokens & Telemetry
+  const [trustPolicy, setTrustPolicy] = useState<McpTrustPolicyView | null>(null);
+  const [trustBusy, setTrustBusy] = useState(false);
+  const [trustError, setTrustError] = useState<string | null>(null);
+  const [trustNote, setTrustNote] = useState<string | null>(null);
+  const [registeredAgents, setRegisteredAgents] = useState<AgentSummary[]>([]);
+  const [agentTierChoices, setAgentTierChoices] = useState<Record<number, McpTrustTier>>({});
+  const [createdToken, setCreatedToken] = useState<{
+    agentName: string;
+    result: CreatedAgentToken;
+  } | null>(null);
+  const [telemetryRows, setTelemetryRows] = useState<AgentTelemetryRow[]>([]);
+  const [telemetryLoading, setTelemetryLoading] = useState(false);
+
+  const loadTrustAndTelemetry = useCallback(async () => {
+    setTelemetryLoading(true);
+    try {
+      const [policy, agentsList, telemetry] = await Promise.all([
+        desk.mcpTrustGetPolicy().catch(() => null),
+        desk.listAgents().catch(() => [] as AgentSummary[]),
+        desk.agentTelemetrySummary().catch(() => [] as AgentTelemetryRow[]),
+      ]);
+      if (policy) {
+        setTrustPolicy(policy);
+      }
+      setRegisteredAgents(agentsList);
+      setTelemetryRows(telemetry);
+    } finally {
+      setTelemetryLoading(false);
+    }
+  }, [desk]);
+
+  useEffect(() => {
+    void loadTrustAndTelemetry();
+  }, [loadTrustAndTelemetry]);
 
   useEffect(() => {
     let cancelled = false;
@@ -277,6 +357,71 @@ export function McpSection() {
     openAgentDrawer(
       "Use the `valdorian-desk` MCP server to list my Valdorian Desk boards and tell me how many boards you see.",
     );
+  }
+
+  async function handleSetGlobalTier(tier: McpTrustTier) {
+    setTrustBusy(true);
+    setTrustError(null);
+    setTrustNote(null);
+    try {
+      const updated = await desk.mcpTrustSetGlobalTier(tier);
+      setTrustPolicy(updated);
+      setTrustNote(`Global MCP trust policy updated to ${trustTierLabel(tier)}.`);
+    } catch (err: unknown) {
+      setTrustError(sanitizeDiagnosticsText(errorMessage(err)));
+    } finally {
+      setTrustBusy(false);
+    }
+  }
+
+  async function handleGenerateAgentToken(agent: AgentSummary) {
+    const tier: McpTrustTier = agentTierChoices[agent.id] ?? "read_only";
+    setTrustBusy(true);
+    setTrustError(null);
+    setTrustNote(null);
+    try {
+      const result = await desk.mcpTrustCreateAgentToken(agent.id, tier);
+      setCreatedToken({ agentName: agent.name, result });
+      const refreshed = await desk.mcpTrustGetPolicy();
+      setTrustPolicy(refreshed);
+    } catch (err: unknown) {
+      setTrustError(sanitizeDiagnosticsText(errorMessage(err)));
+    } finally {
+      setTrustBusy(false);
+    }
+  }
+
+  async function handleRevokeAgentToken(agent: AgentSummary) {
+    setTrustBusy(true);
+    setTrustError(null);
+    setTrustNote(null);
+    try {
+      await desk.mcpTrustRevokeAgentToken(agent.id);
+      if (createdToken?.result.agentId === agent.id) {
+        setCreatedToken(null);
+      }
+      const refreshed = await desk.mcpTrustGetPolicy();
+      setTrustPolicy(refreshed);
+      setTrustNote(`Revoked per-agent MCP token for ${agent.name}.`);
+    } catch (err: unknown) {
+      setTrustError(sanitizeDiagnosticsText(errorMessage(err)));
+    } finally {
+      setTrustBusy(false);
+    }
+  }
+
+  async function handleCopyCreatedAgentToken() {
+    if (!createdToken) return;
+    const copied = await copySecretWithAutoClear(createdToken.result.token, 60_000);
+    if (!copied.ok) {
+      setTrustError(copied.error ?? "Could not copy agent token.");
+      return;
+    }
+    setCopiedKey("agent-token-once");
+    setTrustNote("Per-agent bearer token copied (clipboard auto-clears in 60s).");
+    window.setTimeout(() => {
+      setCopiedKey((current) => (current === "agent-token-once" ? null : current));
+    }, 2000);
   }
 
   return (
@@ -659,6 +804,287 @@ export function McpSection() {
             <Sparkles size={12} aria-hidden="true" />
             Test MCP in Agent Drawer
           </button>
+        </div>
+
+        {/* MCP TRUST POLICY & PER-AGENT TOKENS */}
+        <div className="space-y-4 rounded border border-border/80 bg-background/40 p-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                <Lock size={13} className="text-primary" aria-hidden="true" />
+                MCP Trust Policy &amp; Per-Agent Tokens
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                Enforce least-privilege tool access globally or bind individual Hermes agents to
+                dedicated copy-once SHA-256 tokens. Changes apply immediately without restarting MCP.
+              </p>
+            </div>
+            {trustPolicy ? (
+              <span className="rounded-full border border-primary/40 bg-primary/10 px-2.5 py-0.5 text-[10px] font-medium text-foreground">
+                Global: {trustTierLabel(trustPolicy.globalTier)}
+              </span>
+            ) : null}
+          </div>
+
+          <div
+            role="radiogroup"
+            aria-label="Global MCP Trust Tier"
+            className="grid grid-cols-1 gap-2 sm:grid-cols-3"
+          >
+            {TRUST_TIER_OPTIONS.map((opt) => {
+              const active = (trustPolicy?.globalTier ?? "standard") === opt.id;
+              return (
+                <button
+                  key={opt.id}
+                  type="button"
+                  role="radio"
+                  disabled={trustBusy}
+                  aria-checked={active}
+                  onClick={() => void handleSetGlobalTier(opt.id)}
+                  className={`flex flex-col items-start gap-1 rounded border p-3 text-left transition-colors disabled:opacity-50 ${
+                    active
+                      ? "border-primary bg-primary/10 text-foreground"
+                      : "border-border bg-card text-muted-foreground hover:border-primary/50 hover:text-foreground"
+                  }`}
+                >
+                  <span className="text-xs font-semibold text-foreground">{opt.label}</span>
+                  <span className="text-[10px] leading-snug text-muted-foreground">
+                    {opt.description}
+                  </span>
+                </button>
+              );
+            })}
+          </div>
+
+          {createdToken ? (
+            <div
+              role="dialog"
+              aria-modal="true"
+              aria-label="Copy-once per-agent MCP token"
+              className="space-y-2 rounded border border-amber-500/50 bg-amber-500/10 p-3"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="text-xs font-semibold text-foreground">
+                    Copy-Once Token for {createdToken.agentName} ({trustTierLabel(createdToken.result.tier)})
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    This plaintext bearer token is shown once and never stored. Only its SHA-256
+                    digest is saved on disk. Closing this banner clears it permanently.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Close and clear token"
+                  onClick={() => setCreatedToken(null)}
+                  className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  <X size={13} aria-hidden="true" />
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <code className="min-w-0 flex-1 overflow-x-auto rounded border border-border bg-card px-2.5 py-1.5 font-mono text-[11px] text-foreground select-all">
+                  {createdToken.result.token}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyCreatedAgentToken()}
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-primary bg-primary/15 px-2.5 py-1.5 text-[11px] font-medium text-foreground hover:bg-primary/25"
+                >
+                  {copiedKey === "agent-token-once" ? (
+                    <Check size={12} aria-hidden="true" />
+                  ) : (
+                    <Copy size={12} aria-hidden="true" />
+                  )}
+                  {copiedKey === "agent-token-once" ? "Copied (60s)" : "Copy Token"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCreatedToken(null)}
+                  className="rounded border border-border bg-card px-2.5 py-1.5 text-[11px] font-medium hover:bg-accent"
+                >
+                  Done &amp; Clear
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {trustNote ? (
+            <p className="rounded border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+              {trustNote}
+            </p>
+          ) : null}
+          {trustError ? (
+            <p
+              role="alert"
+              className="rounded border border-destructive/40 bg-destructive/10 px-3 py-1.5 text-[11px] text-destructive"
+            >
+              {trustError}
+            </p>
+          ) : null}
+
+          <div className="space-y-2">
+            <div className="text-[11px] font-semibold text-foreground">
+              Per-Agent Scoped Tokens ({trustPolicy?.agentTokens.length ?? 0} active)
+            </div>
+            {registeredAgents.length === 0 ? (
+              <p className="text-[11px] text-muted-foreground">
+                No Hermes agents registered yet. Add an agent in Chat / Gateways to issue scoped
+                tokens.
+              </p>
+            ) : (
+              <div className="space-y-1.5">
+                {registeredAgents.map((agent) => {
+                  const activeToken =
+                    trustPolicy?.agentTokens.find((t) => t.agentId === agent.id) ?? null;
+                  const selectedTier: McpTrustTier =
+                    agentTierChoices[agent.id] ?? activeToken?.tier ?? "read_only";
+                  return (
+                    <div
+                      key={agent.id}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-card px-3 py-2"
+                    >
+                      <div className="min-w-0">
+                        <div className="flex items-center gap-2">
+                          <span className="truncate text-xs font-medium text-foreground">
+                            {agent.name}
+                          </span>
+                          {activeToken ? (
+                            <span className="rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                              {trustTierLabel(activeToken.tier)}
+                            </span>
+                          ) : (
+                            <span className="text-[10px] text-muted-foreground">
+                              Uses global token
+                            </span>
+                          )}
+                        </div>
+                        {activeToken ? (
+                          <div className="font-mono text-[10px] text-muted-foreground">
+                            Issued {activeToken.createdAt.slice(0, 19).replace("T", " ")} UTC
+                          </div>
+                        ) : null}
+                      </div>
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <select
+                          aria-label={`Trust tier for ${agent.name}`}
+                          disabled={trustBusy}
+                          value={selectedTier}
+                          onChange={(e) => {
+                            const val = e.currentTarget.value;
+                            if (
+                              val === "standard" ||
+                              val === "boards_calendar_write" ||
+                              val === "read_only"
+                            ) {
+                              setAgentTierChoices((prev) => ({ ...prev, [agent.id]: val }));
+                            }
+                          }}
+                          className="rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground outline-none focus:border-primary"
+                        >
+                          {TRUST_TIER_OPTIONS.map((opt) => (
+                            <option key={opt.id} value={opt.id}>
+                              {opt.label}
+                            </option>
+                          ))}
+                        </select>
+                        <button
+                          type="button"
+                          disabled={trustBusy}
+                          onClick={() => void handleGenerateAgentToken(agent)}
+                          className="inline-flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1 text-[11px] font-medium hover:border-primary hover:bg-accent disabled:opacity-50"
+                        >
+                          <KeyRound size={11} aria-hidden="true" />
+                          {activeToken ? "Rotate Token" : "Generate Token"}
+                        </button>
+                        {activeToken ? (
+                          <button
+                            type="button"
+                            disabled={trustBusy}
+                            onClick={() => void handleRevokeAgentToken(agent)}
+                            className="inline-flex items-center gap-1 rounded border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px] font-medium text-destructive hover:bg-destructive/20 disabled:opacity-50"
+                          >
+                            <Trash2 size={11} aria-hidden="true" />
+                            Revoke
+                          </button>
+                        ) : null}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </div>
+
+        {/* HOMELAB TOKEN & SESSION TELEMETRY */}
+        <div className="space-y-3 rounded border border-border/80 bg-background/40 p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                <Activity size={13} className="text-primary" aria-hidden="true" />
+                Homelab Token &amp; Session Telemetry
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                Aggregated local SQLite turn counts, token volume, and average response latency per
+                registered Hermes agent.
+              </p>
+            </div>
+            <button
+              type="button"
+              disabled={telemetryLoading}
+              onClick={() => void loadTrustAndTelemetry()}
+              className="inline-flex items-center gap-1 rounded border border-border bg-card px-2.5 py-1 text-[11px] font-medium hover:border-primary hover:bg-accent disabled:opacity-50"
+            >
+              <RefreshCw size={11} aria-hidden="true" />
+              {telemetryLoading ? "Refreshing…" : "Refresh"}
+            </button>
+          </div>
+
+          {telemetryRows.length === 0 ? (
+            <p className="text-[11px] text-muted-foreground">
+              No completed assistant turns recorded yet.
+            </p>
+          ) : (
+            <div className="overflow-x-auto rounded border border-border bg-card">
+              <table className="w-full border-collapse text-left text-[11px]">
+                <thead>
+                  <tr className="border-b border-border bg-muted/40 text-[10px] uppercase tracking-wider text-muted-foreground">
+                    <th className="px-3 py-2 font-semibold">Agent</th>
+                    <th className="px-3 py-2 font-semibold text-right">Turns</th>
+                    <th className="px-3 py-2 font-semibold text-right">Prompt Tok</th>
+                    <th className="px-3 py-2 font-semibold text-right">Completion Tok</th>
+                    <th className="px-3 py-2 font-semibold text-right">Avg Latency</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {telemetryRows.map((row) => {
+                    const agent = registeredAgents.find((a) => a.id === row.agentId);
+                    return (
+                      <tr key={row.agentId} className="border-b border-border/60 last:border-b-0">
+                        <td className="px-3 py-2 font-medium text-foreground">
+                          {agent?.name ?? `Agent #${row.agentId}`}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono text-muted-foreground">
+                          {row.turnCount.toLocaleString()}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono text-muted-foreground">
+                          {row.totalPromptTokens.toLocaleString()}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono text-muted-foreground">
+                          {row.totalCompletionTokens.toLocaleString()}
+                        </td>
+                        <td className="px-3 py-2 text-right font-mono text-muted-foreground">
+                          {formatTelemetryElapsed(row.avgElapsedMs)}
+                        </td>
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
+          )}
         </div>
       </div>
     </section>

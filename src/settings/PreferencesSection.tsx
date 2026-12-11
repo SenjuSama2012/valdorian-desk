@@ -11,6 +11,12 @@ import {
   type DateStyle,
 } from "../dates";
 import { useDesk, errorMessage } from "../desk";
+import {
+  applyProseMeasure,
+  PROSE_MEASURES,
+  readProseMeasure,
+  type ProseMeasure,
+} from "../desk/proseMeasure";
 import { sanitizeDiagnosticsText } from "../diagnostics";
 import { applyTextSize, readTextSize, textSizes, type TextSize } from "./settingsModel";
 
@@ -39,6 +45,7 @@ export function PreferencesSection() {
   const { pushToast } = useDeskToast();
 
   const [size, setSize] = useState<TextSize>(() => readTextSize());
+  const [proseMeasure, setProseMeasure] = useState<ProseMeasure>(() => readProseMeasure());
   const [military, setMilitary] = useState(() => readMilitaryTime());
   const [dateStyle, setDateStyle] = useState<DateStyle>(() => readDateStyle());
   const [compactStatusBar, setCompactStatusBar] = useState(() => readCompactStatusBar());
@@ -59,6 +66,11 @@ export function PreferencesSection() {
   function choose(next: TextSize) {
     setSize(next);
     applyTextSize(next);
+  }
+
+  function chooseProseMeasure(next: ProseMeasure) {
+    setProseMeasure(next);
+    applyProseMeasure(next);
   }
 
   function chooseClock(on: boolean) {
@@ -106,6 +118,27 @@ export function PreferencesSection() {
               onClick={() => choose(choice)}
             >
               {choice === "small" ? "Small" : choice === "large" ? "Large" : "Default"}
+            </button>
+          ))}
+        </div>
+      </section>
+      <section className="settings-block">
+        <h2>Reading measure</h2>
+        <p className="mb-2 text-xs text-muted-foreground">
+          Shared line length for Lyceum notes and Library reading panes.
+        </p>
+        <div className="shell-settings-choices" role="radiogroup" aria-label="Reading measure">
+          {PROSE_MEASURES.map((option) => (
+            <button
+              key={option.id}
+              type="button"
+              role="radio"
+              aria-checked={proseMeasure === option.id}
+              aria-pressed={proseMeasure === option.id}
+              title={option.description}
+              onClick={() => chooseProseMeasure(option.id)}
+            >
+              {option.label}
             </button>
           ))}
         </div>

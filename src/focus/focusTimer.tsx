@@ -17,6 +17,7 @@ import {
   type ChimeId,
 } from "./chimes";
 import {
+  appendSittingHistory,
   clampGoalMinutes,
   focusModeOption,
   isFocusMode,
@@ -316,6 +317,20 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
           writeDailyFocusLog(updated);
           return updated;
         });
+
+        if (finishedMode !== "break") {
+          const endedAtIso = new Date(current).toISOString();
+          const startedAtIso = new Date(
+            Math.max(0, current - totalSecRef.current * 1000),
+          ).toISOString();
+          appendSittingHistory({
+            startedAt: startedAtIso,
+            endedAt: endedAtIso,
+            durationMin: mins,
+            mode: finishedMode,
+            label: `${focusModeOption(finishedMode).label} (${mins}m)`,
+          });
+        }
 
         playCompletionChime(chimeIdRef.current);
 
@@ -649,6 +664,18 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
       const updated = recordCompletedSitting(prev, today, effectiveMode, loggedMinutes);
       writeDailyFocusLog(updated);
       return updated;
+    });
+    const endedMs = Date.now();
+    const startedMs =
+      startedAtRef.current !== null
+        ? startedAtRef.current
+        : Math.max(0, endedMs - Math.max(elapsed, loggedMinutes * 60) * 1000);
+    appendSittingHistory({
+      startedAt: new Date(startedMs).toISOString(),
+      endedAt: new Date(endedMs).toISOString(),
+      durationMin: loggedMinutes,
+      mode: effectiveMode,
+      label: `Flow ${focusModeOption(effectiveMode).label} (${loggedMinutes}m)`,
     });
     playCompletionChime(chimeIdRef.current);
     setStartedAt(null);

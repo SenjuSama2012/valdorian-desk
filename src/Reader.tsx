@@ -9,6 +9,7 @@ import { useOpenAgentDrawer, usePublishScope, useStoreRefresh } from "./conclave
 import {
   useDesk,
   errorMessage,
+  type AudioBookmark,
   type BoardRecord,
   type BookAdlerState,
   type BookSourceKind,
@@ -520,6 +521,63 @@ export function Reader() {
     }
   }
 
+  const handleAddAudioBookmark = useCallback(
+    async (
+      targetBookId: number,
+      trackIndex: number,
+      positionSeconds: number,
+      label: string,
+    ) => {
+      try {
+        const updatedAdler = await desk.libraryAudiobookAddBookmark(
+          targetBookId,
+          trackIndex,
+          positionSeconds,
+          label,
+        );
+        const nextMap = { ...latestAdlerRef.current, [String(targetBookId)]: updatedAdler };
+        latestAdlerRef.current = nextMap;
+        setAdlerByBook(nextMap);
+        pushToast(`Saved audio bookmark (${label}).`, "success");
+      } catch (err: unknown) {
+        pushToast(safeError(err), "error");
+      }
+    },
+    [desk, pushToast],
+  );
+
+  const handleDeleteAudioBookmark = useCallback(
+    async (targetBookId: number, bookmark: AudioBookmark) => {
+      try {
+        const updatedAdler = await desk.libraryAudiobookDeleteBookmark(
+          targetBookId,
+          bookmark.id,
+        );
+        const nextMap = { ...latestAdlerRef.current, [String(targetBookId)]: updatedAdler };
+        latestAdlerRef.current = nextMap;
+        setAdlerByBook(nextMap);
+        registerUndo({
+          label: `Deleted bookmark ${bookmark.label}`,
+          undo: async () => {
+            const restored = await desk.libraryAudiobookAddBookmark(
+              targetBookId,
+              bookmark.trackIndex,
+              bookmark.positionSeconds,
+              bookmark.label,
+            );
+            const restoredMap = { ...latestAdlerRef.current, [String(targetBookId)]: restored };
+            latestAdlerRef.current = restoredMap;
+            setAdlerByBook(restoredMap);
+            pushToast("Audio bookmark restored.", "success");
+          },
+        });
+      } catch (err: unknown) {
+        pushToast(safeError(err), "error");
+      }
+    },
+    [desk, pushToast, registerUndo],
+  );
+
   const handleAskAgent = useCallback(
     (agentName: "Raphael" | "Luminous", prompt: string) => {
       openAgentDrawer(prompt, { preferredAgentName: agentName });
@@ -607,6 +665,8 @@ export function Reader() {
           onDeleteHighlight={handleDeleteHighlight}
           onAddNote={handleAddNote}
           onDeleteNote={handleDeleteNote}
+          onAddAudioBookmark={handleAddAudioBookmark}
+          onDeleteAudioBookmark={handleDeleteAudioBookmark}
           onOpenExport={() => setExportOpen(true)}
           onRelocateBook={() => void handleRelocateActiveBook()}
           onAskAgent={handleAskAgent}

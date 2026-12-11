@@ -4,6 +4,7 @@ import {
   ArrowDown,
   ArrowRightLeft,
   ArrowUp,
+  BookOpen,
   Bot,
   Eye,
   MessageSquare,
@@ -11,6 +12,7 @@ import {
   PanelRightOpen,
   Plus,
   RotateCcw,
+  Scale,
   Search,
   Settings2,
   ShieldAlert,
@@ -25,6 +27,12 @@ import { ConfirmDialog } from "./ConfirmDialog";
 import { FactionCorners, isCustodesSkin } from "./faction/FactionSeam";
 import { useLook, wornName } from "./look";
 import { ChatMessageBody } from "./conclave/ChatMessageBody";
+import { ConclaveCouncil } from "./conclave/ConclaveCouncil";
+import {
+  listAllPlaybooks,
+  renderPlaybookPrompt,
+  type AgentPlaybook,
+} from "./conclave/agentPlaybooks";
 import { ConversationThread, type DraftRequest } from "./conclave/ConversationThread";
 import type { TranscriptItem } from "./conclave/conversationModel";
 import { HermesHomelabPanel } from "./conclave/HermesHomelabPanel";
@@ -118,6 +126,9 @@ export function ChatRoom() {
   const [managing, setManaging] = useState(false);
   const [manageEditAgentId, setManageEditAgentId] = useState<number | null>(null);
   const [confirmDeleteRoom, setConfirmDeleteRoom] = useState<RoomSummary | null>(null);
+  const [chatMode, setChatMode] = useState<"chat" | "council">("chat");
+  const [playbooksMenuOpen, setPlaybooksMenuOpen] = useState(false);
+  const [chatPlaybooks, setChatPlaybooks] = useState<AgentPlaybook[]>(() => listAllPlaybooks());
 
   // @mention autocomplete + draft handoff state
   const [mentionQuery, setMentionQuery] = useState<MentionQuery | null>(null);
@@ -260,12 +271,14 @@ export function ChatRoom() {
   }, [desk, selection, revision]);
 
   const closeMention = useCallback(() => setMentionQuery(null), []);
+  const closePlaybooksMenu = useCallback(() => setPlaybooksMenuOpen(false), []);
   const closeManaging = useCallback(() => {
     setManaging(false);
     setManageEditAgentId(null);
   }, []);
 
   useDismissLayer(`${instanceId}-mention-popup`, DISMISS_PRIORITY.contextMenu, mentionQuery !== null, closeMention);
+  useDismissLayer(`${instanceId}-playbooks-menu`, DISMISS_PRIORITY.contextMenu, playbooksMenuOpen, closePlaybooksMenu);
   useDismissLayer(`${instanceId}-homelab-drawer`, DISMISS_PRIORITY.cardDetailPane, managing, closeManaging);
 
   const seatedAgents = useMemo(
@@ -1080,7 +1093,102 @@ export function ChatRoom() {
             </div>
 
             <div className="flex shrink-0 items-center gap-1.5">
-              {selectedAgent ? (
+              {/* Mode Toggle: Chat | Council Critique */}
+              <div
+                role="tablist"
+                aria-label="Conclave mode"
+                className="inline-flex h-7 items-center rounded-[var(--desk-radius)] border border-border bg-background p-0.5 text-[11px]"
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={chatMode === "chat"}
+                  onClick={() => setChatMode("chat")}
+                  className={`inline-flex h-6 items-center gap-1 rounded-[calc(var(--desk-radius)*0.7)] px-2 font-medium transition-colors ${
+                    chatMode === "chat"
+                      ? "bg-primary/15 text-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <MessageSquare size={11} aria-hidden="true" />
+                  {wornName("Chat", "chat", paint)}
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={chatMode === "council"}
+                  onClick={() => {
+                    setChatMode("council");
+                    setPlaybooksMenuOpen(false);
+                  }}
+                  className={`inline-flex h-6 items-center gap-1 rounded-[calc(var(--desk-radius)*0.7)] px-2 font-medium transition-colors ${
+                    chatMode === "council"
+                      ? "bg-primary/15 text-foreground"
+                      : "text-muted-foreground hover:text-foreground"
+                  }`}
+                >
+                  <Scale size={11} aria-hidden="true" />
+                  Council Critique
+                </button>
+              </div>
+
+              {chatMode === "chat" && selection && !archiveOpen ? (
+                <div className="relative">
+                  <button
+                    type="button"
+                    aria-expanded={playbooksMenuOpen}
+                    onClick={() => {
+                      setChatPlaybooks(listAllPlaybooks());
+                      setPlaybooksMenuOpen((open) => !open);
+                    }}
+                    className="inline-flex h-7 items-center gap-1 rounded-[var(--desk-radius)] border border-border bg-background px-2 text-[11px] font-medium text-foreground transition-colors hover:bg-accent"
+                  >
+                    <BookOpen size={12} aria-hidden="true" />
+                    Playbooks
+                  </button>
+                  {playbooksMenuOpen ? (
+                    <div
+                      role="menu"
+                      aria-label="Agent Playbooks"
+                      className="absolute right-0 top-full z-40 mt-1 w-72 rounded-[var(--desk-radius)] border border-border bg-popover p-1.5 shadow-lg"
+                    >
+                      <div className="px-2 py-1 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        Launch Playbook
+                      </div>
+                      <div className="max-h-64 space-y-0.5 overflow-y-auto">
+                        {chatPlaybooks.map((pb) => (
+                          <button
+                            key={pb.id}
+                            type="button"
+                            role="menuitem"
+                            onClick={() => {
+                              const nextText = renderPlaybookPrompt(pb, draftMirrorRef.current);
+                              draftMirrorRef.current = nextText;
+                              draftNonceRef.current += 1;
+                              setDraftRequest({
+                                text: nextText,
+                                nonce: draftNonceRef.current,
+                                cursor: nextText.length,
+                              });
+                              setPlaybooksMenuOpen(false);
+                            }}
+                            className="flex w-full flex-col rounded px-2 py-1.5 text-left hover:bg-accent"
+                          >
+                            <span className="truncate text-[11px] font-medium text-popover-foreground">
+                              {pb.label}
+                            </span>
+                            <span className="truncate text-[10px] text-muted-foreground">
+                              {pb.prompt}
+                            </span>
+                          </button>
+                        ))}
+                      </div>
+                    </div>
+                  ) : null}
+                </div>
+              ) : null}
+
+              {chatMode === "chat" && selectedAgent ? (
                 <ModelSwitcher
                   agent={selectedAgent}
                   busy={busy}
@@ -1091,7 +1199,7 @@ export function ChatRoom() {
                   }}
                 />
               ) : null}
-              {selection ? (
+              {chatMode === "chat" && selection ? (
                 <button
                   type="button"
                   title="Search in thread (Ctrl+F)"
@@ -1107,7 +1215,7 @@ export function ChatRoom() {
                   <Search size={13} aria-hidden="true" />
                 </button>
               ) : null}
-              {selection && !archiveOpen ? (
+              {chatMode === "chat" && selection && !archiveOpen ? (
                 <button
                   type="button"
                   disabled={busy}
@@ -1134,42 +1242,46 @@ export function ChatRoom() {
             </div>
           </header>
 
-          <ConversationThread
-            items={transcriptItems}
-            target={turnTarget}
-            agentId={selectedAgent?.id ?? null}
-            readOnly={archiveOpen || selection === null}
-            emptyState={emptyState}
-            draftRequest={draftRequest}
-            searchOpen={searchOpen}
-            onSearchOpenChange={setSearchOpen}
-            error={localError}
-            onClearError={() => setError(null)}
-            boardDropVariant="popover"
-            onBoardCardSaved={(_boardId, _cardId, boardName) => {
-              pushToast(`Sent card to ${boardName}.`, "success");
-            }}
-            onSend={handleSend}
-            onSlashCommand={handleSlashCommand}
-            composerPlugin={composerPlugin}
-            onPreview={openPreview}
-            density="room"
-            ariaLabel="Chat transcript"
-            defaultSpeaker={selectedAgent?.name ?? "Agent"}
-            renderMessageActions={(item) =>
-              item.role === "assistant" ? (
-                <button
-                  type="button"
-                  title="Open reply in side Preview pane"
-                  className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
-                  onClick={() => openPreview("markdown", item.content)}
-                >
-                  <Eye size={10} aria-hidden="true" />
-                  <span>Preview</span>
-                </button>
-              ) : null
-            }
-          />
+          {chatMode === "council" ? (
+            <ConclaveCouncil agents={agents} paint={paint} />
+          ) : (
+            <ConversationThread
+              items={transcriptItems}
+              target={turnTarget}
+              agentId={selectedAgent?.id ?? null}
+              readOnly={archiveOpen || selection === null}
+              emptyState={emptyState}
+              draftRequest={draftRequest}
+              searchOpen={searchOpen}
+              onSearchOpenChange={setSearchOpen}
+              error={localError}
+              onClearError={() => setError(null)}
+              boardDropVariant="popover"
+              onBoardCardSaved={(_boardId, _cardId, boardName) => {
+                pushToast(`Sent card to ${boardName}.`, "success");
+              }}
+              onSend={handleSend}
+              onSlashCommand={handleSlashCommand}
+              composerPlugin={composerPlugin}
+              onPreview={openPreview}
+              density="room"
+              ariaLabel="Chat transcript"
+              defaultSpeaker={selectedAgent?.name ?? "Agent"}
+              renderMessageActions={(item) =>
+                item.role === "assistant" ? (
+                  <button
+                    type="button"
+                    title="Open reply in side Preview pane"
+                    className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                    onClick={() => openPreview("markdown", item.content)}
+                  >
+                    <Eye size={10} aria-hidden="true" />
+                    <span>Preview</span>
+                  </button>
+                ) : null
+              }
+            />
+          )}
         </div>
 
         {/* Zone 3: Collapsible Right Inspector (Details | Preview Canvas) */}

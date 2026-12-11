@@ -36,10 +36,12 @@ import {
   computeBacklinks,
   extractHeadings,
   LYCEUM_EDITOR_ACTION_EVENT,
+  NOTE_TEMPLATES,
   parseLyceumEditorAction,
   readDocSnapshots,
   readPinnedDocKeys,
   recombineFrontmatter,
+  renderTemplate,
   saveDocSnapshot,
   stripForCleanMarkdown,
   writePinnedDocKeys,
@@ -123,6 +125,7 @@ export function Writer() {
   const [boards, setBoards] = useState<BoardRecord[]>([]);
   const [confirmDeleteDraft, setConfirmDeleteDraft] = useState<DraftRecord | null>(null);
   const [previewSnapshot, setPreviewSnapshot] = useState<DocSnapshot | null>(null);
+  const [teachBackVeiled, setTeachBackVeiled] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const studioBodyRef = useRef<HTMLDivElement>(null);
@@ -231,6 +234,16 @@ export function Writer() {
     window.addEventListener(LYCEUM_EDITOR_ACTION_EVENT, onAction);
     return () => window.removeEventListener(LYCEUM_EDITOR_ACTION_EVENT, onAction);
   }, [workspace, research.openUrl]);
+
+  useEffect(() => {
+    const onOpenTeachBack = () => {
+      setRightOpen(true);
+      setRightTab("teachback");
+      setTeachBackVeiled(true);
+    };
+    window.addEventListener("valdorian:open-teach-back", onOpenTeachBack);
+    return () => window.removeEventListener("valdorian:open-teach-back", onOpenTeachBack);
+  }, []);
 
   useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
@@ -392,6 +405,35 @@ export function Writer() {
     pushToast("Clipped citation to note.", "success");
   }
 
+  function handleCreateTemplateNote(templateId: "axiom-canvas" | "decision-journal") {
+    const template = NOTE_TEMPLATES.find((t) => t.id === templateId);
+    if (!template) return;
+    const now = new Date();
+    const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const time = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+    const rendered = renderTemplate(template, {
+      title: templateId === "axiom-canvas" ? date : date,
+      date,
+      time,
+    });
+    void workspace.createNewNote({ title: rendered.title, body: rendered.body });
+  }
+
+  function handleAppendToActiveNote(markdown: string) {
+    if (!activeBuffer) {
+      pushToast("Open a note first.", "info");
+      return;
+    }
+    if (activeBuffer.readOnly) {
+      pushToast("Active note is Read-Only.", "error");
+      return;
+    }
+    workspace.editBuffer(activeBuffer.key, {
+      body: `${activeBuffer.body.trimEnd()}${markdown}`,
+    });
+    pushToast("Promoted insight to note.", "success");
+  }
+
   const activeConflict =
     (activeBuffer ? conflicts[activeBuffer.key] : undefined) ?? Object.values(conflicts)[0];
   const conflictBuf = activeConflict ? buffers[activeConflict.key] : undefined;
@@ -481,7 +523,24 @@ export function Writer() {
           />
         ) : null}
 
-        <div className="flex min-w-0 flex-1 overflow-hidden">
+        <div className="relative flex min-w-0 flex-1 overflow-hidden">
+          {teachBackVeiled && rightTab === "teachback" ? (
+            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-background/95 p-6 text-center backdrop-blur-md">
+              <p className="text-sm font-semibold text-foreground">
+                Feynman Teach-Back Veil Active
+              </p>
+              <p className="max-w-sm text-xs text-muted-foreground">
+                Your note prose is hidden while you explain the concept from memory in the Teach-Back panel.
+              </p>
+              <button
+                type="button"
+                onClick={() => setTeachBackVeiled(false)}
+                className="rounded border border-border bg-card px-3 py-1.5 text-xs font-medium hover:bg-accent"
+              >
+                Unveil Note
+              </button>
+            </div>
+          ) : null}
           <LyceumEditorPanes
             custodes={custodes}
             isCompact={isCompact}
@@ -603,11 +662,19 @@ export function Writer() {
             isCompact={isCompact}
             rightTab={rightTab}
             activeBuffer={activeBuffer}
+            boards={boards}
             activeHeadings={activeHeadings}
             activeBacklinks={activeBacklinks}
             vaultBacklinkHits={vaultBacklinkHits}
             activeSnapshots={activeSnapshots}
-            onChangeRightTab={setRightTab}
+            teachBackVeiled={teachBackVeiled}
+            onToggleTeachBackVeil={setTeachBackVeiled}
+            onChangeRightTab={(nextTab) => {
+              setRightTab(nextTab);
+              if (nextTab !== "teachback") {
+                setTeachBackVeiled(false);
+              }
+            }}
             onScrollToLine={(line) => {
               if (activePane && activeBuffer) {
                 workspace.queueScrollToLine(activePane.id, activeBuffer.key, line);
@@ -634,6 +701,8 @@ export function Writer() {
               pushToast("Checkpoint saved.", "success");
             }}
             onPreviewSnapshot={setPreviewSnapshot}
+            onCreateTemplateNote={handleCreateTemplateNote}
+            onAppendToActiveNote={handleAppendToActiveNote}
           />
         ) : null}
       </div>

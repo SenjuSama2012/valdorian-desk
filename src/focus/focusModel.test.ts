@@ -1,13 +1,19 @@
 import { describe, expect, test } from "bun:test";
 import type { BoardCard, FocusLineRecord } from "../desk/types";
 import {
+  appendSittingHistory,
+  computeBestFocusHour,
   computeFocusProgressPct,
   filterBoardPickerCards,
   filterFocusLines,
   FOCUS_DAILY_LOG_KEY,
   FOCUS_MODES,
+  FOCUS_SITTING_HISTORY_KEY,
   FOCUS_TODAY_QUEUE_KEY,
+  MAX_SITTING_HISTORY_ENTRIES,
+  MAX_SITTING_LABEL_LEN,
   readDailyFocusLog,
+  readSittingHistory,
   readTodayQueue,
   reconcileTodayQueue,
   recordCompletedSitting,
@@ -182,5 +188,101 @@ describe("filterFocusLines", () => {
     expect(filterFocusLines(lines, "open", new Set([2])).map((l) => l.id)).toEqual([1, 2]);
     expect(filterFocusLines(lines, "done").map((l) => l.id)).toEqual([2, 3]);
     expect(filterFocusLines(lines, "all").map((l) => l.id)).toEqual([1, 2, 3]);
+  });
+});
+
+describe("Focus sitting history & best-hour analytics", () => {
+  test("appends sittings, clamps label to 200 chars, strips prototype keys, and enforces 30-day retention", () => {
+    const storage = makeStorage();
+    const nowMs = Date.parse("2026-12-11T15:00:00.000Z");
+
+    const crafted = JSON.stringify([
+      {
+        id: "old-entry",
+        startedAt: "2026-10-01T10:00:00.000Z",
+        endedAt: "2026-10-01T10:25:00.000Z",
+        durationMin: 25,
+        mode: "deep-work",
+        label: "Expired",
+      },
+      {
+        id: "recent-entry",
+        startedAt: "2026-12-10T09:00:00.000Z",
+        endedAt: "2026-12-10T09:45:00.000Z",
+        durationMin: 45,
+        mode: "learning",
+        label: "Study",
+        __proto__: { pollutedFocus: true },
+      },
+    ]);
+    storage.setItem(FOCUS_SITTING_HISTORY_KEY, crafted);
+
+    const loaded = readSittingHistory(storage, nowMs);
+    expect(loaded.map((e) => e.id)).toEqual(["recent-entry"]);
+    expect(Reflect.get(Object.prototype, "pollutedFocus")).toBeUndefined();
+
+    const afterAppend = appendSittingHistory(
+      {
+        id: "today-1",
+        startedAt: "2026-12-11T14:00:00.000Z",
+        endedAt: "2026-12-11T14:25:00.000Z",
+        durationMin: 25,
+        mode: "deep-work",
+        label: "L".repeat(350),
+      },
+      storage,
+      nowMs,
+    );
+    expect(afterAppend.length).toBe(2);
+    expect(afterAppend[1]?.label.length).toBe(MAX_SITTING_LABEL_LEN);
+  });
+
+  test("enforces 500-entry ring buffer cap keeping newest entries", () => {
+    const storage = makeStorage();
+    const baseMs = Date.parse("2026-12-11T12:00:00.000Z");
+    const seed = [];
+    for (let i = 0; i < 515; i += 1) {
+      const start = new Date(baseMs - (515 - i) * 60_000).toISOString();
+      const end = new Date(baseMs - (514 - i) * 60_000).toISOString();
+      seed.push({
+        id: `s-${i}`,
+        startedAt: start,
+        endedAt: end,
+        durationMin: 1,
+        mode: "deep-work",
+        label: `Sitting ${i}`,
+      });
+    }
+    storage.setItem(FOCUS_SITTING_HISTORY_KEY, JSON.stringify(seed));
+    const loaded = readSittingHistory(storage, baseMs);
+    expect(loaded.length).toBe(MAX_SITTING_HISTORY_ENTRIES);
+    expect(loaded[0]?.id).toBe("s-15");
+    expect(loaded[loaded.length - 1]?.id).toBe("s-514");
+  });
+
+  test("computes best focus hour while ignoring break sittings", () => {
+    const h10 = new Date(2026, 11, 11, 10, 15, 0).toISOString();
+    const h10End = new Date(2026, 11, 11, 10, 40, 0).toISOString();
+    const h14 = new Date(2026, 11, 11, 14, 0, 0).toISOString();
+    const h14End = new Date(2026, 11, 11, 14, 50, 0).toISOString();
+    const h16 = new Date(2026, 11, 11, 16, 0, 0).toISOString();
+    const h16End = new Date(2026, 11, 11, 17, 0, 0).toISOString();
+
+    const best = computeBestFocusHour([
+      { id: "a", startedAt: h10, endedAt: h10End, durationMin: 25, mode: "deep-work", label: "A" },
+      { id: "b", startedAt: h14, endedAt: h14End, durationMin: 50, mode: "learning", label: "B" },
+      { id: "c", startedAt: h16, endedAt: h16End, durationMin: 60, mode: "break", label: "Break" },
+    ]);
+    expect(best).toEqual({
+      hour: 14,
+      totalMinutes: 50,
+      label: "14:00–15:00",
+    });
+
+    expect(
+      computeBestFocusHour([
+        { id: "c", startedAt: h16, endedAt: h16End, durationMin: 15, mode: "break", label: "Break" },
+      ]),
+    ).toBeNull();
   });
 });
