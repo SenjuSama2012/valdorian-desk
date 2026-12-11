@@ -149,6 +149,14 @@ _Avoid_: ghost card, webhook card
 A live operational state on a mirrored card (`idle`, `running`, `blocked`, `needs_review`, `done`) updated atomically over Desk MCP.
 _Avoid_: heartbeat, spinner
 
+**Docked Browser**:
+A native Tauri v2 child webview embedded directly inside the main Desk window (`Lyceum` Research Browser or `Library` Calibre-Web) with logical-coordinate bounds sync, modal occlusion hiding, and an explicit Pop Out to Window toggle.
+_Avoid_: popup window, iframe browser
+
+**Vault Watcher**:
+A debounced Rust OS filesystem watcher on the currently active mounted `Lyceum` folder that refreshes the vault tree on external changes and routes dirty-buffer collisions to `ProseCompareModal`.
+_Avoid_: polling loop
+
 **Iron Hands**:
 A paint. Home Medusa, Focus Gorgon, Boards Clan, Lyceum Father, Library Vault, Chat Signal, Calendar Council. Medusa is their world. The Gorgon is the primarch's emblem. Father is the Iron Father. Council is the Iron Council.
 
