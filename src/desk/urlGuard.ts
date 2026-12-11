@@ -141,3 +141,102 @@ export function validateHermesGatewayUrl(raw: string): string | null {
     return null;
   }
 }
+
+const EXPLICIT_SCHEME_RE = /^[a-zA-Z][a-zA-Z0-9+.-]*:/;
+
+function isBlockedResearchIpv4(host: string): boolean {
+  const parts = host.split(".");
+  if (parts.length !== 4) {
+    return false;
+  }
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (!/^\d+$/.test(part)) {
+      return false;
+    }
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) {
+      return false;
+    }
+    octets.push(n);
+  }
+  const [a, b, c, d] = octets;
+  if (a === 0 || a === 127) return true; // 0.0.0.0/8 unspecified, 127.0.0.0/8 loopback
+  if (a === 169 && b === 254) return true; // 169.254.0.0/16 link-local / metadata
+  if (a >= 224) return true; // multicast, reserved, broadcast
+  if (a === 255 && b === 255 && c === 255 && d === 255) return true;
+  return false;
+}
+
+function isBlockedResearchIpv6(rawHost: string): boolean {
+  if (!rawHost.startsWith("[") || !rawHost.endsWith("]")) {
+    return false;
+  }
+  const inner = rawHost.slice(1, -1).toLowerCase();
+  if (
+    inner === "::" ||
+    inner === "::1" ||
+    inner === "0:0:0:0:0:0:0:0" ||
+    inner === "0:0:0:0:0:0:0:1"
+  ) {
+    return true;
+  }
+  if (
+    inner.startsWith("fe8") ||
+    inner.startsWith("fe9") ||
+    inner.startsWith("fea") ||
+    inner.startsWith("feb")
+  ) {
+    return true; // fe80::/10 link-local
+  }
+  if (inner.startsWith("ff")) {
+    return true; // ff00::/8 multicast
+  }
+  if (inner.startsWith("::ffff:")) {
+    return true; // IPv4-mapped IPv6
+  }
+  return false;
+}
+
+/**
+ * Validates a Lyceum Research Browser URL matching Rust `validate_research_url`:
+ * - http:// or https:// only, no control chars, no embedded credentials
+ * - blocks localhost / *.localhost / trailing-dot localhost., IPv4/IPv6 loopback,
+ *   unspecified, link-local/metadata, multicast, broadcast, and IPv4-mapped IPv6.
+ */
+export function validateResearchUrl(raw: string): string | null {
+  const canonical = normalizeSafeHttpUrl(raw);
+  if (!canonical) {
+    return null;
+  }
+  try {
+    const parsed = new URL(canonical);
+    const rawHost = parsed.hostname.toLowerCase();
+    const trimmedHost = rawHost.replace(/\.+$/, "");
+    if (!trimmedHost || trimmedHost === "localhost" || trimmedHost.endsWith(".localhost")) {
+      return null;
+    }
+    if (isBlockedResearchIpv4(trimmedHost) || isBlockedResearchIpv6(rawHost)) {
+      return null;
+    }
+    return canonical;
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Normalizes user input from the Research Browser URL bar:
+ * - Rejects non-http(s) explicit schemes (e.g. javascript:, file:, data:) BEFORE prefixing.
+ * - Bare domains without a scheme get `https://` prepended, then validated via `validateResearchUrl`.
+ */
+export function normalizeResearchInputUrl(raw: string): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || CONTROL_CHARS_RE.test(trimmed)) {
+    return null;
+  }
+  if (trimmed.includes("://") || EXPLICIT_SCHEME_RE.test(trimmed)) {
+    return validateResearchUrl(trimmed);
+  }
+  return validateResearchUrl(`https://${trimmed}`);
+}

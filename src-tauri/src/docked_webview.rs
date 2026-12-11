@@ -1,4 +1,4 @@
-//! Shared Tauri v2 docked child-webview & Linux companion-window lifecycle seam.
+//! Shared Tauri v2 docked child-webview & companion-window lifecycle seam.
 //! Enforces live navigation validation, `NewWindowResponse::Deny` (with optional allowlisted
 //! in-place navigation), `strip_userinfo` before every IPC URL event, and zero Tauri IPC
 //! capabilities on external content.
@@ -8,13 +8,11 @@ use std::sync::Arc;
 use serde::Serialize;
 use tauri::{
     webview::NewWindowResponse, AppHandle, Emitter, LogicalPosition, LogicalSize, Manager,
-    WebviewUrl, WebviewWindowBuilder,
+    WebviewBuilder, WebviewUrl, WebviewWindowBuilder,
 };
-#[cfg(not(target_os = "linux"))]
-use tauri::WebviewBuilder;
 use url::Url;
 
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct Bounds {
     pub x: f64,
     pub y: f64,
@@ -58,6 +56,23 @@ pub(crate) fn valid_bounds(bounds: Bounds) -> bool {
         && bounds.height > 10.0
 }
 
+pub(crate) fn normalize_bounds(bounds: Bounds) -> Bounds {
+    Bounds {
+        x: bounds.x.max(0.0).round(),
+        y: bounds.y.max(0.0).round(),
+        width: bounds.width.floor().max(11.0),
+        height: bounds.height.floor().max(11.0),
+    }
+}
+
+fn bounds_to_rect(bounds: Bounds) -> tauri::Rect {
+    let norm = normalize_bounds(bounds);
+    tauri::Rect {
+        position: LogicalPosition::new(norm.x, norm.y).into(),
+        size: LogicalSize::new(norm.width, norm.height).into(),
+    }
+}
+
 pub(crate) fn open(
     app: &AppHandle,
     spec: &DockedWebviewSpec,
@@ -76,18 +91,69 @@ pub(crate) fn open(
         if let Some(existing_child) = app.get_webview(spec.child_label) {
             let _ = existing_child.close();
         }
-    } else if let Some(existing) = app.get_webview(spec.child_label) {
-        if valid_bounds(bounds) {
-            let _ = existing.set_bounds(tauri::Rect {
-                position: LogicalPosition::new(bounds.x, bounds.y).into(),
-                size: LogicalSize::new(bounds.width, bounds.height).into(),
-            });
-            let _ = existing.show();
+    } else {
+        if let Some(existing) = app.get_webview(spec.child_label) {
+            if valid_bounds(bounds) {
+                let _ = existing.set_bounds(bounds_to_rect(bounds));
+                let _ = existing.show();
+            }
+            existing
+                .navigate(parsed)
+                .map_err(|_| format!("Could not navigate {}.", spec.display_name))?;
+            if let Some(stale_win) = app.get_webview_window(spec.window_label) {
+                let _ = stale_win.close();
+            }
+            return Ok("embedded".to_string());
         }
-        existing
-            .navigate(parsed)
-            .map_err(|err| format!("Could not navigate {}: {err}", spec.display_name))?;
-        return Ok("embedded".to_string());
+
+        if valid_bounds(bounds) {
+            if let Some(main_win) = app.get_window("main") {
+                let norm = normalize_bounds(bounds);
+                let nav_handle = app.clone();
+                let validate = Arc::clone(&spec.validate_navigation);
+                let url_event = spec.url_event;
+                let new_win_handle = app.clone();
+                let redirect = spec.on_new_window_redirect.clone();
+                let child_label = spec.child_label;
+                let builder =
+                    WebviewBuilder::new(spec.child_label, WebviewUrl::External(parsed.clone()))
+                        .on_navigation(move |target| {
+                            let ok = validate(&nav_handle, target);
+                            if ok {
+                                let _ = nav_handle.emit(
+                                    url_event,
+                                    WebviewUrlPayload {
+                                        url: strip_userinfo(target),
+                                    },
+                                );
+                            }
+                            ok
+                        })
+                        .on_new_window(move |target, _| {
+                            if let Some(ref check_redirect) = redirect {
+                                if let Some(allowed_url) = check_redirect(&new_win_handle, &target) {
+                                    if let Some(wv) = new_win_handle.get_webview(child_label) {
+                                        let _ = wv.navigate(allowed_url);
+                                    }
+                                }
+                            }
+                            NewWindowResponse::Deny
+                        });
+                if main_win
+                    .add_child(
+                        builder,
+                        LogicalPosition::new(norm.x, norm.y),
+                        LogicalSize::new(norm.width, norm.height),
+                    )
+                    .is_ok()
+                {
+                    if let Some(stale_win) = app.get_webview_window(spec.window_label) {
+                        let _ = stale_win.close();
+                    }
+                    return Ok("embedded".to_string());
+                }
+            }
+        }
     }
 
     if let Some(existing_win) = app.get_webview_window(spec.window_label) {
@@ -95,56 +161,8 @@ pub(crate) fn open(
         let _ = existing_win.set_focus();
         existing_win
             .navigate(parsed)
-            .map_err(|err| format!("Could not navigate {} window: {err}", spec.display_name))?;
+            .map_err(|_| format!("Could not navigate {} window.", spec.display_name))?;
         return Ok("window".to_string());
-    }
-
-    // Track 1 Linux fix: never call `add_child` on Linux WebKitGTK (GtkFixed reparenting stalls
-    // hover/pointer dispatch across the main window). Always use a companion window on Linux.
-    #[cfg(not(target_os = "linux"))]
-    if !force_window && valid_bounds(bounds) {
-        if let Some(main_win) = app.get_window("main") {
-            let nav_handle = app.clone();
-            let validate = Arc::clone(&spec.validate_navigation);
-            let url_event = spec.url_event;
-            let new_win_handle = app.clone();
-            let redirect = spec.on_new_window_redirect.clone();
-            let child_label = spec.child_label;
-            let builder =
-                WebviewBuilder::new(spec.child_label, WebviewUrl::External(parsed.clone()))
-                    .on_navigation(move |target| {
-                        let ok = validate(&nav_handle, target);
-                        if ok {
-                            let _ = nav_handle.emit(
-                                url_event,
-                                WebviewUrlPayload {
-                                    url: strip_userinfo(target),
-                                },
-                            );
-                        }
-                        ok
-                    })
-                    .on_new_window(move |target, _| {
-                        if let Some(ref check_redirect) = redirect {
-                            if let Some(allowed_url) = check_redirect(&new_win_handle, &target) {
-                                if let Some(wv) = new_win_handle.get_webview(child_label) {
-                                    let _ = wv.navigate(allowed_url);
-                                }
-                            }
-                        }
-                        NewWindowResponse::Deny
-                    });
-            if main_win
-                .add_child(
-                    builder,
-                    LogicalPosition::new(bounds.x, bounds.y),
-                    LogicalSize::new(bounds.width, bounds.height),
-                )
-                .is_ok()
-            {
-                return Ok("embedded".to_string());
-            }
-        }
     }
 
     let nav_handle = app.clone();
@@ -179,8 +197,102 @@ pub(crate) fn open(
             NewWindowResponse::Deny
         })
         .build()
-        .map_err(|err| format!("Could not open {} window: {err}", spec.display_name))?;
+        .map_err(|_| format!("Could not open {} window.", spec.display_name))?;
     Ok("window".to_string())
+}
+
+pub(crate) fn validate_nav_action(action: &str) -> Result<&'static str, String> {
+    match action {
+        "back" => Ok("back"),
+        "forward" => Ok("forward"),
+        "reload" => Ok("reload"),
+        _ => Err("Unsupported browser navigation action.".to_string()),
+    }
+}
+
+pub(crate) fn navigate_action(
+    app: &AppHandle,
+    child_label: &str,
+    window_label: &str,
+    display_name: &str,
+    action: &str,
+) -> Result<(), String> {
+    let kind = validate_nav_action(action)?;
+    if let Some(webview) = app.get_webview(child_label) {
+        return match kind {
+            "reload" => webview
+                .reload()
+                .map_err(|_| format!("Could not reload {display_name}.")),
+            "back" => {
+                #[cfg(target_os = "linux")]
+                {
+                    use webkit2gtk::WebViewExt;
+                    webview
+                        .with_webview(|wv| wv.inner().go_back())
+                        .map_err(|_| format!("Could not navigate {display_name} back."))
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    webview
+                        .eval("window.history.back()")
+                        .map_err(|_| format!("Could not navigate {display_name} back."))
+                }
+            }
+            "forward" => {
+                #[cfg(target_os = "linux")]
+                {
+                    use webkit2gtk::WebViewExt;
+                    webview
+                        .with_webview(|wv| wv.inner().go_forward())
+                        .map_err(|_| format!("Could not navigate {display_name} forward."))
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    webview
+                        .eval("window.history.forward()")
+                        .map_err(|_| format!("Could not navigate {display_name} forward."))
+                }
+            }
+            _ => Err("Unsupported browser navigation action.".to_string()),
+        };
+    }
+
+    if let Some(win) = app.get_webview_window(window_label) {
+        return match kind {
+            "reload" => win
+                .reload()
+                .map_err(|_| format!("Could not reload {display_name} window.")),
+            "back" => {
+                #[cfg(target_os = "linux")]
+                {
+                    use webkit2gtk::WebViewExt;
+                    win.with_webview(|wv| wv.inner().go_back())
+                        .map_err(|_| format!("Could not navigate {display_name} window back."))
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    win.eval("window.history.back()")
+                        .map_err(|_| format!("Could not navigate {display_name} window back."))
+                }
+            }
+            "forward" => {
+                #[cfg(target_os = "linux")]
+                {
+                    use webkit2gtk::WebViewExt;
+                    win.with_webview(|wv| wv.inner().go_forward())
+                        .map_err(|_| format!("Could not navigate {display_name} window forward."))
+                }
+                #[cfg(not(target_os = "linux"))]
+                {
+                    win.eval("window.history.forward()")
+                        .map_err(|_| format!("Could not navigate {display_name} window forward."))
+                }
+            }
+            _ => Err("Unsupported browser navigation action.".to_string()),
+        };
+    }
+
+    Ok(())
 }
 
 pub(crate) fn set_bounds(
@@ -197,11 +309,8 @@ pub(crate) fn set_bounds(
         return Ok(());
     }
     webview
-        .set_bounds(tauri::Rect {
-            position: LogicalPosition::new(bounds.x, bounds.y).into(),
-            size: LogicalSize::new(bounds.width, bounds.height).into(),
-        })
-        .map_err(|err| format!("Could not update {display_name} bounds: {err}"))
+        .set_bounds(bounds_to_rect(bounds))
+        .map_err(|_| format!("Could not update {display_name} bounds."))
 }
 
 pub(crate) fn set_visible(
@@ -216,11 +325,11 @@ pub(crate) fn set_visible(
     if visible {
         webview
             .show()
-            .map_err(|err| format!("Could not show {display_name}: {err}"))
+            .map_err(|_| format!("Could not show {display_name}."))
     } else {
         webview
             .hide()
-            .map_err(|err| format!("Could not hide {display_name}: {err}"))
+            .map_err(|_| format!("Could not hide {display_name}."))
     }
 }
 
@@ -236,7 +345,7 @@ pub(crate) fn close(app: &AppHandle, child_label: &str, window_label: &str) -> R
 
 #[cfg(test)]
 mod tests {
-    use super::{strip_userinfo, valid_bounds, Bounds};
+    use super::{normalize_bounds, strip_userinfo, valid_bounds, validate_nav_action, Bounds};
     use url::Url;
 
     #[test]
@@ -265,5 +374,33 @@ mod tests {
             width: 10.0,
             height: 300.0,
         }));
+    }
+
+    #[test]
+    fn normalize_bounds_clamps_negative_origin_and_rounds_logical_coords() {
+        assert_eq!(
+            normalize_bounds(Bounds {
+                x: -4.2,
+                y: 12.6,
+                width: 420.9,
+                height: 10.4,
+            }),
+            Bounds {
+                x: 0.0,
+                y: 13.0,
+                width: 420.0,
+                height: 11.0,
+            }
+        );
+    }
+
+    #[test]
+    fn validate_nav_action_enforces_strict_allowlist() {
+        assert_eq!(validate_nav_action("back").expect("back"), "back");
+        assert_eq!(validate_nav_action("forward").expect("forward"), "forward");
+        assert_eq!(validate_nav_action("reload").expect("reload"), "reload");
+        assert!(validate_nav_action("eval").is_err());
+        assert!(validate_nav_action("javascript:alert(1)").is_err());
+        assert!(validate_nav_action("").is_err());
     }
 }

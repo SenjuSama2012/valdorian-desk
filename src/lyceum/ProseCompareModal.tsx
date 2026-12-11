@@ -35,7 +35,9 @@ export function ProseCompareModal({
 }) {
   const modalId = useId();
   const handleDismiss = onDismiss ?? onKeep;
-  useDismissLayer(`lyceum-prose-compare-${modalId}`, DISMISS_PRIORITY.blockingModal, true, handleDismiss);
+  useDismissLayer(`lyceum-prose-compare-${modalId}`, DISMISS_PRIORITY.blockingModal, true, handleDismiss, {
+    occludesWebview: true,
+  });
 
   return (
     <div

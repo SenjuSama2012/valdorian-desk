@@ -11,6 +11,7 @@ import {
   parseResearchUrlPayload,
   parseStoreChangedPayload,
   parseUpdateProgressPayload,
+  parseVaultChangedPayload,
 } from "./eventBus";
 import { normalizeSafeHttpUrl } from "./urlGuard";
 import type {
@@ -168,6 +169,13 @@ export function createTauriDeskClient(): DeskHost {
           const parsed = parseResearchUrlPayload(event.payload);
           if (parsed) {
             bus.emit("research-url", parsed);
+          }
+        });
+      case "vault-changed":
+        return listen<unknown>("desk://vault-changed", (event) => {
+          const parsed = parseVaultChangedPayload(event.payload);
+          if (parsed) {
+            bus.emit("vault-changed", parsed);
           }
         });
       case "mcp-approval-requested":
@@ -715,9 +723,19 @@ export function createTauriDeskClient(): DeskHost {
       invoke<VaultNoteContent>("vault_create_note", { vaultId, relPath, body }),
     vaultSearchFiles: (vaultId, query, limit) =>
       invoke<VaultSearchHit[]>("vault_search_files", { vaultId, query, limit: limit ?? 50 }),
+    vaultWatchStart: (vaultId) => invoke<void>("vault_watch_start", { vaultId }),
+    vaultWatchStop: () => invoke<void>("vault_watch_stop"),
 
-    researchBrowserOpen: (url, x, y, width, height) =>
-      invoke<ResearchBrowserMode>("research_browser_open", { url, x, y, width, height }),
+    researchBrowserOpen: (url, x, y, width, height, forceWindow) =>
+      invoke<ResearchBrowserMode>("research_browser_open", {
+        url,
+        x,
+        y,
+        width,
+        height,
+        forceWindow: forceWindow ?? false,
+      }),
+    researchBrowserNav: (action) => invoke<void>("research_browser_nav", { action }),
     researchBrowserBounds: (x, y, width, height) =>
       invoke<void>("research_browser_bounds", { x, y, width, height }),
     researchBrowserSetVisible: (visible) =>
@@ -752,6 +770,7 @@ export function createTauriDeskClient(): DeskHost {
         height,
         forceWindow: forceWindow ?? false,
       }),
+    calibreBrowserNav: (action) => invoke<void>("calibre_browser_nav", { action }),
     calibreBrowserBounds: (x, y, width, height) =>
       invoke<void>("calibre_browser_bounds", { x, y, width, height }),
     calibreBrowserSetVisible: (visible) =>

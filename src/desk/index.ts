@@ -4,7 +4,13 @@ import { createTauriDeskClient } from "./tauriAdapter";
 export type { DeskClient, DeskHost } from "./client";
 export { DeskProvider, useDesk } from "./DeskProvider";
 export { createTauriDeskClient } from "./tauriAdapter";
-export { isSafeHttpUrl, normalizeSafeHttpUrl, validateHermesGatewayUrl } from "./urlGuard";
+export {
+  isSafeHttpUrl,
+  normalizeResearchInputUrl,
+  normalizeSafeHttpUrl,
+  validateHermesGatewayUrl,
+  validateResearchUrl,
+} from "./urlGuard";
 export type {
   ActiveTurnSnapshot,
   AdlerLevel,
@@ -23,6 +29,7 @@ export type {
   BoardGroup,
   BoardRecord,
   BoardTemplate,
+  BrowserNavAction,
   BookAdlerState,
   BookArgument,
   BookGenre,
@@ -83,6 +90,7 @@ export type {
   UpdateOffer,
   UpdateProgressPayload,
   UpdateStatusInfo,
+  VaultChangedPayload,
   VaultFileEntry,
   VaultNoteContent,
   VaultSearchHit,

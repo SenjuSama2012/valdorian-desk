@@ -15,6 +15,7 @@ mod research_browser;
 mod sync_crypto;
 mod sync_engine;
 mod turn_engine;
+mod vault_watcher;
 mod vaults;
 
 use std::path::Path;
@@ -224,6 +225,7 @@ pub fn run() -> Result<(), tauri::Error> {
             app.manage(proposal_engine);
             app.manage(mcp::McpRuntime::new());
             app.manage(vaults::VaultRegistry::open(&dir));
+            app.manage(vault_watcher::VaultWatcherState::new());
             app.manage(adler_store);
 
             // Spawn background E2EE sync loop (2s write debounce + 30s poll + window focus)
@@ -288,25 +290,34 @@ pub fn run() -> Result<(), tauri::Error> {
                 });
             }
 
-            // On Linux, use a native single WebviewWindow (avoiding GtkFixed multi-webview overhead
-            // that degrades WebKitGTK hover/compositing latency); docked Research & Calibre browsers
-            // open in companion windows on Linux.
+            // Use a unified Window + primary child webview ("main") on all platforms (Linux, macOS,
+            // Windows) so child webviews (Lyceum Research Browser & Library Calibre-Web) attach
+            // without runtime GtkFixed reparenting.
+            let main_win = tauri::window::WindowBuilder::new(app, "main")
+                .title("Valdorian Desk")
+                .inner_size(1440.0, 900.0)
+                .build()?;
+            let init_logical = main_win
+                .inner_size()
+                .ok()
+                .zip(main_win.scale_factor().ok())
+                .map(|(phys, scale)| phys.to_logical::<f64>(scale))
+                .filter(|size| size.width > 0.0 && size.height > 0.0)
+                .unwrap_or_else(|| tauri::LogicalSize::new(1440.0, 900.0));
+            let main_webview = main_win.add_child(
+                tauri::webview::WebviewBuilder::new("main", tauri::WebviewUrl::default())
+                    .auto_resize(),
+                tauri::LogicalPosition::new(0.0, 0.0),
+                init_logical,
+            )?;
+
             #[cfg(target_os = "linux")]
             {
                 use webkit2gtk::WebViewExt;
 
-                let main_window = tauri::WebviewWindowBuilder::new(
-                    app,
-                    "main",
-                    tauri::WebviewUrl::default(),
-                )
-                .title("Valdorian Desk")
-                .inner_size(1440.0, 900.0)
-                .build()?;
-
                 let diag_handle = app.handle().clone();
                 let last_reload = Arc::new(Mutex::new(Option::<std::time::Instant>::None));
-                let _ = main_window.with_webview(move |platform_webview| {
+                let _ = main_webview.with_webview(move |platform_webview| {
                     let webview = platform_webview.inner();
                     webview.connect_web_process_terminated(move |wv, reason| {
                         diag_handle.state::<diagnostics::DiagnosticsLog>().record(
@@ -338,24 +349,7 @@ pub fn run() -> Result<(), tauri::Error> {
                 });
             }
             #[cfg(not(target_os = "linux"))]
-            {
-                let main_win = tauri::window::WindowBuilder::new(app, "main")
-                    .title("Valdorian Desk")
-                    .inner_size(1440.0, 900.0)
-                    .build()?;
-                let init_logical = main_win
-                    .inner_size()
-                    .ok()
-                    .zip(main_win.scale_factor().ok())
-                    .map(|(phys, scale)| phys.to_logical::<f64>(scale))
-                    .unwrap_or_else(|| tauri::LogicalSize::new(1440.0, 900.0));
-                main_win.add_child(
-                    tauri::webview::WebviewBuilder::new("main", tauri::WebviewUrl::default())
-                        .auto_resize(),
-                    tauri::LogicalPosition::new(0.0, 0.0),
-                    init_logical,
-                )?;
-            }
+            let _ = main_webview;
 
             if let Some(port) = hermes_port {
                 let handle = app.handle().clone();
@@ -556,7 +550,10 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::lyceum::vault_write_note,
             commands::lyceum::vault_create_note,
             commands::lyceum::vault_search_files,
+            commands::lyceum::vault_watch_start,
+            commands::lyceum::vault_watch_stop,
             commands::lyceum::research_browser_open,
+            commands::lyceum::research_browser_nav,
             commands::lyceum::research_browser_bounds,
             commands::lyceum::research_browser_set_visible,
             commands::lyceum::research_browser_close,
@@ -566,6 +563,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::library::library_calibre_save_config,
             commands::library::library_export_dossier_file,
             commands::library::calibre_browser_open,
+            commands::library::calibre_browser_nav,
             commands::library::calibre_browser_bounds,
             commands::library::calibre_browser_set_visible,
             commands::library::calibre_browser_close,

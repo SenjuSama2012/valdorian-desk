@@ -1,11 +1,13 @@
 import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
+  ArrowDownToLine,
   ArrowLeft,
   BookOpen,
   Download,
   ExternalLink,
   Globe,
   PanelRight,
+  RefreshCw,
   Settings,
   X,
 } from "lucide-react";
@@ -13,6 +15,8 @@ import { useEmbeddedWebview } from "@/components/EmbeddedWebviewDock";
 import { useDeskToast } from "@/components/ui/toast";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import {
+  errorMessage,
+  useDesk,
   type BoardRecord,
   type BookAdlerState,
   type CalibreConfig,
@@ -84,6 +88,7 @@ export function ReadingCarrel({
   onRelocateBook,
   onAskAgent,
 }: ReadingCarrelProps) {
+  const host = useDesk();
   const { pushToast } = useDeskToast();
   const instanceId = useId();
 
@@ -258,14 +263,44 @@ export function ReadingCarrel({
               </div>
               <button
                 type="button"
-                title="Open Calibre-Web in companion window"
+                title="Reload Calibre-Web"
+                aria-label="Reload Calibre-Web"
+                disabled={!activeCalibreUrl}
                 onClick={() => {
-                  if (activeCalibreUrl) void openCalibreNow(activeCalibreUrl, true);
+                  void host.calibreBrowserNav("reload").catch((err: unknown) => {
+                    pushToast(errorMessage(err), "error");
+                  });
                 }}
-                className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent"
+                className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent disabled:opacity-40"
               >
-                <ExternalLink size={11} aria-hidden="true" />
-                Window
+                <RefreshCw size={11} aria-hidden="true" />
+                Reload
+              </button>
+              <button
+                type="button"
+                title={
+                  calibreMode === "window"
+                    ? "Re-dock Calibre-Web inside Reading Carrel"
+                    : "Pop out Calibre-Web into companion window"
+                }
+                disabled={!activeCalibreUrl}
+                onClick={() => {
+                  if (!activeCalibreUrl) return;
+                  void openCalibreNow(activeCalibreUrl, calibreMode !== "window");
+                }}
+                className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent disabled:opacity-40"
+              >
+                {calibreMode === "window" ? (
+                  <>
+                    <ArrowDownToLine size={11} aria-hidden="true" />
+                    Re-dock
+                  </>
+                ) : (
+                  <>
+                    <ExternalLink size={11} aria-hidden="true" />
+                    Pop Out
+                  </>
+                )}
               </button>
               <button
                 type="button"
@@ -278,6 +313,16 @@ export function ReadingCarrel({
                 className="rounded border border-border bg-background p-1 hover:bg-accent"
               >
                 <Settings size={12} aria-hidden="true" />
+              </button>
+              <button
+                type="button"
+                title="Close Calibre-Web"
+                aria-label="Close Calibre-Web"
+                onClick={() => onChangeSourceMode("local")}
+                className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent"
+              >
+                <X size={11} aria-hidden="true" />
+                Close
               </button>
             </>
           ) : null}

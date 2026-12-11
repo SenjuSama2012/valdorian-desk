@@ -3,6 +3,7 @@ import {
   type DeskHost,
   type DraftRecord,
   type MountedVault,
+  type VaultChangedPayload,
   type VaultFileEntry,
 } from "@/desk";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
@@ -30,6 +31,7 @@ export type DocBuffer = {
   vaultName: string | null;
   mtimeMs: number | null;
   dirty: boolean;
+  detached?: boolean;
   saving: boolean;
   savedTitle: string;
   savedBody: string;
@@ -1190,6 +1192,118 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
     }
   }
 
+  async function handleVaultChanged(payload: VaultChangedPayload): Promise<void> {
+    if (!payload.vaultId) {
+      return;
+    }
+    await refreshVaultFiles(payload.vaultId);
+    const changedSet = new Set(payload.changedRelPaths);
+    const candidateKeys = Object.keys(state.buffers).filter((key) => {
+      const buf = state.buffers[key];
+      if (!buf || buf.ref.kind !== "vault" || buf.ref.vaultId !== payload.vaultId) {
+        return false;
+      }
+      if (inFlightSaves.has(key)) {
+        return false;
+      }
+      return payload.overflow || changedSet.has(buf.ref.relPath);
+    });
+
+    for (const key of candidateKeys) {
+      const pre = state.buffers[key];
+      if (!pre || pre.ref.kind !== "vault" || inFlightSaves.has(key)) {
+        continue;
+      }
+      const { vaultId, relPath } = pre.ref;
+      try {
+        const disk = await host.vaultReadNote(vaultId, relPath);
+        // Post-await TOCTOU re-check against live state
+        const latest = state.buffers[key];
+        if (!latest || latest.ref.kind !== "vault" || inFlightSaves.has(key)) {
+          continue;
+        }
+        if (latest.mtimeMs !== null && disk.mtime_ms === latest.mtimeMs) {
+          continue;
+        }
+        const parsed = parseFrontmatter(disk.body);
+        if (!latest.dirty) {
+          updateState((prev) => {
+            const cur = prev.buffers[key];
+            if (!cur || cur.dirty) {
+              return prev;
+            }
+            return {
+              ...prev,
+              buffers: {
+                ...prev.buffers,
+                [key]: {
+                  ...cur,
+                  title: disk.title,
+                  body: parsed.body,
+                  rawFrontmatter: parsed.rawFrontmatter,
+                  properties: parsed.properties,
+                  mtimeMs: disk.mtime_ms,
+                  detached: false,
+                  savedTitle: disk.title,
+                  savedBody: parsed.body,
+                },
+              },
+            };
+          });
+          options.onToast?.(`Updated "${disk.title}" from disk.`, "info");
+        } else {
+          updateState((prev) => ({
+            ...prev,
+            conflicts: {
+              ...prev.conflicts,
+              [key]: {
+                key,
+                heading: `External edit detected: ${latest.title}`,
+                subtitle:
+                  "This vault note changed on disk while you had unsaved local edits. Choose which version to keep.",
+                incomingLabel: "External Disk Version",
+                incomingTitle: disk.title,
+                incomingBody: parsed.body,
+                incomingRawFrontmatter: parsed.rawFrontmatter,
+                incomingProperties: parsed.properties,
+                incomingMtimeMs: disk.mtime_ms,
+              },
+            },
+          }));
+        }
+      } catch {
+        const latest = state.buffers[key];
+        if (!latest || inFlightSaves.has(key)) {
+          continue;
+        }
+        if (latest.dirty) {
+          options.onToast?.(
+            "This note was moved or removed on disk; your unsaved edits are still open.",
+            "error",
+          );
+        } else {
+          updateState((prev) => {
+            const cur = prev.buffers[key];
+            if (!cur || cur.dirty) {
+              return prev;
+            }
+            return {
+              ...prev,
+              buffers: {
+                ...prev.buffers,
+                [key]: { ...cur, detached: true },
+              },
+            };
+          });
+          options.onToast?.(
+            `"${latest.title}" was moved or removed on disk.`,
+            "info",
+          );
+        }
+      }
+    }
+  }
+
   function clearError() {
     updateState((prev) => ({ ...prev, error: null }));
   }
@@ -1216,6 +1330,7 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
     resolveConflict,
     dismissConflict,
     handleMcpDraftChanged,
+    handleVaultChanged,
     queueAgentAction,
     consumePendingEditorAction,
     queueScrollToLine,

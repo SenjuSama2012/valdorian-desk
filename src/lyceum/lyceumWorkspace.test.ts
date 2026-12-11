@@ -173,4 +173,223 @@ describe("LyceumWorkspace headless engine", () => {
     expect(toasts.some((t) => t.includes("could not be saved"))).toBe(true);
     expect(logged.length).toBe(1);
   });
+
+  test("handleVaultChanged reloads clean buffer with parseFrontmatter without duplicating YAML", async () => {
+    const host = createPreviewDeskClient();
+    const vault = await host.vaultMount("Notes", "/mock/vault", false);
+    await host.vaultCreateNote(
+      vault.id,
+      "guide.md",
+      "---\ntitle: Guide\nstatus: draft\n---\n\nInitial body",
+    );
+
+    const toasts: Array<{ msg: string; tone: string }> = [];
+    const sched = createFakeScheduler();
+    const ws = createLyceumWorkspace({
+      host,
+      schedule: sched.schedule,
+      cancel: sched.cancel,
+      onToast: (msg, tone) => toasts.push({ msg, tone }),
+    });
+    await ws.loadInitial();
+    const ref = { kind: "vault" as const, vaultId: vault.id, relPath: "guide.md" };
+    const key = docKey(ref);
+    await ws.openDocument(ref);
+
+    // External edit changes both frontmatter and body
+    const updated = await host.vaultWriteNote(
+      vault.id,
+      "guide.md",
+      "---\ntitle: Guide\nstatus: published\n---\n\nExternal body update",
+    );
+
+    await ws.handleVaultChanged({
+      vaultId: vault.id,
+      changedRelPaths: ["guide.md"],
+      overflow: false,
+    });
+
+    const buf = ws.getState().buffers[key];
+    expect(buf?.body).toBe("\nExternal body update");
+    expect(buf?.body).not.toContain("status: published");
+    expect(buf?.rawFrontmatter).toContain("status: published");
+    expect(buf?.properties.find((p) => p.key === "status")?.value).toBe("published");
+    expect(buf?.mtimeMs).toBe(updated.mtime_ms);
+    expect(buf?.dirty).toBe(false);
+    expect(buf?.detached).toBe(false);
+    expect(toasts.some((t) => t.tone === "info" && t.msg.includes("from disk"))).toBe(true);
+  });
+
+  test("handleVaultChanged suppresses echoes during inFlightSaves and when mtimeMs matches", async () => {
+    const host = createPreviewDeskClient();
+    const vault = await host.vaultMount("Notes", "/mock/vault", false);
+    await host.vaultCreateNote(vault.id, "echo.md", "Original");
+
+    let releaseWrite: (() => void) | null = null;
+    const origWrite = host.vaultWriteNote.bind(host);
+    const origRead = host.vaultReadNote.bind(host);
+    let readCount = 0;
+    host.vaultReadNote = async (vaultId, relPath) => {
+      readCount += 1;
+      return origRead(vaultId, relPath);
+    };
+    host.vaultWriteNote = async (vaultId, relPath, body, expectedMtimeMs) => {
+      await new Promise<void>((resolve) => {
+        releaseWrite = resolve;
+      });
+      return origWrite(vaultId, relPath, body, expectedMtimeMs);
+    };
+
+    const toasts: string[] = [];
+    const sched = createFakeScheduler();
+    const ws = createLyceumWorkspace({
+      host,
+      schedule: sched.schedule,
+      cancel: sched.cancel,
+      onToast: (msg) => toasts.push(msg),
+    });
+    await ws.loadInitial();
+    const ref = { kind: "vault" as const, vaultId: vault.id, relPath: "echo.md" };
+    const key = docKey(ref);
+    await ws.openDocument(ref);
+    readCount = 0;
+
+    // Trigger in-flight save
+    ws.editBuffer(key, { body: "Local write in progress" });
+    sched.flushTimers();
+
+    // Watcher fires while save is in flight -> must skip read completely
+    await ws.handleVaultChanged({
+      vaultId: vault.id,
+      changedRelPaths: ["echo.md"],
+      overflow: false,
+    });
+    expect(readCount).toBe(0);
+    expect(ws.getState().conflicts[key]).toBeUndefined();
+
+    // Complete save -> mtimeMs now matches disk
+    releaseWrite?.();
+    await ws.flushBuffer(key);
+
+    // Delayed watcher echo arrives with same mtimeMs -> must ignore without toast
+    await ws.handleVaultChanged({
+      vaultId: vault.id,
+      changedRelPaths: ["echo.md"],
+      overflow: false,
+    });
+    expect(readCount).toBe(1);
+    expect(toasts).toEqual([]);
+    expect(ws.getState().buffers[key]?.body).toBe("Local write in progress");
+  });
+
+  test("handleVaultChanged opens ProseCompareModal conflict for dirty buffers while preserving local edits", async () => {
+    const host = createPreviewDeskClient();
+    const vault = await host.vaultMount("Notes", "/mock/vault", false);
+    await host.vaultCreateNote(vault.id, "conflict.md", "Base content");
+
+    const sched = createFakeScheduler();
+    const ws = createLyceumWorkspace({ host, schedule: sched.schedule, cancel: sched.cancel });
+    await ws.loadInitial();
+    const ref = { kind: "vault" as const, vaultId: vault.id, relPath: "conflict.md" };
+    const key = docKey(ref);
+    await ws.openDocument(ref);
+
+    // User has unsaved local edits
+    ws.editBuffer(key, { body: "Unsaved local prose" });
+
+    // External process updates file on disk
+    const ext = await host.vaultWriteNote(
+      vault.id,
+      "conflict.md",
+      "---\ntags: [ext]\n---\n\nExternal disk prose",
+    );
+
+    await ws.handleVaultChanged({
+      vaultId: vault.id,
+      changedRelPaths: ["conflict.md"],
+      overflow: false,
+    });
+
+    const conflict = ws.getState().conflicts[key];
+    expect(conflict).toBeDefined();
+    expect(conflict?.incomingBody).toBe("\nExternal disk prose");
+    expect(conflict?.incomingRawFrontmatter).toContain("tags: [ext]");
+    expect(conflict?.incomingMtimeMs).toBe(ext.mtime_ms);
+    // Local dirty edits remain untouched until user chooses
+    expect(ws.getState().buffers[key]?.body).toBe("Unsaved local prose");
+    expect(ws.getState().buffers[key]?.dirty).toBe(true);
+  });
+
+  test("handleVaultChanged handles external deletion for clean (detached) and dirty (preserved) buffers", async () => {
+    const host = createPreviewDeskClient();
+    const vault = await host.vaultMount("Notes", "/mock/vault", false);
+    await host.vaultCreateNote(vault.id, "clean.md", "Clean content");
+    await host.vaultCreateNote(vault.id, "dirty.md", "Dirty content");
+
+    const toasts: Array<{ msg: string; tone: string }> = [];
+    const sched = createFakeScheduler();
+    const ws = createLyceumWorkspace({
+      host,
+      schedule: sched.schedule,
+      cancel: sched.cancel,
+      onToast: (msg, tone) => toasts.push({ msg, tone }),
+    });
+    await ws.loadInitial();
+    const cleanRef = { kind: "vault" as const, vaultId: vault.id, relPath: "clean.md" };
+    const dirtyRef = { kind: "vault" as const, vaultId: vault.id, relPath: "dirty.md" };
+    const cleanKey = docKey(cleanRef);
+    const dirtyKey = docKey(dirtyRef);
+    await ws.openDocument(cleanRef);
+    await ws.openDocument(dirtyRef);
+    ws.editBuffer(dirtyKey, { body: "Unsaved precious work" });
+
+    // Simulate external deletion of both files
+    host.vaultReadNote = async () => {
+      throw new Error("Vault note not found");
+    };
+
+    await ws.handleVaultChanged({
+      vaultId: vault.id,
+      changedRelPaths: ["clean.md", "dirty.md"],
+      overflow: false,
+    });
+
+    expect(ws.getState().buffers[cleanKey]?.detached).toBe(true);
+    expect(ws.getState().buffers[dirtyKey]?.body).toBe("Unsaved precious work");
+    expect(ws.getState().buffers[dirtyKey]?.dirty).toBe(true);
+    expect(
+      toasts.some((t) => t.tone === "info" && t.msg.includes("moved or removed on disk")),
+    ).toBe(true);
+    expect(
+      toasts.some((t) => t.tone === "error" && t.msg.includes("unsaved edits are still open")),
+    ).toBe(true);
+  });
+
+  test("handleVaultChanged fans out across all open vault buffers when overflow is true", async () => {
+    const host = createPreviewDeskClient();
+    const vault = await host.vaultMount("Notes", "/mock/vault", false);
+    await host.vaultCreateNote(vault.id, "one.md", "One v1");
+    await host.vaultCreateNote(vault.id, "two.md", "Two v1");
+
+    const sched = createFakeScheduler();
+    const ws = createLyceumWorkspace({ host, schedule: sched.schedule, cancel: sched.cancel });
+    await ws.loadInitial();
+    const ref1 = { kind: "vault" as const, vaultId: vault.id, relPath: "one.md" };
+    const ref2 = { kind: "vault" as const, vaultId: vault.id, relPath: "two.md" };
+    await ws.openDocument(ref1);
+    await ws.openDocument(ref2);
+
+    await host.vaultWriteNote(vault.id, "one.md", "One v2");
+    await host.vaultWriteNote(vault.id, "two.md", "Two v2");
+
+    // Empty changedRelPaths + overflow: true -> must reload both open buffers
+    await ws.handleVaultChanged({
+      vaultId: vault.id,
+      changedRelPaths: [],
+      overflow: true,
+    });
+
+    expect(ws.getState().buffers[docKey(ref1)]?.body).toBe("One v2");
+    expect(ws.getState().buffers[docKey(ref2)]?.body).toBe("Two v2");
+  });
 });

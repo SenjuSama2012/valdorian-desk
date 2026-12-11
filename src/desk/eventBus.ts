@@ -23,6 +23,7 @@ export function createInProcessBus() {
     "onboarding-updated": new Set(),
     "auth-updated": new Set(),
     "research-url": new Set(),
+    "vault-changed": new Set(),
     "mcp-approval-requested": new Set(),
     "mcp-listener-error": new Set(),
     "update-progress": new Set(),
@@ -54,6 +55,19 @@ export function parseStoreChangedPayload(raw: unknown): DeskHostEvents["store-ch
     return null;
   }
   return readStoreNote(raw, Date.now());
+}
+
+export function parseVaultChangedPayload(
+  raw: unknown,
+): { vaultId: string; changedRelPaths: string[]; overflow: boolean } | null {
+  if (!isRecord(raw) || typeof raw.vaultId !== "string" || raw.vaultId.length === 0) {
+    return null;
+  }
+  const changedRelPaths = Array.isArray(raw.changedRelPaths)
+    ? raw.changedRelPaths.filter((p): p is string => typeof p === "string")
+    : [];
+  const overflow = raw.overflow === true;
+  return { vaultId: raw.vaultId, changedRelPaths, overflow };
 }
 
 export function parseResearchUrlPayload(raw: unknown): { url?: string } | null {

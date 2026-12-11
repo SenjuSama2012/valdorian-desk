@@ -737,14 +737,16 @@ pub(crate) async fn local_lock_disable(
 pub(crate) fn local_lock_lock_now(
     app: AppHandle,
     host: tauri::State<'_, HostState>,
+    watcher: tauri::State<'_, crate::vault_watcher::VaultWatcherState>,
 ) -> Result<(), String> {
     host.require_unlocked()?;
     if host.with_store(|s| s.get_local_app_lock())?.is_none() {
         return Err("Local App Lock is not enabled".to_string());
     }
-    // Set locked = true FIRST so no concurrent *_browser_open can race in,
-    // then close Research & Calibre webviews (ignoring close errors so lock never fails open).
+    // Set locked = true FIRST so no concurrent *_browser_open or watcher emit can race in,
+    // then close Research & Calibre webviews and stop the vault watcher.
     host.set_locked(true);
+    watcher.stop();
     let _ = crate::research_browser::close_research_browser(&app);
     let _ = crate::calibre_browser::close_calibre_browser(&app);
     Ok(())
