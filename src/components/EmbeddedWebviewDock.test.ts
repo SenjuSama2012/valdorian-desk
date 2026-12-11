@@ -171,6 +171,52 @@ describe("createWebviewController", () => {
     expect(sanitized).not.toContain("token=abc123");
     expect(sanitized).toContain("https://books.example.com/read");
   });
+
+  test("forwards forceWindow on research slot, preserves window mode on external URL sync, and syncs bounds only when embedded", async () => {
+    const host = createPreviewDeskClient();
+    const openCalls: Array<{ url: string; forceWindow: boolean | undefined }> = [];
+    const boundsCalls: Array<{ x: number; y: number; width: number; height: number }> = [];
+    let rect = { x: 100, y: 80, width: 460, height: 640 };
+
+    host.researchBrowserOpen = async (url, _x, _y, _w, _h, forceWindow) => {
+      openCalls.push({ url, forceWindow });
+      return forceWindow ? "window" : "embedded";
+    };
+    host.researchBrowserBounds = async (x, y, width, height) => {
+      boundsCalls.push({ x, y, width, height });
+    };
+
+    const ctrl = createWebviewController({
+      host,
+      slot: "research",
+      getRect: () => rect,
+      getOcclusionCount: () => 0,
+      onModeChange: () => undefined,
+      onError: () => undefined,
+    });
+
+    await ctrl.open("https://grokipedia.com/", false);
+    expect(ctrl.getMode()).toBe("embedded");
+    expect(openCalls[0]).toEqual({ url: "https://grokipedia.com/", forceWindow: false });
+
+    rect = { x: 240, y: 90, width: 520, height: 640 };
+    ctrl.syncBounds();
+    expect(boundsCalls).toEqual([{ x: 240, y: 90, width: 520, height: 640 }]);
+
+    // Pop out to companion window
+    await ctrl.open("https://grokipedia.com/", true);
+    expect(ctrl.getMode()).toBe("window");
+    expect(openCalls[1]).toEqual({ url: "https://grokipedia.com/", forceWindow: true });
+
+    // External navigation inside companion window updates lastOpenedUrl without auto-redocking
+    ctrl.syncExternalUrl("https://grokipedia.com/wiki/Stoicism");
+    expect(ctrl.getLastOpenedUrl()).toBe("https://grokipedia.com/wiki/Stoicism");
+    expect(ctrl.getMode()).toBe("window");
+
+    // syncBounds is a no-op when popped out in companion window mode
+    ctrl.syncBounds();
+    expect(boundsCalls).toHaveLength(1);
+  });
 });
 
 describe("lockDeskNow", () => {

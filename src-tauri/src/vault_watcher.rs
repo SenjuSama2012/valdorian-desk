@@ -179,18 +179,14 @@ impl VaultWatcherState {
 
                 if let Some(d) = deadline {
                     if Instant::now() >= d {
-                        if !thread_cancel.load(Ordering::Acquire) && !app_lock.is_locked() {
-                            let emit_overflow = overflow || pending_paths.len() > MAX_EMIT_PATHS;
-                            let changed_rel_paths: Vec<String> =
-                                pending_paths.iter().take(MAX_EMIT_PATHS).cloned().collect();
-                            let _ = app.emit(
-                                "desk://vault-changed",
-                                VaultChangedPayload {
-                                    vault_id: thread_vault_id.clone(),
-                                    changed_rel_paths,
-                                    overflow: emit_overflow,
-                                },
-                            );
+                        if let Some(payload) = build_debounced_payload(
+                            &thread_vault_id,
+                            &pending_paths,
+                            overflow,
+                            app_lock.is_locked(),
+                            thread_cancel.load(Ordering::Acquire),
+                        ) {
+                            let _ = app.emit("desk://vault-changed", payload);
                         }
                         pending_paths.clear();
                         overflow = false;
@@ -211,6 +207,26 @@ impl VaultWatcherState {
         });
         Ok(())
     }
+}
+
+pub(crate) fn build_debounced_payload(
+    vault_id: &str,
+    pending_paths: &BTreeSet<String>,
+    overflow: bool,
+    is_locked: bool,
+    cancelled: bool,
+) -> Option<VaultChangedPayload> {
+    if cancelled || is_locked {
+        return None;
+    }
+    let emit_overflow = overflow || pending_paths.len() > MAX_EMIT_PATHS;
+    let changed_rel_paths: Vec<String> =
+        pending_paths.iter().take(MAX_EMIT_PATHS).cloned().collect();
+    Some(VaultChangedPayload {
+        vault_id: vault_id.to_string(),
+        changed_rel_paths,
+        overflow: emit_overflow,
+    })
 }
 
 pub(crate) fn is_relevant_event_kind(kind: &EventKind) -> bool {
@@ -443,9 +459,41 @@ mod tests {
                 classify_event_path(&root, &link_dir.join("secret.md")),
                 ClassifiedVaultEvent::Ignore
             );
+            // Deleted .md inside a symlinked ancestor directory must also be ignored
+            assert_eq!(
+                classify_event_path(&root, &link_dir.join("deleted-inside-link.md")),
+                ClassifiedVaultEvent::Ignore
+            );
             let _ = fs::remove_dir_all(&outside);
         }
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn build_debounced_payload_enforces_overflow_cap_and_suppresses_when_locked_or_cancelled() {
+        let mut paths = BTreeSet::new();
+        for i in 0..80 {
+            paths.insert(format!("note-{i:03}.md"));
+        }
+
+        // Suppressed when locked or cancelled
+        assert!(build_debounced_payload("v1", &paths, false, true, false).is_none());
+        assert!(build_debounced_payload("v1", &paths, false, false, true).is_none());
+
+        // Capped at MAX_EMIT_PATHS with overflow = true
+        let payload = build_debounced_payload("v1", &paths, false, false, false)
+            .expect("unlocked payload");
+        assert_eq!(payload.vault_id, "v1");
+        assert_eq!(payload.changed_rel_paths.len(), MAX_EMIT_PATHS);
+        assert!(payload.overflow);
+
+        // Under cap with overflow = false
+        let mut small = BTreeSet::new();
+        small.insert("a.md".to_string());
+        let small_payload = build_debounced_payload("v1", &small, false, false, false)
+            .expect("small payload");
+        assert_eq!(small_payload.changed_rel_paths, vec!["a.md".to_string()]);
+        assert!(!small_payload.overflow);
     }
 }
