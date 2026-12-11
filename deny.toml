@@ -18,6 +18,7 @@ allow = [
     "CDLA-Permissive-2.0",
     "Unicode-3.0",
     "Unlicense",
+    "CC0-1.0",
     "Zlib",
 ]
 confidence-threshold = 0.8

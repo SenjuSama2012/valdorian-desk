@@ -70,6 +70,7 @@ pub fn open_research_browser(
     y: f64,
     width: f64,
     height: f64,
+    force_window: bool,
 ) -> Result<String, String> {
     let parsed = validate_research_url(raw_url)?;
     let spec = DockedWebviewSpec {
@@ -82,7 +83,11 @@ pub fn open_research_browser(
         validate_navigation: Arc::new(|_app, target| validate_research_url(target.as_str()).is_ok()),
         on_new_window_redirect: None,
     };
-    docked_webview::open(app, &spec, parsed, Bounds { x, y, width, height }, false)
+    docked_webview::open(app, &spec, parsed, Bounds { x, y, width, height }, force_window)
+}
+
+pub fn navigate_research_browser(app: &AppHandle, action: &str) -> Result<(), String> {
+    docked_webview::navigate_action(app, CHILD_LABEL, WINDOW_LABEL, DISPLAY_NAME, action)
 }
 
 pub fn set_research_browser_bounds(

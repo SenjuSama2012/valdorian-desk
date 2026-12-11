@@ -33,7 +33,12 @@ import {
 } from "../desk";
 import { FactionCorners, isCustodesSkin } from "../faction/FactionSeam";
 import { useLook } from "../look";
-import { resizeImageSourceToCoverDataUrl } from "./coverUtils";
+import {
+  createSafeCoverBlob,
+  MAX_COVER_UPLOAD_BYTES,
+  resizeImageSourceToCoverDataUrl,
+  validateCoverImageBytes,
+} from "./coverUtils";
 import {
   ADLER_LEVEL_OPTIONS,
   BOOK_GENRE_OPTIONS,
@@ -49,6 +54,12 @@ import {
 
 type ShelfFilter = "all" | "reading" | "queued" | "finished" | "reference";
 type HallTab = "shelf" | "syntopical";
+
+function pyramidTierBadgeLabel(tier: PyramidTier): string {
+  if (tier === "skim") return "Skim";
+  if (tier === "inexhaustible") return "Inexhaustible";
+  return "One-Read";
+}
 
 type AthenaeumHallProps = {
   books: ReadonlyArray<ReaderBook>;
@@ -108,6 +119,7 @@ export function AthenaeumHall({
   const [filter, setFilter] = useState<ShelfFilter>("all");
   const [addOpen, setAddOpen] = useState(false);
   const coverInputRef = useRef<HTMLInputElement | null>(null);
+  const [confirmRemoveCoverBookId, setConfirmRemoveCoverBookId] = useState<number | null>(null);
   const [newTitle, setNewTitle] = useState("");
   const [newAuthor, setNewAuthor] = useState("");
   const [newUrl, setNewUrl] = useState("");
@@ -426,10 +438,17 @@ export function AthenaeumHall({
                   {activeDeskBooks.map((book) => {
                     const adler = getBookAdler(adlerByBook, book.id);
                     const qCount = countFourQuestionsAnswered(adler.fourQuestions);
+                    const fourQDots = [
+                      { id: "q1", filled: adler.fourQuestions.q1Whole.trim().length > 0 },
+                      { id: "q2", filled: adler.fourQuestions.q2Detail.trim().length > 0 },
+                      { id: "q3", filled: adler.fourQuestions.q3Truth.trim().length > 0 },
+                      { id: "q4", filled: adler.fourQuestions.q4Significance.trim().length > 0 },
+                    ] as const;
                     const active = book.id === selectedBookId;
                     return (
                       <div
                         key={book.id}
+                        title="Double-click to open in Reading Carrel"
                         onDoubleClick={() => onOpenCarrel(book.id)}
                         className={`relative flex flex-col justify-between gap-2 rounded-lg border p-3 text-xs transition-colors ${
                           active
@@ -467,12 +486,13 @@ export function AthenaeumHall({
                               type="button"
                               aria-label={adler.pinned ? "Unpin from desk" : "Pin to desk"}
                               onClick={() => onTogglePin(book.id)}
+                              onDoubleClick={(e) => e.stopPropagation()}
                               className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
                             >
                               {adler.pinned ? <PinOff size={12} aria-hidden="true" /> : <Pin size={12} aria-hidden="true" />}
                             </button>
                           </div>
-                          <div className="flex flex-wrap items-center gap-1 text-[10px]">
+                          <div className="flex flex-wrap items-center gap-1.5 text-[10px]">
                             <span
                               className={`rounded px-1.5 py-0.5 font-medium capitalize ${
                                 custodes
@@ -482,8 +502,26 @@ export function AthenaeumHall({
                             >
                               {adler.adlerLevel}
                             </span>
-                            <span className="rounded border border-border px-1.5 py-0.5 text-muted-foreground">
-                              4Q: {qCount}/4
+                            <span className="rounded border border-border bg-background/70 px-1.5 py-0.5 font-medium text-foreground">
+                              {pyramidTierBadgeLabel(adler.pyramidTier)}
+                            </span>
+                            <span
+                              role="img"
+                              aria-label={`${qCount} of 4 Adler questions answered`}
+                              title={`${qCount} of 4 Adler questions answered`}
+                              className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-0.5 text-muted-foreground"
+                            >
+                              <span>4Q</span>
+                              <span className="inline-flex items-center gap-0.5" aria-hidden="true">
+                                {fourQDots.map((dot) => (
+                                  <span
+                                    key={dot.id}
+                                    className={`inline-block h-1.5 w-1.5 rounded-full ${
+                                      dot.filled ? "bg-primary" : "border border-muted-foreground/50 bg-transparent"
+                                    }`}
+                                  />
+                                ))}
+                              </span>
                             </span>
                             <span className="ml-auto font-mono text-muted-foreground">
                               {Math.round(adler.progressPercent)}%
@@ -499,6 +537,7 @@ export function AthenaeumHall({
                         <button
                           type="button"
                           onClick={() => onOpenCarrel(book.id)}
+                          onDoubleClick={(e) => e.stopPropagation()}
                           className="inline-flex w-full items-center justify-center gap-1 rounded border border-border bg-background py-1 text-[11px] font-medium hover:bg-accent"
                         >
                           <BookOpen size={11} aria-hidden="true" />
@@ -551,6 +590,7 @@ export function AthenaeumHall({
                       <button
                         key={book.id}
                         type="button"
+                        title="Double-click to open in Reading Carrel"
                         onClick={() => {
                           onSelectBook(book.id);
                           setEditing(false);
@@ -694,45 +734,82 @@ export function AthenaeumHall({
                               const file = e.currentTarget.files?.[0];
                               e.currentTarget.value = "";
                               if (!file) return;
-                              void resizeImageSourceToCoverDataUrl(file).then((dataUrl) => {
-                                if (!dataUrl) {
-                                  pushToast("Could not process cover image.", "error");
+                              if (file.size <= 0 || file.size > MAX_COVER_UPLOAD_BYTES) {
+                                pushToast("Cover image must be PNG, JPEG, or WebP and at most 5 MiB.", "error");
+                                return;
+                              }
+                              const targetBookId = selectedBook.id;
+                              void (async () => {
+                                const bytes = new Uint8Array(await file.arrayBuffer());
+                                if (!validateCoverImageBytes(bytes)) {
+                                  pushToast("Invalid cover format. Only PNG, JPEG, and WebP images are allowed.", "error");
                                   return;
                                 }
-                                onUpdateAdler(selectedBook.id, (cur) => ({
+                                const safeBlob = createSafeCoverBlob(bytes);
+                                if (!safeBlob) {
+                                  pushToast("Invalid cover image.", "error");
+                                  return;
+                                }
+                                const dataUrl = await resizeImageSourceToCoverDataUrl(safeBlob);
+                                if (!dataUrl) {
+                                  pushToast("Could not process cover image (max 4096×4096 px).", "error");
+                                  return;
+                                }
+                                onUpdateAdler(targetBookId, (cur) => ({
                                   ...cur,
                                   coverDataUrl: dataUrl,
                                 }));
+                                setConfirmRemoveCoverBookId(null);
                                 pushToast("Book cover updated.", "success");
-                              });
+                              })();
                             }}
                           />
-                          <div className="flex items-center gap-1">
+                          <div className="flex flex-col items-center gap-1">
                             <button
                               type="button"
                               title="Upload custom book cover"
-                              aria-label="Upload custom book cover"
                               onClick={() => coverInputRef.current?.click()}
                               className="inline-flex items-center gap-0.5 rounded border border-border bg-background px-1.5 py-0.5 text-[10px] hover:bg-accent"
                             >
                               <ImagePlus size={10} aria-hidden="true" />
-                              Cover
+                              Upload Cover
                             </button>
                             {selectedAdler.coverDataUrl ? (
-                              <button
-                                type="button"
-                                title="Remove cover"
-                                aria-label="Remove book cover"
-                                onClick={() =>
-                                  onUpdateAdler(selectedBook.id, (cur) => ({
-                                    ...cur,
-                                    coverDataUrl: "",
-                                  }))
-                                }
-                                className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-destructive"
-                              >
-                                <Trash2 size={10} aria-hidden="true" />
-                              </button>
+                              confirmRemoveCoverBookId === selectedBook.id ? (
+                                <div className="flex items-center gap-1 text-[10px]">
+                                  <button
+                                    type="button"
+                                    onClick={() => {
+                                      onUpdateAdler(selectedBook.id, (cur) => ({
+                                        ...cur,
+                                        coverDataUrl: "",
+                                      }));
+                                      setConfirmRemoveCoverBookId(null);
+                                      pushToast("Book cover removed.", "info");
+                                    }}
+                                    className="rounded bg-destructive px-1.5 py-0.5 font-medium text-destructive-foreground hover:opacity-90"
+                                  >
+                                    Confirm
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => setConfirmRemoveCoverBookId(null)}
+                                    className="rounded border border-border bg-background px-1.5 py-0.5 hover:bg-accent"
+                                  >
+                                    Cancel
+                                  </button>
+                                </div>
+                              ) : (
+                                <button
+                                  type="button"
+                                  title="Remove book cover"
+                                  onClick={() => setConfirmRemoveCoverBookId(selectedBook.id)}
+                                  className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-accent hover:text-destructive"
+                                >
+                                  <Trash2 size={10} aria-hidden="true" />
+                                  Remove Cover
+                                </button>
+                              )
                             ) : null}
                           </div>
                         </div>

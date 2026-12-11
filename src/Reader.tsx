@@ -18,6 +18,7 @@ import {
   type ReaderNote,
 } from "./desk";
 import { AthenaeumHall } from "./library/AthenaeumHall";
+import { extractBookCoverDataUrl } from "./library/coverUtils";
 import { ExportDossierModal } from "./library/ExportDossierModal";
 import {
   DEFAULT_CALIBRE_CONFIG,
@@ -52,6 +53,8 @@ export function Reader() {
   const [carrelSource, setCarrelSource] = useState<CarrelSourceMode>("local");
 
   const [books, setBooks] = useState<ReaderBook[]>([]);
+  const booksRef = useRef<ReaderBook[]>([]);
+  booksRef.current = books;
   const [bookId, setBookId] = useState<number | null>(null);
   const [notes, setNotes] = useState<ReaderNote[]>([]);
   const [marks, setMarks] = useState<ReaderHighlight[]>([]);
@@ -228,9 +231,30 @@ export function Reader() {
       }
       const title = titleFromPath(picked);
       const created = await desk.addBookWithSource(title, "", kind, picked, "");
-      setBooks((prev) => [created, ...prev]);
+      const nextBooks = [created, ...booksRef.current];
+      booksRef.current = nextBooks;
+      setBooks(nextBooks);
       setBookId(created.id);
       pushToast(`Imported "${created.title}".`, "success");
+
+      if (created.source_kind === "epub" || created.source_kind === "pdf") {
+        const targetId = created.id;
+        const targetKind = created.source_kind;
+        void (async () => {
+          try {
+            const bytes = await desk.readBookFile(targetId);
+            const dataUrl = await extractBookCoverDataUrl(bytes, targetKind);
+            if (!dataUrl) return;
+            if (!booksRef.current.some((b) => b.id === targetId)) return;
+            if (latestAdlerRef.current[String(targetId)]?.coverDataUrl) return;
+            updateBookAdler(targetId, (prev) =>
+              prev.coverDataUrl ? prev : { ...prev, coverDataUrl: dataUrl },
+            );
+          } catch {
+            // Cover extraction is best-effort; import already succeeded.
+          }
+        })();
+      }
     } catch (err: unknown) {
       pushToast(errorMessage(err), "error");
     }
@@ -488,7 +512,8 @@ export function Reader() {
                   saveTimersRef.current.delete(target.id);
                 }
                 await desk.deleteBook(target.id);
-                const remainingBooks = books.filter((b) => b.id !== target.id);
+                const remainingBooks = booksRef.current.filter((b) => b.id !== target.id);
+                booksRef.current = remainingBooks;
                 setBooks(remainingBooks);
                 if (bookId === target.id) {
                   setBookId(remainingBooks[0]?.id ?? null);

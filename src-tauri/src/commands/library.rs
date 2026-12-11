@@ -260,6 +260,16 @@ pub(crate) fn calibre_browser_open(
 }
 
 #[tauri::command]
+pub(crate) fn calibre_browser_nav(
+    app: tauri::AppHandle,
+    action: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<(), String> {
+    app_lock.require_unlocked()?;
+    calibre_browser::navigate_calibre_browser(&app, &action)
+}
+
+#[tauri::command]
 pub(crate) fn calibre_browser_bounds(
     app: tauri::AppHandle,
     x: f64,

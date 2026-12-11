@@ -82,19 +82,23 @@ pub fn open_calibre_browser(
         url_event: "desk://calibre-url",
         display_name: DISPLAY_NAME,
         validate_navigation: Arc::new(|handle, target| {
-            let Some(adler_store) = handle.try_state::<LibraryAdlerStore>() else {
+            let Some(adler_store) = handle.try_state::<Arc<LibraryAdlerStore>>() else {
                 return false;
             };
             let live_cfg = adler_store.calibre_config();
             is_url_allowed_for_config(target.as_str(), &live_cfg).is_ok()
         }),
         on_new_window_redirect: Some(Arc::new(|handle, target| {
-            let adler_store = handle.try_state::<LibraryAdlerStore>()?;
+            let adler_store = handle.try_state::<Arc<LibraryAdlerStore>>()?;
             let live_cfg = adler_store.calibre_config();
             is_url_allowed_for_config(target.as_str(), &live_cfg).ok()
         })),
     };
     docked_webview::open(app, &spec, parsed, Bounds { x, y, width, height }, force_window)
+}
+
+pub fn navigate_calibre_browser(app: &AppHandle, action: &str) -> Result<(), String> {
+    docked_webview::navigate_action(app, CHILD_LABEL, WINDOW_LABEL, DISPLAY_NAME, action)
 }
 
 pub fn set_calibre_browser_bounds(

@@ -1,5 +1,5 @@
 use tauri::Manager;
-use crate::{library_files, research_browser, vaults, HostState};
+use crate::{library_files, research_browser, vault_watcher, vaults, HostState};
 
 #[tauri::command]
 pub(crate) fn latest_draft(state: tauri::State<'_, HostState>) -> Result<Option<focus_core::Draft>, String> {
@@ -101,11 +101,34 @@ pub(crate) fn vault_set_read_only(
 #[tauri::command]
 pub(crate) fn vault_unmount(
     registry: tauri::State<'_, vaults::VaultRegistry>,
+    watcher: tauri::State<'_, vault_watcher::VaultWatcherState>,
     vault_id: String,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<Vec<vaults::MountedVault>, String> {
     app_lock.require_unlocked()?;
+    watcher.stop_if_vault(&vault_id);
     registry.unmount(&vault_id)
+}
+
+#[tauri::command]
+pub(crate) fn vault_watch_start(
+    app: tauri::AppHandle,
+    registry: tauri::State<'_, vaults::VaultRegistry>,
+    watcher: tauri::State<'_, vault_watcher::VaultWatcherState>,
+    vault_id: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<(), String> {
+    app_lock.require_unlocked()?;
+    let vault = registry.get(&vault_id)?;
+    watcher.start(app, &vault, std::sync::Arc::clone(app_lock.inner()))
+}
+
+#[tauri::command]
+pub(crate) fn vault_watch_stop(
+    watcher: tauri::State<'_, vault_watcher::VaultWatcherState>,
+) -> Result<(), String> {
+    watcher.stop();
+    Ok(())
 }
 
 #[tauri::command]
@@ -194,10 +217,29 @@ pub(crate) fn research_browser_open(
     y: f64,
     width: f64,
     height: f64,
+    force_window: Option<bool>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<String, String> {
     app_lock.require_unlocked()?;
-    research_browser::open_research_browser(&app, &url, x, y, width, height)
+    research_browser::open_research_browser(
+        &app,
+        &url,
+        x,
+        y,
+        width,
+        height,
+        force_window.unwrap_or(false),
+    )
+}
+
+#[tauri::command]
+pub(crate) fn research_browser_nav(
+    app: tauri::AppHandle,
+    action: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<(), String> {
+    app_lock.require_unlocked()?;
+    research_browser::navigate_research_browser(&app, &action)
 }
 
 #[tauri::command]

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   Bookmark,
   BookOpen,
@@ -18,6 +18,7 @@ import {
 } from "lucide-react";
 import { createBoardCardWithDescription } from "@/boards/BoardTargetPicker";
 import { useDeskToast } from "@/components/ui/toast";
+import { isoDate } from "../calendar/calendarModel";
 import {
   useDesk,
   errorMessage,
@@ -53,6 +54,9 @@ import {
 } from "./libraryModel";
 
 type RailTab = "xray" | "marks" | "terms" | "pins";
+
+const XRAY_DURATION_SECONDS = 15 * 60;
+const MAX_SITTINGS = 200;
 
 type AdlerStudyRailProps = {
   book: ReaderBook;
@@ -110,9 +114,10 @@ export function AdlerStudyRail({
   const [tab, setTab] = useState<RailTab>("marks");
   const [dismissedWarmUpBookId, setDismissedWarmUpBookId] = useState<number | null>(null);
 
-  // 15-min Inspectional X-Ray timer
-  const [timerSeconds, setTimerSeconds] = useState(15 * 60);
+  // 15-min Inspectional X-Ray timer (bound to book.id with one-shot log guard)
+  const [timerSeconds, setTimerSeconds] = useState(XRAY_DURATION_SECONDS);
   const [timerRunning, setTimerRunning] = useState(false);
+  const loggedRunRef = useRef(false);
 
   // Mark capture state
   const [quoteText, setQuoteText] = useState("");
@@ -137,6 +142,42 @@ export function AdlerStudyRail({
   const [recallText, setRecallText] = useState("");
   const [sittingMinutes, setSittingMinutes] = useState("25");
 
+  const finishAndLogXray = useCallback(
+    (elapsedSeconds: number) => {
+      if (loggedRunRef.current) return;
+      loggedRunRef.current = true;
+      setTimerRunning(false);
+      setTimerSeconds(XRAY_DURATION_SECONDS);
+      if (adler.sittings.length >= MAX_SITTINGS) {
+        pushToast("Sitting log is full (200 entries max).", "error");
+        return;
+      }
+      const minutes = Math.max(1, Math.round(elapsedSeconds / 60));
+      onUpdateAdler((cur) => ({
+        ...cur,
+        sittings: [
+          {
+            id: crypto.randomUUID(),
+            date: isoDate(new Date()),
+            minutes,
+            recall: "X-Ray inspectional sitting",
+            adlerLevel: "inspectional",
+          },
+          ...cur.sittings,
+        ],
+      }));
+      pushToast(`Logged ${minutes}m X-Ray inspectional sitting.`, "success");
+    },
+    [adler.sittings.length, onUpdateAdler, pushToast],
+  );
+
+  // Reset X-Ray timer when switching books
+  useEffect(() => {
+    setTimerRunning(false);
+    setTimerSeconds(XRAY_DURATION_SECONDS);
+    loggedRunRef.current = false;
+  }, [book.id]);
+
   useEffect(() => {
     if (!timerRunning) return;
     const id = window.setInterval(() => {
@@ -147,10 +188,9 @@ export function AdlerStudyRail({
 
   useEffect(() => {
     if (timerRunning && timerSeconds === 0) {
-      setTimerRunning(false);
-      pushToast("15-minute Inspectional X-Ray complete!", "success");
+      finishAndLogXray(XRAY_DURATION_SECONDS);
     }
-  }, [timerRunning, timerSeconds, pushToast]);
+  }, [timerRunning, timerSeconds, finishAndLogXray]);
 
   useEffect(() => {
     if (!prefillQuote) return;
@@ -261,17 +301,32 @@ export function AdlerStudyRail({
             <button
               type="button"
               aria-label={timerRunning ? "Pause X-Ray timer" : "Start 15-min X-Ray timer"}
-              onClick={() => setTimerRunning((v) => !v)}
+              onClick={() => {
+                if (!timerRunning) {
+                  loggedRunRef.current = false;
+                }
+                setTimerRunning((v) => !v);
+              }}
               className="rounded border border-border bg-background p-1 hover:bg-accent"
             >
               {timerRunning ? <Pause size={11} aria-hidden="true" /> : <Play size={11} aria-hidden="true" />}
             </button>
             <button
               type="button"
+              title="Finish X-Ray timer and log to Sitting Log (available after 1 min)"
+              disabled={XRAY_DURATION_SECONDS - timerSeconds < 60}
+              onClick={() => finishAndLogXray(XRAY_DURATION_SECONDS - timerSeconds)}
+              className="rounded border border-border bg-background px-1.5 py-0.5 text-[10px] font-medium hover:bg-accent disabled:opacity-40"
+            >
+              Finish &amp; Log
+            </button>
+            <button
+              type="button"
               aria-label="Reset X-Ray timer"
               onClick={() => {
                 setTimerRunning(false);
-                setTimerSeconds(15 * 60);
+                setTimerSeconds(XRAY_DURATION_SECONDS);
+                loggedRunRef.current = false;
               }}
               className="rounded border border-border bg-background p-1 hover:bg-accent"
             >

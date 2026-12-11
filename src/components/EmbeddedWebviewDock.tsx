@@ -12,6 +12,7 @@ export type UseEmbeddedWebviewOptions = {
   url: string;
   active: boolean;
   dockRef: RefObject<HTMLElement | null>;
+  layoutEpoch?: number;
   onUrlChange?: (url: string) => void;
 };
 
@@ -103,7 +104,14 @@ export function createWebviewController(deps: WebviewControllerDeps) {
     try {
       const nextMode =
         deps.slot === "research"
-          ? await deps.host.researchBrowserOpen(safeUrl, rect.x, rect.y, rect.width, rect.height)
+          ? await deps.host.researchBrowserOpen(
+              safeUrl,
+              rect.x,
+              rect.y,
+              rect.width,
+              rect.height,
+              forceWindow,
+            )
           : await deps.host.calibreBrowserOpen(
               safeUrl,
               rect.x,
@@ -155,12 +163,20 @@ export function createWebviewController(deps: WebviewControllerDeps) {
     void closeSlot().catch(() => undefined);
   }
 
+  function syncExternalUrl(rawUrl: string): void {
+    const safeUrl = normalizeSafeHttpUrl(rawUrl);
+    if (safeUrl) {
+      lastOpenedUrl = safeUrl;
+    }
+  }
+
   return {
     open,
     close,
     mount,
     dispose,
     syncBounds,
+    syncExternalUrl,
     reconcileVisibility,
     getLastOpenedUrl: () => lastOpenedUrl,
     getMode: () => mode,
@@ -172,6 +188,7 @@ export function useEmbeddedWebview({
   url,
   active,
   dockRef,
+  layoutEpoch = 0,
   onUrlChange,
 }: UseEmbeddedWebviewOptions): UseEmbeddedWebviewResult {
   const host = useDesk();
@@ -251,7 +268,8 @@ export function useEmbeddedWebview({
       if (cancelled) {
         return;
       }
-      void ctrl.open(safeUrl, false);
+      const keepWindow = ctrl.getMode() === "window";
+      void ctrl.open(safeUrl, keepWindow);
     });
     return () => {
       cancelled = true;
@@ -264,13 +282,23 @@ export function useEmbeddedWebview({
     controllerRef.current?.reconcileVisibility(false);
   }, [occlusionCount, mode]);
 
-  // Bounds sync via ResizeObserver + window resize + 220ms settle timer
+  // Bounds sync via ResizeObserver + window resize + capturing scroll (rAF) + layoutEpoch + 220ms settle timer
   useEffect(() => {
     const ctrl = controllerRef.current;
     if (!ctrl || !active || mode !== "embedded") {
       return;
     }
+    let scrollRafId: number | null = null;
     const sync = () => ctrl.syncBounds();
+    const rafSync = () => {
+      if (scrollRafId !== null) {
+        return;
+      }
+      scrollRafId = window.requestAnimationFrame(() => {
+        scrollRafId = null;
+        ctrl.syncBounds();
+      });
+    };
     sync();
     const settleTimer = window.setTimeout(sync, 220);
     const ro = new ResizeObserver(sync);
@@ -278,12 +306,17 @@ export function useEmbeddedWebview({
       ro.observe(dockRef.current);
     }
     window.addEventListener("resize", sync);
+    window.addEventListener("scroll", rafSync, true);
     return () => {
       window.clearTimeout(settleTimer);
+      if (scrollRafId !== null) {
+        window.cancelAnimationFrame(scrollRafId);
+      }
       ro.disconnect();
       window.removeEventListener("resize", sync);
+      window.removeEventListener("scroll", rafSync, true);
     };
-  }, [active, mode, dockRef]);
+  }, [active, mode, dockRef, layoutEpoch]);
 
   // Subscribe to Rust research-url events when slot === "research"
   useEffect(() => {
@@ -293,6 +326,7 @@ export function useEmbeddedWebview({
     return host.subscribe("research-url", (payload) => {
       const next = payload.url;
       if (typeof next === "string" && next.length > 0) {
+        controllerRef.current?.syncExternalUrl(next);
         onUrlChangeRef.current?.(next);
       }
     });

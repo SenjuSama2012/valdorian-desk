@@ -382,6 +382,8 @@ export interface DeskClient {
   ): Promise<VaultNoteContent>;
   vaultCreateNote(vaultId: string, relPath: string, body: string): Promise<VaultNoteContent>;
   vaultSearchFiles(vaultId: string, query: string, limit?: number): Promise<VaultSearchHit[]>;
+  vaultWatchStart(vaultId: string): Promise<void>;
+  vaultWatchStop(): Promise<void>;
 
   // Embedded Research Browser (Lyceum)
   researchBrowserOpen(
@@ -390,7 +392,9 @@ export interface DeskClient {
     y: number,
     width: number,
     height: number,
+    forceWindow?: boolean,
   ): Promise<ResearchBrowserMode>;
+  researchBrowserNav(action: "back" | "forward" | "reload"): Promise<void>;
   researchBrowserBounds(x: number, y: number, width: number, height: number): Promise<void>;
   researchBrowserSetVisible(visible: boolean): Promise<void>;
   researchBrowserClose(): Promise<void>;
@@ -419,6 +423,7 @@ export interface DeskClient {
     height: number,
     forceWindow?: boolean,
   ): Promise<ResearchBrowserMode>;
+  calibreBrowserNav(action: "back" | "forward" | "reload"): Promise<void>;
   calibreBrowserBounds(x: number, y: number, width: number, height: number): Promise<void>;
   calibreBrowserSetVisible(visible: boolean): Promise<void>;
   calibreBrowserClose(): Promise<void>;

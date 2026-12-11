@@ -2662,6 +2662,8 @@ export function createPreviewDeskClient(): DeskHost {
       }
       return hits;
     },
+    async vaultWatchStart() {},
+    async vaultWatchStop() {},
 
     async researchBrowserOpen(url) {
       const canonical = normalizeSafeHttpUrl(url);
@@ -2673,6 +2675,7 @@ export function createPreviewDeskClient(): DeskHost {
       }
       return "external";
     },
+    async researchBrowserNav() {},
     async researchBrowserBounds() {},
     async researchBrowserSetVisible() {},
     async researchBrowserClose() {},
@@ -2708,6 +2711,7 @@ export function createPreviewDeskClient(): DeskHost {
       }
       return "external";
     },
+    async calibreBrowserNav() {},
     async calibreBrowserBounds() {},
     async calibreBrowserSetVisible() {},
     async calibreBrowserClose() {},

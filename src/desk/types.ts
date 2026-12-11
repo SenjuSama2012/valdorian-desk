@@ -423,6 +423,7 @@ export type VaultSearchHit = {
 };
 
 export type ResearchBrowserMode = "embedded" | "window" | "external";
+export type BrowserNavAction = "back" | "forward" | "reload";
 
 export type AdlerLevel = "elementary" | "inspectional" | "analytical" | "syntopical";
 export type BookGenre = "philosophy" | "practical" | "history" | "science" | "literature" | "general";
@@ -633,6 +634,12 @@ export type DeskMcpProposal = {
   tool: string;
 };
 
+export type VaultChangedPayload = {
+  vaultId: string;
+  changedRelPaths: string[];
+  overflow: boolean;
+};
+
 export type DeskHostEvents = {
   "store-changed": DeskStoreNote | null;
   "focus-changed": void;
@@ -640,6 +647,7 @@ export type DeskHostEvents = {
   "onboarding-updated": void;
   "auth-updated": void;
   "research-url": { url?: string };
+  "vault-changed": VaultChangedPayload;
   "mcp-approval-requested": DeskMcpProposal;
   "mcp-listener-error": string | null;
   "update-progress": UpdateProgressPayload;

@@ -150,11 +150,11 @@ impl VaultRegistry {
     }
 }
 
-fn is_skipped_segment(name: &str) -> bool {
+pub(crate) fn is_skipped_segment(name: &str) -> bool {
     name.starts_with('.') || name.eq_ignore_ascii_case("node_modules")
 }
 
-fn is_markdown_path(path: &Path) -> bool {
+pub(crate) fn is_markdown_path(path: &Path) -> bool {
     path.extension()
         .and_then(|ext| ext.to_str())
         .map(|ext| ext.eq_ignore_ascii_case("md"))

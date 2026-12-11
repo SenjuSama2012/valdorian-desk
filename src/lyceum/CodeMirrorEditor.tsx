@@ -16,6 +16,7 @@ import {
   keymap,
   placeholder as cmPlaceholder,
   ViewPlugin,
+  WidgetType,
   type DecorationSet,
   type ViewUpdate,
 } from "@codemirror/view";
@@ -67,11 +68,95 @@ function cacheEditorState(cache: Map<string, EditorState>, cacheKey: string, sta
 
 type RangeDeco = { from: number; to: number; deco: Decoration };
 
+const TASK_LIST_LINE_RE = /^(\s*[-*+]\s+)(\[([ xX])\])(\s+)/;
+const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})/;
+
+class TaskCheckboxWidget extends WidgetType {
+  constructor(
+    private readonly checked: boolean,
+    private readonly tokenFrom: number,
+    private readonly readOnly: boolean,
+  ) {
+    super();
+  }
+
+  eq(other: TaskCheckboxWidget): boolean {
+    return (
+      other.checked === this.checked &&
+      other.tokenFrom === this.tokenFrom &&
+      other.readOnly === this.readOnly
+    );
+  }
+
+  toDOM(view: EditorView): HTMLElement {
+    const input = document.createElement("input");
+    input.type = "checkbox";
+    input.checked = this.checked;
+    input.disabled = this.readOnly;
+    input.className = "cm-lp-task-checkbox align-middle mr-1 cursor-pointer accent-primary";
+    input.setAttribute("aria-label", this.checked ? "Completed task" : "Incomplete task");
+    input.addEventListener("mousedown", (event) => {
+      event.preventDefault();
+    });
+    input.addEventListener("click", (event) => {
+      event.preventDefault();
+      if (this.readOnly || view.state.readOnly) {
+        return;
+      }
+      const nextToken = this.checked ? "[ ]" : "[x]";
+      view.dispatch({
+        changes: { from: this.tokenFrom, to: this.tokenFrom + 3, insert: nextToken },
+      });
+    });
+    return input;
+  }
+
+  ignoreEvent(): boolean {
+    return true;
+  }
+}
+
+function computeFencedLines(view: EditorView, maxLine: number): Set<number> {
+  const fenced = new Set<number>();
+  let openMarker: string | null = null;
+  const limit = Math.min(maxLine, view.state.doc.lines);
+  for (let n = 1; n <= limit; n += 1) {
+    const text = view.state.doc.line(n).text;
+    const match = FENCE_OPEN_RE.exec(text);
+    if (match) {
+      const marker = match[1] ?? "";
+      if (openMarker === null) {
+        openMarker = marker;
+        fenced.add(n);
+      } else if (marker[0] === openMarker[0] && marker.length >= openMarker.length) {
+        fenced.add(n);
+        openMarker = null;
+      } else {
+        fenced.add(n);
+      }
+    } else if (openMarker !== null) {
+      fenced.add(n);
+    }
+  }
+  return fenced;
+}
+
 function buildLivePreviewDecorations(view: EditorView, livePreview: boolean, focusDim: boolean): DecorationSet {
   const ranges: RangeDeco[] = [];
   const sel = view.state.selection.main;
   const activeStartLine = view.state.doc.lineAt(sel.from).number;
   const activeEndLine = view.state.doc.lineAt(sel.to).number;
+
+  let maxVisibleLine = 1;
+  if (livePreview) {
+    for (const { to } of view.visibleRanges) {
+      const n = view.state.doc.lineAt(to).number;
+      if (n > maxVisibleLine) {
+        maxVisibleLine = n;
+      }
+    }
+  }
+  const fencedLines = livePreview ? computeFencedLines(view, maxVisibleLine) : new Set<number>();
 
   // Determine active paragraph bounds for Focus Dim
   let paraStart = activeStartLine;
@@ -103,7 +188,20 @@ function buildLivePreviewDecorations(view: EditorView, livePreview: boolean, foc
         });
       }
 
-      if (livePreview) {
+      if (livePreview && !fencedLines.has(line.number)) {
+        const taskMatch = !isCursorLine ? TASK_LIST_LINE_RE.exec(text) : null;
+        if (taskMatch) {
+          const prefixLen = (taskMatch[1] ?? "").length;
+          const checked = (taskMatch[3] ?? " ").toLowerCase() === "x";
+          const tokenFrom = line.from + prefixLen;
+          ranges.push({
+            from: tokenFrom,
+            to: tokenFrom + 3,
+            deco: Decoration.replace({
+              widget: new TaskCheckboxWidget(checked, tokenFrom, view.state.readOnly),
+            }),
+          });
+        }
         const headingMatch = /^(#{1,4})(\s+)(.*)$/.exec(text);
         if (headingMatch) {
           const level = (headingMatch[1] ?? "#").length;
