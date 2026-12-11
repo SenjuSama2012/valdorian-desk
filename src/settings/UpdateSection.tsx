@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
+import { createPortal } from "react-dom";
 import { CheckCircle2 } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
@@ -380,18 +381,19 @@ export function UpdateSection() {
         </div>
       ) : null}
 
-      {offer ? (
-        <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
-          onClick={() => busy !== "install" && setOffer(null)}
-        >
-          <div
-            className="flex w-full max-w-lg flex-col gap-4 rounded-[var(--desk-radius)] border border-border bg-card p-5 text-foreground shadow-2xl"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="update-dialog-title"
-            onClick={(event) => event.stopPropagation()}
-          >
+      {offer && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
+              onClick={() => busy !== "install" && setOffer(null)}
+            >
+              <div
+                className="flex max-h-[85vh] w-full max-w-lg flex-col gap-4 rounded-[var(--desk-radius)] border border-border bg-card p-5 text-foreground shadow-2xl"
+                role="dialog"
+                aria-modal="true"
+                aria-labelledby="update-dialog-title"
+                onClick={(event) => event.stopPropagation()}
+              >
             <div className="flex items-start justify-between gap-3">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
@@ -418,7 +420,7 @@ export function UpdateSection() {
               </Button>
             </div>
 
-            <div className="max-h-[45vh] overflow-y-auto rounded-[var(--desk-radius)] border border-border/70 bg-background/60 p-4 text-sm leading-relaxed text-foreground">
+            <div className="min-h-0 flex-1 overflow-y-auto rounded-[var(--desk-radius)] border border-border/70 bg-background/60 p-4 text-sm leading-relaxed text-foreground">
               {notes.length > 0 ? (
                 <ChatMessageBody content={notes} />
               ) : (
@@ -500,8 +502,10 @@ export function UpdateSection() {
               </div>
             </div>
           </div>
-        </div>
-      ) : null}
+        </div>,
+        document.body,
+      )
+        : null}
 
       {confirmRollback ? (
         <ConfirmDialog
