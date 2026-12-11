@@ -11,6 +11,14 @@ import {
   type UpdateStatusInfo,
 } from "../desk";
 import { sanitizeDiagnosticsText } from "../diagnosticsFormat";
+import {
+  RELEASE_HIGHLIGHTS,
+  findPreviousCatalogHighlight,
+  findReleaseHighlight,
+  formatReleaseHighlightMarkdown,
+  normalizeVersionTag,
+  trackInstalledVersion,
+} from "./releaseHighlights";
 
 const DEFAULT_UPDATE_URL =
   "https://github.com/SenjuSama2012/valdorian-desk/releases/latest/download/latest.json";
@@ -86,6 +94,8 @@ export function UpdateSection() {
   const [progress, setProgress] = useState<UpdateProgressPayload | null>(null);
   const [confirmRollback, setConfirmRollback] = useState(false);
   const [busy, setBusy] = useState<"check" | "install" | "rollback" | null>(null);
+  const [previousVersion, setPreviousVersion] = useState<string | null>(null);
+  const [showEarlier, setShowEarlier] = useState(false);
   const effectiveDefault = info?.default_url.trim() || DEFAULT_UPDATE_URL;
   const url = savedUrl ?? effectiveDefault;
 
@@ -109,6 +119,7 @@ export function UpdateSection() {
       .then((next) => {
         if (!cancelled) {
           setInfo(next);
+          setPreviousVersion(trackInstalledVersion(next.version));
         }
       })
       .catch(() => undefined);
@@ -199,7 +210,20 @@ export function UpdateSection() {
     }
   }
 
-  const notes = offer?.notes?.trim() ?? "";
+  const rawOfferNotes = offer?.notes?.trim() ?? "";
+  const notes =
+    rawOfferNotes.length > 0
+      ? rawOfferNotes
+      : formatReleaseHighlightMarkdown(findReleaseHighlight(offer?.version));
+  const currentHighlight = findReleaseHighlight(info?.version);
+  const previousHighlight = findPreviousCatalogHighlight(info?.version, previousVersion);
+  const earlierHighlights = RELEASE_HIGHLIGHTS.filter((entry) => {
+    const v = normalizeVersionTag(entry.version);
+    return (
+      v !== normalizeVersionTag(currentHighlight?.version) &&
+      v !== normalizeVersionTag(previousHighlight?.version)
+    );
+  });
 
   return (
     <section className="settings-block space-y-2">
@@ -283,6 +307,78 @@ export function UpdateSection() {
           </p>
         ) : null}
       </div>
+
+      {currentHighlight || previousHighlight ? (
+        <div className="max-w-4xl space-y-2.5 rounded-[var(--desk-radius)] border border-border bg-card p-3.5 text-xs">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
+              What&apos;s in This Version
+            </h3>
+            {earlierHighlights.length > 0 ? (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                onClick={() => setShowEarlier((open) => !open)}
+              >
+                {showEarlier ? "Hide earlier releases" : `Earlier releases (${earlierHighlights.length})`}
+              </Button>
+            ) : null}
+          </div>
+          <div className="grid gap-3 md:grid-cols-2">
+            {currentHighlight ? (
+              <div className="space-y-1.5 rounded-[var(--desk-radius)] border border-primary/30 bg-primary/5 p-3">
+                <div className="flex items-center gap-2">
+                  <span className="rounded-full bg-primary/15 px-2 py-0.5 font-mono text-[11px] font-medium text-primary">
+                    Current · v{currentHighlight.version}
+                  </span>
+                </div>
+                <p className="font-medium text-foreground">{currentHighlight.headline}</p>
+                <p className="text-muted-foreground">{currentHighlight.summary}</p>
+                <ul className="list-disc space-y-1 pl-4 text-[11px] leading-relaxed text-foreground/90">
+                  {currentHighlight.highlights.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+            {previousHighlight ? (
+              <div className="space-y-1.5 rounded-[var(--desk-radius)] border border-border/70 bg-background/60 p-3">
+                <div className="flex items-center gap-2">
+                  <span className="rounded-full bg-muted px-2 py-0.5 font-mono text-[11px] font-medium text-muted-foreground">
+                    Previous · v{previousHighlight.version}
+                  </span>
+                </div>
+                <p className="font-medium text-foreground">{previousHighlight.headline}</p>
+                <p className="text-muted-foreground">{previousHighlight.summary}</p>
+                <ul className="list-disc space-y-1 pl-4 text-[11px] leading-relaxed text-muted-foreground">
+                  {previousHighlight.highlights.map((item) => (
+                    <li key={item}>{item}</li>
+                  ))}
+                </ul>
+              </div>
+            ) : null}
+          </div>
+          {showEarlier && earlierHighlights.length > 0 ? (
+            <div className="space-y-2 border-t border-border/60 pt-2.5">
+              {earlierHighlights.map((entry) => (
+                <div
+                  key={entry.version}
+                  className="space-y-1 rounded-[var(--desk-radius)] border border-border/50 bg-background/40 p-2.5"
+                >
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-[11px] font-medium text-muted-foreground">
+                      v{entry.version}
+                    </span>
+                    <span className="font-medium text-foreground">{entry.headline}</span>
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">{entry.summary}</p>
+                </div>
+              ))}
+            </div>
+          ) : null}
+        </div>
+      ) : null}
 
       {offer ? (
         <div

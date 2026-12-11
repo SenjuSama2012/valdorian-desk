@@ -150,6 +150,20 @@ jobs:
             exit 1
           fi
           cd release-assets
+          if [ -f latest.json ]; then
+            gh release view "$TAG" --json body --jq .body > ../release-body.md || true
+            node - latest.json ../release-body.md <<'NODE'
+const fs = require("fs");
+const [manifestPath, bodyPath] = process.argv.slice(2);
+const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+const body = fs.existsSync(bodyPath) ? fs.readFileSync(bodyPath, "utf8").trim() : "";
+if (body && (!manifest.notes || !String(manifest.notes).trim())) {
+  manifest.notes = body;
+  fs.writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`);
+}
+NODE
+            gh release upload "$TAG" latest.json --clobber
+          fi
           rm -f SHA256SUMS.txt
           sha256sum * > SHA256SUMS.txt
           gh release upload "$TAG" SHA256SUMS.txt --clobber

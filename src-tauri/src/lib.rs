@@ -198,6 +198,25 @@ pub fn run() -> Result<(), tauri::Error> {
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
             let diag = diagnostics::DiagnosticsLog::open(&dir);
+            {
+                let panic_diag = diagnostics::DiagnosticsLog::open(&dir);
+                let prev_hook = std::panic::take_hook();
+                std::panic::set_hook(Box::new(move |panic_info| {
+                    let location = panic_info
+                        .location()
+                        .map(|loc| format!("{}:{}:{}", loc.file(), loc.line(), loc.column()))
+                        .unwrap_or_else(|| "unknown".to_string());
+                    let payload = if let Some(s) = panic_info.payload().downcast_ref::<&str>() {
+                        (*s).to_string()
+                    } else if let Some(s) = panic_info.payload().downcast_ref::<String>() {
+                        s.clone()
+                    } else {
+                        "non-string panic payload".to_string()
+                    };
+                    panic_diag.record("ERROR", "panic", &format!("Rust panic at {location}: {payload}"));
+                    prev_hook(panic_info);
+                }));
+            }
             diag.record("INFO", "boot", "Valdorian Desk host starting.");
             let state = HostState::open(&dir).map_err(|err| {
                 diag.record("ERROR", "store", &format!("HostState::open failed: {err}"));
