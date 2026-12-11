@@ -713,6 +713,8 @@ impl McpRuntime {
 }
 
 pub(crate) fn serve_sockets(sockets: McpSockets, router: Router) -> Result<McpTasks, String> {
+    let runtime = tauri::async_runtime::handle();
+    let _enter = runtime.inner().enter();
     let mut handles = Vec::with_capacity(sockets.listeners.len());
     for std_listener in sockets.listeners {
         let address = std_listener
@@ -722,7 +724,7 @@ pub(crate) fn serve_sockets(sockets: McpSockets, router: Router) -> Result<McpTa
         let listener = tokio::net::TcpListener::from_std(std_listener)
             .map_err(|err| format!("MCP listener on {address} could not start: {err}"))?;
         let app = router.clone();
-        handles.push(tauri::async_runtime::spawn(async move {
+        handles.push(runtime.spawn(async move {
             if let Err(err) = axum::serve(listener, app).await {
                 eprintln!("MCP listener on {address} stopped: {err}");
             }
@@ -1216,4 +1218,27 @@ fn empty(status: StatusCode) -> Response {
         .status(status)
         .body(Body::from(""))
         .unwrap_or_else(|_| Response::new(Body::from("")))
+}
+
+#[cfg(test)]
+mod reactor_tests {
+    use super::*;
+    use std::net::TcpListener;
+
+    #[test]
+    fn serve_sockets_succeeds_from_non_tokio_main_thread() {
+        let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral loopback");
+        listener
+            .set_nonblocking(true)
+            .expect("set nonblocking for tokio");
+        let sockets = McpSockets {
+            listeners: vec![listener],
+        };
+        let tasks = serve_sockets(sockets, Router::new())
+            .expect("serve_sockets must enter Tauri Tokio runtime from non-async thread");
+        assert_eq!(tasks.handles.len(), 1);
+        for handle in tasks.handles {
+            handle.abort();
+        }
+    }
 }
