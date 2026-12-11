@@ -181,6 +181,18 @@ _Avoid_: flashcards only
 The unified, non-intrusive Desk notification and activity inbox in the shell/status bar collecting background Hermes turns, MCP approvals/auto-approved audit entries, Focus completions, and Sync alerts — acting as the quiet sink during Focus Quiet Mode.
 _Avoid_: toast history
 
+**Opaque Sync Envelope**:
+The `valdorian-sync` contract under which the server validates envelope syntax (`entity_type` matching `^[a-z][a-z0-9_]{0,63}$`, `op` in `upsert` | `tombstone`, AEAD/nonce/ciphertext size bounds) without maintaining a compiled catalog of record types, so new Desk tables never break existing sync servers.
+_Avoid_: server entity allow-list
+
+**Viewport-Calibrated Dock Bounds**:
+The Linux/Wayland child-webview alignment seam in `docked_webview.rs` that scales DOM `getBoundingClientRect()` coordinates by `(main_container_size / window.innerWidth|Height)` so GTK3 integer scaling aligns pixel-exact on fractional-scale compositors like Hyprland.
+_Avoid_: hardcoded scale multiplier
+
+**Room UI State**:
+The versioned per-device `localStorage` persistence layer (`src/desk/roomUiState.ts`) storing non-domain layout preferences (collapsed board groups, per-column sort, collapsible Assignee/Chat categories, Chat agent sort order, and the Recently Touched Cards rail) across room navigation and app restarts.
+_Avoid_: global store dump
+
 **Iron Hands**:
 A paint. Home Medusa, Focus Gorgon, Boards Clan, Lyceum Father, Library Vault, Chat Signal, Calendar Council. Medusa is their world. The Gorgon is the primarch's emblem. Father is the Iron Father. Council is the Iron Council.
 
