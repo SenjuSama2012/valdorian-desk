@@ -7,9 +7,17 @@ import type {
   AgentMessage,
   AgentStreamPayload,
   AgentSummary,
+  AgentTelemetryRow,
   AmbientLoopEntry,
   ApprovalDecisionResult,
   AssigneeOption,
+  CreatedAgentToken,
+  DetachAudiobookResult,
+  MasteryItem,
+  MasteryItemInput,
+  MasteryRating,
+  McpTrustPolicyView,
+  McpTrustTier,
   BoardAssignee,
   BoardCard,
   BoardColumn,
@@ -412,7 +420,15 @@ export interface DeskClient {
   libraryAdlerSaveBook(bookId: number, bookState: BookAdlerState): Promise<BookAdlerState>;
   libraryAdlerDeleteBook(bookId: number): Promise<void>;
   libraryAttachAudiobook(bookId: number, path: string): Promise<BookAdlerState>;
-  libraryDetachAudiobook(bookId: number): Promise<BookAdlerState>;
+  libraryDetachAudiobook(bookId: number): Promise<DetachAudiobookResult>;
+  libraryUndoDetachAudiobook(token: string): Promise<BookAdlerState>;
+  libraryAudiobookAddBookmark(
+    bookId: number,
+    trackIndex: number,
+    positionSeconds: number,
+    label: string,
+  ): Promise<BookAdlerState>;
+  libraryAudiobookDeleteBookmark(bookId: number, bookmarkId: string): Promise<BookAdlerState>;
   libraryAudiobookSaveProgress(
     bookId: number,
     trackIndex: number,
@@ -443,6 +459,31 @@ export interface DeskClient {
   calibreBrowserBounds(x: number, y: number, width: number, height: number): Promise<void>;
   calibreBrowserSetVisible(visible: boolean): Promise<void>;
   calibreBrowserClose(): Promise<void>;
+
+  // Phase 11: Mastery Engine, MCP Trust Policy, Telemetry & Ephemeral Council Turns
+  listMasteryItems(limit?: number): Promise<MasteryItem[]>;
+  listDueMasteryItems(nowIso: string, limit?: number): Promise<MasteryItem[]>;
+  upsertMasteryItem(input: MasteryItemInput): Promise<MasteryItem>;
+  recordMasteryReview(
+    id: number,
+    rating: MasteryRating,
+    advanceRung: boolean,
+    nowIso: string,
+  ): Promise<MasteryItem>;
+  deleteMasteryItem(id: number): Promise<void>;
+  mcpTrustGetPolicy(): Promise<McpTrustPolicyView>;
+  mcpTrustSetGlobalTier(tier: McpTrustTier): Promise<McpTrustPolicyView>;
+  mcpTrustCreateAgentToken(agentId: number, tier: McpTrustTier): Promise<CreatedAgentToken>;
+  mcpTrustRevokeAgentToken(agentId: number): Promise<boolean>;
+  agentTelemetrySummary(): Promise<AgentTelemetryRow[]>;
+  streamCouncilTurn(
+    turnId: string,
+    sessionId: string,
+    agentId: number,
+    roleLens: string,
+    prompt: string,
+    onEvent: (event: AgentStreamPayload) => void,
+  ): Promise<void>;
 
   // Phase 4.1: Sync Account Auth, TOTP 2FA & Local App Lock
   authGetStatus(): Promise<AuthStatusDto>;

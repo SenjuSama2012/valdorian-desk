@@ -6,6 +6,34 @@ import type { SharedWidgetProps } from "./HermesWidget";
 import { useVisibilityPoll } from "./statusBarModel";
 import { WidgetPopover } from "./WidgetPopover";
 
+type SyncPulseState = "synced" | "syncing" | "offline" | "error";
+
+function resolveSyncPulseState(status: SyncStatusDto | null, busy: boolean): SyncPulseState {
+  if (!status || !status.enabled) {
+    return "offline";
+  }
+  if (busy || status.syncing) {
+    return "syncing";
+  }
+  if (status.last_error || !status.key_loaded) {
+    return "error";
+  }
+  return "synced";
+}
+
+function syncPulseDotClass(pulse: SyncPulseState): string {
+  switch (pulse) {
+    case "synced":
+      return "bg-emerald-500";
+    case "syncing":
+      return "bg-sky-500 animate-pulse";
+    case "error":
+      return "bg-destructive";
+    case "offline":
+      return "bg-muted-foreground/50";
+  }
+}
+
 function syncBadgeText(status: SyncStatusDto | null): string {
   if (!status || !status.enabled) {
     return "Sync Off";
@@ -70,6 +98,7 @@ export function SyncWidget({
 
   const label = syncBadgeText(status);
   const isEnabled = status !== null && status.enabled;
+  const pulseState = resolveSyncPulseState(status, busy);
 
   return (
     <>
@@ -78,6 +107,7 @@ export function SyncWidget({
         type="button"
         draggable
         data-drop-edge={dropEdge ?? undefined}
+        data-sync-pulse={pulseState}
         className="desk-status-widget"
         aria-expanded={open}
         onClick={onToggle}
@@ -86,6 +116,7 @@ export function SyncWidget({
         onDrop={onDrop}
         onDragEnd={onDragEnd}
       >
+        <span className={`h-2 w-2 rounded-full ${syncPulseDotClass(pulseState)}`} aria-hidden="true" />
         {isEnabled ? (
           <Cloud size={12} aria-hidden="true" />
         ) : (

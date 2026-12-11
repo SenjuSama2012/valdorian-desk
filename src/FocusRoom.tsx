@@ -32,6 +32,7 @@ import { BoardTargetPicker } from "@/boards/BoardTargetPicker";
 import { useDeskToast } from "@/components/ui/toast";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import { useOpenAgentDrawer, useStoreRefresh } from "./conclave/deskScope";
+import { sanitizeDiagnosticsText } from "./diagnosticsFormat";
 import {
   useDesk,
   errorMessage,
@@ -76,6 +77,10 @@ import { isQuietPaint, shieldHostOptions, useLook, wornName } from "./look";
 const GOAL_PRESETS = [60, 120, 180, 240] as const;
 const RING_RADIUS = 56;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+function safeError(err: unknown): string {
+  return sanitizeDiagnosticsText(errorMessage(err));
+}
 
 export function FocusRoom() {
   const desk = useDesk();
@@ -170,7 +175,7 @@ export function FocusRoom() {
         if (seq !== loadSeqRef.current) {
           return;
         }
-        const message = errorMessage(err);
+        const message = safeError(err);
         if (silent) {
           pushToast(`Refresh failed: ${message}`, "error");
         } else {
@@ -340,7 +345,7 @@ export function FocusRoom() {
         setFilter("open");
       }
     } catch (err: unknown) {
-      const message = errorMessage(err);
+      const message = safeError(err);
       setActionError(message);
       pushToast(message, "error");
     } finally {
@@ -366,7 +371,7 @@ export function FocusRoom() {
         triggerCelebration(updated.id);
       }
     } catch (err: unknown) {
-      const message = errorMessage(err);
+      const message = safeError(err);
       setActionError(message);
       pushToast(message, "error");
     } finally {
@@ -400,7 +405,7 @@ export function FocusRoom() {
       setLines((current) => current.map((item) => (item.id === updated.id ? updated : item)));
       cancelEdit();
     } catch (err: unknown) {
-      const message = errorMessage(err);
+      const message = safeError(err);
       setActionError(message);
       pushToast(message, "error");
     } finally {
@@ -425,7 +430,7 @@ export function FocusRoom() {
         cancelEdit();
       }
     } catch (err: unknown) {
-      const message = errorMessage(err);
+      const message = safeError(err);
       setActionError(message);
       pushToast(message, "error");
     } finally {
@@ -459,7 +464,7 @@ export function FocusRoom() {
         "success",
       );
     } catch (err: unknown) {
-      const message = errorMessage(err);
+      const message = safeError(err);
       setActionError(message);
       pushToast(message, "error");
       if (deletedCount > 0) {
@@ -486,7 +491,7 @@ export function FocusRoom() {
           setSittingStatus("saved");
         })
         .catch((err: unknown) => {
-          setActionError(`Could not save sitting notes: ${errorMessage(err)}`);
+          setActionError(`Could not save sitting notes: ${safeError(err)}`);
           setSittingStatus("idle");
         });
     }, 350);
@@ -501,7 +506,7 @@ export function FocusRoom() {
         pushToast("Pinned to Focus.", "success");
       }
     } catch (err: unknown) {
-      const message = errorMessage(err);
+      const message = safeError(err);
       setActionError(message);
       pushToast(message, "error");
     }
@@ -542,7 +547,7 @@ export function FocusRoom() {
       pushToast(`Completed "${card.title}".`, "success");
       await loadAll({ silent: true });
     } catch (err: unknown) {
-      const message = errorMessage(err);
+      const message = safeError(err);
       setActionError(message);
       pushToast(message, "error");
     } finally {
@@ -582,7 +587,7 @@ export function FocusRoom() {
       }
       pushToast("Promoted note to Focus To-Do.", "success");
     } catch (err: unknown) {
-      const message = errorMessage(err);
+      const message = safeError(err);
       setActionError(message);
       pushToast(message, "error");
     } finally {
@@ -607,7 +612,7 @@ export function FocusRoom() {
       setPromotingLotIndex(null);
       pushToast("Promoted note to Board card.", "success");
     } catch (err: unknown) {
-      const message = errorMessage(err);
+      const message = safeError(err);
       setActionError(message);
       pushToast(message, "error");
     } finally {
@@ -628,7 +633,7 @@ export function FocusRoom() {
       setGraduatingId(null);
       pushToast(`Graduated to "${card.board_name}".`, "success");
     } catch (err: unknown) {
-      const message = errorMessage(err);
+      const message = safeError(err);
       setActionError(message);
       pushToast(message, "error");
     }
@@ -1916,7 +1921,7 @@ export function FocusRoom() {
                             type="button"
                             onClick={() =>
                               void desk.openAmbientLoopsFolder().catch((err: unknown) => {
-                                pushToast(errorMessage(err), "error");
+                                pushToast(safeError(err), "error");
                               })
                             }
                             className="inline-flex items-center gap-1 rounded border border-border bg-card px-1.5 py-0.5 text-[10px] hover:bg-accent"

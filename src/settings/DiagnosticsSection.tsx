@@ -82,6 +82,12 @@ export function DiagnosticsSection({ healthSummary }: DiagnosticsSectionProps = 
   const [levelFilter, setLevelFilter] = useState<LogLevelFilter>(() =>
     parseInitialSeverity(searchParams.get("severity")),
   );
+  const severityParam = searchParams.get("severity");
+  useEffect(() => {
+    if (severityParam !== null) {
+      setLevelFilter(parseInitialSeverity(severityParam));
+    }
+  }, [severityParam]);
   const [categoryFilter, setCategoryFilter] = useState<string>("ALL");
   const [keyword, setKeyword] = useState("");
   const [tailSize, setTailSize] = useState<TailSize>(200);

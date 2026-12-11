@@ -13,6 +13,7 @@ import {
   parseStoreChangedPayload,
   parseUpdateProgressPayload,
   parseVaultChangedPayload,
+  parseVoxBellPayload,
 } from "./eventBus";
 import { normalizeSafeHttpUrl } from "./urlGuard";
 import type {
@@ -24,9 +25,14 @@ import type {
   AgentMessage,
   AgentStreamPayload,
   AgentSummary,
+  AgentTelemetryRow,
   AmbientLoopEntry,
   ApprovalDecisionResult,
   AssigneeOption,
+  CreatedAgentToken,
+  DetachAudiobookResult,
+  MasteryItem,
+  McpTrustPolicyView,
   BoardAssignee,
   BoardCard,
   BoardColumn,
@@ -226,6 +232,13 @@ export function createTauriDeskClient(): DeskHost {
           const parsed = parseUpdateProgressPayload(event.payload);
           if (parsed) {
             bus.emit("update-progress", parsed);
+          }
+        });
+      case "vox-bell":
+        return listen<unknown>("desk://vox-bell", (event) => {
+          const parsed = parseVoxBellPayload(event.payload);
+          if (parsed) {
+            bus.emit("vox-bell", parsed);
           }
         });
     }
@@ -784,7 +797,18 @@ export function createTauriDeskClient(): DeskHost {
     libraryAttachAudiobook: (bookId, path) =>
       invoke<BookAdlerState>("library_attach_audiobook", { bookId, path }),
     libraryDetachAudiobook: (bookId) =>
-      invoke<BookAdlerState>("library_detach_audiobook", { bookId }),
+      invoke<DetachAudiobookResult>("library_detach_audiobook", { bookId }),
+    libraryUndoDetachAudiobook: (token) =>
+      invoke<BookAdlerState>("library_undo_detach_audiobook", { token }),
+    libraryAudiobookAddBookmark: (bookId, trackIndex, positionSeconds, label) =>
+      invoke<BookAdlerState>("library_audiobook_add_bookmark", {
+        bookId,
+        trackIndex,
+        positionSeconds,
+        label,
+      }),
+    libraryAudiobookDeleteBookmark: (bookId, bookmarkId) =>
+      invoke<BookAdlerState>("library_audiobook_delete_bookmark", { bookId, bookmarkId }),
     libraryAudiobookSaveProgress: (bookId, trackIndex, positionSeconds, playbackRate) =>
       invoke<BookAudiobookState>("library_audiobook_save_progress", {
         bookId,
@@ -821,6 +845,29 @@ export function createTauriDeskClient(): DeskHost {
     calibreBrowserSetVisible: (visible) =>
       invoke<void>("calibre_browser_set_visible", { visible }),
     calibreBrowserClose: () => invoke<void>("calibre_browser_close"),
+
+    listMasteryItems: (limit) =>
+      invoke<MasteryItem[]>("mastery_list_items", { limit: limit ?? null }),
+    listDueMasteryItems: (nowIso, limit) =>
+      invoke<MasteryItem[]>("mastery_list_due_items", { nowIso, limit: limit ?? null }),
+    upsertMasteryItem: (input) => invoke<MasteryItem>("mastery_upsert_item", { input }),
+    recordMasteryReview: (id, rating, advanceRung, nowIso) =>
+      invoke<MasteryItem>("mastery_record_review", { id, rating, advanceRung, nowIso }),
+    deleteMasteryItem: (id) => invoke<void>("mastery_delete_item", { id }),
+    mcpTrustGetPolicy: () => invoke<McpTrustPolicyView>("mcp_trust_get_policy"),
+    mcpTrustSetGlobalTier: (tier) =>
+      invoke<McpTrustPolicyView>("mcp_trust_set_global_tier", { tier }),
+    mcpTrustCreateAgentToken: (agentId, tier) =>
+      invoke<CreatedAgentToken>("mcp_trust_create_agent_token", { agentId, tier }),
+    mcpTrustRevokeAgentToken: (agentId) =>
+      invoke<boolean>("mcp_trust_revoke_agent_token", { agentId }),
+    agentTelemetrySummary: () => invoke<AgentTelemetryRow[]>("agent_telemetry_summary"),
+    streamCouncilTurn: (turnId, sessionId, agentId, roleLens, prompt, onEvent) =>
+      withEvents<void>(
+        "stream_council_turn",
+        { turnId, sessionId, agentId, roleLens, prompt },
+        onEvent,
+      ),
 
     authGetStatus: () => invoke<AuthStatusDto>("auth_get_status"),
     authRegister: async (

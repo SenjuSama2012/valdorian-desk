@@ -145,28 +145,44 @@ export function useBoardsWorkspace(options: {
     [desk, setError],
   );
 
-  // Initial & URL-driven load (?board=X&card=Y)
+  // Initial & URL-driven load (?board=X&card=Y, resolving boardId if only ?card=Y is given)
   useEffect(() => {
     let cancelled = false;
     const stateLink = readBoardLink(options.locationState);
     const urlBoard = boardQuery(options.search);
     const urlCard = cardQuery(options.search);
     const requested = stateLink?.boardId ?? urlBoard;
+    const deepCardId = stateLink?.cardId ?? urlCard;
 
-    void refreshWorkspace(requested).then(() => {
-      if (cancelled) {
-        return;
+    void (async () => {
+      let resolvedBoardId = requested;
+      if (resolvedBoardId === null && deepCardId !== null) {
+        try {
+          const allBoards = await desk.listBoards();
+          for (const b of allBoards.slice(0, 20)) {
+            if (cancelled) return;
+            const bCards = await desk.listBoardCards(b.id);
+            if (bCards.some((c) => c.id === deepCardId)) {
+              resolvedBoardId = b.id;
+              break;
+            }
+          }
+        } catch {
+          // Fall back to default board
+        }
       }
-      const deepCardId = stateLink?.cardId ?? urlCard;
+      if (cancelled) return;
+      await refreshWorkspace(resolvedBoardId);
+      if (cancelled) return;
       if (deepCardId !== null) {
         onDeepLinkCardRef.current?.(deepCardId);
       }
-    });
+    })();
 
     return () => {
       cancelled = true;
     };
-  }, [options.search, options.locationState, refreshWorkspace]);
+  }, [desk, options.search, options.locationState, refreshWorkspace]);
 
   // Single unified store refresh for groups, boards, columns, and cards (handles boardId === null & MCP deletion)
   useStoreRefresh(() => {

@@ -514,6 +514,14 @@ export type AudiobookTrack = {
   sizeBytes: number;
 };
 
+export type AudioBookmark = {
+  id: string;
+  trackIndex: number;
+  positionSeconds: number;
+  label: string;
+  createdAt: string;
+};
+
 export type BookAudiobookState = {
   sourceKind: string;
   sourcePath: string;
@@ -521,6 +529,12 @@ export type BookAudiobookState = {
   trackIndex: number;
   positionSeconds: number;
   playbackRate: number;
+  audioBookmarks?: AudioBookmark[];
+};
+
+export type DetachAudiobookResult = {
+  book: BookAdlerState;
+  undoToken: string;
 };
 
 export type BookAdlerState = {
@@ -672,6 +686,74 @@ export type VaultChangedPayload = {
   overflow: boolean;
 };
 
+export type MasteryRating = 1 | 2 | 3 | 4;
+
+export type MasteryItem = {
+  id: number;
+  title: string;
+  prompt: string;
+  referenceAnswer: string;
+  sourceRef: string;
+  rung: number;
+  stability: number;
+  difficulty: number;
+  reps: number;
+  lapses: number;
+  dueAt: string;
+  lastReviewedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+};
+
+export type MasteryItemInput = {
+  id?: number | null;
+  title: string;
+  prompt: string;
+  referenceAnswer?: string | null;
+  sourceRef?: string | null;
+  rung?: number | null;
+};
+
+export type AgentTelemetryRow = {
+  agentId: number;
+  turnCount: number;
+  totalPromptTokens: number;
+  totalCompletionTokens: number;
+  avgElapsedMs: number;
+};
+
+export type McpTrustTier = "standard" | "boards_calendar_write" | "read_only";
+
+export type McpAgentTokenInfo = {
+  agentId: number;
+  tier: McpTrustTier;
+  createdAt: string;
+};
+
+export type McpTrustPolicyView = {
+  globalTier: McpTrustTier;
+  agentTokens: McpAgentTokenInfo[];
+};
+
+export type CreatedAgentToken = {
+  agentId: number;
+  tier: McpTrustTier;
+  token: string;
+};
+
+export type VoxBellCategory = "agent" | "mcp" | "focus" | "sync" | "system";
+export type VoxBellSeverity = "info" | "warn" | "error";
+
+export type VoxBellEventPayload = {
+  id: string;
+  category: VoxBellCategory;
+  severity: VoxBellSeverity;
+  title: string;
+  detail: string;
+  jumpRoute?: string;
+  createdAt: string;
+};
+
 export type DeskHostEvents = {
   "store-changed": DeskStoreNote | null;
   "focus-changed": void;
@@ -683,6 +765,7 @@ export type DeskHostEvents = {
   "mcp-approval-requested": DeskMcpProposal;
   "mcp-listener-error": string | null;
   "update-progress": UpdateProgressPayload;
+  "vox-bell": VoxBellEventPayload;
 };
 
 export type DeskHostEventName = keyof DeskHostEvents;

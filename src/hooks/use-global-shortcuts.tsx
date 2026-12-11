@@ -95,7 +95,31 @@ export function isEditableTarget(target: EventTarget | null): boolean {
   if ("isContentEditable" in target && target.isContentEditable === true) {
     return true;
   }
+  if ("closest" in target && typeof target.closest === "function") {
+    try {
+      if (target.closest(".cm-editor") !== null) {
+        return true;
+      }
+    } catch {
+      // Ignore non-Element targets
+    }
+  }
   return false;
+}
+
+export const CHORD_NAV_ROUTES: Readonly<Record<string, string>> = {
+  h: "/",
+  f: "/focus",
+  b: "/boards",
+  c: "/calendar",
+  l: "/lyceum",
+  r: "/library",
+  t: "/chat",
+  s: "/settings",
+};
+
+export function resolveChordRoute(key: string): string | null {
+  return CHORD_NAV_ROUTES[key.toLowerCase()] ?? null;
 }
 
 export type GlobalShortcutIntent =
@@ -105,6 +129,8 @@ export type GlobalShortcutIntent =
   | { kind: "toggle-focus-timer" }
   | { kind: "toggle-system-media" }
   | { kind: "toggle-audiobook" }
+  | { kind: "open-command-palette" }
+  | { kind: "open-shortcut-sheet" }
   | { kind: "dismiss" }
   | null;
 
@@ -120,10 +146,19 @@ export function resolveGlobalShortcut(input: {
   if (input.key === "Escape") {
     return { kind: "dismiss" };
   }
-  if (input.editable || input.hasBlockingModal) {
+  if (input.hasBlockingModal) {
     return null;
   }
   const mod = input.metaKey || input.ctrlKey;
+  if (mod && !input.altKey && !input.shiftKey && input.key.toLowerCase() === "k") {
+    return { kind: "open-command-palette" };
+  }
+  if (input.editable) {
+    return null;
+  }
+  if (input.key === "?" && !mod && !input.altKey) {
+    return { kind: "open-shortcut-sheet" };
+  }
   if (input.altKey && !mod) {
     const lowerAlt = input.key.toLowerCase();
     if (lowerAlt === "t" && !input.shiftKey) {
@@ -256,21 +291,61 @@ export function useGlobalShortcuts(handlers: {
   onToggleFocusTimer?: () => void;
   onToggleSystemMedia?: () => void;
   onToggleAudiobook?: () => void;
+  onOpenCommandPalette?: () => void;
+  onOpenShortcutSheet?: () => void;
 }) {
   const dismissCtx = useContext(DismissStackContext);
   const handlersRef = useRef(handlers);
   handlersRef.current = handlers;
 
   useEffect(() => {
+    let chordArmedAt: number | null = null;
+    let chordTimer: number | null = null;
+
+    function clearChord() {
+      chordArmedAt = null;
+      if (chordTimer !== null) {
+        window.clearTimeout(chordTimer);
+        chordTimer = null;
+      }
+    }
+
     function onKeyDown(event: KeyboardEvent) {
+      const editable = isEditableTarget(event.target);
+      const hasBlockingModal = dismissCtx ? dismissCtx.hasBlockingModal() : false;
+      const mod = event.metaKey || event.ctrlKey;
+
+      if (!editable && !hasBlockingModal && !mod && !event.altKey) {
+        if (chordArmedAt !== null && Date.now() - chordArmedAt <= 1000) {
+          const targetPath = resolveChordRoute(event.key);
+          clearChord();
+          if (targetPath) {
+            event.preventDefault();
+            handlersRef.current.onNavigate(targetPath);
+            return;
+          }
+        } else if (event.key.toLowerCase() === "g" && !event.shiftKey) {
+          clearChord();
+          chordArmedAt = Date.now();
+          chordTimer = window.setTimeout(() => {
+            clearChord();
+          }, 1000);
+          return;
+        } else {
+          clearChord();
+        }
+      } else if (chordArmedAt !== null) {
+        clearChord();
+      }
+
       const intent = resolveGlobalShortcut({
         key: event.key,
         metaKey: event.metaKey,
         ctrlKey: event.ctrlKey,
         altKey: event.altKey,
         shiftKey: event.shiftKey,
-        editable: isEditableTarget(event.target),
-        hasBlockingModal: dismissCtx ? dismissCtx.hasBlockingModal() : false,
+        editable,
+        hasBlockingModal,
       });
       if (!intent || intent.kind === "dismiss") {
         return;
@@ -288,9 +363,16 @@ export function useGlobalShortcuts(handlers: {
         handlersRef.current.onToggleSystemMedia?.();
       } else if (intent.kind === "toggle-audiobook") {
         handlersRef.current.onToggleAudiobook?.();
+      } else if (intent.kind === "open-command-palette") {
+        handlersRef.current.onOpenCommandPalette?.();
+      } else if (intent.kind === "open-shortcut-sheet") {
+        handlersRef.current.onOpenShortcutSheet?.();
       }
     }
     window.addEventListener("keydown", onKeyDown);
-    return () => window.removeEventListener("keydown", onKeyDown);
+    return () => {
+      clearChord();
+      window.removeEventListener("keydown", onKeyDown);
+    };
   }, [dismissCtx]);
 }

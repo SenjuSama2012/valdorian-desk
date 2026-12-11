@@ -1,5 +1,6 @@
 import { useState, type MouseEvent, type ReactNode } from "react";
 import { useDesk } from "./desk";
+import { resolveEntityLinkRoute } from "./desk/entityLinks";
 import {
   parseMarkdownBlocks,
   tokenizeInline,
@@ -408,7 +409,18 @@ export function Markdown({
   const openExternal = (href: string) => {
     void desk.openExternalUrl(href);
   };
-  const handlers: InlineHandlers = { onWikiLinkClick, onLinkClick };
+  const effectiveWikiLinkClick = (target: string, event: MouseEvent<HTMLButtonElement>) => {
+    if (onWikiLinkClick) {
+      onWikiLinkClick(target, event);
+      return;
+    }
+    const route = resolveEntityLinkRoute(target);
+    if (route && typeof window !== "undefined") {
+      event.preventDefault();
+      window.dispatchEvent(new CustomEvent("valdorian:navigate", { detail: { route } }));
+    }
+  };
+  const handlers: InlineHandlers = { onWikiLinkClick: effectiveWikiLinkClick, onLinkClick };
   const parsed = parseMarkdownBlocks(source);
   const blocks: ReactNode[] = parsed.map((block) => {
     switch (block.kind) {

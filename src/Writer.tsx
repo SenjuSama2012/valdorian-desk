@@ -8,7 +8,8 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import { X } from "lucide-react";
-import { useSearchParams } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
+import { isSafeNoteRelPath, parseEntityLinkTarget, resolveEntityLinkRoute } from "@/desk/entityLinks";
 import { useDeskToast } from "@/components/ui/toast";
 import { useHasBlockingModal } from "@/hooks/use-global-shortcuts";
 import {
@@ -67,6 +68,7 @@ export function Writer() {
   const custodes = isCustodesSkin(paint);
   const { pushToast } = useDeskToast();
   const openAgentDrawer = useOpenAgentDrawer();
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const hasBlockingModal = useHasBlockingModal();
 
@@ -321,7 +323,46 @@ export function Writer() {
     pushToast(`Unmounted "${vault.name}".`, "info");
   }
 
+  const deepLinkOpenedRef = useRef<string | null>(null);
+  useEffect(() => {
+    const rawNote = searchParams.get("note");
+    if (!rawNote || !isSafeNoteRelPath(rawNote)) {
+      return;
+    }
+    const rawVault = searchParams.get("vault")?.trim() || vaults[0]?.id || "";
+    if (!rawVault) {
+      return;
+    }
+    const key = `${rawVault}:${rawNote}`;
+    if (deepLinkOpenedRef.current === key) {
+      return;
+    }
+    if (vaults.some((v) => v.id === rawVault)) {
+      deepLinkOpenedRef.current = key;
+      void workspace.openDocument({ kind: "vault", vaultId: rawVault, relPath: rawNote });
+    }
+  }, [searchParams, vaults, workspace]);
+
   function handleWikiLinkClick(target: string, event?: ReactMouseEvent) {
+    const entity = parseEntityLinkTarget(target);
+    if (entity) {
+      if (entity.kind === "note") {
+        const targetVaultId = entity.vaultId ?? vaults[0]?.id;
+        if (targetVaultId && vaults.some((v) => v.id === targetVaultId)) {
+          void workspace.openDocument(
+            { kind: "vault", vaultId: targetVaultId, relPath: entity.relPath },
+            { split: event?.ctrlKey || event?.metaKey },
+          );
+          return;
+        }
+      } else {
+        const route = resolveEntityLinkRoute(target);
+        if (route) {
+          void navigate(route);
+          return;
+        }
+      }
+    }
     const resolved = resolveWikiLinkTarget(target, drafts, vaults, vaultFiles);
     if (resolved) {
       void workspace.openDocument(resolved, { split: event?.ctrlKey || event?.metaKey });

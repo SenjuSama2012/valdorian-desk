@@ -1,10 +1,14 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bot, Lock, Palette, Settings } from "lucide-react";
+import { Bot, Lock, Palette, Search, Settings } from "lucide-react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
+import { CommandPalette } from "@/components/CommandPalette";
 import { DeskStatusBar } from "@/components/DeskStatusBar";
 import { ModeToggle } from "@/components/mode-toggle";
 import { ErrorBoundary, RoomErrorBoundary } from "@/components/RoomErrorBoundary";
+import { ShortcutSheetModal } from "@/components/ShortcutSheetModal";
 import { useDesk } from "@/desk";
+import { CommandUndoProvider } from "@/desk/commandUndo";
+import { isSafeVoxRoute, VoxBellProvider, useVoxBell } from "@/desk/voxBell";
 import { AmbientAudioProvider } from "@/focus/ambientAudio";
 import { AudiobookPlayerProvider, useAudiobookPlayer } from "@/focus/audiobookPlayer";
 import { MediaStatusProvider, useMediaStatus } from "@/focus/mediaStatus";
@@ -36,6 +40,7 @@ import {
   useGlobalShortcuts,
 } from "@/hooks/use-global-shortcuts";
 import { DeskScopeProvider } from "./conclave/deskScope";
+import { HomelabHealthProvider } from "./conclave/homelabHealth";
 import { TurnRegistryProvider, useTurnAlerts } from "./conclave/turnRegistry";
 import { FactionEmblem } from "./emblems";
 import {
@@ -67,22 +72,28 @@ export function Shell({ localLockEnabled = false, onLockNow }: ShellProps) {
 
   return (
     <LookProvider>
-      <DeskToastProvider>
-        <FocusTimerProvider>
-          <MediaStatusProvider>
-            <AudiobookPlayerProvider>
-              <AmbientAudioProvider>
-                <McpListenerNotice />
-                <TooltipProvider>
-                  <SidebarProvider>
-                    <ShellFrame localLockEnabled={localLockEnabled} onLockNow={onLockNow} />
-                  </SidebarProvider>
-                </TooltipProvider>
-              </AmbientAudioProvider>
-            </AudiobookPlayerProvider>
-          </MediaStatusProvider>
-        </FocusTimerProvider>
-      </DeskToastProvider>
+      <VoxBellProvider>
+        <DeskToastProvider>
+          <CommandUndoProvider>
+            <HomelabHealthProvider>
+              <FocusTimerProvider>
+              <MediaStatusProvider>
+                <AudiobookPlayerProvider>
+                  <AmbientAudioProvider>
+                    <McpListenerNotice />
+                    <TooltipProvider>
+                      <SidebarProvider>
+                        <ShellFrame localLockEnabled={localLockEnabled} onLockNow={onLockNow} />
+                      </SidebarProvider>
+                    </TooltipProvider>
+                  </AmbientAudioProvider>
+                </AudiobookPlayerProvider>
+              </MediaStatusProvider>
+            </FocusTimerProvider>
+            </HomelabHealthProvider>
+          </CommandUndoProvider>
+        </DeskToastProvider>
+      </VoxBellProvider>
     </LookProvider>
   );
 }
@@ -134,21 +145,35 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
   const { paint } = useLook();
   const { open: sidebarOpen, setOpen: setSidebarOpen, toggleSidebar } = useSidebar();
   const focusTimer = useFocusTimerControls();
+  const voxBell = useVoxBell();
   const mediaCtx = useMediaStatus();
   const audiobook = useAudiobookPlayer();
   const [agentDrawerOpen, setAgentDrawerOpen] = useState(false);
+  const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const [shortcutSheetOpen, setShortcutSheetOpen] = useState(false);
   const [drawerPrompt, setDrawerPrompt] = useState<string | null>(null);
   const [drawerPreferredAgent, setDrawerPreferredAgent] = useState<string | null>(null);
 
-  // Zen Lock: auto-collapse sidebar on Focus Timer start, restore prior state on finish/reset
+  // Zen Lock & Focus Quiet Mode: auto-collapse sidebar & engage Quiet Mode on Focus Timer start
   const sidebarOpenRef = useRef(sidebarOpen);
   sidebarOpenRef.current = sidebarOpen;
   const zenPriorOpenRef = useRef<boolean | null>(null);
+  const autoQuietEngagedRef = useRef(false);
   const wasTimerRunningRef = useRef(false);
 
   useEffect(() => {
     const wasRunning = wasTimerRunningRef.current;
     wasTimerRunningRef.current = focusTimer.running;
+    if (!wasRunning && focusTimer.running) {
+      if (!voxBell.quietMode) {
+        voxBell.setQuietMode(true);
+        autoQuietEngagedRef.current = true;
+      }
+    } else if (!focusTimer.running && !focusTimer.paused && autoQuietEngagedRef.current) {
+      autoQuietEngagedRef.current = false;
+      voxBell.setQuietMode(false);
+    }
+
     if (focusTimer.zenLockEnabled && !wasRunning && focusTimer.running) {
       if (zenPriorOpenRef.current === null) {
         zenPriorOpenRef.current = sidebarOpenRef.current;
@@ -163,7 +188,7 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
         setSidebarOpen(true);
       }
     }
-  }, [focusTimer.zenLockEnabled, focusTimer.running, focusTimer.paused, setSidebarOpen]);
+  }, [focusTimer.zenLockEnabled, focusTimer.running, focusTimer.paused, setSidebarOpen, voxBell]);
 
   const openAgentDrawer = useCallback(
     (initialPrompt?: string, options?: { preferredAgentName?: string }) => {
@@ -215,6 +240,8 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
         void mediaCtx.control("play-pause");
       },
       onToggleAudiobook: audiobook.togglePlay,
+      onOpenCommandPalette: () => setCommandPaletteOpen(true),
+      onOpenShortcutSheet: () => setShortcutSheetOpen(true),
     }),
     [
       navigate,
@@ -226,6 +253,28 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
     ],
   );
   useGlobalShortcuts(shortcutHandlers);
+
+  useEffect(() => {
+    const onDeskNavigate = (event: Event) => {
+      if (!(event instanceof CustomEvent)) return;
+      const route =
+        typeof event.detail === "object" && event.detail !== null
+          ? Reflect.get(event.detail, "route")
+          : null;
+      if (typeof route !== "string") {
+        return;
+      }
+      const isSafeEntityRoute =
+        /^\/(boards|library|lyceum)\?[a-zA-Z0-9_=&%.-]{1,512}$/.test(route) &&
+        !route.includes("..") &&
+        !/%2e%2e/i.test(route);
+      if (isSafeVoxRoute(route) || isSafeEntityRoute) {
+        void navigate(route);
+      }
+    };
+    window.addEventListener("valdorian:navigate", onDeskNavigate);
+    return () => window.removeEventListener("valdorian:navigate", onDeskNavigate);
+  }, [navigate]);
 
   return (
     <DeskScopeProvider pathname={location.pathname} onOpenAgentDrawer={openAgentDrawer}>
@@ -341,7 +390,17 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
                 </div>
               )}
               <div className="flex items-center gap-2" data-slot="room-header-actions" />
-              <div className="flex items-center gap-1">
+              <div className="flex items-center gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => setCommandPaletteOpen(true)}
+                  aria-label="Open Global Command Palette (Ctrl+K)"
+                  className="inline-flex h-7 items-center gap-1.5 rounded-[calc(var(--desk-radius)*0.6)] border border-border bg-card px-2 text-xs text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                >
+                  <Search size={13} strokeWidth={1.6} aria-hidden="true" />
+                  <span className="hidden sm:inline">Command</span>
+                  <kbd className="rounded bg-muted px-1 text-[10px]">Ctrl+K</kbd>
+                </button>
                 <AgentsHeaderButton
                   agentDrawerOpen={agentDrawerOpen}
                   onToggle={toggleAgentDrawer}
@@ -387,6 +446,16 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
           </div>
         </div>
       <DeskStatusBar />
+      <CommandPalette
+        open={commandPaletteOpen}
+        onClose={() => setCommandPaletteOpen(false)}
+        onOpenAgentDrawer={openAgentDrawer}
+        onLockNow={localLockEnabled ? onLockNow : undefined}
+      />
+      <ShortcutSheetModal
+        open={shortcutSheetOpen}
+        onClose={() => setShortcutSheetOpen(false)}
+      />
     </SidebarInset>
       </TurnRegistryProvider>
     </DeskScopeProvider>

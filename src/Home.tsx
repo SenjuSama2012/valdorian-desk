@@ -2,17 +2,26 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } fro
 import {
   ArrowRight,
   Bell,
+  BookOpen,
   Bot,
+  Brain,
   CalendarDays,
   Check,
   ChevronLeft,
   ChevronRight,
   Circle,
+  FileText,
   Flame,
+  Pause,
   Pin,
+  Play,
   Plus,
+  Radio,
   RefreshCw,
+  Scale,
   Send,
+  Sparkles,
+  Timer,
   X,
 } from "lucide-react";
 import { Link, useNavigate } from "react-router";
@@ -28,6 +37,7 @@ import {
   WEEKDAYS,
 } from "./calendar/calendarModel";
 import { useOpenAgentDrawer, useStoreRefresh } from "./conclave/deskScope";
+import { useOptionalHomelabHealth } from "./conclave/homelabHealth";
 import { formatStoredDate, formatStoredTime, readDateStyle, readMilitaryTime } from "./dates";
 import {
   useDesk,
@@ -38,8 +48,10 @@ import {
   type CalendarEvent,
   type DraftRecord,
   type FocusLineRecord,
+  type MasteryItem,
   type ReaderBook,
 } from "./desk";
+import { formatCountdown, useFocusTimer } from "./focus/focusTimer";
 import { Eagle, FactionEmblem, Spear } from "./emblems";
 import {
   CustodesCrest,
@@ -75,6 +87,8 @@ export function Home() {
   const { pushToast } = useDeskToast();
   const openAgentDrawer = useOpenAgentDrawer();
   const hasBlockingModal = useHasBlockingModal();
+  const focusTimer = useFocusTimer();
+  const homelabHealth = useOptionalHomelabHealth();
 
   const [now, setNow] = useState(() => new Date());
   const todayIso = isoDate(now);
@@ -94,6 +108,7 @@ export function Home() {
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [dueCards, setDueCards] = useState<BoardCard[]>([]);
+  const [dueMasteryItems, setDueMasteryItems] = useState<MasteryItem[]>([]);
 
   // Calendar mini-grid state
   const [calendarCursor, setCalendarCursor] = useState(() => new Date());
@@ -140,7 +155,7 @@ export function Home() {
         setLoadError(null);
       }
       try {
-        const [lines, sitting, boardList, bookList, draftList, agentList, eventList, due] =
+        const [lines, sitting, boardList, bookList, draftList, agentList, eventList, due, masteryDue] =
           await Promise.all([
             desk.listFocusLines(),
             desk.focusSitting(),
@@ -150,6 +165,7 @@ export function Home() {
             desk.listAgents(),
             desk.listCalendarEvents(),
             desk.dueBoardCards(formatLocalNow(new Date())),
+            desk.listDueMasteryItems(new Date().toISOString(), 50).catch((): MasteryItem[] => []),
           ]);
         const cardBatches = await Promise.all(boardList.map((b) => desk.listBoardCards(b.id)));
         if (seq !== loadSeqRef.current) {
@@ -168,6 +184,7 @@ export function Home() {
         setAgents(agentList);
         setEvents(eventList);
         setDueCards(due);
+        setDueMasteryItems(masteryDue);
         setPinnedCard(
           sitting.pinned_card_id !== null
             ? active.find((c) => c.id === sitting.pinned_card_id) ?? null
@@ -639,6 +656,188 @@ export function Home() {
       ) : hasLoaded ? (
         <>
           {custodes ? <FactionDivider paint={paint} /> : null}
+
+          {/* Phase 11 Home Cockpit Strip */}
+          {(() => {
+            const latestBook = books[0] ?? null;
+            const latestDraft = drafts[0] ?? null;
+            const dueDecisions = drafts
+              .map((d) => {
+                const match = /^reviewDate:\s*(\d{4}-\d{2}-\d{2})/m.exec(d.body);
+                const reviewDate = match?.[1] ?? null;
+                return reviewDate && reviewDate <= todayIso ? { draft: d, reviewDate } : null;
+              })
+              .filter((entry): entry is { draft: DraftRecord; reviewDate: string } => entry !== null);
+            const todayEvents = events.filter((e) => e.day === todayIso);
+            const topPriorities = selectPriorityCards(allActiveCards, 5);
+            const handleMorningBriefing = () => {
+              const summaryLines = [
+                `Morning Briefing for ${todayIso}:`,
+                `- Open Focus lines (${focusLines.length}): ${focusLines.slice(0, 5).map((l) => l.text).join("; ") || "none"}`,
+                `- Top Priority cards (${topPriorities.length}): ${topPriorities.map((c) => `#${c.id} ${c.title}`).join("; ") || "none"}`,
+                `- Today's Calendar (${todayEvents.length}): ${todayEvents.map((e) => `${e.at_time ? `${e.at_time} ` : ""}${e.text}`).join("; ") || "none"}`,
+                `- Due Mastery Drills: ${dueMasteryItems.length}`,
+                `- Due Decision Reviews: ${dueDecisions.length}`,
+                "Give me a concise 3-bullet action plan for today's first focus block.",
+              ];
+              openAgentDrawer(summaryLines.join("\n"));
+            };
+
+            return (
+              <div className="flex flex-col gap-3">
+                <section
+                  aria-label="Home Cockpit"
+                  className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4"
+                >
+                  {/* Live Focus Vigil Timer Tile */}
+                  <div className="flex flex-col justify-between gap-2 rounded-[var(--desk-radius)] border border-border bg-card p-3.5 shadow-xs">
+                    <div className="flex items-center justify-between text-xs text-muted-foreground">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                        <Timer size={14} className="text-primary" aria-hidden="true" />
+                        Focus Vigil
+                      </span>
+                      <Link to="/focus" className="text-[11px] text-primary hover:underline">
+                        Open
+                      </Link>
+                    </div>
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="font-mono text-2xl font-semibold tracking-tight text-foreground">
+                        {formatCountdown(
+                          focusTimer.timerKind === "stopwatch"
+                            ? focusTimer.elapsedSec
+                            : focusTimer.remainingSec,
+                        )}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={focusTimer.toggleStartPause}
+                        className="inline-flex items-center gap-1 rounded-[calc(var(--desk-radius)*0.7)] border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+                      >
+                        {focusTimer.running ? (
+                          <>
+                            <Pause size={12} aria-hidden="true" />
+                            Pause
+                          </>
+                        ) : (
+                          <>
+                            <Play size={12} aria-hidden="true" />
+                            Start
+                          </>
+                        )}
+                      </button>
+                    </div>
+                  </div>
+
+                  {/* Continue Reading / Writing Quick-Resume */}
+                  <div className="flex flex-col justify-between gap-2 rounded-[var(--desk-radius)] border border-border bg-card p-3.5 shadow-xs">
+                    <span className="text-xs font-medium text-foreground">Continue</span>
+                    <div className="flex flex-col gap-1.5 text-xs">
+                      <Link
+                        to={latestBook ? `/library?book=${latestBook.id}` : "/library"}
+                        className="flex items-center gap-2 rounded px-1.5 py-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                      >
+                        <BookOpen size={13} className="shrink-0 text-emerald-500" aria-hidden="true" />
+                        <span className="truncate">
+                          {latestBook ? latestBook.title : "Open Library"}
+                        </span>
+                      </Link>
+                      <Link
+                        to="/lyceum"
+                        className="flex items-center gap-2 rounded px-1.5 py-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                      >
+                        <FileText size={13} className="shrink-0 text-amber-500" aria-hidden="true" />
+                        <span className="truncate">
+                          {latestDraft ? latestDraft.title || "Untitled Draft" : "Open Lyceum"}
+                        </span>
+                      </Link>
+                    </div>
+                  </div>
+
+                  {/* 5-Min Interleaved Mastery Drill */}
+                  <div className="flex flex-col justify-between gap-2 rounded-[var(--desk-radius)] border border-border bg-card p-3.5 shadow-xs">
+                    <div className="flex items-center justify-between text-xs">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                        <Brain size={14} className="text-violet-500" aria-hidden="true" />
+                        Mastery Drill
+                      </span>
+                      <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+                        {dueMasteryItems.length} due
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        window.dispatchEvent(new CustomEvent("valdorian:open-mastery-drill"))
+                      }
+                      className="inline-flex items-center justify-center gap-1.5 rounded-[calc(var(--desk-radius)*0.7)] border border-border bg-background px-2.5 py-1.5 text-xs font-medium text-foreground hover:bg-accent"
+                    >
+                      <span>5-Min Interleaved Drill</span>
+                      <ArrowRight size={12} aria-hidden="true" />
+                    </button>
+                  </div>
+
+                  {/* Homelab Health & 1-Click Morning Briefing */}
+                  <div className="flex flex-col justify-between gap-2 rounded-[var(--desk-radius)] border border-border bg-card p-3.5 shadow-xs">
+                    <div className="flex items-center justify-between gap-2 text-xs">
+                      <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+                        <Radio size={13} className="text-sky-500" aria-hidden="true" />
+                        Homelab
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        {(homelabHealth?.hosts ?? []).slice(0, 4).map((h) => {
+                          const probe = homelabHealth?.hostProbes[h.id];
+                          const cls =
+                            probe === undefined
+                              ? "bg-muted-foreground/40"
+                              : probe.ok
+                                ? "bg-emerald-500"
+                                : "bg-destructive";
+                          return (
+                            <span
+                              key={h.id}
+                              title={`${h.label}: ${probe === undefined ? "Checking" : probe.ok ? `${probe.latency_ms}ms` : "Offline"}`}
+                              className={`h-2 w-2 rounded-full ${cls}`}
+                            />
+                          );
+                        })}
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={handleMorningBriefing}
+                      className="inline-flex items-center justify-center gap-1.5 rounded-[calc(var(--desk-radius)*0.7)] bg-primary px-2.5 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90"
+                    >
+                      <Sparkles size={12} aria-hidden="true" />
+                      <span>Morning Briefing</span>
+                    </button>
+                  </div>
+                </section>
+
+                {dueDecisions.length > 0 ? (
+                  <section
+                    aria-label="Due Decision Reviews"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--desk-radius)] border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs"
+                  >
+                    <div className="flex items-center gap-2">
+                      <Scale size={14} className="text-amber-600 dark:text-amber-400" aria-hidden="true" />
+                      <span className="font-medium text-foreground">
+                        {dueDecisions.length} Decision Review{dueDecisions.length === 1 ? "" : "s"} due:
+                      </span>
+                      <span className="text-muted-foreground">
+                        {dueDecisions
+                          .slice(0, 3)
+                          .map((d) => `${d.draft.title || "Decision"} (${d.reviewDate})`)
+                          .join(" · ")}
+                      </span>
+                    </div>
+                    <Link to="/lyceum" className="font-medium text-primary hover:underline">
+                      Review in Lyceum →
+                    </Link>
+                  </section>
+                ) : null}
+              </div>
+            );
+          })()}
 
           {/* Asymmetric 2-Column Command Deck */}
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
