@@ -3,12 +3,14 @@
 pub(crate) mod proposals;
 pub(crate) mod server;
 pub(crate) mod tools;
+pub(crate) mod trust;
 
 pub(crate) use proposals::{DeskEvents, ProposalEngine, TauriDeskEvents};
 pub(crate) use server::{
     McpRuntime, PairingCodeResponse, connect_local_hermes_mcp, detect_local_mesh_ips,
     emit_listener_error, read_mcp_token_for_copy, rebind, start,
 };
+pub(crate) use trust::{CreatedAgentToken, McpTrustPolicyView, McpTrustStore, McpTrustTier};
 
 #[cfg(test)]
 mod tests {
@@ -27,6 +29,7 @@ mod tests {
 
     use super::proposals::*;
     use super::server::*;
+    use super::trust::*;
 
     #[derive(Default)]
     struct RecordingDeskEvents {
@@ -67,11 +70,13 @@ mod tests {
         let lock = Arc::new(AppLockState::new(locked));
         let write_notify = Arc::new(tokio::sync::Notify::new());
         let adler = Arc::new(crate::library_adler::LibraryAdlerStore::open(&dir, None));
+        let trust = Arc::new(McpTrustStore::open(&dir));
         let host = HostState::open(&dir)
             .expect("open host")
             .with_app_lock(Arc::clone(&lock))
             .with_sync_notify(Arc::clone(&write_notify))
-            .with_adler(adler);
+            .with_adler(adler)
+            .with_mcp_trust(Arc::clone(&trust));
         let events = Arc::new(RecordingDeskEvents::default());
         let engine = ProposalEngine::new(
             host.clone(),
@@ -81,6 +86,7 @@ mod tests {
         let token = "a".repeat(64);
         let state = Arc::new(McpState {
             proposals: engine,
+            trust,
             token,
             session_id: "sess-1234567890".to_string(),
             pairing: Arc::new(Mutex::new(None)),
@@ -321,5 +327,113 @@ mod tests {
         let msg = connect_local_hermes_mcp_in(&hermes_dir, &tok_path, 14210).expect("connect");
         assert!(msg.contains("127.0.0.1:14210/mcp"));
         assert!(!msg.contains(&load_mcp_token(&tok_path).expect("tok")));
+    }
+
+    #[tokio::test]
+    async fn mcp_trust_live_tier_per_agent_token_cascade_delete_and_vox_bell() {
+        let (host, _lock, _wn, events, state, router) = build_test_mcp("trust-live-e2e", false);
+        let agent = host
+            .with_store(|s| s.insert_agent("Skeptic", "critic", None, Some(8642), None, None, None))
+            .expect("insert agent");
+
+        // Issue a read_only per-agent token
+        let created = state
+            .trust
+            .create_agent_token(agent.id, McpTrustTier::ReadOnly)
+            .expect("create agent token");
+
+        // Read tool succeeds with per-agent token
+        let (st, body) = post_json(
+            &router,
+            "/mcp",
+            Some("127.0.0.1:14210"),
+            None,
+            Some(&created.token),
+            Some(&state.session_id),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 10,
+                "method": "tools/call",
+                "params": { "name": "list_boards", "arguments": {} }
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(body["result"]["isError"], json!(false));
+
+        // Write tool denied by read_only policy
+        let (st, body) = post_json(
+            &router,
+            "/mcp",
+            Some("127.0.0.1:14210"),
+            None,
+            Some(&created.token),
+            Some(&state.session_id),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 11,
+                "method": "tools/call",
+                "params": { "name": "save_draft", "arguments": { "title": "X", "body": "Y" } }
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(body["result"]["isError"], json!(true));
+        assert!(
+            body["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("read_only")
+        );
+
+        // Cascade-revoke when agent is deleted via HostState::delete_agent
+        host.delete_agent(agent.id, None).expect("delete agent");
+        let (st, _) = post_json(
+            &router,
+            "/mcp",
+            Some("127.0.0.1:14210"),
+            None,
+            Some(&created.token),
+            Some(&state.session_id),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 12,
+                "method": "tools/call",
+                "params": { "name": "list_boards", "arguments": {} }
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::UNAUTHORIZED);
+
+        // Mutating MCP call with legacy token emits desk://vox-bell
+        let (st, body) = post_json(
+            &router,
+            "/mcp",
+            Some("127.0.0.1:14210"),
+            None,
+            Some(&state.token),
+            Some(&state.session_id),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 13,
+                "method": "tools/call",
+                "params": { "name": "save_draft", "arguments": { "title": "Bell", "body": "Note" } }
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(body["result"]["isError"], json!(false));
+        assert!(
+            events
+                .events
+                .lock()
+                .expect("events")
+                .iter()
+                .any(|(name, payload)| {
+                    name == VOX_BELL_EVENT
+                        && payload["category"] == json!("mcp")
+                        && payload["title"].as_str().unwrap_or("").len() <= 240
+                })
+        );
     }
 }

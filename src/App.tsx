@@ -10,6 +10,8 @@ import { Home } from "./Home";
 import { McpApprovalHost } from "./McpApprovalHost";
 import { shouldTriggerIdleLock } from "./settings/accountSecurityModel";
 import { purgeChatDraftsFromSessionStorage } from "./conclave/conversationModel";
+import { purgeVoxBellFromSessionStorage } from "./desk/voxBell";
+import { initProseMeasure } from "./desk/proseMeasure";
 import { clearSecretClipboardNow } from "./sync/clipboardGuard";
 import { Shell } from "./Shell";
 
@@ -30,6 +32,7 @@ export function lockDeskNow(host: DeskHost): Promise<void> {
   const run = (async () => {
     void clearSecretClipboardNow();
     purgeChatDraftsFromSessionStorage();
+    purgeVoxBellFromSessionStorage();
     await Promise.allSettled([host.researchBrowserClose(), host.calibreBrowserClose()]);
     await host.localLockLockNow();
   })().finally(() => {
@@ -113,6 +116,7 @@ export default function App() {
       if (auth.is_locked) {
         void clearSecretClipboardNow();
         purgeChatDraftsFromSessionStorage();
+        purgeVoxBellFromSessionStorage();
         setBoot({ kind: "locked", auth });
         return;
       }
@@ -130,6 +134,10 @@ export default function App() {
       });
     }
   }, [desk]);
+
+  useEffect(() => {
+    initProseMeasure();
+  }, []);
 
   useEffect(() => {
     void loadBootState();

@@ -4,9 +4,13 @@ import {
   Bell,
   BellOff,
   Bot,
+  CalendarRange,
   Check,
+  Copy,
+  FileText,
   FolderOpen,
   Headphones,
+  Moon,
   Pause,
   Pencil,
   Pin,
@@ -32,6 +36,7 @@ import { BoardTargetPicker } from "@/boards/BoardTargetPicker";
 import { useDeskToast } from "@/components/ui/toast";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import { useOpenAgentDrawer, useStoreRefresh } from "./conclave/deskScope";
+import { sanitizeDiagnosticsText } from "./diagnosticsFormat";
 import {
   useDesk,
   errorMessage,
@@ -71,11 +76,18 @@ import {
   POMODORO_ROUNDS_PER_CYCLE,
   useFocusTimer,
 } from "./focus/focusTimer";
+import { FocusTimeline } from "./focus/FocusTimeline";
+import { ShutdownRitualModal } from "./focus/ShutdownRitualModal";
+import { collectWeeklyDigest, type WeeklyDigestSummary } from "./desk/weeklyDigest";
 import { isQuietPaint, shieldHostOptions, useLook, wornName } from "./look";
 
 const GOAL_PRESETS = [60, 120, 180, 240] as const;
 const RING_RADIUS = 56;
 const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+function safeError(err: unknown): string {
+  return sanitizeDiagnosticsText(errorMessage(err));
+}
 
 export function FocusRoom() {
   const desk = useDesk();
@@ -132,6 +144,14 @@ export function FocusRoom() {
   const [promotingLotIndex, setPromotingLotIndex] = useState<number | null>(null);
   const [busyLotIndex, setBusyLotIndex] = useState<number | null>(null);
 
+  // Phase 11: Shutdown Ritual & Weekly Synthesis Digest
+  const [shutdownOpen, setShutdownOpen] = useState(false);
+  const [digestOpen, setDigestOpen] = useState(false);
+  const [digestLoading, setDigestLoading] = useState(false);
+  const [digestSaving, setDigestSaving] = useState(false);
+  const [digestCopied, setDigestCopied] = useState(false);
+  const [digestSummary, setDigestSummary] = useState<WeeklyDigestSummary | null>(null);
+
   const loadSeqRef = useRef(0);
   const celebrateTimersRef = useRef<Map<number, number>>(new Map());
 
@@ -170,7 +190,7 @@ export function FocusRoom() {
         if (seq !== loadSeqRef.current) {
           return;
         }
-        const message = errorMessage(err);
+        const message = safeError(err);
         if (silent) {
           pushToast(`Refresh failed: ${message}`, "error");
         } else {
@@ -224,7 +244,49 @@ export function FocusRoom() {
     setEditDraft("");
   }, []);
 
+  const closeDigest = useCallback(() => setDigestOpen(false), []);
+
+  const openWeeklyDigest = useCallback(async () => {
+    setDigestOpen(true);
+    setDigestLoading(true);
+    try {
+      const summary = await collectWeeklyDigest(desk);
+      setDigestSummary(summary);
+    } catch (err: unknown) {
+      pushToast(safeError(err), "error");
+    } finally {
+      setDigestLoading(false);
+    }
+  }, [desk, pushToast]);
+
+  useEffect(() => {
+    function onOpenDigest() {
+      void openWeeklyDigest();
+    }
+    window.addEventListener("valdorian:open-weekly-digest", onOpenDigest);
+    return () => {
+      window.removeEventListener("valdorian:open-weekly-digest", onOpenDigest);
+    };
+  }, [openWeeklyDigest]);
+
+  const digestCloseBtnRef = useRef<HTMLButtonElement | null>(null);
+  const digestPreviousFocusRef = useRef<HTMLElement | null>(null);
+
   useDismissLayer("focus-inline-edit", DISMISS_PRIORITY.boardOverlay, editingId !== null, cancelEdit);
+  useDismissLayer("focus-weekly-digest", DISMISS_PRIORITY.blockingModal, digestOpen, closeDigest, {
+    occludesWebview: true,
+  });
+
+  useEffect(() => {
+    if (digestOpen) {
+      digestPreviousFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      digestCloseBtnRef.current?.focus();
+    } else if (digestPreviousFocusRef.current) {
+      digestPreviousFocusRef.current.focus();
+      digestPreviousFocusRef.current = null;
+    }
+  }, [digestOpen]);
 
   const pinnedCard = useMemo(
     () => (pinnedCardId === null ? null : allCards.find((c) => c.id === pinnedCardId) ?? null),
@@ -340,7 +402,7 @@ export function FocusRoom() {
         setFilter("open");
       }
     } catch (err: unknown) {
-      const message = errorMessage(err);
+      const message = safeError(err);
       setActionError(message);
       pushToast(message, "error");
     } finally {
@@ -366,7 +428,7 @@ export function FocusRoom() {
         triggerCelebration(updated.id);
       }
     } catch (err: unknown) {
-      const message = errorMessage(err);
+      const message = safeError(err);
       setActionError(message);
       pushToast(message, "error");
     } finally {
@@ -400,7 +462,7 @@ export function FocusRoom() {
       setLines((current) => current.map((item) => (item.id === updated.id ? updated : item)));
       cancelEdit();
     } catch (err: unknown) {
-      const message = errorMessage(err);
+      const message = safeError(err);
       setActionError(message);
       pushToast(message, "error");
     } finally {
@@ -425,7 +487,7 @@ export function FocusRoom() {
         cancelEdit();
       }
     } catch (err: unknown) {
-      const message = errorMessage(err);
+      const message = safeError(err);
       setActionError(message);
       pushToast(message, "error");
     } finally {
@@ -459,7 +521,7 @@ export function FocusRoom() {
         "success",
       );
     } catch (err: unknown) {
-      const message = errorMessage(err);
+      const message = safeError(err);
       setActionError(message);
       pushToast(message, "error");
       if (deletedCount > 0) {
@@ -486,7 +548,7 @@ export function FocusRoom() {
           setSittingStatus("saved");
         })
         .catch((err: unknown) => {
-          setActionError(`Could not save sitting notes: ${errorMessage(err)}`);
+          setActionError(`Could not save sitting notes: ${safeError(err)}`);
           setSittingStatus("idle");
         });
     }, 350);
@@ -501,7 +563,7 @@ export function FocusRoom() {
         pushToast("Pinned to Focus.", "success");
       }
     } catch (err: unknown) {
-      const message = errorMessage(err);
+      const message = safeError(err);
       setActionError(message);
       pushToast(message, "error");
     }
@@ -542,7 +604,7 @@ export function FocusRoom() {
       pushToast(`Completed "${card.title}".`, "success");
       await loadAll({ silent: true });
     } catch (err: unknown) {
-      const message = errorMessage(err);
+      const message = safeError(err);
       setActionError(message);
       pushToast(message, "error");
     } finally {
@@ -582,7 +644,7 @@ export function FocusRoom() {
       }
       pushToast("Promoted note to Focus To-Do.", "success");
     } catch (err: unknown) {
-      const message = errorMessage(err);
+      const message = safeError(err);
       setActionError(message);
       pushToast(message, "error");
     } finally {
@@ -607,7 +669,7 @@ export function FocusRoom() {
       setPromotingLotIndex(null);
       pushToast("Promoted note to Board card.", "success");
     } catch (err: unknown) {
-      const message = errorMessage(err);
+      const message = safeError(err);
       setActionError(message);
       pushToast(message, "error");
     } finally {
@@ -628,7 +690,7 @@ export function FocusRoom() {
       setGraduatingId(null);
       pushToast(`Graduated to "${card.board_name}".`, "success");
     } catch (err: unknown) {
-      const message = errorMessage(err);
+      const message = safeError(err);
       setActionError(message);
       pushToast(message, "error");
     }
@@ -673,22 +735,40 @@ export function FocusRoom() {
           </div>
         </div>
 
-        <button
-          type="button"
-          className="inline-flex items-center gap-1.5 rounded border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-          onClick={() => {
-            const openItems = lines.filter((item) => !item.done).map((item) => `- ${item.text}`);
-            const prompt = [
-              sitting.trim() ? `Focus sitting: ${sitting.trim()}` : "Focus session",
-              pinnedCard ? `\nPinned board card: ${pinnedCard.title} (${pinnedCard.board_name})` : "",
-              openItems.length > 0 ? `\nOpen items:\n${openItems.join("\n")}` : "",
-            ].join("");
-            openAgentDrawer(`${prompt}\n\nHelp me prioritize or break this down.`);
-          }}
-        >
-          <Bot size={13} aria-hidden="true" />
-          Send to Hermes
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className="inline-flex items-center gap-1.5 rounded border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => setShutdownOpen(true)}
+          >
+            <Moon size={13} aria-hidden="true" />
+            Shutdown Ritual
+          </button>
+          <button
+            type="button"
+            className="inline-flex items-center gap-1.5 rounded border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => void openWeeklyDigest()}
+          >
+            <CalendarRange size={13} aria-hidden="true" />
+            Weekly Digest
+          </button>
+          <button
+            type="button"
+            className="inline-flex items-center gap-1.5 rounded border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => {
+              const openItems = lines.filter((item) => !item.done).map((item) => `- ${item.text}`);
+              const prompt = [
+                sitting.trim() ? `Focus sitting: ${sitting.trim()}` : "Focus session",
+                pinnedCard ? `\nPinned board card: ${pinnedCard.title} (${pinnedCard.board_name})` : "",
+                openItems.length > 0 ? `\nOpen items:\n${openItems.join("\n")}` : "",
+              ].join("");
+              openAgentDrawer(`${prompt}\n\nHelp me prioritize or break this down.`);
+            }}
+          >
+            <Bot size={13} aria-hidden="true" />
+            Send to Hermes
+          </button>
+        </div>
       </header>
 
       {/* Top-level load error */}
@@ -747,6 +827,8 @@ export function FocusRoom() {
       ) : hasLoaded ? (
         <>
           {custodes ? <FactionDivider paint={paint} /> : null}
+
+          <FocusTimeline custodes={custodes} />
 
           <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12 xl:grid-cols-12">
             {/* Column 1: Daily Vigil Sheet + Scratchpad Notes */}
@@ -1916,7 +1998,7 @@ export function FocusRoom() {
                             type="button"
                             onClick={() =>
                               void desk.openAmbientLoopsFolder().catch((err: unknown) => {
-                                pushToast(errorMessage(err), "error");
+                                pushToast(safeError(err), "error");
                               })
                             }
                             className="inline-flex items-center gap-1 rounded border border-border bg-card px-1.5 py-0.5 text-[10px] hover:bg-accent"
@@ -2062,6 +2144,154 @@ export function FocusRoom() {
             </div>
           </div>
         </>
+      ) : null}
+
+      <ShutdownRitualModal
+        open={shutdownOpen}
+        onClose={() => setShutdownOpen(false)}
+        lines={lines}
+        allCards={allCards}
+        todayQueueIds={todayQueueIds}
+        onQueueUpdated={setTodayQueueIds}
+      />
+
+      {digestOpen ? (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
+          onMouseDown={(event) => {
+            if (event.target === event.currentTarget) {
+              closeDigest();
+            }
+          }}
+        >
+          <div
+            role="dialog"
+            aria-modal="true"
+            aria-label="Weekly Synthesis Digest"
+            className="flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-[var(--desk-radius)] border border-border bg-card shadow-2xl"
+          >
+            <header className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">
+              <div className="flex items-center gap-2">
+                <CalendarRange size={15} className="text-primary" aria-hidden="true" />
+                <h2 className="text-sm font-semibold text-foreground">Weekly Synthesis Digest</h2>
+              </div>
+              <button
+                ref={digestCloseBtnRef}
+                type="button"
+                aria-label="Close Weekly Digest"
+                onClick={closeDigest}
+                className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <X size={14} aria-hidden="true" />
+              </button>
+            </header>
+
+            <div className="min-h-0 flex-1 overflow-y-auto p-4 space-y-3 text-xs">
+              {digestLoading ? (
+                <p className="text-muted-foreground">Computing 7-day synthesis…</p>
+              ) : digestSummary ? (
+                <>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                    <div className="rounded border border-border bg-background/60 p-2.5">
+                      <div className="text-[10px] text-muted-foreground">Focused</div>
+                      <div className="text-base font-semibold text-foreground">
+                        {digestSummary.focusedHours}h
+                      </div>
+                    </div>
+                    <div className="rounded border border-border bg-background/60 p-2.5">
+                      <div className="text-[10px] text-muted-foreground">Cards Done</div>
+                      <div className="text-base font-semibold text-foreground">
+                        {digestSummary.completedCards.length}
+                      </div>
+                    </div>
+                    <div className="rounded border border-border bg-background/60 p-2.5">
+                      <div className="text-[10px] text-muted-foreground">Reading Sittings</div>
+                      <div className="text-base font-semibold text-foreground">
+                        {digestSummary.readingSittingsCount}
+                      </div>
+                    </div>
+                    <div className="rounded border border-border bg-background/60 p-2.5">
+                      <div className="text-[10px] text-muted-foreground">Mastery Reviewed</div>
+                      <div className="text-base font-semibold text-foreground">
+                        {digestSummary.masteryReviewedCount}
+                      </div>
+                    </div>
+                  </div>
+                  <pre className="max-h-80 overflow-y-auto whitespace-pre-wrap rounded border border-border bg-background/70 p-3 font-mono text-[11px] leading-relaxed text-foreground">
+                    {digestSummary.markdown}
+                  </pre>
+                </>
+              ) : (
+                <p className="text-muted-foreground">No digest data available.</p>
+              )}
+            </div>
+
+            <footer className="flex flex-wrap items-center justify-end gap-2 border-t border-border px-4 py-3 text-xs">
+              <button
+                type="button"
+                disabled={!digestSummary}
+                onClick={() => {
+                  if (!digestSummary) return;
+                  void navigator.clipboard
+                    .writeText(digestSummary.markdown)
+                    .then(() => {
+                      setDigestCopied(true);
+                      pushToast("Copied Weekly Digest Markdown.", "success");
+                      window.setTimeout(() => setDigestCopied(false), 1800);
+                    })
+                    .catch(() => pushToast("Could not access clipboard.", "error"));
+                }}
+                className="inline-flex items-center gap-1 rounded border border-border bg-background px-3 py-1.5 font-medium hover:bg-accent disabled:opacity-40"
+              >
+                {digestCopied ? (
+                  <Check size={12} aria-hidden="true" />
+                ) : (
+                  <Copy size={12} aria-hidden="true" />
+                )}
+                {digestCopied ? "Copied" : "Copy Markdown"}
+              </button>
+              <button
+                type="button"
+                disabled={!digestSummary || digestSaving}
+                onClick={() => {
+                  if (!digestSummary || digestSaving) return;
+                  setDigestSaving(true);
+                  void (async () => {
+                    try {
+                      const vaults = await desk.vaultListMounted().catch(() => []);
+                      const writable = vaults.find((v) => !v.read_only);
+                      if (writable) {
+                        const relPath = `weekly/digest-${digestSummary.windowEndIso}.md`;
+                        await desk.vaultWriteNote(writable.id, relPath, digestSummary.markdown);
+                        pushToast(
+                          `Saved Weekly Digest to ${writable.name}/${relPath}.`,
+                          "success",
+                        );
+                      } else {
+                        await desk.saveDraftMeta(
+                          null,
+                          `Weekly Digest ${digestSummary.windowEndIso}`,
+                          digestSummary.markdown,
+                          "Weekly",
+                          ["weekly-digest"],
+                        );
+                        pushToast("Saved Weekly Digest as a Lyceum draft.", "success");
+                      }
+                    } catch (err: unknown) {
+                      pushToast(safeError(err), "error");
+                    } finally {
+                      setDigestSaving(false);
+                    }
+                  })();
+                }}
+                className="inline-flex items-center gap-1 rounded bg-primary px-3 py-1.5 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
+              >
+                <FileText size={12} aria-hidden="true" />
+                {digestSaving ? "Saving…" : "Save to Lyceum Vault"}
+              </button>
+            </footer>
+          </div>
+        </div>
       ) : null}
     </main>
   );

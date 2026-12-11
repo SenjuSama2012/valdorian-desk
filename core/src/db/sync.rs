@@ -13,10 +13,11 @@ use super::sync_codec::{
     BoardGroupPayload, BoardPayload, BoardTemplatePayload, BookPayload,
     CANONICAL_FOCUS_SITTING_SYNC_ID, CalendarEventPayload, CardDiabloLinePayload, DraftPayload,
     EntityType, FocusLinePayload, FocusSittingPayload, HighlightPayload, MAX_BOARD_ASSIGNEES,
-    NotePayload, SyncCodec, SyncOp, SyncPayload, derive_conflict_sync_id, is_valid_source_url,
-    normalize_assignee_key, normalize_assignee_kind, normalize_assignees, normalize_cadence,
-    normalize_card_type, normalize_focus_sitting_sync_id, normalize_mirror_fields,
-    normalize_template_input, select_sync_meta, soft_delete_sync_meta, stamp_sync_meta,
+    MasteryItemPayload, NotePayload, SyncCodec, SyncOp, SyncPayload, derive_conflict_sync_id,
+    is_valid_source_url, normalize_assignee_key, normalize_assignee_kind, normalize_assignees,
+    normalize_cadence, normalize_card_type, normalize_focus_sitting_sync_id,
+    normalize_mirror_fields, normalize_template_input, select_sync_meta, soft_delete_sync_meta,
+    stamp_sync_meta, validate_mastery_payload,
 };
 
 pub const SYNCED_TABLES: &[&str] = &[
@@ -35,6 +36,7 @@ pub const SYNCED_TABLES: &[&str] = &[
     "books",
     "notes",
     "highlights",
+    "mastery_items",
 ];
 
 pub const MAX_DEFERRED_DELTAS: i64 = 500;
@@ -688,6 +690,9 @@ impl Store {
                          WHERE h.deleted_at IS NULL AND b.deleted_at IS NULL
                          ORDER BY h.id ASC"
                     }
+                    EntityType::MasteryItem => {
+                        "SELECT id, sync_id FROM mastery_items WHERE deleted_at IS NULL ORDER BY id ASC"
+                    }
                     EntityType::BoardGroup
                     | EntityType::Board
                     | EntityType::BoardColumn
@@ -726,6 +731,9 @@ impl Store {
                     }
                     EntityType::Highlight => {
                         "UPDATE highlights SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
+                    }
+                    EntityType::MasteryItem => {
+                        "UPDATE mastery_items SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
                     }
                     EntityType::BoardGroup
                     | EntityType::Board
@@ -1062,6 +1070,13 @@ impl Store {
                     _ => None,
                 };
                 self.apply_highlight(delta, op, typed.as_ref(), eff_hlc)
+            }
+            (EntityType::MasteryItem, p) => {
+                let typed = match p {
+                    Some(SyncPayload::MasteryItem(v)) => Some(v),
+                    _ => None,
+                };
+                self.apply_mastery_item(delta, op, typed.as_ref(), eff_hlc)
             }
         }
     }
@@ -2268,6 +2283,101 @@ impl Store {
                     params![bid, note_id, p.text, p.location, created_at, updated_at, d.entity_sync_id, hlc],
                 )
                 .map_err(|_| "Failed to insert highlight".to_string())?;
+        }
+        Ok(ApplyOutcome::Applied)
+    }
+
+    fn apply_mastery_item(
+        &self,
+        d: &DecryptedRemoteDelta,
+        op: SyncOp,
+        payload: Option<&MasteryItemPayload>,
+        hlc: &str,
+    ) -> Result<ApplyOutcome, String> {
+        let local: Option<(i64, Option<String>)> = self
+            .conn
+            .query_row(
+                "SELECT id, sync_hlc FROM mastery_items WHERE sync_id = ?1",
+                params![d.entity_sync_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|_| "Failed to look up mastery_item".to_string())?;
+        if let Some((_, Some(ref lhlc))) = local {
+            if hlc <= lhlc.as_str() {
+                return Ok(ApplyOutcome::IgnoredOlder);
+            }
+        }
+        if op == SyncOp::Tombstone {
+            if let Some((id, _)) = local {
+                self.conn
+                    .execute(
+                        "UPDATE mastery_items
+                         SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1
+                         WHERE id = ?2",
+                        params![hlc, id],
+                    )
+                    .map_err(|_| "Failed to tombstone mastery_item".to_string())?;
+            }
+            return Ok(ApplyOutcome::Applied);
+        }
+        let raw = payload.ok_or_else(|| "Missing payload".to_string())?;
+        let p = validate_mastery_payload(raw)?;
+        if let Some((id, _)) = local {
+            self.conn
+                .execute(
+                    "UPDATE mastery_items
+                     SET title = ?1, prompt = ?2, reference_answer = ?3, source_ref = ?4,
+                         rung = ?5, stability = ?6, difficulty = ?7, reps = ?8, lapses = ?9,
+                         due_at = ?10, last_reviewed_at = ?11, updated_at = ?12,
+                         sync_hlc = ?13, deleted_at = NULL
+                     WHERE id = ?14",
+                    params![
+                        p.title,
+                        p.prompt,
+                        p.reference_answer,
+                        p.source_ref,
+                        p.rung,
+                        p.stability,
+                        p.difficulty,
+                        p.reps,
+                        p.lapses,
+                        p.due_at,
+                        p.last_reviewed_at,
+                        p.updated_at,
+                        hlc,
+                        id
+                    ],
+                )
+                .map_err(|_| "Failed to update mastery_item".to_string())?;
+        } else {
+            self.conn
+                .execute(
+                    "INSERT INTO mastery_items (
+                        title, prompt, reference_answer, source_ref, rung,
+                        stability, difficulty, reps, lapses, due_at, last_reviewed_at,
+                        created_at, updated_at, sync_id, sync_hlc
+                     )
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15)",
+                    params![
+                        p.title,
+                        p.prompt,
+                        p.reference_answer,
+                        p.source_ref,
+                        p.rung,
+                        p.stability,
+                        p.difficulty,
+                        p.reps,
+                        p.lapses,
+                        p.due_at,
+                        p.last_reviewed_at,
+                        p.created_at,
+                        p.updated_at,
+                        d.entity_sync_id,
+                        hlc
+                    ],
+                )
+                .map_err(|_| "Failed to insert mastery_item".to_string())?;
         }
         Ok(ApplyOutcome::Applied)
     }

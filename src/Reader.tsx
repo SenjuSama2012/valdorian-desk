@@ -1,12 +1,15 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { useDeskToast } from "@/components/ui/toast";
+import { useCommandUndo } from "@/desk/commandUndo";
+import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { useAudiobookPlayer } from "./focus/audiobookPlayer";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useOpenAgentDrawer, usePublishScope, useStoreRefresh } from "./conclave/deskScope";
 import {
   useDesk,
   errorMessage,
+  type AudioBookmark,
   type BoardRecord,
   type BookAdlerState,
   type BookSourceKind,
@@ -33,6 +36,10 @@ import { ReadingCarrel, type CarrelSourceMode } from "./library/ReadingCarrel";
 
 type LibrarySpace = "hall" | "carrel";
 
+function safeError(err: unknown): string {
+  return sanitizeDiagnosticsText(errorMessage(err));
+}
+
 function inferKindFromPath(path: string): BookSourceKind | null {
   const lower = path.toLowerCase();
   if (lower.endsWith(".pdf")) return "pdf";
@@ -51,6 +58,7 @@ const AUDIO_FILE_EXTENSIONS = ["m4b", "mp3", "ogg", "opus", "flac", "wav"];
 export function Reader() {
   const desk = useDesk();
   const { pushToast } = useDeskToast();
+  const { registerUndo } = useCommandUndo();
   const openAgentDrawer = useOpenAgentDrawer();
   const audiobook = useAudiobookPlayer();
   const [searchParams, setSearchParams] = useSearchParams();
@@ -96,7 +104,7 @@ export function Reader() {
         return bookList[0]?.id ?? null;
       });
     } catch (err: unknown) {
-      setError(errorMessage(err));
+      setError(safeError(err));
     }
   }, []);
 
@@ -156,7 +164,7 @@ export function Reader() {
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setError(errorMessage(err));
+          setError(safeError(err));
         }
       });
     return () => {
@@ -175,7 +183,7 @@ export function Reader() {
       void desk
         .searchLibrary(q)
         .then(setSearchResult)
-        .catch((err: unknown) => setError(errorMessage(err)));
+        .catch((err: unknown) => setError(safeError(err)));
     }, 150);
     return () => window.clearTimeout(timer);
   }, [search]);
@@ -212,7 +220,7 @@ export function Reader() {
         const toSave = latestAdlerRef.current[String(targetBookId)];
         if (toSave) {
           void desk.libraryAdlerSaveBook(targetBookId, toSave).catch((err: unknown) => {
-            pushToast(errorMessage(err), "error");
+            pushToast(safeError(err), "error");
           });
         }
       }, 350);
@@ -282,7 +290,7 @@ export function Reader() {
         })();
       }
     } catch (err: unknown) {
-      pushToast(errorMessage(err), "error");
+      pushToast(safeError(err), "error");
     }
   }
 
@@ -305,7 +313,7 @@ export function Reader() {
       setBooks((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
       pushToast("Book file relocated.", "success");
     } catch (err: unknown) {
-      pushToast(errorMessage(err), "error");
+      pushToast(safeError(err), "error");
     }
   }
 
@@ -317,7 +325,7 @@ export function Reader() {
       setBookId(created.id);
       pushToast(`Added "${created.title}".`, "success");
     } catch (err: unknown) {
-      pushToast(errorMessage(err), "error");
+      pushToast(safeError(err), "error");
     }
   }
 
@@ -347,20 +355,33 @@ export function Reader() {
         "success",
       );
     } catch (err: unknown) {
-      pushToast(errorMessage(err), "error");
+      pushToast(safeError(err), "error");
     }
   }
 
   async function handleDetachAudiobook(targetBookId: number) {
     try {
-      const updatedAdler = await desk.libraryDetachAudiobook(targetBookId);
+      const { book: updatedAdler, undoToken } = await desk.libraryDetachAudiobook(targetBookId);
       audiobook.clearIfBookMatches(targetBookId);
       const nextMap = { ...latestAdlerRef.current, [String(targetBookId)]: updatedAdler };
       latestAdlerRef.current = nextMap;
       setAdlerByBook(nextMap);
-      pushToast("Audiobook detached.", "info");
+      if (undoToken) {
+        registerUndo({
+          label: "Detached audiobook",
+          undo: async () => {
+            const restored = await desk.libraryUndoDetachAudiobook(undoToken);
+            const restoredMap = { ...latestAdlerRef.current, [String(targetBookId)]: restored };
+            latestAdlerRef.current = restoredMap;
+            setAdlerByBook(restoredMap);
+            pushToast("Audiobook restored.", "success");
+          },
+        });
+      } else {
+        pushToast("Audiobook detached.", "info");
+      }
     } catch (err: unknown) {
-      pushToast(errorMessage(err), "error");
+      pushToast(safeError(err), "error");
     }
   }
 
@@ -397,7 +418,7 @@ export function Reader() {
         throw attachErr;
       }
     } catch (err: unknown) {
-      pushToast(errorMessage(err), "error");
+      pushToast(safeError(err), "error");
     }
   }
 
@@ -417,7 +438,7 @@ export function Reader() {
       setBooks((prev) => prev.map((b) => (b.id === updated.id ? updated : b)));
       pushToast("Book details updated.", "success");
     } catch (err: unknown) {
-      pushToast(errorMessage(err), "error");
+      pushToast(safeError(err), "error");
     }
   }
 
@@ -443,7 +464,7 @@ export function Reader() {
       }
       pushToast("Saved mark.", "success");
     } catch (err: unknown) {
-      pushToast(errorMessage(err), "error");
+      pushToast(safeError(err), "error");
     }
   }
 
@@ -464,7 +485,7 @@ export function Reader() {
       }
       pushToast("Highlight removed.", "info");
     } catch (err: unknown) {
-      pushToast(errorMessage(err), "error");
+      pushToast(safeError(err), "error");
     }
   }
 
@@ -475,7 +496,7 @@ export function Reader() {
       setNotes(updated);
       pushToast("Note saved.", "success");
     } catch (err: unknown) {
-      pushToast(errorMessage(err), "error");
+      pushToast(safeError(err), "error");
     }
   }
 
@@ -496,9 +517,66 @@ export function Reader() {
       }
       pushToast("Note removed.", "info");
     } catch (err: unknown) {
-      pushToast(errorMessage(err), "error");
+      pushToast(safeError(err), "error");
     }
   }
+
+  const handleAddAudioBookmark = useCallback(
+    async (
+      targetBookId: number,
+      trackIndex: number,
+      positionSeconds: number,
+      label: string,
+    ) => {
+      try {
+        const updatedAdler = await desk.libraryAudiobookAddBookmark(
+          targetBookId,
+          trackIndex,
+          positionSeconds,
+          label,
+        );
+        const nextMap = { ...latestAdlerRef.current, [String(targetBookId)]: updatedAdler };
+        latestAdlerRef.current = nextMap;
+        setAdlerByBook(nextMap);
+        pushToast(`Saved audio bookmark (${label}).`, "success");
+      } catch (err: unknown) {
+        pushToast(safeError(err), "error");
+      }
+    },
+    [desk, pushToast],
+  );
+
+  const handleDeleteAudioBookmark = useCallback(
+    async (targetBookId: number, bookmark: AudioBookmark) => {
+      try {
+        const updatedAdler = await desk.libraryAudiobookDeleteBookmark(
+          targetBookId,
+          bookmark.id,
+        );
+        const nextMap = { ...latestAdlerRef.current, [String(targetBookId)]: updatedAdler };
+        latestAdlerRef.current = nextMap;
+        setAdlerByBook(nextMap);
+        registerUndo({
+          label: `Deleted bookmark ${bookmark.label}`,
+          undo: async () => {
+            const restored = await desk.libraryAudiobookAddBookmark(
+              targetBookId,
+              bookmark.trackIndex,
+              bookmark.positionSeconds,
+              bookmark.label,
+            );
+            const restoredMap = { ...latestAdlerRef.current, [String(targetBookId)]: restored };
+            latestAdlerRef.current = restoredMap;
+            setAdlerByBook(restoredMap);
+            pushToast("Audio bookmark restored.", "success");
+          },
+        });
+      } catch (err: unknown) {
+        pushToast(safeError(err), "error");
+      }
+    },
+    [desk, pushToast, registerUndo],
+  );
 
   const handleAskAgent = useCallback(
     (agentName: "Raphael" | "Luminous", prompt: string) => {
@@ -577,7 +655,7 @@ export function Reader() {
               setCalibreConfig(saved);
               return true;
             } catch (err: unknown) {
-              pushToast(errorMessage(err), "error");
+              pushToast(safeError(err), "error");
               return false;
             }
           }}
@@ -587,6 +665,8 @@ export function Reader() {
           onDeleteHighlight={handleDeleteHighlight}
           onAddNote={handleAddNote}
           onDeleteNote={handleDeleteNote}
+          onAddAudioBookmark={handleAddAudioBookmark}
+          onDeleteAudioBookmark={handleDeleteAudioBookmark}
           onOpenExport={() => setExportOpen(true)}
           onRelocateBook={() => void handleRelocateActiveBook()}
           onAskAgent={handleAskAgent}
@@ -634,7 +714,7 @@ export function Reader() {
                 });
                 pushToast(`Removed "${target.title}".`, "info");
               } catch (err: unknown) {
-                pushToast(errorMessage(err), "error");
+                pushToast(safeError(err), "error");
               }
             })();
           }}

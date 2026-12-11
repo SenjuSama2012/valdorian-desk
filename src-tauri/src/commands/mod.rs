@@ -5,4 +5,5 @@ pub(crate) mod conclave;
 pub(crate) mod focus;
 pub(crate) mod library;
 pub(crate) mod lyceum;
+pub(crate) mod mastery;
 pub(crate) mod system;

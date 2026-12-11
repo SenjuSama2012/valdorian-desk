@@ -59,11 +59,12 @@ pub enum EntityType {
     Book,
     Note,
     Highlight,
+    MasteryItem,
 }
 
 impl EntityType {
-    /// All 15 synced entities in topological parent-first order.
-    pub const ALL: [EntityType; 15] = [
+    /// All 16 synced entities in topological parent-first order.
+    pub const ALL: [EntityType; 16] = [
         Self::BoardGroup,
         Self::BoardTemplate,
         Self::BoardAssignee,
@@ -71,6 +72,7 @@ impl EntityType {
         Self::Draft,
         Self::Book,
         Self::CalendarEvent,
+        Self::MasteryItem,
         Self::Board,
         Self::Note,
         Self::BoardColumn,
@@ -98,6 +100,7 @@ impl EntityType {
             Self::Book => "book",
             Self::Note => "note",
             Self::Highlight => "highlight",
+            Self::MasteryItem => "mastery_item",
         }
     }
 
@@ -118,6 +121,7 @@ impl EntityType {
             "book" => Ok(Self::Book),
             "note" => Ok(Self::Note),
             "highlight" => Ok(Self::Highlight),
+            "mastery_item" => Ok(Self::MasteryItem),
             _ => Err("Unknown sync entity_type".to_string()),
         }
     }
@@ -130,7 +134,8 @@ impl EntityType {
             | Self::FocusLine
             | Self::Draft
             | Self::Book
-            | Self::CalendarEvent => 1,
+            | Self::CalendarEvent
+            | Self::MasteryItem => 1,
             Self::Board | Self::Note => 2,
             Self::BoardColumn | Self::Highlight => 3,
             Self::BoardCard => 4,
@@ -686,8 +691,64 @@ pub struct HighlightPayload {
     pub updated_at: Option<String>,
 }
 
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct MasteryItemPayload {
+    pub title: String,
+    pub prompt: String,
+    #[serde(default)]
+    pub reference_answer: String,
+    #[serde(default)]
+    pub source_ref: String,
+    pub rung: i64,
+    pub stability: f64,
+    pub difficulty: f64,
+    pub reps: i64,
+    pub lapses: i64,
+    pub due_at: String,
+    #[serde(default)]
+    pub last_reviewed_at: Option<String>,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+pub fn validate_mastery_payload(p: &MasteryItemPayload) -> Result<MasteryItemPayload, String> {
+    let (title, prompt, reference_answer, source_ref) = super::mastery::validate_mastery_fields(
+        &p.title,
+        &p.prompt,
+        &p.reference_answer,
+        &p.source_ref,
+        p.rung,
+        p.stability,
+        p.difficulty,
+        p.reps,
+        p.lapses,
+    )?;
+    let due_at = super::mastery::validate_rfc3339_ts(&p.due_at)?;
+    let created_at = super::mastery::validate_rfc3339_ts(&p.created_at)?;
+    let updated_at = super::mastery::validate_rfc3339_ts(&p.updated_at)?;
+    let last_reviewed_at = match p.last_reviewed_at.as_deref() {
+        Some(raw) => Some(super::mastery::validate_rfc3339_ts(raw)?),
+        None => None,
+    };
+    Ok(MasteryItemPayload {
+        title,
+        prompt,
+        reference_answer,
+        source_ref,
+        rung: p.rung,
+        stability: p.stability,
+        difficulty: p.difficulty,
+        reps: p.reps,
+        lapses: p.lapses,
+        due_at,
+        last_reviewed_at,
+        created_at,
+        updated_at,
+    })
+}
+
 /// Typed payload paired with outer `EntityType` on the wire (never self-tagged).
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum SyncPayload {
     BoardGroup(BoardGroupPayload),
     BoardTemplate(BoardTemplatePayload),
@@ -704,6 +765,7 @@ pub enum SyncPayload {
     Book(BookPayload),
     Note(NotePayload),
     Highlight(HighlightPayload),
+    MasteryItem(MasteryItemPayload),
 }
 
 pub struct SyncCodec;
@@ -726,6 +788,7 @@ impl SyncCodec {
             SyncPayload::Book(p) => serde_json::to_string(p),
             SyncPayload::Note(p) => serde_json::to_string(p),
             SyncPayload::Highlight(p) => serde_json::to_string(p),
+            SyncPayload::MasteryItem(p) => serde_json::to_string(p),
         };
         res.map_err(|_| "Failed to serialize sync payload".to_string())
     }
@@ -777,6 +840,11 @@ impl SyncCodec {
             EntityType::Highlight => serde_json::from_value(value.clone())
                 .map(SyncPayload::Highlight)
                 .map_err(|_| "Invalid highlight sync payload".to_string()),
+            EntityType::MasteryItem => {
+                let raw: MasteryItemPayload = serde_json::from_value(value.clone())
+                    .map_err(|_| "Invalid mastery_item sync payload".to_string())?;
+                validate_mastery_payload(&raw).map(SyncPayload::MasteryItem)
+            }
         }
     }
 
@@ -1268,6 +1336,35 @@ impl SyncCodec {
                     updated_at: Some(updated_at),
                 })))
             }
+
+            EntityType::MasteryItem => conn
+                .query_row(
+                    "SELECT title, prompt, reference_answer, source_ref, rung,
+                            stability, difficulty, reps, lapses, due_at, last_reviewed_at,
+                            created_at, updated_at
+                     FROM mastery_items
+                     WHERE id = ?1 AND deleted_at IS NULL",
+                    params![row_id],
+                    |r| {
+                        Ok(SyncPayload::MasteryItem(MasteryItemPayload {
+                            title: r.get(0)?,
+                            prompt: r.get(1)?,
+                            reference_answer: r.get(2)?,
+                            source_ref: r.get(3)?,
+                            rung: r.get(4)?,
+                            stability: r.get(5)?,
+                            difficulty: r.get(6)?,
+                            reps: r.get(7)?,
+                            lapses: r.get(8)?,
+                            due_at: r.get(9)?,
+                            last_reviewed_at: r.get(10)?,
+                            created_at: r.get(11)?,
+                            updated_at: r.get(12)?,
+                        }))
+                    },
+                )
+                .optional()
+                .map_err(|_| "Failed to encode mastery_item row".to_string()),
         }
     }
 }
@@ -1379,6 +1476,7 @@ pub fn select_sync_meta(
         EntityType::Book => "SELECT sync_id, sync_hlc FROM books WHERE id = ?1",
         EntityType::Note => "SELECT sync_id, sync_hlc FROM notes WHERE id = ?1",
         EntityType::Highlight => "SELECT sync_id, sync_hlc FROM highlights WHERE id = ?1",
+        EntityType::MasteryItem => "SELECT sync_id, sync_hlc FROM mastery_items WHERE id = ?1",
     };
     conn.query_row(sql, params![row_id], |r| Ok((r.get(0)?, r.get(1)?)))
         .optional()
@@ -1430,6 +1528,9 @@ pub fn stamp_sync_meta(
         EntityType::Note => "UPDATE notes SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3",
         EntityType::Highlight => {
             "UPDATE highlights SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
+        }
+        EntityType::MasteryItem => {
+            "UPDATE mastery_items SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
         }
     };
     conn.execute(sql, params![sync_id, hlc, row_id])
@@ -1490,6 +1591,9 @@ pub fn soft_delete_sync_meta(
         }
         EntityType::Highlight => {
             "UPDATE highlights SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
+        }
+        EntityType::MasteryItem => {
+            "UPDATE mastery_items SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
         }
     };
     conn.execute(sql, params![sync_id, hlc, row_id])

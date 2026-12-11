@@ -1,5 +1,6 @@
 import { createContext, useCallback, useContext, useState, type ReactNode } from "react";
 import { X } from "lucide-react";
+import { useOptionalVoxBell } from "@/desk/voxBell";
 
 export type ToastTone = "info" | "success" | "warning" | "error";
 
@@ -40,6 +41,7 @@ function toastToneClass(tone: ToastTone): string {
 
 export function DeskToastProvider({ children }: { children: ReactNode }) {
   const [toasts, setToasts] = useState<DeskToast[]>([]);
+  const voxBell = useOptionalVoxBell();
 
   const dismissToast = useCallback((id: string) => {
     setToasts((current) => current.filter((item) => item.id !== id));
@@ -49,6 +51,16 @@ export function DeskToastProvider({ children }: { children: ReactNode }) {
     (message: string, tone: ToastTone = "info", options?: PushToastOptions): string => {
       const id = crypto.randomUUID();
       const persistent = options?.persistent === true;
+      if (voxBell?.quietMode && tone !== "error" && !persistent) {
+        voxBell.pushBellEvent({
+          id,
+          category: "system",
+          severity: tone === "warning" ? "warn" : "info",
+          title: message,
+          detail: "",
+        });
+        return id;
+      }
       const next: DeskToast = {
         id,
         message,
@@ -73,7 +85,7 @@ export function DeskToastProvider({ children }: { children: ReactNode }) {
       }
       return id;
     },
-    [dismissToast],
+    [dismissToast, voxBell],
   );
 
   return (

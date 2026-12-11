@@ -5,6 +5,9 @@ import type {
   DeskHostEventName,
   DeskHostEvents,
   UpdateProgressPayload,
+  VoxBellCategory,
+  VoxBellEventPayload,
+  VoxBellSeverity,
 } from "./types";
 
 type ListenerMap = {
@@ -27,6 +30,7 @@ export function createInProcessBus() {
     "mcp-approval-requested": new Set(),
     "mcp-listener-error": new Set(),
     "update-progress": new Set(),
+    "vox-bell": new Set(),
   };
 
   function subscribe<K extends DeskHostEventName>(
@@ -114,6 +118,47 @@ export function parseUpdateProgressPayload(raw: unknown): UpdateProgressPayload 
     stage: raw.stage,
     downloaded: raw.downloaded,
     total: raw.total,
+  };
+}
+
+function isVoxBellCategory(value: unknown): value is VoxBellCategory {
+  return (
+    value === "agent" ||
+    value === "mcp" ||
+    value === "focus" ||
+    value === "sync" ||
+    value === "system"
+  );
+}
+
+function isVoxBellSeverity(value: unknown): value is VoxBellSeverity {
+  return value === "info" || value === "warn" || value === "error";
+}
+
+export function parseVoxBellPayload(raw: unknown): VoxBellEventPayload | null {
+  if (!isRecord(raw)) {
+    return null;
+  }
+  if (
+    typeof raw.id !== "string" ||
+    raw.id.trim().length === 0 ||
+    !isVoxBellCategory(raw.category) ||
+    !isVoxBellSeverity(raw.severity) ||
+    typeof raw.title !== "string" ||
+    typeof raw.detail !== "string" ||
+    typeof raw.createdAt !== "string"
+  ) {
+    return null;
+  }
+  const jumpRoute = typeof raw.jumpRoute === "string" && raw.jumpRoute.length > 0 ? raw.jumpRoute : undefined;
+  return {
+    id: raw.id,
+    category: raw.category,
+    severity: raw.severity,
+    title: raw.title,
+    detail: raw.detail,
+    ...(jumpRoute ? { jumpRoute } : {}),
+    createdAt: raw.createdAt,
   };
 }
 

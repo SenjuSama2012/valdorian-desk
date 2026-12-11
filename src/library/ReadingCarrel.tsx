@@ -27,10 +27,16 @@ import {
   useAudiobookPlayer,
   type SleepTimerPreset,
 } from "@/focus/audiobookPlayer";
-import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
+import {
+  DISMISS_PRIORITY,
+  isEditableTarget,
+  useDismissLayer,
+  useHasBlockingModal,
+} from "@/hooks/use-global-shortcuts";
 import {
   errorMessage,
   useDesk,
+  type AudioBookmark,
   type BoardRecord,
   type BookAdlerState,
   type CalibreConfig,
@@ -74,6 +80,13 @@ type ReadingCarrelProps = {
   onDeleteHighlight: (id: number) => Promise<void>;
   onAddNote: (bookId: number, content: string, location: string) => Promise<void>;
   onDeleteNote: (id: number) => Promise<void>;
+  onAddAudioBookmark: (
+    bookId: number,
+    trackIndex: number,
+    positionSeconds: number,
+    label: string,
+  ) => Promise<void>;
+  onDeleteAudioBookmark: (bookId: number, bookmark: AudioBookmark) => Promise<void>;
   onOpenExport: () => void;
   onRelocateBook: () => void;
   onAskAgent: (agentName: "Raphael" | "Luminous", prompt: string) => void;
@@ -98,6 +111,8 @@ export function ReadingCarrel({
   onDeleteHighlight,
   onAddNote,
   onDeleteNote,
+  onAddAudioBookmark,
+  onDeleteAudioBookmark,
   onOpenExport,
   onRelocateBook,
   onAskAgent,
@@ -105,6 +120,7 @@ export function ReadingCarrel({
   const host = useDesk();
   const { pushToast } = useDeskToast();
   const audiobook = useAudiobookPlayer();
+  const hasBlockingModal = useHasBlockingModal();
   const instanceId = useId();
 
   const [isCompact, setIsCompact] = useState<boolean>(() =>
@@ -130,6 +146,27 @@ export function ReadingCarrel({
     window.addEventListener("resize", onResize);
     return () => window.removeEventListener("resize", onResize);
   }, []);
+
+  // Alt+B shortcut to capture an audio bookmark (obeys isEditableTarget & hasBlockingModal)
+  useEffect(() => {
+    if (!activeBook || !adler?.audiobook) return;
+    const bookId = activeBook.id;
+    const bookAudio = adler.audiobook;
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (hasBlockingModal() || isEditableTarget(event.target)) return;
+      if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        const isLoaded = audiobook.activeBookId === bookId;
+        const trackIdx = isLoaded ? audiobook.trackIndex : bookAudio.trackIndex;
+        const pos = isLoaded ? audiobook.currentTime : bookAudio.positionSeconds;
+        const stamp = formatAudioTime(pos);
+        const label = `Track ${trackIdx + 1} · ${stamp}`;
+        void onAddAudioBookmark(bookId, trackIdx, pos, label);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [activeBook, adler?.audiobook, audiobook, hasBlockingModal, onAddAudioBookmark]);
 
   const closeCalibreSettings = useCallback(() => setCalibreSettingsOpen(false), []);
   const closeCompactRail = useCallback(() => setScholarly(false), []);
@@ -667,18 +704,68 @@ export function ReadingCarrel({
 
                   <button
                     type="button"
+                    title="Save timestamped audio bookmark (Alt+B)"
                     onClick={() => {
                       const trackNum = trackIdx + 1;
                       const stamp = formatAudioTime(currentPos);
-                      const label = `🎧 Track ${trackNum} · ${stamp}`;
-                      void onAddNote(activeBook.id, label, `Track ${trackNum} · ${stamp}`);
+                      const label = `Track ${trackNum} · ${stamp}`;
+                      void onAddAudioBookmark(activeBook.id, trackIdx, currentPos, label);
                     }}
                     className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] font-medium hover:bg-accent"
                   >
                     <Headphones size={11} aria-hidden="true" />
                     Capture Audio Moment
+                    <kbd className="hidden rounded bg-muted px-1 text-[9px] text-muted-foreground sm:inline">
+                      Alt+B
+                    </kbd>
                   </button>
                 </div>
+
+                {bookAudio.audioBookmarks && bookAudio.audioBookmarks.length > 0 ? (
+                  <div className="flex w-full flex-wrap items-center gap-1 border-t border-border/60 pt-1.5">
+                    <span className="text-[10px] font-medium text-muted-foreground">Bookmarks:</span>
+                    {bookAudio.audioBookmarks.map((bm) => (
+                      <span
+                        key={bm.id}
+                        className="inline-flex items-center gap-1 rounded-full border border-border bg-background px-2 py-0.5 text-[10px]"
+                      >
+                        <button
+                          type="button"
+                          title={`Jump to ${bm.label}`}
+                          onClick={() => {
+                            if (isLoaded && audiobook.trackIndex === bm.trackIndex) {
+                              audiobook.seek(bm.positionSeconds);
+                              if (!audiobook.playing) audiobook.play();
+                            } else {
+                              audiobook.loadAndPlay(
+                                activeBook.id,
+                                activeBook.title,
+                                {
+                                  ...bookAudio,
+                                  trackIndex: bm.trackIndex,
+                                  positionSeconds: bm.positionSeconds,
+                                },
+                                { autoplay: true, trackIndex: bm.trackIndex },
+                              );
+                            }
+                          }}
+                          className="font-mono text-primary hover:underline"
+                        >
+                          [{formatAudioTime(bm.positionSeconds)}]
+                          {tracks.length > 1 ? ` T${bm.trackIndex + 1}` : ""}
+                        </button>
+                        <button
+                          type="button"
+                          aria-label={`Delete bookmark ${bm.label}`}
+                          onClick={() => void onDeleteAudioBookmark(activeBook.id, bm)}
+                          className="rounded-full p-0.5 text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+                        >
+                          <X size={9} aria-hidden="true" />
+                        </button>
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
               </>
             );
           })()}

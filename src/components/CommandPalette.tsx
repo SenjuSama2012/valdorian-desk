@@ -1,0 +1,651 @@
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import {
+  BookOpen,
+  Bot,
+  Calendar as CalendarIcon,
+  Command,
+  FileText,
+  Kanban,
+  Plus,
+  Search,
+  Sparkles,
+  X,
+} from "lucide-react";
+import { useNavigate } from "react-router";
+import { useDeskToast } from "@/components/ui/toast";
+import { errorMessage, useDesk } from "@/desk";
+import { useCommandUndo } from "@/desk/commandUndo";
+import { executeQuickCapture, parseQuickCapture } from "@/desk/quickCapture";
+import { useVoxBell } from "@/desk/voxBell";
+import {
+  listWorkspaceModes,
+  setPendingWorkspaceModeAction,
+  type WorkspaceModePreset,
+} from "@/desk/workspaceModes";
+import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
+import { isProceduralAmbientId, useAmbientSound } from "@/focus/ambientAudio";
+import { useFocusTimerControls } from "@/focus/focusTimer";
+import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
+
+type CommandPaletteProps = {
+  open: boolean;
+  onClose: () => void;
+  onOpenAgentDrawer: (prompt?: string, options?: { preferredAgentName?: string }) => void;
+  onLockNow?: () => void;
+};
+
+type PaletteItem = {
+  id: string;
+  kind: "action" | "card" | "note" | "draft" | "book" | "calendar" | "agent";
+  title: string;
+  subtitle: string;
+  searchText: string;
+  run: () => void | Promise<void>;
+};
+
+function fuzzyScore(haystack: string, needle: string): number {
+  const h = haystack.toLowerCase();
+  const n = needle.toLowerCase().trim();
+  if (!n) {
+    return 1;
+  }
+  const idx = h.indexOf(n);
+  if (idx >= 0) {
+    return 100 - Math.min(idx, 50);
+  }
+  let pos = 0;
+  let score = 0;
+  for (let i = 0; i < n.length; i += 1) {
+    const ch = n[i];
+    if (!ch) continue;
+    const found = h.indexOf(ch, pos);
+    if (found < 0) {
+      return 0;
+    }
+    score += found === pos ? 4 : 1;
+    pos = found + 1;
+  }
+  return score;
+}
+
+export function CommandPalette({
+  open,
+  onClose,
+  onOpenAgentDrawer,
+  onLockNow,
+}: CommandPaletteProps) {
+  const desk = useDesk();
+  const navigate = useNavigate();
+  const { pushToast } = useDeskToast();
+  const focusTimer = useFocusTimerControls();
+  const ambient = useAmbientSound();
+  const voxBell = useVoxBell();
+  const { registerUndo } = useCommandUndo();
+
+  const [query, setQuery] = useState("");
+  const [selectedIndex, setSelectedIndex] = useState(0);
+  const [loading, setLoading] = useState(false);
+  const [submitting, setSubmitting] = useState(false);
+  const [indexedItems, setIndexedItems] = useState<PaletteItem[]>([]);
+
+  const inputRef = useRef<HTMLInputElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  useDismissLayer("command-palette", DISMISS_PRIORITY.blockingModal, open, onClose, {
+    occludesWebview: true,
+  });
+
+  const activateWorkspaceMode = useCallback(
+    (mode: WorkspaceModePreset) => {
+      onClose();
+      void navigate(mode.route);
+      if (mode.enableQuietMode) {
+        voxBell.setQuietMode(true);
+      }
+      if (mode.openAgentDrawer) {
+        onOpenAgentDrawer();
+      }
+      if (mode.ambientLoop) {
+        const loopKey = mode.ambientLoop.toLowerCase();
+        if (isProceduralAmbientId(loopKey) && !ambient.layers[loopKey]?.active) {
+          ambient.toggleLayer(loopKey);
+        } else {
+          const match = ambient.customLoops.find((loop) =>
+            loop.label.toLowerCase().includes(loopKey),
+          );
+          if (match) {
+            const customId = `custom:${match.filename}`;
+            if (!ambient.layers[customId]?.active) {
+              ambient.toggleLayer(customId);
+            }
+          }
+        }
+      }
+      if (mode.openResearchBrowser) {
+        const detail = { action: "open-research-browser" as const, modeId: mode.id };
+        setPendingWorkspaceModeAction(detail);
+        window.setTimeout(() => {
+          window.dispatchEvent(
+            new CustomEvent("valdorian:workspace-mode-action", { detail }),
+          );
+        }, 80);
+      }
+      pushToast(`Workspace mode: ${mode.name}`, "info");
+    },
+    [ambient, navigate, onClose, onOpenAgentDrawer, pushToast, voxBell],
+  );
+
+  const slashActions = useMemo<PaletteItem[]>(() => {
+    const modes = listWorkspaceModes();
+    const base: PaletteItem[] = [
+      {
+        id: "act-focus-25",
+        kind: "action",
+        title: "> start 25m focus",
+        subtitle: "Start a 25-minute Focus Vigil countdown",
+        searchText: "start 25m focus timer vigil pomodoro",
+        run: () => {
+          focusTimer.startMinutes(25);
+          onClose();
+          void navigate("/focus");
+        },
+      },
+      {
+        id: "act-teach-back",
+        kind: "action",
+        title: "> teach back",
+        subtitle: "Open Feynman Teach-Back Arena in Lyceum",
+        searchText: "teach back feynman lyceum arena",
+        run: () => {
+          onClose();
+          void navigate("/lyceum");
+          window.setTimeout(() => {
+            window.dispatchEvent(new CustomEvent("valdorian:open-teach-back"));
+          }, 50);
+        },
+      },
+      {
+        id: "act-weekly-digest",
+        kind: "action",
+        title: "> weekly digest",
+        subtitle: "Open Weekly Synthesis Digest in Focus",
+        searchText: "weekly digest synthesis summary focus",
+        run: () => {
+          onClose();
+          void navigate("/focus");
+          window.setTimeout(() => {
+            window.dispatchEvent(new CustomEvent("valdorian:open-weekly-digest"));
+          }, 50);
+        },
+      },
+      {
+        id: "act-mastery-drill",
+        kind: "action",
+        title: "> mastery drill",
+        subtitle: "Launch 5-Min Interleaved FSRS Mastery Drill",
+        searchText: "mastery drill fsrs ladder review",
+        run: () => {
+          onClose();
+          window.dispatchEvent(new CustomEvent("valdorian:open-mastery-drill"));
+        },
+      },
+    ];
+
+    if (onLockNow) {
+      base.push({
+        id: "act-lock-desk",
+        kind: "action",
+        title: "> lock desk",
+        subtitle: "Lock Valdorian Desk immediately",
+        searchText: "lock desk security passphrase",
+        run: () => {
+          onClose();
+          onLockNow();
+        },
+      });
+    }
+
+    for (const mode of modes) {
+      base.push({
+        id: `act-mode-${mode.id}`,
+        kind: "action",
+        title: `> mode: ${mode.name.toLowerCase()}`,
+        subtitle: mode.description || `Switch to ${mode.name} (${mode.route})`,
+        searchText: `mode ${mode.id} ${mode.name} ${mode.description}`,
+        run: () => activateWorkspaceMode(mode),
+      });
+    }
+
+    return base;
+  }, [activateWorkspaceMode, focusTimer, navigate, onClose, onLockNow]);
+
+  useEffect(() => {
+    if (open) {
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      setQuery("");
+      setSelectedIndex(0);
+      window.setTimeout(() => inputRef.current?.focus(), 0);
+    } else if (previousFocusRef.current) {
+      previousFocusRef.current.focus();
+      previousFocusRef.current = null;
+    }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    let cancelled = false;
+    setLoading(true);
+
+    void (async () => {
+      const items: PaletteItem[] = [];
+      const [boardsRes, draftsRes, booksRes, calRes, agentsRes, vaultsRes] =
+        await Promise.allSettled([
+          desk.listBoards(),
+          desk.listDrafts(),
+          desk.listBooks(),
+          desk.listCalendarEvents(),
+          desk.listAgents(),
+          desk.vaultListMounted(),
+        ]);
+
+      if (cancelled) return;
+
+      if (boardsRes.status === "fulfilled") {
+        const boardCardResults = await Promise.allSettled(
+          boardsRes.value.slice(0, 12).map(async (b) => ({
+            board: b,
+            cards: await desk.listBoardCards(b.id),
+          })),
+        );
+        for (const res of boardCardResults) {
+          if (res.status !== "fulfilled") continue;
+          const { board, cards } = res.value;
+          for (const card of cards) {
+            if (card.archived_at) continue;
+            items.push({
+              id: `card-${card.id}`,
+              kind: "card",
+              title: card.title,
+              subtitle: `${board.name} · ${card.lane} · #${card.id}`,
+              searchText: `${card.title} ${board.name} ${card.lane} #${card.id} ${card.description ?? ""}`,
+              run: () => {
+                onClose();
+                void navigate(`/boards?board=${board.id}&card=${card.id}`);
+              },
+            });
+          }
+        }
+      }
+
+      if (draftsRes.status === "fulfilled") {
+        for (const draft of draftsRes.value.slice(0, 80)) {
+          items.push({
+            id: `draft-${draft.id}`,
+            kind: "draft",
+            title: draft.title || "Untitled Draft",
+            subtitle: `Lyceum Draft${draft.folder ? ` · ${draft.folder}` : ""}`,
+            searchText: `${draft.title} ${draft.folder} ${draft.tags.join(" ")}`,
+            run: () => {
+              onClose();
+              void navigate("/lyceum");
+            },
+          });
+        }
+      }
+
+      if (vaultsRes.status === "fulfilled") {
+        const vaultFileResults = await Promise.allSettled(
+          vaultsRes.value.slice(0, 4).map(async (v) => ({
+            vault: v,
+            files: await desk.vaultListFiles(v.id),
+          })),
+        );
+        for (const res of vaultFileResults) {
+          if (res.status !== "fulfilled") continue;
+          const { vault, files } = res.value;
+          for (const file of files.slice(0, 120)) {
+            items.push({
+              id: `vault-${vault.id}-${file.rel_path}`,
+              kind: "note",
+              title: file.title || file.rel_path,
+              subtitle: `${vault.name} · ${file.rel_path}`,
+              searchText: `${file.title} ${file.rel_path} ${vault.name}`,
+              run: () => {
+                onClose();
+                void navigate(
+                  `/lyceum?note=${encodeURIComponent(file.rel_path)}&vault=${encodeURIComponent(vault.id)}`,
+                );
+              },
+            });
+          }
+        }
+      }
+
+      if (booksRes.status === "fulfilled") {
+        for (const book of booksRes.value.slice(0, 120)) {
+          items.push({
+            id: `book-${book.id}`,
+            kind: "book",
+            title: book.title,
+            subtitle: `Library · ${book.author || "Unknown Author"}`,
+            searchText: `${book.title} ${book.author} ${book.status}`,
+            run: () => {
+              onClose();
+              void navigate(`/library?book=${book.id}`);
+            },
+          });
+        }
+      }
+
+      if (calRes.status === "fulfilled") {
+        for (const ev of calRes.value.slice(0, 80)) {
+          items.push({
+            id: `cal-${ev.id}`,
+            kind: "calendar",
+            title: ev.text,
+            subtitle: `Calendar · ${ev.day}${ev.at_time ? ` ${ev.at_time}` : ""}`,
+            searchText: `${ev.text} ${ev.day} ${ev.at_time ?? ""}`,
+            run: () => {
+              onClose();
+              void navigate("/calendar");
+            },
+          });
+        }
+      }
+
+      if (agentsRes.status === "fulfilled") {
+        for (const agent of agentsRes.value) {
+          items.push({
+            id: `agent-${agent.id}`,
+            kind: "agent",
+            title: agent.name,
+            subtitle: `Hermes Agent · ${agent.role || agent.model || "Conclave"}`,
+            searchText: `${agent.name} ${agent.role} ${agent.model ?? ""}`,
+            run: () => {
+              onClose();
+              onOpenAgentDrawer(undefined, { preferredAgentName: agent.name });
+            },
+          });
+        }
+      }
+
+      if (!cancelled) {
+        setIndexedItems(items);
+        setLoading(false);
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [desk, navigate, onClose, onOpenAgentDrawer, open]);
+
+  const trimmed = query.trim();
+  const isCaptureMode = trimmed.startsWith("+");
+  const isActionMode = trimmed.startsWith(">");
+  const parsedCapture = useMemo(
+    () => (isCaptureMode ? parseQuickCapture(trimmed) : null),
+    [isCaptureMode, trimmed],
+  );
+
+  const visibleItems = useMemo(() => {
+    if (isCaptureMode) {
+      return [];
+    }
+    if (isActionMode) {
+      const actionQuery = trimmed.slice(1).trim();
+      return slashActions
+        .map((item) => ({ item, score: fuzzyScore(item.searchText, actionQuery) }))
+        .filter((entry) => entry.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .map((entry) => entry.item);
+    }
+    if (!trimmed) {
+      return [...slashActions.slice(0, 6), ...indexedItems.slice(0, 12)];
+    }
+    const pool = [...slashActions, ...indexedItems];
+    return pool
+      .map((item) => ({ item, score: fuzzyScore(`${item.title} ${item.searchText}`, trimmed) }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 24)
+      .map((entry) => entry.item);
+  }, [indexedItems, isActionMode, isCaptureMode, slashActions, trimmed]);
+
+  const clampedIndex =
+    visibleItems.length > 0 ? Math.min(selectedIndex, visibleItems.length - 1) : 0;
+
+  const submitQuickCapture = useCallback(async () => {
+    if (!parsedCapture || !parsedCapture.title || submitting) {
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const result = await executeQuickCapture(desk, parsedCapture);
+      onClose();
+      if (result.kind === "card") {
+        registerUndo({
+          label: `Added card "${result.card.title}"`,
+          undo: async () => {
+            await desk.deleteBoardCard(result.card.id);
+          },
+        });
+        pushToast(`Captured card "${result.card.title}"`, "success", {
+          actionLabel: "Open",
+          onAction: () => {
+            void navigate(result.jumpRoute);
+          },
+        });
+      } else {
+        pushToast(`Added calendar note for ${result.date}`, "success", {
+          actionLabel: "Calendar",
+          onAction: () => {
+            void navigate(result.jumpRoute);
+          },
+        });
+      }
+    } catch (err: unknown) {
+      pushToast(sanitizeDiagnosticsText(errorMessage(err)), "error");
+    } finally {
+      setSubmitting(false);
+    }
+  }, [desk, navigate, onClose, parsedCapture, pushToast, registerUndo, submitting]);
+
+  if (!open) {
+    return null;
+  }
+
+  function iconForKind(kind: PaletteItem["kind"]) {
+    switch (kind) {
+      case "action":
+        return <Sparkles size={14} className="text-primary" aria-hidden="true" />;
+      case "card":
+        return <Kanban size={14} className="text-sky-500" aria-hidden="true" />;
+      case "note":
+      case "draft":
+        return <FileText size={14} className="text-amber-500" aria-hidden="true" />;
+      case "book":
+        return <BookOpen size={14} className="text-emerald-500" aria-hidden="true" />;
+      case "calendar":
+        return <CalendarIcon size={14} className="text-violet-500" aria-hidden="true" />;
+      case "agent":
+        return <Bot size={14} className="text-rose-500" aria-hidden="true" />;
+    }
+  }
+
+  return (
+    <div
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/55 px-4 pt-[12vh] backdrop-blur-xs"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose();
+        }
+      }}
+    >
+      <div
+        role="dialog"
+        aria-modal="true"
+        aria-label="Global Command Palette"
+        className="w-full max-w-2xl overflow-hidden rounded-[var(--desk-radius)] border border-border bg-popover text-popover-foreground shadow-2xl"
+      >
+        <div className="flex items-center gap-2 border-b border-border px-3.5 py-2.5">
+          {isCaptureMode ? (
+            <Plus size={16} className="shrink-0 text-primary" aria-hidden="true" />
+          ) : isActionMode ? (
+            <Command size={16} className="shrink-0 text-primary" aria-hidden="true" />
+          ) : (
+            <Search size={16} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+          )}
+          <input
+            ref={inputRef}
+            type="text"
+            value={query}
+            onChange={(event) => {
+              setQuery(event.target.value);
+              setSelectedIndex(0);
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "ArrowDown") {
+                event.preventDefault();
+                setSelectedIndex((prev) =>
+                  visibleItems.length === 0 ? 0 : (prev + 1) % visibleItems.length,
+                );
+              } else if (event.key === "ArrowUp") {
+                event.preventDefault();
+                setSelectedIndex((prev) =>
+                  visibleItems.length === 0
+                    ? 0
+                    : (prev - 1 + visibleItems.length) % visibleItems.length,
+                );
+              } else if (event.key === "Enter") {
+                event.preventDefault();
+                if (isCaptureMode) {
+                  void submitQuickCapture();
+                } else {
+                  const active = visibleItems[clampedIndex];
+                  if (active) {
+                    void active.run();
+                  }
+                }
+              }
+            }}
+            placeholder='Search cards, notes, books, agents · ">" actions · "+ " quick-capture'
+            className="w-full bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
+          />
+          <button
+            type="button"
+            onClick={onClose}
+            aria-label="Close command palette"
+            className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+          >
+            <X size={15} aria-hidden="true" />
+          </button>
+        </div>
+
+        {isCaptureMode && parsedCapture ? (
+          <div className="p-4 text-xs">
+            <div className="flex items-center justify-between gap-2">
+              <span className="font-semibold text-foreground">
+                {parsedCapture.kind === "calendar"
+                  ? "Quick-Capture -> Calendar Note"
+                  : "Quick-Capture -> Board Card"}
+              </span>
+              <span className="text-[11px] text-muted-foreground">Press Enter to save</span>
+            </div>
+            <p className="mt-2 rounded border border-border/70 bg-muted/40 px-2.5 py-2 text-sm text-foreground">
+              {parsedCapture.title || (
+                <span className="text-muted-foreground">
+                  Type a title (e.g. + Review axioms tomorrow 2pm #p1 @frey)
+                </span>
+              )}
+            </p>
+            <div className="mt-2.5 flex flex-wrap gap-1.5">
+              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+                {parsedCapture.kind === "calendar" ? "Calendar" : "Board Card"}
+              </span>
+              {parsedCapture.date ? (
+                <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] text-sky-700 dark:text-sky-300">
+                  Date: {parsedCapture.date}
+                </span>
+              ) : null}
+              {parsedCapture.time ? (
+                <span className="rounded-full bg-violet-500/15 px-2 py-0.5 text-[11px] text-violet-700 dark:text-violet-300">
+                  Time: {parsedCapture.time}
+                </span>
+              ) : null}
+              {parsedCapture.priority ? (
+                <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-700 dark:text-amber-300">
+                  Priority: P{parsedCapture.priority}
+                </span>
+              ) : null}
+              {parsedCapture.assignee ? (
+                <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] text-emerald-700 dark:text-emerald-300">
+                  @{parsedCapture.assignee}
+                </span>
+              ) : null}
+            </div>
+            <div className="mt-3 flex justify-end">
+              <button
+                type="button"
+                disabled={!parsedCapture.title || submitting}
+                onClick={() => void submitQuickCapture()}
+                className="rounded-[calc(var(--desk-radius)*0.7)] bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
+              >
+                {submitting ? "Capturing..." : "Capture"}
+              </button>
+            </div>
+          </div>
+        ) : (
+          <div className="max-h-80 overflow-y-auto p-1.5">
+            {loading && indexedItems.length === 0 ? (
+              <p className="px-3 py-4 text-center text-xs text-muted-foreground">
+                Indexing desk...
+              </p>
+            ) : visibleItems.length === 0 ? (
+              <p className="px-3 py-4 text-center text-xs text-muted-foreground">
+                No matches. Prefix with <kbd className="rounded bg-muted px-1">+</kbd> to
+                quick-capture or <kbd className="rounded bg-muted px-1">&gt;</kbd> for actions.
+              </p>
+            ) : (
+              <ul role="listbox" aria-label="Command palette results" className="flex flex-col gap-0.5">
+                {visibleItems.map((item, idx) => {
+                  const active = idx === clampedIndex;
+                  return (
+                    <li key={item.id} role="option" aria-selected={active}>
+                      <button
+                        type="button"
+                        onMouseEnter={() => setSelectedIndex(idx)}
+                        onClick={() => void item.run()}
+                        className={`flex w-full items-center gap-2.5 rounded-[calc(var(--desk-radius)*0.6)] px-2.5 py-2 text-left text-xs transition-colors ${
+                          active
+                            ? "bg-accent text-accent-foreground"
+                            : "text-foreground hover:bg-accent/50"
+                        }`}
+                      >
+                        {iconForKind(item.kind)}
+                        <span className="min-w-0 flex-1 truncate font-medium">{item.title}</span>
+                        <span className="max-w-[45%] shrink-0 truncate text-[11px] text-muted-foreground">
+                          {item.subtitle}
+                        </span>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+          </div>
+        )}
+
+        <div className="flex items-center justify-between border-t border-border/70 bg-muted/30 px-3.5 py-1.5 text-[10px] text-muted-foreground">
+          <span>↑↓ navigate · Enter open · Esc close</span>
+          <span>
+            <code>&gt;</code> actions · <code>+</code> quick-capture · <code>?</code> shortcuts
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}

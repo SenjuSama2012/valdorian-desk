@@ -92,18 +92,43 @@ export function useLyceumVaultSync({
     };
   }, [desk, leftTab, activeVaultId, vaults, searchQuery]);
 
-  // Vault-wide backlink search for active vault note
+  // Vault-wide backlink search for active vault note (by title and by relPath)
   useEffect(() => {
-    if (!activeBuffer || activeBuffer.ref.kind !== "vault" || activeBuffer.title.trim().length < 2) {
+    if (!activeBuffer || activeBuffer.ref.kind !== "vault") {
+      setVaultBacklinkHits([]);
+      return;
+    }
+    const cleanTitle = activeBuffer.title.trim();
+    const { vaultId, relPath } = activeBuffer.ref;
+    if (cleanTitle.length < 2 && relPath.length === 0) {
       setVaultBacklinkHits([]);
       return;
     }
     let cancelled = false;
-    const { vaultId, relPath } = activeBuffer.ref;
-    void desk
-      .vaultSearchFiles(vaultId, activeBuffer.title.trim(), 30)
-      .then((hits) => {
-        if (!cancelled) setVaultBacklinkHits(hits.filter((h) => h.rel_path !== relPath));
+    const queries: Promise<VaultSearchHit[]>[] = [];
+    if (cleanTitle.length >= 2) {
+      queries.push(desk.vaultSearchFiles(vaultId, cleanTitle, 200).catch(() => []));
+    }
+    if (relPath.length > 0) {
+      queries.push(desk.vaultSearchFiles(vaultId, relPath, 200).catch(() => []));
+    }
+    void Promise.all(queries)
+      .then((batches) => {
+        if (cancelled) return;
+        const seen = new Set<string>();
+        const merged: VaultSearchHit[] = [];
+        for (const batch of batches) {
+          for (const hit of batch) {
+            if (hit.rel_path === relPath) continue;
+            const dedupeKey = `${hit.rel_path}:${hit.line}`;
+            if (seen.has(dedupeKey)) continue;
+            seen.add(dedupeKey);
+            merged.push(hit);
+            if (merged.length >= 200) break;
+          }
+          if (merged.length >= 200) break;
+        }
+        setVaultBacklinkHits(merged);
       })
       .catch(() => {
         if (!cancelled) setVaultBacklinkHits([]);

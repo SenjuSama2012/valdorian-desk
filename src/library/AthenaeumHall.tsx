@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   BookOpen,
   Download,
@@ -9,6 +9,7 @@ import {
   Hash,
   Headphones,
   ImagePlus,
+  Loader2,
   Pencil,
   Pin,
   PinOff,
@@ -16,15 +17,22 @@ import {
   Plus,
   Search,
   Sparkles,
+  Square,
   Trash2,
 } from "lucide-react";
 import { useNavigate } from "react-router";
+import { DeskContextMenuWrapper, type DeskContextAction } from "@/components/ui/context-menu";
 import { useDeskToast } from "@/components/ui/toast";
+import { useOpenAgentDrawer } from "@/conclave/deskScope";
+import { formatEntityLink } from "@/desk/entityLinks";
+import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
+import { Markdown } from "@/markdown";
 import {
   useDesk,
   errorMessage,
   normalizeSafeHttpUrl,
   type AdlerLevel,
+  type AgentSummary,
   type BookAdlerState,
   type BookGenre,
   type LibrarySearchResult,
@@ -33,6 +41,7 @@ import {
   type ReaderHighlight,
   type ReaderNote,
 } from "../desk";
+import { buildSyntopicalRoundtablePrompt } from "./adlerCoach";
 import { FactionCorners, isCustodesSkin } from "../faction/FactionSeam";
 import { formatAudioTime, useAudiobookPlayer } from "../focus/audiobookPlayer";
 import { useLook } from "../look";
@@ -123,7 +132,45 @@ export function AthenaeumHall({
   const custodes = isCustodesSkin(paint);
   const navigate = useNavigate();
   const { pushToast } = useDeskToast();
+  const openAgentDrawer = useOpenAgentDrawer();
   const audiobook = useAudiobookPlayer();
+
+  function bookContextActions(book: ReaderBook): DeskContextAction[] {
+    const deskLink = formatEntityLink({ kind: "book", id: book.id });
+    return [
+      {
+        id: "copy-link",
+        label: "Copy Desk Link",
+        onSelect: () => {
+          void navigator.clipboard?.writeText(deskLink);
+          pushToast(`Copied ${deskLink}`, "info");
+        },
+      },
+      {
+        id: "pin-focus",
+        label: "Pin to Focus",
+        onSelect: () => {
+          void desk
+            .addFocusLine(
+              `Read: ${book.title}${book.author ? ` (${book.author})` : ""} ${deskLink}`,
+            )
+            .then(
+              () => pushToast(`Pinned "${book.title}" to Focus.`, "success"),
+              (err: unknown) => pushToast(errorMessage(err), "error"),
+            );
+        },
+      },
+      {
+        id: "send-hermes",
+        label: "Send to Hermes",
+        onSelect: () => {
+          openAgentDrawer(
+            `Help me with book ${deskLink} ("${book.title}"${book.author ? ` by ${book.author}` : ""}).`,
+          );
+        },
+      },
+    ];
+  }
 
   const [hallTab, setHallTab] = useState<HallTab>("shelf");
   const [filter, setFilter] = useState<ShelfFilter>("all");
@@ -148,6 +195,91 @@ export function AthenaeumHall({
   const [allHighlights, setAllHighlights] = useState<Record<number, ReaderHighlight[]>>({});
   const [allNotes, setAllNotes] = useState<Record<number, ReaderNote[]>>({});
   const [selectedTopic, setSelectedTopic] = useState<string | null>(null);
+
+  // Citation-Only Syntopical Roundtable state
+  const [agents, setAgents] = useState<AgentSummary[]>([]);
+  const [roundtableAgentId, setRoundtableAgentId] = useState<number | null>(null);
+  const [roundtableState, setRoundtableState] = useState<{
+    topic: string;
+    turnId: string;
+    content: string;
+    streaming: boolean;
+    error: string | null;
+  } | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    void desk
+      .listAgents()
+      .then((list) => {
+        if (cancelled) return;
+        setAgents(list);
+        setRoundtableAgentId((prev) =>
+          prev !== null && list.some((a) => a.id === prev) ? prev : (list[0]?.id ?? null),
+        );
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [desk]);
+
+  async function runCitationOnlyRoundtable() {
+    if (!activeTopicGroup) return;
+    const agent = agents.find((a) => a.id === roundtableAgentId) ?? agents[0];
+    if (!agent) {
+      pushToast("No Hermes agent configured for Syntopical Roundtable.", "error");
+      return;
+    }
+    const built = buildSyntopicalRoundtablePrompt(activeTopicGroup);
+    const turnId = `syntopical-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const sessionId = `syntopical-rt-${Date.now()}`;
+    setRoundtableState({
+      topic: activeTopicGroup.topic,
+      turnId,
+      content: "",
+      streaming: true,
+      error: null,
+    });
+    try {
+      await desk.streamCouncilTurn(
+        turnId,
+        sessionId,
+        agent.id,
+        built.roleLens,
+        built.prompt,
+        (ev) => {
+          if (ev.turn_id !== turnId) return;
+          if (ev.kind === "delta" && ev.text) {
+            setRoundtableState((prev) =>
+              prev && prev.turnId === turnId
+                ? { ...prev, content: `${prev.content}${ev.text}` }
+                : prev,
+            );
+          } else if (ev.kind === "error") {
+            setRoundtableState((prev) =>
+              prev && prev.turnId === turnId
+                ? { ...prev, streaming: false, error: sanitizeDiagnosticsText(ev.text || "Stream error") }
+                : prev,
+            );
+          } else if (ev.kind === "done") {
+            setRoundtableState((prev) =>
+              prev && prev.turnId === turnId ? { ...prev, streaming: false } : prev,
+            );
+          }
+        },
+      );
+      setRoundtableState((prev) =>
+        prev && prev.turnId === turnId ? { ...prev, streaming: false } : prev,
+      );
+    } catch (err: unknown) {
+      setRoundtableState((prev) =>
+        prev && prev.turnId === turnId
+          ? { ...prev, streaming: false, error: sanitizeDiagnosticsText(errorMessage(err)) }
+          : prev,
+      );
+    }
+  }
 
   const activeDeskBooks = useMemo(
     () => selectActiveDeskBooks(books, adlerByBook, 5),
@@ -432,30 +564,117 @@ export function AthenaeumHall({
                       {activeTopicGroup.bookCount} book(s) · {activeTopicGroup.entries.length} passage(s) — quote-backed, no forced verdict.
                     </p>
                   </div>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      const md = compileSyntopicalTopicMarkdown(activeTopicGroup);
-                      void desk
-                        .saveDraftMeta(
-                          null,
-                          `Syntopical: #${activeTopicGroup.topic}`,
-                          md,
-                          "Syntopical",
-                          [activeTopicGroup.topic, "syntopical"],
-                        )
-                        .then((created) => {
-                          pushToast(`Exported #${activeTopicGroup.topic} to Lyceum.`, "success");
-                          void navigate(`/lyceum?draft=${created.id}`);
-                        })
-                        .catch((err: unknown) => pushToast(errorMessage(err), "error"));
-                    }}
-                    className="inline-flex items-center gap-1.5 rounded bg-primary px-3 py-1.5 font-medium text-primary-foreground hover:opacity-90"
-                  >
-                    <FileText size={13} aria-hidden="true" />
-                    Export Syntopical Draft to Lyceum
-                  </button>
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {agents.length > 0 ? (
+                      <select
+                        aria-label="Roundtable Hermes agent"
+                        value={roundtableAgentId ?? ""}
+                        onChange={(e) => {
+                          const n = Number(e.target.value);
+                          if (Number.isInteger(n) && n > 0) setRoundtableAgentId(n);
+                        }}
+                        className="rounded border border-border bg-background px-2 py-1.5 text-[11px]"
+                      >
+                        {agents.map((a) => (
+                          <option key={a.id} value={a.id}>
+                            {a.name}
+                          </option>
+                        ))}
+                      </select>
+                    ) : null}
+                    {roundtableState?.streaming ? (
+                      <button
+                        type="button"
+                        onClick={() => {
+                          void desk.cancelAgentTurn(roundtableState.turnId).catch(() => undefined);
+                          setRoundtableState((prev) => (prev ? { ...prev, streaming: false } : null));
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded border border-destructive/40 bg-destructive/10 px-3 py-1.5 font-medium text-destructive hover:bg-destructive/20"
+                      >
+                        <Square size={12} aria-hidden="true" />
+                        Stop Roundtable
+                      </button>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={agents.length === 0 || activeTopicGroup.entries.length === 0}
+                        onClick={() => void runCitationOnlyRoundtable()}
+                        className="inline-flex items-center gap-1.5 rounded border border-primary/50 bg-primary/10 px-3 py-1.5 font-medium text-primary hover:bg-primary/20 disabled:opacity-40"
+                      >
+                        <Sparkles size={13} aria-hidden="true" />
+                        Run Citation-Only Roundtable
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const md = compileSyntopicalTopicMarkdown(activeTopicGroup);
+                        void desk
+                          .saveDraftMeta(
+                            null,
+                            `Syntopical: #${activeTopicGroup.topic}`,
+                            md,
+                            "Syntopical",
+                            [activeTopicGroup.topic, "syntopical"],
+                          )
+                          .then((created) => {
+                            pushToast(`Exported #${activeTopicGroup.topic} to Lyceum.`, "success");
+                            void navigate(`/lyceum?draft=${created.id}`);
+                          })
+                          .catch((err: unknown) => pushToast(errorMessage(err), "error"));
+                      }}
+                      className="inline-flex items-center gap-1.5 rounded bg-primary px-3 py-1.5 font-medium text-primary-foreground hover:opacity-90"
+                    >
+                      <FileText size={13} aria-hidden="true" />
+                      Export Syntopical Draft to Lyceum
+                    </button>
+                  </div>
                 </div>
+
+                {roundtableState && roundtableState.topic === activeTopicGroup.topic ? (
+                  <div className="space-y-2 rounded-md border border-primary/40 bg-card p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-foreground">
+                        Citation-Only Roundtable — #{roundtableState.topic}
+                      </span>
+                      {!roundtableState.streaming && roundtableState.content ? (
+                        <button
+                          type="button"
+                          onClick={() => {
+                            const md = `# Syntopical Roundtable: #${roundtableState.topic}\n\n${roundtableState.content}\n\n---\n\n${compileSyntopicalTopicMarkdown(activeTopicGroup)}`;
+                            void desk
+                              .saveDraftMeta(
+                                null,
+                                `Roundtable: #${roundtableState.topic}`,
+                                md,
+                                "Syntopical",
+                                [roundtableState.topic, "syntopical", "roundtable"],
+                              )
+                              .then((created) => {
+                                pushToast("Saved Roundtable to Lyceum.", "success");
+                                void navigate(`/lyceum?draft=${created.id}`);
+                              })
+                              .catch((err: unknown) => pushToast(sanitizeDiagnosticsText(errorMessage(err)), "error"));
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 text-[11px] hover:bg-accent"
+                        >
+                          <FileText size={11} aria-hidden="true" />
+                          Save to Lyceum
+                        </button>
+                      ) : null}
+                    </div>
+                    {roundtableState.streaming && !roundtableState.content ? (
+                      <div className="flex items-center gap-1.5 text-muted-foreground">
+                        <Loader2 size={12} className="animate-spin" aria-hidden="true" />
+                        <span>Synthesizing strictly from your {activeTopicGroup.entries.length} extracted passage(s)…</span>
+                      </div>
+                    ) : null}
+                    {roundtableState.error ? (
+                      <p className="text-destructive">{roundtableState.error}</p>
+                    ) : null}
+                    {roundtableState.content ? <Markdown source={roundtableState.content} /> : null}
+                  </div>
+                ) : null}
 
                 <div className="grid gap-3 md:grid-cols-2">
                   {activeTopicGroup.entries.map((entry) => (
@@ -508,16 +727,16 @@ export function AthenaeumHall({
                     ] as const;
                     const active = book.id === selectedBookId;
                     return (
-                      <div
-                        key={book.id}
-                        title="Double-click to open in Reading Carrel"
-                        onDoubleClick={() => onOpenCarrel(book.id)}
-                        className={`relative flex flex-col justify-between gap-2 rounded-lg border p-3 text-xs transition-colors ${
-                          active
-                            ? "border-primary bg-card shadow-sm"
-                            : "border-border bg-card/75 hover:border-primary/50"
-                        }`}
-                      >
+                      <DeskContextMenuWrapper key={book.id} actions={bookContextActions(book)}>
+                        <div
+                          title="Double-click to open in Reading Carrel"
+                          onDoubleClick={() => onOpenCarrel(book.id)}
+                          className={`relative flex flex-col justify-between gap-2 rounded-lg border p-3 text-xs transition-colors ${
+                            active
+                              ? "border-primary bg-card shadow-sm"
+                              : "border-border bg-card/75 hover:border-primary/50"
+                          }`}
+                        >
                         <FactionCorners paint={paint} />
                         <div className="space-y-1.5">
                           <div className="flex items-start justify-between gap-2">
@@ -605,7 +824,8 @@ export function AthenaeumHall({
                           <BookOpen size={11} aria-hidden="true" />
                           Resume in Carrel
                         </button>
-                      </div>
+                        </div>
+                      </DeskContextMenuWrapper>
                     );
                   })}
                 </div>
@@ -649,21 +869,21 @@ export function AthenaeumHall({
                     const adler = getBookAdler(adlerByBook, book.id);
                     const active = book.id === selectedBookId;
                     return (
-                      <button
-                        key={book.id}
-                        type="button"
-                        title="Double-click to open in Reading Carrel"
-                        onClick={() => {
-                          onSelectBook(book.id);
-                          setEditing(false);
-                        }}
-                        onDoubleClick={() => onOpenCarrel(book.id)}
-                        className={`flex items-start gap-2.5 rounded-md border p-2.5 text-left text-xs transition-colors ${
-                          active
-                            ? "border-primary bg-accent/40"
-                            : "border-border bg-card/60 hover:bg-accent/25"
-                        }`}
-                      >
+                      <DeskContextMenuWrapper key={book.id} actions={bookContextActions(book)}>
+                        <button
+                          type="button"
+                          title="Double-click to open in Reading Carrel"
+                          onClick={() => {
+                            onSelectBook(book.id);
+                            setEditing(false);
+                          }}
+                          onDoubleClick={() => onOpenCarrel(book.id)}
+                          className={`flex items-start gap-2.5 rounded-md border p-2.5 text-left text-xs transition-colors ${
+                            active
+                              ? "border-primary bg-accent/40"
+                              : "border-border bg-card/60 hover:bg-accent/25"
+                          }`}
+                        >
                         {adler.coverDataUrl ? (
                           <img
                             src={adler.coverDataUrl}
@@ -696,7 +916,8 @@ export function AthenaeumHall({
                             <span>{book.note_count} note(s)</span>
                           </div>
                         </div>
-                      </button>
+                        </button>
+                      </DeskContextMenuWrapper>
                     );
                   })}
                 </div>

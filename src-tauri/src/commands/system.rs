@@ -672,6 +672,53 @@ pub(crate) fn desk_log_path(
     Ok(log.path_string())
 }
 
+#[tauri::command]
+pub(crate) fn mcp_trust_get_policy(
+    trust: tauri::State<'_, std::sync::Arc<mcp::McpTrustStore>>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<mcp::McpTrustPolicyView, String> {
+    app_lock.require_unlocked()?;
+    trust.policy_view()
+}
+
+#[tauri::command]
+pub(crate) fn mcp_trust_set_global_tier(
+    trust: tauri::State<'_, std::sync::Arc<mcp::McpTrustStore>>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    tier: mcp::McpTrustTier,
+) -> Result<mcp::McpTrustPolicyView, String> {
+    app_lock.require_unlocked()?;
+    trust.set_global_tier(tier)
+}
+
+#[tauri::command]
+pub(crate) fn mcp_trust_create_agent_token(
+    state: tauri::State<'_, HostState>,
+    trust: tauri::State<'_, std::sync::Arc<mcp::McpTrustStore>>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    agent_id: i64,
+    tier: mcp::McpTrustTier,
+) -> Result<mcp::CreatedAgentToken, String> {
+    app_lock.require_unlocked()?;
+    let exists = state.with_store(|store| {
+        Ok(store.list_agents()?.iter().any(|agent| agent.id == agent_id))
+    })?;
+    if !exists {
+        return Err(format!("No agent with id {agent_id}"));
+    }
+    trust.create_agent_token(agent_id, tier)
+}
+
+#[tauri::command]
+pub(crate) fn mcp_trust_revoke_agent_token(
+    trust: tauri::State<'_, std::sync::Arc<mcp::McpTrustStore>>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    agent_id: i64,
+) -> Result<bool, String> {
+    app_lock.require_unlocked()?;
+    trust.revoke_agent_token(agent_id)
+}
+
 #[cfg(test)]
 mod updater_transport_tests {
     use std::net::Ipv4Addr;

@@ -142,6 +142,49 @@ pub(crate) fn list_agents(
 }
 
 #[tauri::command]
+pub(crate) fn agent_telemetry_summary(
+    state: tauri::State<'_, HostState>,
+    app_lock: tauri::State<'_, Arc<crate::auth::AppLockState>>,
+) -> Result<Vec<focus_core::AgentTelemetryRow>, String> {
+    app_lock.require_unlocked()?;
+    state.with_store(|store| store.agent_telemetry_summary())
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn stream_council_turn(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, HostState>,
+    hermes: tauri::State<'_, HermesState>,
+    app_lock: tauri::State<'_, Arc<crate::auth::AppLockState>>,
+    turn_id: String,
+    session_id: String,
+    agent_id: i64,
+    role_lens: String,
+    prompt: String,
+    on_event: tauri::ipc::Channel<hermes::AgentStreamPayload>,
+) -> Result<(), String> {
+    app_lock.require_unlocked()?;
+    let gateway = hermes.port()?;
+    let sink: Arc<dyn turn_engine::StreamSink> = Arc::new(turn_engine::TauriStreamSink::new(
+        app,
+        on_event,
+        Arc::clone(app_lock.inner()),
+    ));
+    turn_engine::run_council_turn(
+        &state,
+        gateway,
+        turn_id,
+        session_id,
+        agent_id,
+        role_lens,
+        prompt,
+        sink,
+    )
+    .await
+}
+
+#[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn update_agent(
     state: tauri::State<'_, HostState>,

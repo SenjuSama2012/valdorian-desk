@@ -1,0 +1,591 @@
+use std::fs::OpenOptions;
+use std::io::{Read, Write};
+use std::path::{Component, Path, PathBuf};
+use std::sync::RwLock;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use rand::RngCore;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use sha2::{Digest, Sha256};
+use subtle::ConstantTimeEq;
+
+use super::proposals::hex_encode;
+use super::server::bearer_matches;
+use super::tools::ToolClass;
+
+pub(crate) const MAX_AGENT_TOKENS: usize = 64;
+const MAX_TRUST_FILE_BYTES: u64 = 256 * 1024;
+const TRUST_FILENAME: &str = "mcp_trust.json";
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum McpTrustTier {
+    #[default]
+    Standard,
+    BoardsCalendarWrite,
+    ReadOnly,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct McpCaller {
+    pub(crate) agent_id: Option<i64>,
+    pub(crate) tier: McpTrustTier,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct AgentTokenRecord {
+    agent_id: i64,
+    tier: McpTrustTier,
+    token_sha256: String,
+    created_at: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct McpTrustDiskFile {
+    #[serde(default)]
+    global_tier: McpTrustTier,
+    #[serde(default)]
+    agent_tokens: Vec<AgentTokenRecord>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct AgentTokenView {
+    pub(crate) agent_id: i64,
+    pub(crate) tier: McpTrustTier,
+    pub(crate) created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct McpTrustPolicyView {
+    pub(crate) global_tier: McpTrustTier,
+    pub(crate) agent_tokens: Vec<AgentTokenView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CreatedAgentToken {
+    pub(crate) agent_id: i64,
+    pub(crate) tier: McpTrustTier,
+    pub(crate) token: String,
+}
+
+/// Exact static write allowlist for `McpTrustTier::BoardsCalendarWrite` (Phase 11 spec Section 2.2).
+pub(crate) const BOARDS_CALENDAR_WRITE_ALLOWLIST: &[&str] = &[
+    "create_board_with_columns",
+    "add_board_card",
+    "add_board_card_with_details",
+    "update_board_card",
+    "move_board_card",
+    "place_board_card",
+    "set_board_card_date",
+    "set_board_card_time",
+    "set_board_card_description",
+    "set_board_card_type",
+    "set_board_card_cadence",
+    "set_board_card_assignee",
+    "set_board_card_priority",
+    "set_board_card_completed",
+    "set_board_card_reminder",
+    "set_board_card_diablo_mark",
+    "dismiss_board_card_reminder",
+    "restore_board_card",
+    "add_board_card_assignee",
+    "upsert_mirrored_card",
+    "sync_kanban_snapshot",
+    "add_calendar_event",
+    "update_calendar_event",
+];
+
+pub(crate) fn sha256_hex(input: &str) -> String {
+    let digest = Sha256::digest(input.as_bytes());
+    hex_encode(&digest)
+}
+
+pub(crate) fn utc_now_iso() -> String {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let ts = focus_core::parse_rfc3339_utc("1970-01-01T00:00:00Z")
+        .map(|base| focus_core::UtcTimestamp {
+            unix_secs: base.unix_secs.saturating_add(secs),
+            millis: 0,
+        })
+        .unwrap_or(focus_core::UtcTimestamp {
+            unix_secs: secs,
+            millis: 0,
+        });
+    ts.to_rfc3339()
+}
+
+/// Arch-aware Unix `O_NOFOLLOW` flag matching Linux x86_64/aarch64 and macOS.
+#[cfg(unix)]
+pub(crate) fn unix_o_nofollow_flag() -> i32 {
+    #[cfg(all(target_os = "linux", target_arch = "aarch64"))]
+    {
+        0x10000
+    }
+    #[cfg(all(target_os = "linux", not(target_arch = "aarch64")))]
+    {
+        0x20000
+    }
+    #[cfg(target_os = "macos")]
+    {
+        0x0100
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    {
+        0
+    }
+}
+
+fn reject_symlinks_along(path: &Path) -> Result<(), String> {
+    let mut cursor = PathBuf::new();
+    for comp in path.components() {
+        cursor.push(comp);
+        if matches!(comp, Component::RootDir | Component::Prefix(_)) {
+            continue;
+        }
+        match std::fs::symlink_metadata(&cursor) {
+            Ok(meta) if meta.file_type().is_symlink() => {
+                return Err("MCP trust policy path cannot traverse symlinks.".to_string());
+            }
+            Ok(_) => {}
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
+            Err(_) => return Err("MCP trust policy path cannot be inspected.".to_string()),
+        }
+    }
+    Ok(())
+}
+
+fn load_disk_file(path: &Path) -> McpTrustDiskFile {
+    if reject_symlinks_along(path).is_err() {
+        return McpTrustDiskFile::default();
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let flag = unix_o_nofollow_flag();
+        if flag != 0 {
+            opts.custom_flags(flag);
+        }
+    }
+    let Ok(file) = opts.open(path) else {
+        return McpTrustDiskFile::default();
+    };
+    let Ok(meta) = file.metadata() else {
+        return McpTrustDiskFile::default();
+    };
+    if !meta.is_file() || meta.len() > MAX_TRUST_FILE_BYTES {
+        return McpTrustDiskFile::default();
+    }
+    let mut raw = String::new();
+    if file
+        .take(MAX_TRUST_FILE_BYTES + 1)
+        .read_to_string(&mut raw)
+        .is_err()
+    {
+        return McpTrustDiskFile::default();
+    }
+    let Ok(mut parsed) = serde_json::from_str::<McpTrustDiskFile>(&raw) else {
+        return McpTrustDiskFile::default();
+    };
+    parsed.agent_tokens.retain(|entry| {
+        entry.agent_id > 0
+            && entry.token_sha256.len() == 64
+            && entry
+                .token_sha256
+                .bytes()
+                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+    });
+    parsed.agent_tokens.truncate(MAX_AGENT_TOKENS);
+    parsed
+}
+
+fn persist_disk_file(path: &Path, data: &McpTrustDiskFile) -> Result<(), String> {
+    let parent = path
+        .parent()
+        .ok_or_else(|| "MCP trust policy path has no parent directory.".to_string())?;
+    std::fs::create_dir_all(parent)
+        .map_err(|_| "Failed to create MCP trust policy directory.".to_string())?;
+    reject_symlinks_along(parent)?;
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        if meta.file_type().is_symlink() || meta.file_type().is_dir() {
+            return Err("MCP trust policy path must be a regular file.".to_string());
+        }
+    }
+
+    let bytes = serde_json::to_vec_pretty(data)
+        .map_err(|_| "Failed to serialize MCP trust policy.".to_string())?;
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let tmp_path = parent.join(format!(".mcp_trust-{suffix}.tmp"));
+
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts
+        .open(&tmp_path)
+        .map_err(|_| "Failed to create temporary MCP trust policy file.".to_string())?;
+    let write_res = (|| -> Result<(), String> {
+        file.write_all(&bytes)
+            .map_err(|_| "Failed to write MCP trust policy.".to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .map_err(|_| "Failed to restrict MCP trust policy permissions.".to_string())?;
+        }
+        file.sync_all()
+            .map_err(|_| "Failed to sync MCP trust policy.".to_string())?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if std::fs::rename(&tmp_path, path).is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err("Failed to atomically replace MCP trust policy.".to_string());
+    }
+    Ok(())
+}
+
+pub(crate) struct McpTrustStore {
+    path: PathBuf,
+    inner: RwLock<McpTrustDiskFile>,
+}
+
+impl McpTrustStore {
+    pub(crate) fn open(app_data_dir: &Path) -> Self {
+        let path = app_data_dir.join(TRUST_FILENAME);
+        let state = load_disk_file(&path);
+        Self {
+            path,
+            inner: RwLock::new(state),
+        }
+    }
+
+    fn view_from(data: &McpTrustDiskFile) -> McpTrustPolicyView {
+        McpTrustPolicyView {
+            global_tier: data.global_tier,
+            agent_tokens: data
+                .agent_tokens
+                .iter()
+                .map(|r| AgentTokenView {
+                    agent_id: r.agent_id,
+                    tier: r.tier,
+                    created_at: r.created_at.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    pub(crate) fn policy_view(&self) -> Result<McpTrustPolicyView, String> {
+        let guard = self
+            .inner
+            .read()
+            .map_err(|_| "MCP trust policy lock poisoned.".to_string())?;
+        Ok(Self::view_from(&guard))
+    }
+
+    pub(crate) fn set_global_tier(&self, tier: McpTrustTier) -> Result<McpTrustPolicyView, String> {
+        let mut guard = self
+            .inner
+            .write()
+            .map_err(|_| "MCP trust policy lock poisoned.".to_string())?;
+        let mut next = guard.clone();
+        next.global_tier = tier;
+        persist_disk_file(&self.path, &next)?;
+        *guard = next;
+        Ok(Self::view_from(&guard))
+    }
+
+    pub(crate) fn create_agent_token(
+        &self,
+        agent_id: i64,
+        tier: McpTrustTier,
+    ) -> Result<CreatedAgentToken, String> {
+        if agent_id <= 0 {
+            return Err("Agent id must be positive.".to_string());
+        }
+        let mut raw_bytes = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut raw_bytes);
+        let token = hex_encode(&raw_bytes);
+        let token_sha256 = sha256_hex(&token);
+        let created_at = utc_now_iso();
+
+        let mut guard = self
+            .inner
+            .write()
+            .map_err(|_| "MCP trust policy lock poisoned.".to_string())?;
+        let mut next = guard.clone();
+        let existing_pos = next
+            .agent_tokens
+            .iter()
+            .position(|entry| entry.agent_id == agent_id);
+        let record = AgentTokenRecord {
+            agent_id,
+            tier,
+            token_sha256,
+            created_at,
+        };
+        if let Some(idx) = existing_pos {
+            next.agent_tokens[idx] = record;
+        } else {
+            if next.agent_tokens.len() >= MAX_AGENT_TOKENS {
+                return Err(format!(
+                    "Maximum of {MAX_AGENT_TOKENS} per-agent MCP tokens reached."
+                ));
+            }
+            next.agent_tokens.push(record);
+        }
+        persist_disk_file(&self.path, &next)?;
+        *guard = next;
+        Ok(CreatedAgentToken {
+            agent_id,
+            tier,
+            token,
+        })
+    }
+
+    pub(crate) fn revoke_agent_token(&self, agent_id: i64) -> Result<bool, String> {
+        let mut guard = self
+            .inner
+            .write()
+            .map_err(|_| "MCP trust policy lock poisoned.".to_string())?;
+        let before = guard.agent_tokens.len();
+        let mut next = guard.clone();
+        next.agent_tokens.retain(|entry| entry.agent_id != agent_id);
+        if next.agent_tokens.len() == before {
+            return Ok(false);
+        }
+        persist_disk_file(&self.path, &next)?;
+        *guard = next;
+        Ok(true)
+    }
+
+    /// Resolves a presented bearer token in constant time: per-agent SHA-256 digests first,
+    /// then legacy shared `mcp-token` using `global_tier`.
+    pub(crate) fn resolve_caller(
+        &self,
+        presented_token: &str,
+        legacy_shared_token: &str,
+    ) -> Option<McpCaller> {
+        let presented_digest = sha256_hex(presented_token);
+        let presented_bytes = presented_digest.as_bytes();
+
+        let guard = self.inner.read().ok()?;
+        let mut matched: Option<McpCaller> = None;
+        for entry in &guard.agent_tokens {
+            let expected_bytes = entry.token_sha256.as_bytes();
+            if expected_bytes.len() == presented_bytes.len()
+                && bool::from(expected_bytes.ct_eq(presented_bytes))
+            {
+                matched = Some(McpCaller {
+                    agent_id: Some(entry.agent_id),
+                    tier: entry.tier,
+                });
+            }
+        }
+        if matched.is_some() {
+            return matched;
+        }
+        if bearer_matches(legacy_shared_token, presented_token) {
+            return Some(McpCaller {
+                agent_id: None,
+                tier: guard.global_tier,
+            });
+        }
+        None
+    }
+}
+
+/// Enforces `McpCaller.tier` against a tool name, `ToolClass`, and JSON arguments.
+pub(crate) fn check_tool_allowed(
+    caller: &McpCaller,
+    name: &str,
+    class: ToolClass,
+    args: &Value,
+) -> Result<(), String> {
+    if class == ToolClass::Read {
+        return Ok(());
+    }
+    match caller.tier {
+        McpTrustTier::Standard => Ok(()),
+        McpTrustTier::ReadOnly => Err("MCP tool denied by read_only trust policy".to_string()),
+        McpTrustTier::BoardsCalendarWrite => {
+            if class == ToolClass::Confirm {
+                return Err(
+                    "MCP tool denied by boards_calendar_write trust policy".to_string()
+                );
+            }
+            if !BOARDS_CALENDAR_WRITE_ALLOWLIST.contains(&name) {
+                return Err(
+                    "MCP tool denied by boards_calendar_write trust policy".to_string()
+                );
+            }
+            if name == "sync_kanban_snapshot"
+                && !matches!(
+                    args.get("archive_missing"),
+                    None | Some(Value::Null) | Some(Value::Bool(false))
+                )
+            {
+                return Err(
+                    "MCP tool denied by boards_calendar_write trust policy".to_string()
+                );
+            }
+            Ok(())
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::mcp::tools::catalog;
+    use serde_json::json;
+
+    #[test]
+    fn boards_calendar_write_allowlist_entries_all_exist_in_catalog() {
+        let cat = catalog();
+        for &name in BOARDS_CALENDAR_WRITE_ALLOWLIST {
+            let found = cat.iter().find(|spec| spec.name == name);
+            assert!(
+                found.is_some(),
+                "Allowlisted MCP tool `{name}` does not exist in build_catalog()"
+            );
+            assert_eq!(
+                found.map(|s| s.class),
+                Some(ToolClass::Write),
+                "Allowlisted MCP tool `{name}` must be ToolClass::Write"
+            );
+        }
+    }
+
+    #[test]
+    fn trust_policy_enforces_read_only_and_boards_calendar_write_and_archive_missing() {
+        let ro = McpCaller {
+            agent_id: Some(1),
+            tier: McpTrustTier::ReadOnly,
+        };
+        assert!(check_tool_allowed(&ro, "list_boards", ToolClass::Read, &json!({})).is_ok());
+        assert_eq!(
+            check_tool_allowed(&ro, "add_board_card", ToolClass::Write, &json!({})).unwrap_err(),
+            "MCP tool denied by read_only trust policy"
+        );
+        assert_eq!(
+            check_tool_allowed(&ro, "delete_book", ToolClass::Confirm, &json!({})).unwrap_err(),
+            "MCP tool denied by read_only trust policy"
+        );
+
+        let bcw = McpCaller {
+            agent_id: Some(2),
+            tier: McpTrustTier::BoardsCalendarWrite,
+        };
+        assert!(check_tool_allowed(&bcw, "add_board_card", ToolClass::Write, &json!({})).is_ok());
+        assert!(check_tool_allowed(&bcw, "add_calendar_event", ToolClass::Write, &json!({})).is_ok());
+        assert!(
+            check_tool_allowed(&bcw, "sync_kanban_snapshot", ToolClass::Write, &json!({})).is_ok()
+        );
+        assert!(check_tool_allowed(
+            &bcw,
+            "sync_kanban_snapshot",
+            ToolClass::Write,
+            &json!({"archive_missing": false})
+        )
+        .is_ok());
+        assert!(check_tool_allowed(
+            &bcw,
+            "sync_kanban_snapshot",
+            ToolClass::Write,
+            &json!({"archive_missing": null})
+        )
+        .is_ok());
+
+        for bad_args in [
+            json!({"archive_missing": true}),
+            json!({"archive_missing": "false"}),
+            json!({"archive_missing": 1}),
+        ] {
+            assert_eq!(
+                check_tool_allowed(&bcw, "sync_kanban_snapshot", ToolClass::Write, &bad_args)
+                    .unwrap_err(),
+                "MCP tool denied by boards_calendar_write trust policy"
+            );
+        }
+
+        for denied in [
+            ("archive_board_card", ToolClass::Write),
+            ("remove_board_card_assignee", ToolClass::Write),
+            ("set_board_card_assignees", ToolClass::Write),
+            ("save_draft", ToolClass::Write),
+            ("delete_book", ToolClass::Confirm),
+        ] {
+            assert_eq!(
+                check_tool_allowed(&bcw, denied.0, denied.1, &json!({})).unwrap_err(),
+                "MCP tool denied by boards_calendar_write trust policy"
+            );
+        }
+    }
+
+    #[test]
+    fn trust_store_hashes_tokens_persists_atomically_and_revokes_live() {
+        let dir = std::env::temp_dir().join(format!("valdorian-trust-test-{}", uuid::Uuid::new_v4()));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let store = McpTrustStore::open(&dir);
+        let legacy = "b".repeat(64);
+
+        let created = store
+            .create_agent_token(7, McpTrustTier::ReadOnly)
+            .expect("create token");
+        assert_eq!(created.token.len(), 64);
+
+        // Disk file never contains plaintext token
+        let raw_file = std::fs::read_to_string(dir.join(TRUST_FILENAME)).expect("read disk");
+        assert!(!raw_file.contains(&created.token));
+        assert!(raw_file.contains(&sha256_hex(&created.token)));
+
+        // Resolve per-agent token
+        assert_eq!(
+            store.resolve_caller(&created.token, &legacy),
+            Some(McpCaller {
+                agent_id: Some(7),
+                tier: McpTrustTier::ReadOnly,
+            })
+        );
+
+        // Resolve legacy token with live global_tier change
+        store
+            .set_global_tier(McpTrustTier::BoardsCalendarWrite)
+            .expect("set tier");
+        assert_eq!(
+            store.resolve_caller(&legacy, &legacy),
+            Some(McpCaller {
+                agent_id: None,
+                tier: McpTrustTier::BoardsCalendarWrite,
+            })
+        );
+
+        // Live revocation takes effect immediately
+        assert!(store.revoke_agent_token(7).expect("revoke"));
+        assert_eq!(store.resolve_caller(&created.token, &legacy), None);
+
+        // Reload from disk preserves global tier and revoked state
+        let reloaded = McpTrustStore::open(&dir);
+        let view = reloaded.policy_view().expect("view");
+        assert_eq!(view.global_tier, McpTrustTier::BoardsCalendarWrite);
+        assert!(view.agent_tokens.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

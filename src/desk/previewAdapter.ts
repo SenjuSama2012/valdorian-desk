@@ -5,7 +5,9 @@ import { normalizeSafeHttpUrl } from "./urlGuard";
 import type {
   AgentMessage,
   AgentSummary,
+  AgentTelemetryRow,
   AssigneeOption,
+  AudioBookmark,
   BoardAssignee,
   BoardCard,
   BoardColumn,
@@ -13,6 +15,7 @@ import type {
   BoardRecord,
   BoardTemplate,
   BookAdlerState,
+  BookAudiobookState,
   CalibreConfig,
   CalendarEvent,
   ChatLine,
@@ -21,6 +24,9 @@ import type {
   FocusLineRecord,
   FocusSitting,
   LaneId,
+  MasteryItem,
+  McpAgentTokenInfo,
+  McpTrustTier,
   MountedVault,
   ReaderBook,
   ReaderHighlight,
@@ -96,6 +102,11 @@ function advancePreviewDate(day: string, cadence: string): string {
 
 export function createPreviewDeskClient(): DeskHost {
   const bus = createInProcessBus();
+  let masteryItems: MasteryItem[] = [];
+  let nextMasteryId = 1;
+  let mcpGlobalTier: McpTrustTier = "standard";
+  let mcpAgentTokens: McpAgentTokenInfo[] = [];
+  let detachedAudiobookUndo: { token: string; bookId: number; audiobook: BookAudiobookState } | null = null;
   const emitStoreChanged = (domain: string, action: string, ids: readonly (string | number)[] = []) => {
     bus.emit("store-changed", {
       domain,
@@ -2717,12 +2728,77 @@ export function createPreviewDeskClient(): DeskHost {
     },
     async libraryDetachAudiobook(bookId) {
       const existing = previewAdlerBooks[String(bookId)];
-      if (existing) {
-        const next: BookAdlerState = { ...existing, audiobook: null };
-        previewAdlerBooks[String(bookId)] = next;
-        return next;
+      if (!existing) {
+        throw new Error("Book study state not found.");
       }
-      throw new Error("Book study state not found.");
+      const prevAudio = existing.audiobook ?? null;
+      const undoToken = prevAudio ? `preview-undo-${bookId}-${Date.now()}` : "";
+      if (prevAudio) {
+        detachedAudiobookUndo = { token: undoToken, bookId, audiobook: { ...prevAudio } };
+      }
+      const next: BookAdlerState = { ...existing, audiobook: null };
+      previewAdlerBooks[String(bookId)] = next;
+      return { book: next, undoToken };
+    },
+    async libraryUndoDetachAudiobook(token) {
+      if (!detachedAudiobookUndo || detachedAudiobookUndo.token !== token) {
+        throw new Error("Audiobook undo token is invalid or expired.");
+      }
+      const { bookId, audiobook } = detachedAudiobookUndo;
+      detachedAudiobookUndo = null;
+      const existing = previewAdlerBooks[String(bookId)];
+      if (!existing) {
+        throw new Error("Book study state not found.");
+      }
+      const restored: BookAdlerState = { ...existing, audiobook };
+      previewAdlerBooks[String(bookId)] = restored;
+      return restored;
+    },
+    async libraryAudiobookAddBookmark(bookId, trackIndex, positionSeconds, label) {
+      const existing = previewAdlerBooks[String(bookId)];
+      if (!existing || !existing.audiobook) {
+        throw new Error("No audiobook attached to this book.");
+      }
+      if (!Number.isFinite(positionSeconds) || positionSeconds < 0) {
+        throw new Error("Bookmark position must be a non-negative finite number.");
+      }
+      const trimmedLabel = label.trim().slice(0, 240);
+      const nextBookmark: AudioBookmark = {
+        id: `abm-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
+        trackIndex,
+        positionSeconds,
+        label: trimmedLabel || "Audio bookmark",
+        createdAt: new Date().toISOString(),
+      };
+      const prevBookmarks = existing.audiobook.audioBookmarks ?? [];
+      if (prevBookmarks.length >= 500) {
+        throw new Error("Maximum audio bookmark limit reached.");
+      }
+      const next: BookAdlerState = {
+        ...existing,
+        audiobook: {
+          ...existing.audiobook,
+          audioBookmarks: [...prevBookmarks, nextBookmark],
+        },
+      };
+      previewAdlerBooks[String(bookId)] = next;
+      return next;
+    },
+    async libraryAudiobookDeleteBookmark(bookId, bookmarkId) {
+      const existing = previewAdlerBooks[String(bookId)];
+      if (!existing || !existing.audiobook) {
+        throw new Error("No audiobook attached to this book.");
+      }
+      const prevBookmarks = existing.audiobook.audioBookmarks ?? [];
+      const next: BookAdlerState = {
+        ...existing,
+        audiobook: {
+          ...existing.audiobook,
+          audioBookmarks: prevBookmarks.filter((b) => b.id !== bookmarkId),
+        },
+      };
+      previewAdlerBooks[String(bookId)] = next;
+      return next;
     },
     async libraryAudiobookSaveProgress() {
       throw new Error("Audiobook playback requires the desktop app.");
@@ -2748,6 +2824,211 @@ export function createPreviewDeskClient(): DeskHost {
     async calibreBrowserBounds() {},
     async calibreBrowserSetVisible() {},
     async calibreBrowserClose() {},
+
+    async listMasteryItems(limit) {
+      const cap = limit ?? 500;
+      return masteryItems.slice(0, cap).map((item) => ({ ...item }));
+    },
+    async listDueMasteryItems(nowIso, limit) {
+      const cap = limit ?? 100;
+      const nowMs = Date.parse(nowIso);
+      if (Number.isNaN(nowMs)) {
+        throw new Error("Timestamp must be valid RFC 3339.");
+      }
+      return masteryItems
+        .filter((item) => Date.parse(item.dueAt) <= nowMs)
+        .sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt))
+        .slice(0, cap)
+        .map((item) => ({ ...item }));
+    },
+    async upsertMasteryItem(input) {
+      const title = input.title.trim();
+      const prompt = input.prompt.trim();
+      if (!title || title.length > 240) {
+        throw new Error("Mastery title must be 1..=240 chars.");
+      }
+      if (!prompt || prompt.length > 4000) {
+        throw new Error("Mastery prompt must be 1..=4000 chars.");
+      }
+      const referenceAnswer = (input.referenceAnswer ?? "").slice(0, 8000);
+      const sourceRef = (input.sourceRef ?? "").trim();
+      const rung = input.rung ?? 1;
+      if (rung < 1 || rung > 4) {
+        throw new Error("Mastery rung must be 1..=4.");
+      }
+      const nowIso = new Date().toISOString();
+      if (input.id !== undefined && input.id !== null) {
+        const idx = masteryItems.findIndex((item) => item.id === input.id);
+        if (idx >= 0) {
+          const prev = masteryItems[idx];
+          if (prev) {
+            const updated: MasteryItem = {
+              ...prev,
+              title,
+              prompt,
+              referenceAnswer,
+              sourceRef,
+              rung,
+              updatedAt: nowIso,
+            };
+            masteryItems = masteryItems.map((item, i) => (i === idx ? updated : item));
+            return { ...updated };
+          }
+        }
+      }
+      const created: MasteryItem = {
+        id: nextMasteryId,
+        title,
+        prompt,
+        referenceAnswer,
+        sourceRef,
+        rung,
+        stability: 1.0,
+        difficulty: 5.0,
+        reps: 0,
+        lapses: 0,
+        dueAt: nowIso,
+        lastReviewedAt: null,
+        createdAt: nowIso,
+        updatedAt: nowIso,
+      };
+      nextMasteryId += 1;
+      masteryItems = [created, ...masteryItems];
+      return { ...created };
+    },
+    async recordMasteryReview(id, rating, advanceRung, nowIso) {
+      const nowMs = Date.parse(nowIso);
+      if (Number.isNaN(nowMs)) {
+        throw new Error("Timestamp must be valid RFC 3339.");
+      }
+      const existing = masteryItems.find((item) => item.id === id);
+      if (!existing) {
+        throw new Error(`No mastery item with id ${id}`);
+      }
+      let { reps, lapses, stability, difficulty, rung } = existing;
+      let intervalDays = 1;
+      if (rating === 1) {
+        lapses += 1;
+        reps = 0;
+        stability = Math.max(stability * 0.5, 0.5);
+        difficulty = Math.min(difficulty + 1.0, 10.0);
+        intervalDays = 1;
+      } else if (rating === 2) {
+        reps += 1;
+        stability = Math.min(Math.max(stability * 1.2, 1.0), 36500.0);
+        difficulty = Math.min(difficulty + 0.3, 10.0);
+        intervalDays = Math.max(Math.round(stability), 1);
+      } else if (rating === 3) {
+        reps += 1;
+        stability = reps === 1 ? 2.0 : Math.min(Math.max(stability * 2.1, 1.0), 36500.0);
+        difficulty = Math.max(difficulty - 0.1, 1.0);
+        intervalDays = Math.max(Math.round(stability), 1);
+      } else {
+        reps += 1;
+        stability = reps === 1 ? 4.0 : Math.min(Math.max(stability * 2.8, 1.0), 36500.0);
+        difficulty = Math.max(difficulty - 0.5, 1.0);
+        intervalDays = Math.max(Math.round(stability), 2);
+      }
+      if (advanceRung && (rating === 3 || rating === 4) && rung < 4) {
+        rung += 1;
+      }
+      const dueAt = new Date(nowMs + intervalDays * 86_400_000).toISOString();
+      const updated: MasteryItem = {
+        ...existing,
+        reps,
+        lapses,
+        stability,
+        difficulty,
+        rung,
+        dueAt,
+        lastReviewedAt: nowIso,
+        updatedAt: nowIso,
+      };
+      masteryItems = masteryItems.map((item) => (item.id === id ? updated : item));
+      return { ...updated };
+    },
+    async deleteMasteryItem(id) {
+      masteryItems = masteryItems.filter((item) => item.id !== id);
+    },
+    async mcpTrustGetPolicy() {
+      return {
+        globalTier: mcpGlobalTier,
+        agentTokens: mcpAgentTokens.map((entry) => ({ ...entry })),
+      };
+    },
+    async mcpTrustSetGlobalTier(tier) {
+      mcpGlobalTier = tier;
+      return {
+        globalTier: mcpGlobalTier,
+        agentTokens: mcpAgentTokens.map((entry) => ({ ...entry })),
+      };
+    },
+    async mcpTrustCreateAgentToken(agentId, tier) {
+      const exists = agents.some((a) => a.id === agentId);
+      if (!exists) {
+        throw new Error(`No agent with id ${agentId}`);
+      }
+      const createdAt = new Date().toISOString();
+      mcpAgentTokens = [
+        ...mcpAgentTokens.filter((entry) => entry.agentId !== agentId),
+        { agentId, tier, createdAt },
+      ];
+      return {
+        agentId,
+        tier,
+        token: `preview-mcp-token-${agentId}-${Date.now()}`,
+      };
+    },
+    async mcpTrustRevokeAgentToken(agentId) {
+      const before = mcpAgentTokens.length;
+      mcpAgentTokens = mcpAgentTokens.filter((entry) => entry.agentId !== agentId);
+      return mcpAgentTokens.length < before;
+    },
+    async agentTelemetrySummary() {
+      const rows: AgentTelemetryRow[] = [];
+      for (const agent of agents) {
+        const msgs = agentLines.filter(
+          (m) => m.agent_id === agent.id && m.role === "assistant",
+        );
+        if (msgs.length === 0) {
+          continue;
+        }
+        const totalPromptTokens = msgs.reduce((sum, m) => sum + (m.prompt_tokens ?? 0), 0);
+        const totalCompletionTokens = msgs.reduce((sum, m) => sum + (m.completion_tokens ?? 0), 0);
+        const elapsedSum = msgs.reduce((sum, m) => sum + (m.elapsed_ms ?? 0), 0);
+        rows.push({
+          agentId: agent.id,
+          turnCount: msgs.length,
+          totalPromptTokens,
+          totalCompletionTokens,
+          avgElapsedMs: Math.round(elapsedSum / msgs.length),
+        });
+      }
+      return rows;
+    },
+    async streamCouncilTurn(turnId, sessionId, agentId, roleLens, _prompt, onEvent) {
+      const agent = agents.find((a) => a.id === agentId);
+      const targetKey = `council:${sessionId}:${agentId}`;
+      const text = `[${roleLens || "Council"}] Preview response from ${agent?.name ?? `Agent #${agentId}`}.`;
+      onEvent({
+        turn_id: turnId,
+        target_key: targetKey,
+        agent_name: agent?.name ?? null,
+        kind: "delta",
+        text,
+        prompt_tokens: 12,
+        completion_tokens: 18,
+      });
+      onEvent({
+        turn_id: turnId,
+        target_key: targetKey,
+        agent_name: agent?.name ?? null,
+        kind: "done",
+        text: "",
+        prompt_tokens: 12,
+        completion_tokens: 18,
+      });
+    },
 
     async authGetStatus() {
       return {

@@ -19,6 +19,9 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use super::proposals::{ProposalEngine, STORE_CHANGED, hex_encode};
 use super::tools::{ToolClass, catalog, perform, req_str, to_text, tool_class};
+use super::trust::{McpCaller, McpTrustStore, check_tool_allowed, utc_now_iso};
+
+pub(crate) const VOX_BELL_EVENT: &str = "desk://vox-bell";
 
 const PROTOCOL: &str = "2025-03-26";
 const PAIRING_TTL: Duration = Duration::from_secs(300);
@@ -494,6 +497,7 @@ fn normalize_pairing_code(raw: &str) -> String {
 
 pub(crate) struct McpState {
     pub(crate) proposals: ProposalEngine,
+    pub(crate) trust: Arc<McpTrustStore>,
     pub(crate) token: String,
     pub(crate) session_id: String,
     pub(crate) pairing: Arc<Mutex<Option<PairingSlot>>>,
@@ -534,9 +538,11 @@ fn prepare_listener(app: &AppHandle) -> Result<PreparedListener, String> {
     rand::thread_rng().fill_bytes(&mut session_bytes);
     let runtime = app.state::<McpRuntime>();
     let proposals = app.state::<ProposalEngine>().inner().clone();
+    let trust = Arc::clone(app.state::<Arc<McpTrustStore>>().inner());
     let allowed_hosts = build_allowed_hosts(&addresses, port);
     let state = Arc::new(McpState {
         proposals,
+        trust,
         token,
         session_id: hex_encode(&session_bytes),
         pairing: runtime.pairing_handle(),
@@ -835,11 +841,14 @@ async fn post_mcp_pair(
 }
 
 async fn post_mcp(State(state): State<Arc<McpState>>, headers: HeaderMap, body: Bytes) -> Response {
-    if let Some(response) = reject_transport(&state, &headers) {
-        return response;
-    }
+    let caller = match reject_transport(&state, &headers) {
+        Ok(caller) => caller,
+        Err(response) => return response,
+    };
     let state = Arc::clone(&state);
-    match tauri::async_runtime::spawn_blocking(move || handle_post(&state, &headers, &body)).await {
+    match tauri::async_runtime::spawn_blocking(move || handle_post(&state, &headers, &body, caller))
+        .await
+    {
         Ok(response) => response,
         Err(err) => json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
@@ -850,7 +859,7 @@ async fn post_mcp(State(state): State<Arc<McpState>>, headers: HeaderMap, body: 
 }
 
 async fn get_mcp(State(state): State<Arc<McpState>>, headers: HeaderMap) -> Response {
-    if let Some(response) = reject_transport(&state, &headers) {
+    if let Err(response) = reject_transport(&state, &headers) {
         return response;
     }
     Response::builder()
@@ -860,37 +869,37 @@ async fn get_mcp(State(state): State<Arc<McpState>>, headers: HeaderMap) -> Resp
         .unwrap_or_else(|_| Response::new(Body::empty()))
 }
 
-fn reject_transport(state: &McpState, headers: &HeaderMap) -> Option<Response> {
+fn reject_transport(state: &McpState, headers: &HeaderMap) -> Result<McpCaller, Response> {
     if !host_header_allowed(headers, &state.allowed_hosts) {
-        return Some(json_response(
+        return Err(json_response(
             StatusCode::FORBIDDEN,
             &rpc_error(None, -32001, "Host header is not allowed.".to_string()),
             None,
         ));
     }
     if !origin_headers_allowed(headers, state.mcp_port) {
-        return Some(json_response(
+        return Err(json_response(
             StatusCode::FORBIDDEN,
             &rpc_error(None, -32001, "Origin is not allowed.".to_string()),
             None,
         ));
     }
     let Some(presented) = bearer_from(headers) else {
-        return Some(json_response(
+        return Err(json_response(
             StatusCode::UNAUTHORIZED,
             &rpc_error(None, -32001, "Bearer token was rejected.".to_string()),
             None,
         ));
     };
-    if !bearer_matches(&state.token, &presented) {
-        return Some(json_response(
+    let Some(caller) = state.trust.resolve_caller(&presented, &state.token) else {
+        return Err(json_response(
             StatusCode::UNAUTHORIZED,
             &rpc_error(None, -32001, "Bearer token was rejected.".to_string()),
             None,
         ));
-    }
+    };
     if state.proposals.host().is_locked() {
-        return Some(json_response(
+        return Err(json_response(
             StatusCode::LOCKED,
             &rpc_error(
                 None,
@@ -900,7 +909,7 @@ fn reject_transport(state: &McpState, headers: &HeaderMap) -> Option<Response> {
             None,
         ));
     }
-    None
+    Ok(caller)
 }
 
 fn bearer_from(headers: &HeaderMap) -> Option<String> {
@@ -948,7 +957,7 @@ struct RpcIn {
     params: Value,
 }
 
-fn handle_post(state: &McpState, headers: &HeaderMap, body: &[u8]) -> Response {
+fn handle_post(state: &McpState, headers: &HeaderMap, body: &[u8], caller: McpCaller) -> Response {
     let parsed: Result<Value, _> = serde_json::from_slice(body);
     let value = match parsed {
         Ok(value) => value,
@@ -1040,7 +1049,7 @@ fn handle_post(state: &McpState, headers: &HeaderMap, body: &[u8]) -> Response {
     match method {
         "ping" => json_response(StatusCode::OK, &rpc_ok(id, json!({})), None),
         "tools/list" => json_response(StatusCode::OK, &rpc_ok(id, tools_list()), None),
-        "tools/call" => match call_tool(state, &rpc.params) {
+        "tools/call" => match call_tool(state, &rpc.params, &caller) {
             Ok(result) => json_response(StatusCode::OK, &rpc_ok(id, result), None),
             Err((code, message)) => {
                 json_response(StatusCode::OK, &rpc_error(Some(id), code, message), None)
@@ -1076,7 +1085,7 @@ fn tools_list() -> Value {
     json!({ "tools": tools })
 }
 
-fn call_tool(state: &McpState, params: &Value) -> Result<Value, (i64, String)> {
+fn call_tool(state: &McpState, params: &Value, caller: &McpCaller) -> Result<Value, (i64, String)> {
     let name = params
         .get("name")
         .and_then(Value::as_str)
@@ -1088,7 +1097,7 @@ fn call_tool(state: &McpState, params: &Value) -> Result<Value, (i64, String)> {
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    match dispatch(state, name, &args) {
+    match dispatch(state, name, &args, caller) {
         Ok(text) => Ok(tool_content(&text, false)),
         Err(message) => Ok(tool_content(&message, true)),
     }
@@ -1101,12 +1110,54 @@ fn tool_content(text: &str, is_error: bool) -> Value {
     })
 }
 
-fn dispatch(state: &McpState, name: &str, args: &Value) -> Result<String, String> {
+fn bound_redacted(text: &str, max_chars: usize) -> String {
+    let cleaned = crate::diagnostics::redact_secrets(text)
+        .chars()
+        .filter(|c| !c.is_control())
+        .take(max_chars)
+        .collect::<String>();
+    cleaned.trim().to_string()
+}
+
+fn emit_mcp_vox_bell(state: &McpState, caller: &McpCaller, tool_name: &str, detail: &str, jump_route: Option<&str>) {
+    if state.proposals.host().is_locked() {
+        return;
+    }
+    let actor = match caller.agent_id {
+        Some(id) => format!("Agent #{id}"),
+        None => "MCP".to_string(),
+    };
+    let title = bound_redacted(&format!("{actor} ran {tool_name}"), 240);
+    let detail = bound_redacted(detail, 240);
+    let mut payload = json!({
+        "id": uuid::Uuid::new_v4().to_string(),
+        "category": "mcp",
+        "severity": "info",
+        "title": title,
+        "detail": detail,
+        "createdAt": utc_now_iso(),
+    });
+    if let Some(route) = jump_route {
+        payload["jumpRoute"] = Value::String(route.to_string());
+    }
+    state.proposals.events().emit(VOX_BELL_EVENT, &payload);
+}
+
+fn dispatch(state: &McpState, name: &str, args: &Value, caller: &McpCaller) -> Result<String, String> {
     let Some(class) = tool_class(name) else {
         return Err(format!("Unknown tool {name}."));
     };
+    check_tool_allowed(caller, name, class, args)?;
     if class == ToolClass::Confirm {
-        return state.proposals.propose(name, args);
+        let out = state.proposals.propose(name, args)?;
+        emit_mcp_vox_bell(
+            state,
+            caller,
+            name,
+            "Queued for approval in Desk.",
+            None,
+        );
+        return Ok(out);
     }
     if name == "get_proposal_status" {
         let id = req_str(args, "proposal_id")?;
@@ -1120,7 +1171,17 @@ fn dispatch(state: &McpState, name: &str, args: &Value) -> Result<String, String
         .host()
         .with_store(|store| perform(store, name, args))?;
     if let Some(change) = done.change {
+        let jump_route = match change.domain.as_str() {
+            "boards" => Some("/boards"),
+            "calendar" => Some("/calendar"),
+            "library" => Some("/library"),
+            "lyceum" | "drafts" => Some("/lyceum"),
+            "focus" => Some("/focus"),
+            _ => None,
+        };
+        let summary = format!("Updated {} ({})", change.domain, change.action);
         state.proposals.events().emit(STORE_CHANGED, &change.to_json());
+        emit_mcp_vox_bell(state, caller, name, &summary, jump_route);
     }
     Ok(done.text)
 }

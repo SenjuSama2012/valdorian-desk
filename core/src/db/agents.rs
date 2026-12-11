@@ -197,6 +197,38 @@ impl Store {
         Ok(())
     }
 
+    /// Aggregates assistant turn counts, token totals, and average elapsed ms per agent directly in SQL.
+    pub fn agent_telemetry_summary(&self) -> Result<Vec<super::AgentTelemetryRow>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT
+                    agent_id,
+                    COUNT(*) AS turn_count,
+                    COALESCE(SUM(COALESCE(prompt_tokens, 0)), 0) AS total_prompt_tokens,
+                    COALESCE(SUM(COALESCE(completion_tokens, 0)), 0) AS total_completion_tokens,
+                    CAST(COALESCE(ROUND(AVG(elapsed_ms)), 0) AS INTEGER) AS avg_elapsed_ms
+                 FROM agent_messages
+                 WHERE role = 'assistant'
+                 GROUP BY agent_id
+                 ORDER BY agent_id ASC",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(super::AgentTelemetryRow {
+                    agent_id: row.get(0)?,
+                    turn_count: row.get(1)?,
+                    total_prompt_tokens: row.get(2)?,
+                    total_completion_tokens: row.get(3)?,
+                    avg_elapsed_ms: row.get(4)?,
+                })
+            })
+            .map_err(|err| err.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())
+    }
+
     /// Write the editable card fields. Name and role are required. Endpoint and port must stay on MainRig port 8642.
     pub fn update_agent(
         &self,

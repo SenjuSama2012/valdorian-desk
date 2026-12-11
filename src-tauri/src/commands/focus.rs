@@ -146,10 +146,10 @@ pub(crate) async fn list_ambient_loops(
     let app_data_dir = app
         .path()
         .app_data_dir()
-        .map_err(|err| format!("Could not resolve app data directory: {err}"))?;
+        .map_err(|_| "Could not resolve app data directory.".to_string())?;
     tauri::async_runtime::spawn_blocking(move || audiobook::list_ambient_loops(&app_data_dir))
         .await
-        .map_err(|err| err.to_string())?
+        .map_err(|_| "Could not list ambient loops.".to_string())?
 }
 
 #[tauri::command]
@@ -161,7 +161,7 @@ pub(crate) fn open_ambient_loops_folder(
     let app_data_dir = app
         .path()
         .app_data_dir()
-        .map_err(|err| format!("Could not resolve app data directory: {err}"))?;
+        .map_err(|_| "Could not resolve app data directory.".to_string())?;
     audiobook::open_ambient_loops_folder(&app, &app_data_dir)
 }
 

@@ -228,3 +228,12 @@ Each line is the method name, what it does in plain words, and the day it appear
 
 - `board_card` — Looks up a single non-deleted board card (on a non-deleted board) directly by id. Landed 2026-12-10.
 - `finalize_deferred_deltas` — Runs a final deferred-delta drain after pull completion and falls back any `focus_sitting` referencing a permanently missing `pinned_card_sync_id` to `pinned_card_id = NULL`. Landed 2026-12-10.
+
+## Mastery Ladder & Agent Telemetry (Phase 11)
+
+- `list_mastery_items` — Lists non-deleted Mastery Ladder items ordered by due date and id. Landed 2026-12-11.
+- `list_due_mastery_items` — Lists non-deleted Mastery Ladder items due at or before a validated RFC 3339 timestamp. Landed 2026-12-11.
+- `upsert_mastery_item` — Creates a Mastery Ladder item or updates its metadata while preserving existing FSRS state. Landed 2026-12-11.
+- `record_mastery_review` — Applies one deterministic FSRS-lite review rating (and optional rung advance) to a Mastery Ladder item. Landed 2026-12-11.
+- `delete_mastery_item` — Soft-deletes a Mastery Ladder item with a `deleted_at` tombstone and enqueues a sync tombstone delta. Landed 2026-12-11.
+- `agent_telemetry_summary` — Aggregates assistant turn counts, prompt/completion token totals, and average elapsed ms per agent directly in SQL. Landed 2026-12-11.

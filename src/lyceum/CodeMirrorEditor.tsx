@@ -320,7 +320,7 @@ const baseTheme = EditorView.theme({
   },
   ".cm-content": {
     caretColor: "var(--desk-accent)",
-    maxWidth: "74ch",
+    maxWidth: "var(--desk-prose-measure, 68ch)",
     margin: "0 auto",
   },
   ".cm-focused": {

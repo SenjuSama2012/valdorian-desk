@@ -1,6 +1,7 @@
 //! Authoritative Rust sidecar for Library (`Athenaeum`) Adler study metadata,
 //! Calibre-Web endpoint configuration, and safe explicit dossier folder exports.
 
+use rand::RngCore;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
@@ -8,7 +9,8 @@ use std::io::Write;
 use std::net::{Ipv4Addr, Ipv6Addr};
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, RwLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use subtle::ConstantTimeEq;
 use url::{Host, Url};
 
 use crate::diagnostics::DiagnosticsLog;
@@ -21,6 +23,9 @@ const MAX_ARGUMENTS: usize = 200;
 const MAX_RETURN_PINS: usize = 500;
 const MAX_SITTINGS: usize = 200;
 const MAX_MARK_METAS: usize = 2_000;
+pub const MAX_AUDIO_BOOKMARKS: usize = 500;
+const MAX_AUDIO_BOOKMARK_LABEL_CHARS: usize = 240;
+const DETACH_UNDO_TTL_SECS: u64 = 15;
 const MAX_BOOK_BYTES: usize = 320 * 1024;
 const MAX_COVER_BYTES: usize = 200 * 1024;
 const MAX_STORE_BYTES: u64 = 32 * 1024 * 1024;
@@ -136,6 +141,16 @@ pub struct AudiobookTrack {
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
+pub struct AudioBookmark {
+    pub id: String,
+    pub track_index: usize,
+    pub position_seconds: f64,
+    pub label: String,
+    pub created_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
 pub struct BookAudiobookState {
     pub source_kind: String,
     pub source_path: String,
@@ -143,6 +158,22 @@ pub struct BookAudiobookState {
     pub track_index: usize,
     pub position_seconds: f64,
     pub playback_rate: f64,
+    #[serde(default)]
+    pub audio_bookmarks: Vec<AudioBookmark>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct DetachAudiobookResult {
+    pub book: BookAdlerState,
+    pub undo_token: String,
+}
+
+struct DetachedAudiobookUndo {
+    token: String,
+    book_id: i64,
+    audiobook: BookAudiobookState,
+    expires_at: Instant,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -373,6 +404,7 @@ pub struct LibraryAdlerStore {
     file_path: PathBuf,
     calibre_live: RwLock<CalibreConfig>,
     state: Mutex<LibraryAdlerSnapshot>,
+    detach_undo: Mutex<Option<DetachedAudiobookUndo>>,
 }
 
 impl LibraryAdlerStore {
@@ -385,6 +417,7 @@ impl LibraryAdlerStore {
             file_path,
             calibre_live: RwLock::new(calibre),
             state: Mutex::new(snapshot),
+            detach_undo: Mutex::new(None),
         }
     }
 
@@ -522,7 +555,13 @@ impl LibraryAdlerStore {
         Ok(updated)
     }
 
-    pub fn detach_audiobook(&self, book_id: i64) -> Result<BookAdlerState, String> {
+    pub fn clear_detach_undo(&self) {
+        if let Ok(mut stash) = self.detach_undo.lock() {
+            *stash = None;
+        }
+    }
+
+    pub fn detach_audiobook(&self, book_id: i64) -> Result<DetachAudiobookResult, String> {
         if book_id <= 0 {
             return Err("Invalid book ID.".to_string());
         }
@@ -533,8 +572,164 @@ impl LibraryAdlerStore {
         let mut staged = guard.clone();
         staged.schema_version = SCHEMA_VERSION;
         let entry = staged.books.entry(book_id).or_default();
-        entry.audiobook = None;
+        let previous = entry.audiobook.take();
         let updated = entry.clone();
+        self.persist_snapshot(&staged)?;
+        *guard = staged;
+        drop(guard);
+
+        let undo_token = if let Some(ab) = previous {
+            let mut raw = [0u8; 16];
+            rand::thread_rng().fill_bytes(&mut raw);
+            let mut hex = String::with_capacity(32);
+            for b in raw {
+                use std::fmt::Write as _;
+                let _ = write!(&mut hex, "{b:02x}");
+            }
+            if let Ok(mut stash) = self.detach_undo.lock() {
+                *stash = Some(DetachedAudiobookUndo {
+                    token: hex.clone(),
+                    book_id,
+                    audiobook: ab,
+                    expires_at: Instant::now() + Duration::from_secs(DETACH_UNDO_TTL_SECS),
+                });
+            }
+            hex
+        } else {
+            String::new()
+        };
+
+        Ok(DetachAudiobookResult {
+            book: updated,
+            undo_token,
+        })
+    }
+
+    pub fn undo_detach_audiobook<F>(
+        &self,
+        token: &str,
+        verify_book_exists: F,
+    ) -> Result<BookAdlerState, String>
+    where
+        F: FnOnce(i64) -> Result<(), String>,
+    {
+        let presented = token.trim();
+        if presented.len() != 32 {
+            return Err("Audiobook undo token is invalid or expired.".to_string());
+        }
+        let stashed = {
+            let mut stash_guard = self
+                .detach_undo
+                .lock()
+                .map_err(|_| "Audiobook undo lock poisoned.".to_string())?;
+            let Some(ref current) = *stash_guard else {
+                return Err("Audiobook undo token is invalid or expired.".to_string());
+            };
+            if Instant::now() > current.expires_at {
+                *stash_guard = None;
+                return Err("Audiobook undo token has expired.".to_string());
+            }
+            let expected = current.token.as_bytes();
+            let got = presented.as_bytes();
+            if expected.len() != got.len() || !bool::from(expected.ct_eq(got)) {
+                return Err("Audiobook undo token is invalid or expired.".to_string());
+            }
+            stash_guard
+                .take()
+                .ok_or_else(|| "Audiobook undo token is invalid or expired.".to_string())?
+        };
+
+        verify_book_exists(stashed.book_id)?;
+        self.attach_audiobook(stashed.book_id, stashed.audiobook)
+    }
+
+    pub fn add_audiobook_bookmark(
+        &self,
+        book_id: i64,
+        track_index: usize,
+        position_seconds: f64,
+        label: String,
+    ) -> Result<BookAdlerState, String> {
+        if book_id <= 0 {
+            return Err("Invalid book ID.".to_string());
+        }
+        if !position_seconds.is_finite() || position_seconds < 0.0 {
+            return Err("Bookmark position must be a finite non-negative number.".to_string());
+        }
+        let clean_label: String = label
+            .chars()
+            .filter(|c| !c.is_control())
+            .collect::<String>()
+            .trim()
+            .to_string();
+        if clean_label.chars().count() > MAX_AUDIO_BOOKMARK_LABEL_CHARS {
+            return Err(format!(
+                "Bookmark label must be {MAX_AUDIO_BOOKMARK_LABEL_CHARS} characters or fewer."
+            ));
+        }
+
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| "Library study store lock poisoned.".to_string())?;
+        let mut staged = guard.clone();
+        let Some(book) = staged.books.get_mut(&book_id) else {
+            return Err("No audiobook attached to this book.".to_string());
+        };
+        let Some(ref mut ab) = book.audiobook else {
+            return Err("No audiobook attached to this book.".to_string());
+        };
+        if track_index >= ab.tracks.len() {
+            return Err("Audiobook track index is out of range.".to_string());
+        }
+        if ab.audio_bookmarks.len() >= MAX_AUDIO_BOOKMARKS {
+            return Err(format!(
+                "Audiobook bookmarks exceed maximum of {MAX_AUDIO_BOOKMARKS} entries."
+            ));
+        }
+        ab.audio_bookmarks.push(AudioBookmark {
+            id: uuid::Uuid::new_v4().to_string(),
+            track_index,
+            position_seconds,
+            label: clean_label,
+            created_at: crate::mcp::trust::utc_now_iso(),
+        });
+        validate_book_state(book)?;
+        let updated = book.clone();
+        self.persist_snapshot(&staged)?;
+        *guard = staged;
+        Ok(updated)
+    }
+
+    pub fn delete_audiobook_bookmark(
+        &self,
+        book_id: i64,
+        bookmark_id: &str,
+    ) -> Result<BookAdlerState, String> {
+        if book_id <= 0 {
+            return Err("Invalid book ID.".to_string());
+        }
+        let clean_id = bookmark_id.trim();
+        if clean_id.is_empty() {
+            return Err("Invalid bookmark ID.".to_string());
+        }
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| "Library study store lock poisoned.".to_string())?;
+        let mut staged = guard.clone();
+        let Some(book) = staged.books.get_mut(&book_id) else {
+            return Err("No audiobook attached to this book.".to_string());
+        };
+        let Some(ref mut ab) = book.audiobook else {
+            return Err("No audiobook attached to this book.".to_string());
+        };
+        let before = ab.audio_bookmarks.len();
+        ab.audio_bookmarks.retain(|bm| bm.id != clean_id);
+        if ab.audio_bookmarks.len() == before {
+            return Err("Audiobook bookmark not found.".to_string());
+        }
+        let updated = book.clone();
         self.persist_snapshot(&staged)?;
         *guard = staged;
         Ok(updated)
@@ -587,6 +782,11 @@ impl LibraryAdlerStore {
     }
 
     pub fn delete_book(&self, book_id: i64) -> Result<(), String> {
+        if let Ok(mut stash) = self.detach_undo.lock() {
+            if stash.as_ref().is_some_and(|s| s.book_id == book_id) {
+                *stash = None;
+            }
+        }
         let mut guard = self
             .state
             .lock()
@@ -953,6 +1153,7 @@ mod tests {
             track_index: 0,
             position_seconds: 0.0,
             playback_rate: 1.0,
+            audio_bookmarks: Vec::new(),
         });
         let saved = store.save_book(7, forged).expect("save_book should strip forged audiobook");
         assert!(saved.audiobook.is_none());
@@ -979,6 +1180,7 @@ mod tests {
             track_index: 0,
             position_seconds: 0.0,
             playback_rate: 1.0,
+            audio_bookmarks: Vec::new(),
         };
         let attached = store.attach_audiobook(7, real.clone()).expect("attach");
         assert_eq!(attached.audiobook, Some(real.clone()));
@@ -991,9 +1193,10 @@ mod tests {
         assert!(saved2.pinned);
         assert_eq!(saved2.audiobook, Some(real.clone()));
 
-        // Detach clears audiobook
+        // Detach clears audiobook and returns opaque undo token
         let detached = store.detach_audiobook(7).expect("detach");
-        assert!(detached.audiobook.is_none());
+        assert!(detached.book.audiobook.is_none());
+        assert_eq!(detached.undo_token.len(), 32);
         assert!(store.get_audiobook(7).is_none());
 
         let _ = fs::remove_dir_all(&dir);
@@ -1027,6 +1230,7 @@ mod tests {
             track_index: 0,
             position_seconds: 0.0,
             playback_rate: 1.0,
+            audio_bookmarks: Vec::new(),
         };
         store.attach_audiobook(9, ab).expect("attach");
 
@@ -1050,6 +1254,91 @@ mod tests {
         assert_eq!(low.track_index, 0);
         assert_eq!(low.position_seconds, 0.0);
         assert_eq!(low.playback_rate, 0.5);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn audiobook_bookmarks_and_detach_undo_respect_validation_delete_and_lock_clear() {
+        let dir = temp_dir("audiobook-bookmarks-undo");
+        let store = LibraryAdlerStore::open(&dir, None);
+        let ab = BookAudiobookState {
+            source_kind: "file".to_string(),
+            source_path: "/books/ethics.m4b".to_string(),
+            tracks: vec![AudiobookTrack {
+                index: 0,
+                title: "Part I".to_string(),
+                rel_name: "ethics.m4b".to_string(),
+                size_bytes: 4096,
+            }],
+            track_index: 0,
+            position_seconds: 90.0,
+            playback_rate: 1.0,
+            audio_bookmarks: Vec::new(),
+        };
+        store.attach_audiobook(11, ab).expect("attach");
+
+        // Add bookmark
+        let added = store
+            .add_audiobook_bookmark(11, 0, 95.5, "Key definition of virtue".to_string())
+            .expect("add bookmark");
+        let bms = &added.audiobook.as_ref().expect("ab").audio_bookmarks;
+        assert_eq!(bms.len(), 1);
+        assert_eq!(bms[0].label, "Key definition of virtue");
+        let bm_id = bms[0].id.clone();
+
+        // Validation: negative / NaN / too-long label rejected
+        assert!(store.add_audiobook_bookmark(11, 0, -1.0, "bad".to_string()).is_err());
+        assert!(store.add_audiobook_bookmark(11, 0, f64::NAN, "bad".to_string()).is_err());
+        assert!(store.add_audiobook_bookmark(11, 0, 1.0, "x".repeat(241)).is_err());
+
+        // Delete bookmark
+        let after_del = store.delete_audiobook_bookmark(11, &bm_id).expect("delete bm");
+        assert!(after_del.audiobook.as_ref().expect("ab").audio_bookmarks.is_empty());
+
+        // Detach + undo happy path
+        let detached = store.detach_audiobook(11).expect("detach");
+        assert!(detached.book.audiobook.is_none());
+        assert!(store.undo_detach_audiobook("0".repeat(32).as_str(), |_| Ok(())).is_err());
+        let restored = store
+            .undo_detach_audiobook(&detached.undo_token, |bid| {
+                assert_eq!(bid, 11);
+                Ok(())
+            })
+            .expect("undo detach");
+        assert!(restored.audiobook.is_some());
+
+        // Undo fails if book was deleted in SQLite
+        let detached2 = store.detach_audiobook(11).expect("detach 2");
+        assert!(
+            store
+                .undo_detach_audiobook(&detached2.undo_token, |_| Err("No book".to_string()))
+                .is_err()
+        );
+
+        // Lock clear invalidates undo token
+        store
+            .attach_audiobook(
+                11,
+                BookAudiobookState {
+                    source_kind: "file".to_string(),
+                    source_path: "/books/ethics.m4b".to_string(),
+                    tracks: vec![AudiobookTrack {
+                        index: 0,
+                        title: "Part I".to_string(),
+                        rel_name: "ethics.m4b".to_string(),
+                        size_bytes: 4096,
+                    }],
+                    track_index: 0,
+                    position_seconds: 0.0,
+                    playback_rate: 1.0,
+                    audio_bookmarks: Vec::new(),
+                },
+            )
+            .expect("reattach");
+        let detached3 = store.detach_audiobook(11).expect("detach 3");
+        store.clear_detach_undo();
+        assert!(store.undo_detach_audiobook(&detached3.undo_token, |_| Ok(())).is_err());
 
         let _ = fs::remove_dir_all(&dir);
     }

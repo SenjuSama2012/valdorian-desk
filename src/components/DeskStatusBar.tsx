@@ -1,7 +1,8 @@
-import { useCallback, useRef, useState, type DragEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
 import { Maximize2, Minimize2 } from "lucide-react";
 import { FactionEmblem } from "@/emblems";
 import { useLook } from "@/look";
+import { VoxBell } from "./VoxBell";
 import { AudiobookWidget } from "./status-bar/AudiobookWidget";
 import { DiagnosticsErrorDot } from "./status-bar/DiagnosticsErrorDot";
 import { FocusSheetWidget } from "./status-bar/FocusSheetWidget";
@@ -33,7 +34,7 @@ function readCompactPref(): boolean {
   }
 }
 
-type OpenPopoverId = StatusWidgetId | "audiobook" | null;
+type OpenPopoverId = StatusWidgetId | "audiobook" | "vox-bell" | null;
 
 type DragIndicator = {
   targetId: StatusWidgetId;
@@ -47,6 +48,16 @@ export function DeskStatusBar() {
   const [draggingId, setDraggingId] = useState<StatusWidgetId | null>(null);
   const [dropIndicator, setDropIndicator] = useState<DragIndicator | null>(null);
   const [compact, setCompact] = useState<boolean>(() => readCompactPref());
+
+  useEffect(() => {
+    const onCompactChanged = () => {
+      setCompact(readCompactPref());
+    };
+    window.addEventListener("valdorian:status-bar-compact", onCompactChanged);
+    return () => {
+      window.removeEventListener("valdorian:status-bar-compact", onCompactChanged);
+    };
+  }, []);
 
   const [barEl, setBarEl] = useState<HTMLElement | null>(null);
   const triggerRefs = useRef<Partial<Record<StatusWidgetId, HTMLButtonElement | null>>>({});
@@ -171,6 +182,12 @@ export function DeskStatusBar() {
           open={openWidget === "audiobook"}
           barEl={barEl}
           onToggle={() => setOpenWidget((cur) => (cur === "audiobook" ? null : "audiobook"))}
+          onClose={closePopover}
+        />
+        <VoxBell
+          open={openWidget === "vox-bell"}
+          barEl={barEl}
+          onToggle={() => setOpenWidget((cur) => (cur === "vox-bell" ? null : "vox-bell"))}
           onClose={closePopover}
         />
         <DiagnosticsErrorDot />

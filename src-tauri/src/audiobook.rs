@@ -2,7 +2,7 @@
 //! byte-range streaming protocol with strict webview, origin, lock, and symlink isolation.
 
 use std::cmp::Ordering;
-use std::fs::{self, File};
+use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Seek, SeekFrom};
 use std::path::{Component, Path, PathBuf};
 use std::sync::Arc;
@@ -212,6 +212,7 @@ pub fn scan_audiobook_source(
             track_index: 0,
             position_seconds: 0.0,
             playback_rate: 1.0,
+            audio_bookmarks: Vec::new(),
         });
     }
 
@@ -291,6 +292,7 @@ pub fn scan_audiobook_source(
         track_index: 0,
         position_seconds: 0.0,
         playback_rate: 1.0,
+        audio_bookmarks: Vec::new(),
     })
 }
 
@@ -384,7 +386,34 @@ pub fn open_ambient_loops_folder(
         .map_err(|_| "Could not resolve ambient loops folder.".to_string())?;
     app.opener()
         .open_path(canonical.to_string_lossy().to_string(), None::<&str>)
-        .map_err(|err| format!("Could not open ambient loops folder: {err}"))
+        .map_err(|_| "Could not open ambient loops folder.".to_string())
+}
+
+/// Opens an audio file without following symlinks (`O_NOFOLLOW` on Unix) and verifies
+/// post-open `metadata().is_file()` (Forgejo #73).
+pub(crate) fn open_audio_file_nofollow(path: &Path) -> Result<File, u16> {
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let flag = crate::mcp::trust::unix_o_nofollow_flag();
+        if flag != 0 {
+            opts.custom_flags(flag);
+        }
+    }
+    let file = opts.open(path).map_err(|err| {
+        if err.kind() == std::io::ErrorKind::NotFound {
+            404u16
+        } else {
+            403u16
+        }
+    })?;
+    let meta = file.metadata().map_err(|_| 403u16)?;
+    if !meta.is_file() {
+        return Err(403u16);
+    }
+    Ok(file)
 }
 
 /// Parses a single HTTP `Range: bytes=start-end` or `bytes=start-` header, rejecting
@@ -696,8 +725,9 @@ pub fn handle_desk_audio_protocol(
         }
     };
 
-    let Ok(mut file) = File::open(&file_path) else {
-        return empty_response(404, origin_ref);
+    let mut file = match open_audio_file_nofollow(&file_path) {
+        Ok(f) => f,
+        Err(code) => return empty_response(code, origin_ref),
     };
     if start > 0 && file.seek(SeekFrom::Start(start)).is_err() {
         return empty_response(500, origin_ref);
@@ -911,6 +941,10 @@ mod tests {
             let link = ambient_dir.join("escape.mp3");
             std::os::unix::fs::symlink(&secret_file, &link).expect("symlink ambient");
             assert_eq!(resolve_ambient_file(&app_dir, "escape.mp3"), Err(403));
+            // Forgejo #73: open_audio_file_nofollow rejects symlinks and directories
+            assert_eq!(open_audio_file_nofollow(&link).unwrap_err(), 403);
+            assert_eq!(open_audio_file_nofollow(&ambient_dir).unwrap_err(), 403);
+            assert!(open_audio_file_nofollow(&ambient_dir.join("rain loop.ogg")).is_ok());
         }
 
         let _ = fs::remove_dir_all(&app_dir);

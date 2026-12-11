@@ -97,6 +97,34 @@ describe("Markdown intelligence helpers", () => {
     expect(result.unlinked.map((h) => h.docKey)).toEqual(["draft:3"]);
   });
 
+  test("computeBacklinks matches [[note:relPath]] and [[note:vaultId:relPath]] links", () => {
+    const docs: IndexDoc[] = [
+      {
+        key: "vault:main:notes/stoic.md",
+        ref: { kind: "vault", vaultId: "main", relPath: "notes/stoic.md" },
+        title: "Stoic Notes",
+        body: "Self",
+        readOnly: false,
+      },
+      {
+        key: "draft:10",
+        ref: { kind: "draft", draftId: 10 },
+        title: "Ref A",
+        body: "See [[note:notes/stoic.md]] for details.",
+        readOnly: false,
+      },
+      {
+        key: "draft:11",
+        ref: { kind: "draft", draftId: 11 },
+        title: "Ref B",
+        body: "Cross-vault [[note:main:notes/stoic.md]] reference.",
+        readOnly: false,
+      },
+    ];
+    const result = computeBacklinks("Stoic Notes", docs, "vault:main:notes/stoic.md", "notes/stoic.md");
+    expect(result.linked.map((h) => h.docKey)).toEqual(["draft:10", "draft:11"]);
+  });
+
   test("buildFolderTree nests folders alphabetically", () => {
     const tree = buildFolderTree([
       { key: "a", ref: { kind: "draft", draftId: 1 }, title: "Root Note", folder: "", readOnly: false },

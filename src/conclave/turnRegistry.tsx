@@ -247,10 +247,18 @@ export function useTurnTarget(target: TurnTarget | null): {
 
   const targetKind = target?.kind ?? null;
   const targetId = target?.id ?? null;
-  const stableTarget = useMemo<TurnTarget | null>(
-    () => (targetKind && targetId !== null ? { kind: targetKind, id: targetId } : null),
-    [targetKind, targetId],
-  );
+  const targetSessionId = target?.kind === "council" ? target.sessionId : null;
+  const stableTarget = useMemo<TurnTarget | null>(() => {
+    if (targetKind === null || targetId === null) {
+      return null;
+    }
+    if (targetKind === "council") {
+      return targetSessionId !== null
+        ? { kind: "council", sessionId: targetSessionId, id: targetId }
+        : null;
+    }
+    return { kind: targetKind, id: targetId };
+  }, [targetKind, targetId, targetSessionId]);
 
   const send = useCallback(
     async (request: TurnDispatchRequest): Promise<TurnDispatchResult> => {

@@ -477,6 +477,47 @@ impl Store {
                 .map_err(|err| err.to_string())?;
         }
 
+        if version < 37 {
+            self.migrate_v37()?;
+            self.conn
+                .pragma_update(None, "user_version", 37)
+                .map_err(|err| err.to_string())?;
+        }
+
+        Ok(())
+    }
+
+    /// Phase 11: Synced 4-rung FSRS-lite Mastery Ladder table.
+    pub(crate) fn migrate_v37(&self) -> Result<(), String> {
+        self.conn
+            .execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS mastery_items (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    sync_id TEXT UNIQUE,
+                    sync_hlc TEXT,
+                    deleted_at TEXT,
+                    title TEXT NOT NULL,
+                    prompt TEXT NOT NULL,
+                    reference_answer TEXT NOT NULL DEFAULT '',
+                    source_ref TEXT NOT NULL DEFAULT '',
+                    rung INTEGER NOT NULL DEFAULT 1 CHECK (rung BETWEEN 1 AND 4),
+                    stability REAL NOT NULL DEFAULT 1.0,
+                    difficulty REAL NOT NULL DEFAULT 5.0,
+                    reps INTEGER NOT NULL DEFAULT 0,
+                    lapses INTEGER NOT NULL DEFAULT 0,
+                    due_at TEXT NOT NULL,
+                    last_reviewed_at TEXT,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_mastery_items_due
+                    ON mastery_items(due_at) WHERE deleted_at IS NULL;
+                CREATE INDEX IF NOT EXISTS idx_mastery_items_sync_id
+                    ON mastery_items(sync_id);
+                ",
+            )
+            .map_err(|err| err.to_string())?;
         Ok(())
     }
 

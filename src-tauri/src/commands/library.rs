@@ -220,9 +220,46 @@ pub(crate) fn library_detach_audiobook(
     adler: tauri::State<'_, std::sync::Arc<library_adler::LibraryAdlerStore>>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
     book_id: i64,
-) -> Result<library_adler::BookAdlerState, String> {
+) -> Result<library_adler::DetachAudiobookResult, String> {
     app_lock.require_unlocked()?;
     adler.detach_audiobook(book_id)
+}
+
+#[tauri::command]
+pub(crate) fn library_undo_detach_audiobook(
+    state: tauri::State<'_, HostState>,
+    adler: tauri::State<'_, std::sync::Arc<library_adler::LibraryAdlerStore>>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    token: String,
+) -> Result<library_adler::BookAdlerState, String> {
+    app_lock.require_unlocked()?;
+    adler.undo_detach_audiobook(&token, |book_id| {
+        state.with_store(|store| store.get_book(book_id)).map(|_| ())
+    })
+}
+
+#[tauri::command]
+pub(crate) fn library_audiobook_add_bookmark(
+    adler: tauri::State<'_, std::sync::Arc<library_adler::LibraryAdlerStore>>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    book_id: i64,
+    track_index: usize,
+    position_seconds: f64,
+    label: String,
+) -> Result<library_adler::BookAdlerState, String> {
+    app_lock.require_unlocked()?;
+    adler.add_audiobook_bookmark(book_id, track_index, position_seconds, label)
+}
+
+#[tauri::command]
+pub(crate) fn library_audiobook_delete_bookmark(
+    adler: tauri::State<'_, std::sync::Arc<library_adler::LibraryAdlerStore>>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    book_id: i64,
+    bookmark_id: String,
+) -> Result<library_adler::BookAdlerState, String> {
+    app_lock.require_unlocked()?;
+    adler.delete_audiobook_bookmark(book_id, &bookmark_id)
 }
 
 #[tauri::command]

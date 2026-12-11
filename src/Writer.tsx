@@ -8,7 +8,9 @@ import {
   type MouseEvent as ReactMouseEvent,
 } from "react";
 import { X } from "lucide-react";
-import { useSearchParams } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
+import { isSafeNoteRelPath, parseEntityLinkTarget, resolveEntityLinkRoute } from "@/desk/entityLinks";
+import { consumePendingWorkspaceModeAction } from "@/desk/workspaceModes";
 import { useDeskToast } from "@/components/ui/toast";
 import { useHasBlockingModal } from "@/hooks/use-global-shortcuts";
 import {
@@ -35,10 +37,12 @@ import {
   computeBacklinks,
   extractHeadings,
   LYCEUM_EDITOR_ACTION_EVENT,
+  NOTE_TEMPLATES,
   parseLyceumEditorAction,
   readDocSnapshots,
   readPinnedDocKeys,
   recombineFrontmatter,
+  renderTemplate,
   saveDocSnapshot,
   stripForCleanMarkdown,
   writePinnedDocKeys,
@@ -67,6 +71,7 @@ export function Writer() {
   const custodes = isCustodesSkin(paint);
   const { pushToast } = useDeskToast();
   const openAgentDrawer = useOpenAgentDrawer();
+  const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const hasBlockingModal = useHasBlockingModal();
 
@@ -121,6 +126,7 @@ export function Writer() {
   const [boards, setBoards] = useState<BoardRecord[]>([]);
   const [confirmDeleteDraft, setConfirmDeleteDraft] = useState<DraftRecord | null>(null);
   const [previewSnapshot, setPreviewSnapshot] = useState<DocSnapshot | null>(null);
+  const [teachBackVeiled, setTeachBackVeiled] = useState(false);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const studioBodyRef = useRef<HTMLDivElement>(null);
@@ -231,6 +237,45 @@ export function Writer() {
   }, [workspace, research.openUrl]);
 
   useEffect(() => {
+    const onOpenTeachBack = () => {
+      setRightOpen(true);
+      setRightTab("teachback");
+      setTeachBackVeiled(true);
+    };
+    window.addEventListener("valdorian:open-teach-back", onOpenTeachBack);
+    return () => window.removeEventListener("valdorian:open-teach-back", onOpenTeachBack);
+  }, []);
+
+  useEffect(() => {
+    const triggerResearchBrowser = () => {
+      if (!research.open) {
+        void research.openUrl(research.url);
+      }
+    };
+    const pending = consumePendingWorkspaceModeAction();
+    if (pending?.action === "open-research-browser") {
+      triggerResearchBrowser();
+    }
+    const onWorkspaceModeAction = (rawEvent: Event) => {
+      if (!(rawEvent instanceof CustomEvent)) return;
+      const detail: unknown = rawEvent.detail;
+      if (
+        typeof detail === "object" &&
+        detail !== null &&
+        "action" in detail &&
+        detail.action === "open-research-browser"
+      ) {
+        consumePendingWorkspaceModeAction();
+        triggerResearchBrowser();
+      }
+    };
+    window.addEventListener("valdorian:workspace-mode-action", onWorkspaceModeAction);
+    return () => {
+      window.removeEventListener("valdorian:workspace-mode-action", onWorkspaceModeAction);
+    };
+  }, [research.open, research.openUrl, research.url]);
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (hasBlockingModal()) return;
       if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "o") {
@@ -270,7 +315,12 @@ export function Writer() {
   const activeBacklinks = useMemo(
     () =>
       activeBuffer
-        ? computeBacklinks(activeBuffer.title, allIndexDocs, activeBuffer.key)
+        ? computeBacklinks(
+            activeBuffer.title,
+            allIndexDocs,
+            activeBuffer.key,
+            activeBuffer.ref.kind === "vault" ? activeBuffer.ref.relPath : null,
+          )
         : { linked: [], unlinked: [] },
     [activeBuffer, allIndexDocs],
   );
@@ -321,7 +371,46 @@ export function Writer() {
     pushToast(`Unmounted "${vault.name}".`, "info");
   }
 
+  const deepLinkOpenedRef = useRef<string | null>(null);
+  useEffect(() => {
+    const rawNote = searchParams.get("note");
+    if (!rawNote || !isSafeNoteRelPath(rawNote)) {
+      return;
+    }
+    const rawVault = searchParams.get("vault")?.trim() || vaults[0]?.id || "";
+    if (!rawVault) {
+      return;
+    }
+    const key = `${rawVault}:${rawNote}`;
+    if (deepLinkOpenedRef.current === key) {
+      return;
+    }
+    if (vaults.some((v) => v.id === rawVault)) {
+      deepLinkOpenedRef.current = key;
+      void workspace.openDocument({ kind: "vault", vaultId: rawVault, relPath: rawNote });
+    }
+  }, [searchParams, vaults, workspace]);
+
   function handleWikiLinkClick(target: string, event?: ReactMouseEvent) {
+    const entity = parseEntityLinkTarget(target);
+    if (entity) {
+      if (entity.kind === "note") {
+        const targetVaultId = entity.vaultId ?? vaults[0]?.id;
+        if (targetVaultId && vaults.some((v) => v.id === targetVaultId)) {
+          void workspace.openDocument(
+            { kind: "vault", vaultId: targetVaultId, relPath: entity.relPath },
+            { split: event?.ctrlKey || event?.metaKey },
+          );
+          return;
+        }
+      } else {
+        const route = resolveEntityLinkRoute(target);
+        if (route) {
+          void navigate(route);
+          return;
+        }
+      }
+    }
     const resolved = resolveWikiLinkTarget(target, drafts, vaults, vaultFiles);
     if (resolved) {
       void workspace.openDocument(resolved, { split: event?.ctrlKey || event?.metaKey });
@@ -349,6 +438,35 @@ export function Writer() {
     if (handle) handle.insertAtCursor(citation);
     else workspace.editBuffer(activeBuffer.key, { body: `${activeBuffer.body}${citation}` });
     pushToast("Clipped citation to note.", "success");
+  }
+
+  function handleCreateTemplateNote(templateId: "axiom-canvas" | "decision-journal") {
+    const template = NOTE_TEMPLATES.find((t) => t.id === templateId);
+    if (!template) return;
+    const now = new Date();
+    const date = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}-${String(now.getDate()).padStart(2, "0")}`;
+    const time = `${String(now.getHours()).padStart(2, "0")}:${String(now.getMinutes()).padStart(2, "0")}`;
+    const rendered = renderTemplate(template, {
+      title: templateId === "axiom-canvas" ? date : date,
+      date,
+      time,
+    });
+    void workspace.createNewNote({ title: rendered.title, body: rendered.body });
+  }
+
+  function handleAppendToActiveNote(markdown: string) {
+    if (!activeBuffer) {
+      pushToast("Open a note first.", "info");
+      return;
+    }
+    if (activeBuffer.readOnly) {
+      pushToast("Active note is Read-Only.", "error");
+      return;
+    }
+    workspace.editBuffer(activeBuffer.key, {
+      body: `${activeBuffer.body.trimEnd()}${markdown}`,
+    });
+    pushToast("Promoted insight to note.", "success");
   }
 
   const activeConflict =
@@ -440,7 +558,24 @@ export function Writer() {
           />
         ) : null}
 
-        <div className="flex min-w-0 flex-1 overflow-hidden">
+        <div className="relative flex min-w-0 flex-1 overflow-hidden">
+          {teachBackVeiled && rightTab === "teachback" ? (
+            <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-3 bg-background/95 p-6 text-center backdrop-blur-md">
+              <p className="text-sm font-semibold text-foreground">
+                Feynman Teach-Back Veil Active
+              </p>
+              <p className="max-w-sm text-xs text-muted-foreground">
+                Your note prose is hidden while you explain the concept from memory in the Teach-Back panel.
+              </p>
+              <button
+                type="button"
+                onClick={() => setTeachBackVeiled(false)}
+                className="rounded border border-border bg-card px-3 py-1.5 text-xs font-medium hover:bg-accent"
+              >
+                Unveil Note
+              </button>
+            </div>
+          ) : null}
           <LyceumEditorPanes
             custodes={custodes}
             isCompact={isCompact}
@@ -562,11 +697,19 @@ export function Writer() {
             isCompact={isCompact}
             rightTab={rightTab}
             activeBuffer={activeBuffer}
+            boards={boards}
             activeHeadings={activeHeadings}
             activeBacklinks={activeBacklinks}
             vaultBacklinkHits={vaultBacklinkHits}
             activeSnapshots={activeSnapshots}
-            onChangeRightTab={setRightTab}
+            teachBackVeiled={teachBackVeiled}
+            onToggleTeachBackVeil={setTeachBackVeiled}
+            onChangeRightTab={(nextTab) => {
+              setRightTab(nextTab);
+              if (nextTab !== "teachback") {
+                setTeachBackVeiled(false);
+              }
+            }}
             onScrollToLine={(line) => {
               if (activePane && activeBuffer) {
                 workspace.queueScrollToLine(activePane.id, activeBuffer.key, line);
@@ -593,6 +736,8 @@ export function Writer() {
               pushToast("Checkpoint saved.", "success");
             }}
             onPreviewSnapshot={setPreviewSnapshot}
+            onCreateTemplateNote={handleCreateTemplateNote}
+            onAppendToActiveNote={handleAppendToActiveNote}
           />
         ) : null}
       </div>

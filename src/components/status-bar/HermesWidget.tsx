@@ -1,10 +1,9 @@
-import { useCallback, useState, type DragEvent } from "react";
+import { type DragEvent } from "react";
 import { Radio, RefreshCw } from "lucide-react";
 import { useNavigate } from "react-router";
-import { readHomelabHosts, type HomelabHost } from "@/conclave/homelabModel";
-import { useDesk, type HermesGatewayProbe } from "@/desk";
+import { useHomelabHealth } from "@/conclave/homelabHealth";
 import { useLook, wornName } from "@/look";
-import { useVisibilityPoll, type DropEdge, type StatusWidgetId } from "./statusBarModel";
+import { type DropEdge, type StatusWidgetId } from "./statusBarModel";
 import { WidgetPopover } from "./WidgetPopover";
 
 export type SharedWidgetProps = {
@@ -38,55 +37,9 @@ export function HermesWidget({
   onDrop,
   onDragEnd,
 }: SharedWidgetProps) {
-  const desk = useDesk();
   const navigate = useNavigate();
   const { paint } = useLook();
-  const [hosts, setHosts] = useState<HomelabHost[]>(() => readHomelabHosts(localStorage));
-  const [hostProbes, setHostProbes] = useState<Record<string, HermesGatewayProbe>>({});
-  const [probingCluster, setProbingCluster] = useState(false);
-
-  const pollHomelab = useCallback(async () => {
-    const currentHosts = readHomelabHosts(localStorage);
-    setHosts(currentHosts);
-    setProbingCluster(true);
-    try {
-      const results = await Promise.all(
-        currentHosts.map(async (host) => {
-          try {
-            const probe = await desk.probeHermesGateway(
-              host.hostUrl,
-              host.envPath.trim().length > 0 ? host.envPath.trim() : null,
-            );
-            return [host.id, probe] as const;
-          } catch {
-            const fallback: HermesGatewayProbe = {
-              ok: false,
-              health_ok: false,
-              endpoint: host.hostUrl,
-              latency_ms: 0,
-              models: [],
-              profiles: [],
-              verified_profiles: [],
-              error: "Unreachable",
-            };
-            const pair: [string, HermesGatewayProbe] = [host.id, fallback];
-            return pair;
-          }
-        }),
-      );
-      const next: Record<string, HermesGatewayProbe> = {};
-      for (const [id, probe] of results) {
-        next[id] = probe;
-      }
-      setHostProbes(next);
-    } finally {
-      setProbingCluster(false);
-    }
-  }, []);
-
-  useVisibilityPoll(() => {
-    void pollHomelab();
-  }, 60_000);
+  const { hosts, hostProbes, probingCluster, pollHomelab } = useHomelabHealth();
 
   const total = hosts.length;
   const checked = hosts.filter((host) => hostProbes[host.id] !== undefined);

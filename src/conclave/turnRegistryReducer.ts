@@ -11,7 +11,8 @@ import { MAX_QUEUED_PROMPTS } from "./conversationModel";
 export type TurnTarget =
   | { kind: "drawer"; id: number }
   | { kind: "agent"; id: number }
-  | { kind: "room"; id: number };
+  | { kind: "room"; id: number }
+  | { kind: "council"; sessionId: string; id: number };
 
 export type ActiveTurnState = {
   turnId: string;
@@ -92,8 +93,22 @@ export type TurnRegistryAction =
   | { type: "BUMP_REVISION"; targetKey: string };
 
 const TARGET_KEY_RE = /^(drawer|agent|room):([1-9][0-9]*)$/;
+const COUNCIL_TARGET_KEY_RE = /^council:([a-zA-Z0-9_-]{1,64}):([1-9][0-9]*)$/;
 
 export function parseTargetKey(targetKey: string): TurnTarget | null {
+  const councilMatch = COUNCIL_TARGET_KEY_RE.exec(targetKey);
+  if (councilMatch) {
+    const sessionId = councilMatch[1];
+    const rawId = councilMatch[2];
+    if (!sessionId || !rawId) {
+      return null;
+    }
+    const id = Number(rawId);
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      return null;
+    }
+    return { kind: "council", sessionId, id };
+  }
   const match = TARGET_KEY_RE.exec(targetKey);
   if (!match) {
     return null;
@@ -114,6 +129,9 @@ export function parseTargetKey(targetKey: string): TurnTarget | null {
 }
 
 export function formatTargetKey(target: TurnTarget): string {
+  if (target.kind === "council") {
+    return `council:${target.sessionId}:${target.id}`;
+  }
   return `${target.kind}:${target.id}`;
 }
 

@@ -32,7 +32,10 @@ import { DISMISS_PRIORITY, useDismissLayer, useHasBlockingModal } from "@/hooks/
 import { useDeskToast } from "@/components/ui/toast";
 import { isEditableKeyboardEvent } from "@/home/homeModel";
 import { Markdown } from "../markdown";
-import { BoardPalette, ShortcutOverlay, cardTemplates, type PaletteEntry } from "../BoardKeys";
+import { cardTemplates } from "../BoardKeys";
+import { DeskContextMenuWrapper, type DeskContextAction } from "../components/ui/context-menu";
+import { useCommandUndo } from "../desk/commandUndo";
+import { formatEntityLink } from "../desk/entityLinks";
 import { BoardPane } from "../BoardPane";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { FactionCorners, isCustodesSkin } from "../faction/FactionSeam";
@@ -156,6 +159,7 @@ function localNow(): string {
 export function BoardsRoom() {
   const desk = useDesk();
   const { pushToast } = useDeskToast();
+  const { registerUndo } = useCommandUndo();
   const { paint } = useLook();
   const location = useLocation();
   const navigate = useNavigate();
@@ -296,10 +300,6 @@ export function BoardsRoom() {
   const [dispatchedIds, setDispatchedIds] = useState<Record<number, boolean>>({});
   const [diabloBusy, setDiabloBusy] = useState<number | null>(null);
 
-  const [paletteOpen, setPaletteOpen] = useState(false);
-  const [paletteQuery, setPaletteQuery] = useState("");
-  const [paletteIndex, setPaletteIndex] = useState(0);
-  const [helpOpen, setHelpOpen] = useState(false);
   const [queuePromptCard, setQueuePromptCard] = useState<BoardCard | null>(null);
   const [ask, setAsk] = useState<
     | { kind: "complete"; card: BoardCard }
@@ -313,12 +313,6 @@ export function BoardsRoom() {
   const filterRef = useRef<HTMLInputElement>(null);
   const titleInputRef = useRef<HTMLInputElement>(null);
   const triggerCardRef = useRef<number | null>(null);
-  const undoStack = useRef<
-    | { kind: "complete"; id: number; completed: boolean }
-    | { kind: "create"; id: number }
-    | null
-  >(null);
-  const skipUndo = useRef(false);
 
   boardNow.current = boardId;
 
@@ -411,11 +405,7 @@ export function BoardsRoom() {
   }, [panelId, inspectorMode]);
 
   // Register overlays on Shell's deterministic Esc dismiss stack
-  const closePalette = useCallback(() => setPaletteOpen(false), []);
-  const closeHelp = useCallback(() => setHelpOpen(false), []);
   const closeAskAgentMenu = useCallback(() => setAskAgentMenuOpen(false), []);
-  useDismissLayer("board-palette", DISMISS_PRIORITY.boardOverlay, paletteOpen, closePalette);
-  useDismissLayer("board-help", DISMISS_PRIORITY.boardOverlay, helpOpen, closeHelp);
   useDismissLayer("ask-agent-menu", DISMISS_PRIORITY.contextMenu, askAgentMenuOpen, closeAskAgentMenu);
   useDismissLayer("card-inspector", DISMISS_PRIORITY.cardDetailPane, panelId !== null, closePanel);
 
@@ -560,7 +550,12 @@ export function BoardsRoom() {
         .filter((c) => c.column_id === columnId)
         .reduce<BoardCard | null>((best, card) => (!best || card.id > best.id ? card : best), null);
       if (created) {
-        undoStack.current = { kind: "create", id: created.id };
+        registerUndo({
+          label: `Added card "${created.title}"`,
+          undo: async () => {
+            await archive(created.id, true);
+          },
+        });
       }
     } catch (err: unknown) {
       setError(errorMessage(err));
@@ -785,11 +780,9 @@ export function BoardsRoom() {
     }
   }
 
-  async function setCompleted(id: number, completed: boolean) {
+  async function setCompleted(id: number, completed: boolean, skipUndoToast = false) {
     const card = (cards ?? []).find((item) => item.id === id);
-    if (!skipUndo.current && card) {
-      undoStack.current = { kind: "complete", id, completed: card.completed_at !== null };
-    }
+    const prevCompleted = card ? card.completed_at !== null : !completed;
     if (completed && card && card.cadence !== null && card.card_date === null) {
       setError("This card repeats and has no date, so completing it finishes it.");
     } else {
@@ -803,6 +796,14 @@ export function BoardsRoom() {
     try {
       const nextCards = await desk.setBoardCardCompleted(id, completed);
       setCards(nextCards);
+      if (!skipUndoToast && card) {
+        registerUndo({
+          label: completed ? `Completed "${card.title}"` : `Reopened "${card.title}"`,
+          undo: async () => {
+            await setCompleted(id, prevCompleted, true);
+          },
+        });
+      }
       if (
         nextAfterComplete !== undefined &&
         panelIdRef.current === id &&
@@ -827,8 +828,9 @@ export function BoardsRoom() {
     }
   }
 
-  async function archive(id: number) {
+  async function archive(id: number, skipUndoToast = false) {
     if (boardId === null) return;
+    const targetCard = (cards ?? []).find((item) => item.id === id);
     setError(null);
     try {
       const next = await desk.archiveBoardCard(id);
@@ -836,6 +838,14 @@ export function BoardsRoom() {
       setArchived(await desk.listArchivedBoardCards(boardId));
       if (panelId === id) {
         closePanel();
+      }
+      if (!skipUndoToast) {
+        registerUndo({
+          label: `Archived "${targetCard?.title ?? `card #${id}`}"`,
+          undo: async () => {
+            await restore(id);
+          },
+        });
       }
     } catch (err: unknown) {
       setError(errorMessage(err));
@@ -983,113 +993,55 @@ export function BoardsRoom() {
     }
   }
 
-  async function undoLast() {
-    const last = undoStack.current;
-    if (!last) return;
-    undoStack.current = null;
-    skipUndo.current = true;
-    try {
-      if (last.kind === "complete") {
-        await setCompleted(last.id, last.completed);
-      } else if (last.kind === "create") {
-        await archive(last.id);
-      }
-    } finally {
-      skipUndo.current = false;
-    }
+  function cardContextActions(card: BoardCard): DeskContextAction[] {
+    const deskLink = formatEntityLink({ kind: "card", id: card.id });
+    return [
+      {
+        id: "copy-link",
+        label: "Copy Desk Link",
+        onSelect: () => {
+          void navigator.clipboard?.writeText(deskLink);
+          pushToast(`Copied ${deskLink}`, "info");
+        },
+      },
+      {
+        id: "pin-focus",
+        label: "Pin to Focus",
+        onSelect: () => {
+          void desk.setFocusPinnedCard(card.id).then(
+            () => pushToast(`Pinned "${card.title}" to Focus.`, "success"),
+            (err: unknown) => pushToast(errorMessage(err), "error"),
+          );
+        },
+      },
+      {
+        id: "send-hermes",
+        label: "Send to Hermes",
+        onSelect: () => {
+          openAgentDrawer(
+            `Help me with board card ${deskLink} ("${card.title}"):\n${card.description ?? ""}`.trim(),
+          );
+        },
+      },
+      {
+        id: "archive-card",
+        label: "Archive card",
+        destructive: true,
+        onSelect: () => {
+          void archive(card.id);
+        },
+      },
+    ];
   }
 
-  function paletteEntries(): PaletteEntry[] {
-    const query = paletteQuery.trim().toLowerCase();
-    const entries: PaletteEntry[] = [];
-    let cardCount = 0;
-    for (const card of (cards ?? []).filter((c) => c.completed_at === null)) {
-      if (query.length > 0 && !card.title.toLowerCase().includes(query)) continue;
-      if (query.length === 0 && cardCount >= 6) break;
-      const column = sheet.find((item) => item.id === card.column_id);
-      entries.push({
-        id: `card-${card.id}`,
-        kind: "card",
-        label: card.title,
-        hint: column?.name ?? "Card",
-      });
-      cardCount += 1;
-    }
-    for (const board of boardList) {
-      if (query.length === 0 || !board.name.toLowerCase().includes(query)) continue;
-      entries.push({ id: `board-${board.id}`, kind: "board", label: board.name, hint: "Switch board" });
-    }
-    entries.push({
-      id: "action-create",
-      kind: "action",
-      label: paletteQuery.trim().length > 0 ? `Create “${paletteQuery.trim()}”` : "Create a card",
-      hint: "Action",
-    });
-    return entries;
-  }
-
-  function runPalette(index: number) {
-    const entries = paletteEntries();
-    const chosen = entries[Math.min(index, entries.length - 1)];
-    setPaletteOpen(false);
-    if (!chosen) return;
-    if (chosen.kind === "card") {
-      const id = Number(chosen.id.slice(5));
-      const found = (cards ?? []).find((c) => c.id === id);
-      if (found) openPanel(found);
-      return;
-    }
-    if (chosen.kind === "board") {
-      const id = Number(chosen.id.slice(6));
-      void navigate({ pathname: "/boards", search: `?board=${id}` });
-      return;
-    }
-    if (chosen.id === "action-create" && sheet[0] && boardId !== null) {
-      const title = paletteQuery.trim();
-      if (title.length > 0) {
-        void desk.addBoardCard(boardId, sheet[0].id, title).then(setCards);
-      }
-    }
-  }
-
-  // Board-local shortcuts (no Escape or Tab hijacking — Escape is handled by Shell's useDismissLayer!)
+  // Board-local shortcuts (Ctrl+K, ?, Ctrl+Z, and Esc are handled globally by Shell)
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
-        event.preventDefault();
-        setPaletteQuery("");
-        setPaletteIndex(0);
-        setPaletteOpen((open) => !open);
-        return;
-      }
-      if (paletteOpen) {
-        if (event.key === "ArrowDown") {
-          event.preventDefault();
-          setPaletteIndex((i) => i + 1);
-        } else if (event.key === "ArrowUp") {
-          event.preventDefault();
-          setPaletteIndex((i) => Math.max(0, i - 1));
-        } else if (event.key === "Enter") {
-          event.preventDefault();
-          runPalette(paletteIndex);
-        }
-        return;
-      }
       if (isEditableKeyboardEvent(event)) return;
 
-      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "z") {
-        event.preventDefault();
-        void undoLast();
-        return;
-      }
       if (event.key === "/") {
         event.preventDefault();
         filterRef.current?.focus();
-        return;
-      }
-      if (event.key === "?") {
-        event.preventDefault();
-        setHelpOpen((open) => !open);
         return;
       }
       if (
@@ -1108,7 +1060,6 @@ export function BoardsRoom() {
         panelId !== null &&
         inspectorMode === "preview" &&
         openColumnCardIds.includes(panelId) &&
-        !helpOpen &&
         ask === null &&
         queuePromptCard === null &&
         !hasBlockingModal() &&
@@ -2168,8 +2119,11 @@ export function BoardsRoom() {
                                   ? PULSE_META[card.agent_pulse]
                                   : null;
                                 return (
-                                  <li
+                                  <DeskContextMenuWrapper
                                     key={card.id}
+                                    actions={cardContextActions(card)}
+                                  >
+                                  <li
                                     data-card={card.id}
                                     tabIndex={0}
                                     draggable
@@ -2331,6 +2285,7 @@ export function BoardsRoom() {
                                       </div>
                                     ) : null}
                                   </li>
+                                  </DeskContextMenuWrapper>
                                 );
                               })
                             )}
@@ -3059,21 +3014,6 @@ export function BoardsRoom() {
         </>
       ) : null}
 
-      {paletteOpen ? (
-        <BoardPalette
-          query={paletteQuery}
-          entries={paletteEntries()}
-          index={paletteIndex}
-          onQuery={(value) => {
-            setPaletteQuery(value);
-            setPaletteIndex(0);
-          }}
-          onHover={setPaletteIndex}
-          onRun={runPalette}
-          onClose={closePalette}
-        />
-      ) : null}
-      {helpOpen ? <ShortcutOverlay onClose={closeHelp} /> : null}
       {queuePromptCard ? (
         <ConfirmDialog
           title={`Queue “${queuePromptCard.title}” for Diablo?`}

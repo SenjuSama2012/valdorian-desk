@@ -182,13 +182,17 @@ export function computeBacklinks(
   targetTitle: string,
   allDocs: readonly IndexDoc[],
   excludeKey: string,
+  targetRelPath?: string | null,
 ): { linked: BacklinkHit[]; unlinked: BacklinkHit[] } {
   const cleanTitle = targetTitle.trim();
-  if (cleanTitle.length < 2) {
+  const cleanRelPath = (targetRelPath ?? "").trim();
+  if (cleanTitle.length < 2 && cleanRelPath.length === 0) {
     return { linked: [], unlinked: [] };
   }
   const lowerTarget = cleanTitle.toLowerCase();
-  const wordRegex = new RegExp(`\\b${escapeRegExp(cleanTitle)}\\b`, "i");
+  const lowerRelPath = cleanRelPath.toLowerCase();
+  const wordRegex =
+    cleanTitle.length >= 2 ? new RegExp(`\\b${escapeRegExp(cleanTitle)}\\b`, "i") : null;
 
   const linked: BacklinkHit[] = [];
   const unlinked: BacklinkHit[] = [];
@@ -198,11 +202,38 @@ export function computeBacklinks(
       continue;
     }
     const links = extractWikiLinks(doc.body);
-    const hasWikiLink = links.some((link) => link.toLowerCase() === lowerTarget);
+    const hasWikiLink = links.some((link) => {
+      const lower = link.toLowerCase();
+      if (cleanTitle.length >= 2 && lower === lowerTarget) {
+        return true;
+      }
+      if (lowerRelPath.length > 0) {
+        if (lower === `note:${lowerRelPath}`) {
+          return true;
+        }
+        if (lower.startsWith("note:") && lower.endsWith(`:${lowerRelPath}`)) {
+          return true;
+        }
+      }
+      return false;
+    });
 
     const lines = doc.body.split(/\r?\n/);
     if (hasWikiLink) {
-      const idx = lines.findIndex((line) => line.toLowerCase().includes(`[[${lowerTarget}`));
+      const idx = lines.findIndex((line) => {
+        const lowerLine = line.toLowerCase();
+        if (cleanTitle.length >= 2 && lowerLine.includes(`[[${lowerTarget}`)) {
+          return true;
+        }
+        if (
+          lowerRelPath.length > 0 &&
+          lowerLine.includes("[[note:") &&
+          lowerLine.includes(lowerRelPath)
+        ) {
+          return true;
+        }
+        return false;
+      });
       const lineNum = idx >= 0 ? idx + 1 : 1;
       const snippet = (idx >= 0 ? lines[idx] ?? "" : "").trim().slice(0, 140);
       linked.push({
@@ -213,6 +244,10 @@ export function computeBacklinks(
         line: lineNum,
         readOnly: doc.readOnly,
       });
+      continue;
+    }
+
+    if (!wordRegex) {
       continue;
     }
 
@@ -348,17 +383,40 @@ export const NOTE_TEMPLATES: readonly NoteTemplate[] = [
     defaultTitle: "Notes — {{title}}",
     body: "# {{title}}\n\n## Core Claims\n1. \n\n## Memorable Quotes\n> \n\n## Connections\n- [[]] \n",
   },
+  {
+    id: "axiom-canvas",
+    label: "Axiom Canvas",
+    defaultTitle: "Axiom Canvas — {{title}}",
+    body: "---\ntype: axiom-canvas\ndate: {{date}}\n---\n\n# {{title}}\n\n## 1. Surface Belief / Convention\nWhat assumption, industry norm, or inherited rule am I taking for granted?\n\n## 2. Constraint Audit\nWhich constraints are physical/mathematical laws vs. social conventions or habits?\n- **Hard constraints (physics / math / hard limits):** \n- **Soft conventions (habits / defaults):** \n\n## 3. Irreducible Axioms\nWhat remains true even when every convention is stripped away?\n1. \n2. \n\n## 4. Rebuild From Scratch\nStarting only from the axioms above, what is the cleanest design or path forward?\n",
+  },
+  {
+    id: "decision-journal",
+    label: "Decision Entry",
+    defaultTitle: "Decision — {{title}}",
+    body: "---\ntype: decision-journal\ndate: {{date}}\nconfidence: 70\nreviewDate: {{reviewDate}}\n---\n\n# Decision — {{title}}\n\n## Thesis\nWhat decision am I making and why now?\n\n## Key Assumptions\n1. \n2. \n\n## Expected Outcome\nWhat concrete result do I expect by {{reviewDate}} (and what would falsify this thesis)?\n\n## Calibration Review\n*(Fill in on {{reviewDate}} — what actually happened vs. what I predicted?)*\n",
+  },
 ] as const;
+
+export function addDaysIsoDate(baseDate: Date, days: number): string {
+  const copy = new Date(baseDate.getTime());
+  copy.setDate(copy.getDate() + days);
+  const y = copy.getFullYear();
+  const m = String(copy.getMonth() + 1).padStart(2, "0");
+  const d = String(copy.getDate()).padStart(2, "0");
+  return `${y}-${m}-${d}`;
+}
 
 export function renderTemplate(
   template: NoteTemplate,
-  vars: { title: string; date: string; time: string },
+  vars: { title: string; date: string; time: string; reviewDate?: string },
 ): { title: string; body: string } {
+  const reviewDate = vars.reviewDate ?? addDaysIsoDate(new Date(), 30);
   const replace = (raw: string) =>
     raw
       .replace(/\{\{title\}\}/g, vars.title)
       .replace(/\{\{date\}\}/g, vars.date)
-      .replace(/\{\{time\}\}/g, vars.time);
+      .replace(/\{\{time\}\}/g, vars.time)
+      .replace(/\{\{reviewDate\}\}/g, reviewDate);
   return {
     title: replace(template.defaultTitle),
     body: replace(template.body),
