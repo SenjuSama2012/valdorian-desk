@@ -76,12 +76,14 @@ pub async fn security_headers_and_origin_guard(req: Request, next: Next) -> Resp
 pub struct HealthResp {
     pub status: &'static str,
     pub version: &'static str,
+    pub accepts_opaque_entity_types: bool,
 }
 
 pub async fn health() -> Json<HealthResp> {
     Json(HealthResp {
         status: "ok",
         version: env!("CARGO_PKG_VERSION"),
+        accepts_opaque_entity_types: true,
     })
 }
 

@@ -243,7 +243,7 @@ pub fn run() -> Result<(), tauri::Error> {
             let write_notify = sync_state.write_notifier();
             let focus_notify = sync_state.focus_notifier();
             let adler_store = Arc::new(library_adler::LibraryAdlerStore::open(&dir, Some(&diag)));
-            let mcp_trust = Arc::new(mcp::McpTrustStore::open(&dir));
+            let mcp_trust = Arc::new(mcp::McpTrustStore::open(&dir, Some(&diag)));
             let state = state
                 .with_app_lock(app_lock.clone())
                 .with_sync_notify(write_notify.clone())
@@ -350,45 +350,7 @@ pub fn run() -> Result<(), tauri::Error> {
                 init_logical,
             )?;
 
-            #[cfg(target_os = "linux")]
-            {
-                use webkit2gtk::WebViewExt;
-
-                let diag_handle = app.handle().clone();
-                let last_reload = Arc::new(Mutex::new(Option::<std::time::Instant>::None));
-                let _ = main_webview.with_webview(move |platform_webview| {
-                    let webview = platform_webview.inner();
-                    webview.connect_web_process_terminated(move |wv, reason| {
-                        diag_handle.state::<diagnostics::DiagnosticsLog>().record(
-                            "ERROR",
-                            "webview",
-                            &format!(
-                                "WebKitWebProcess terminated ({reason:?}); reloading main webview."
-                            ),
-                        );
-                        let should_reload = if let Ok(mut guard) = last_reload.lock() {
-                            let now = std::time::Instant::now();
-                            let ok = guard
-                                .map(|prev| {
-                                    now.duration_since(prev)
-                                        >= std::time::Duration::from_secs(3)
-                                })
-                                .unwrap_or(true);
-                            if ok {
-                                *guard = Some(now);
-                            }
-                            ok
-                        } else {
-                            false
-                        };
-                        if should_reload {
-                            wv.reload();
-                        }
-                    });
-                });
-            }
-            #[cfg(not(target_os = "linux"))]
-            let _ = main_webview;
+            docked_webview::attach_web_process_recovery(app.handle(), &main_webview, "main");
 
             if let Some(port) = hermes_port {
                 let handle = app.handle().clone();
@@ -458,6 +420,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::boards::add_board_card,
             commands::boards::add_board_card_with_details,
             commands::boards::move_board_card,
+            commands::boards::move_board_card_to_board,
             commands::boards::place_board_card,
             commands::boards::set_board_card_assignees,
             commands::boards::add_board_card_assignee,

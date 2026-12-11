@@ -296,6 +296,17 @@ fn build_catalog() -> Vec<ToolSpec> {
             &["id", "column_id"],
         ),
         spec(
+            "move_board_card_to_board",
+            "Transfers an active card to a column on another board at position 0.",
+            ToolClass::Write,
+            &[
+                ("card_id", schema_int("Card id.")),
+                ("target_board_id", schema_int("Destination board id.")),
+                ("target_column_id", schema_int("Destination column id.")),
+            ],
+            &["card_id", "target_board_id", "target_column_id"],
+        ),
+        spec(
             "place_board_card",
             "Moves a card and sets its primary assignee slug together. Null assignee clears it.",
             ToolClass::Write,
@@ -956,6 +967,27 @@ pub(crate) fn perform(store: &Store, name: &str, args: &Value) -> Result<WriteDo
                 opt_str(args, "assignee")?,
             )?;
             finish_mutation(store, name, args, "boards", "board_card", card.id, &card)
+        }
+        "move_board_card_to_board" => {
+            let card_id = req_i64(args, "card_id")?;
+            let target_board_id = req_i64(args, "target_board_id")?;
+            let target_column_id = req_i64(args, "target_column_id")?;
+            let card = store.move_board_card_to_board(card_id, target_board_id, target_column_id)?;
+            let summary = json!({
+                "card_id": card_id,
+                "target_board_id": target_board_id,
+                "target_column_id": target_column_id,
+            })
+            .to_string();
+            finish_multi_mutation(
+                store,
+                name,
+                &summary,
+                "boards",
+                "board_card",
+                vec![card.id],
+                &card,
+            )
         }
         "set_board_card_date" => {
             let card = store.set_board_card_date(req_i64(args, "id")?, opt_str(args, "day")?)?;
@@ -1882,6 +1914,55 @@ mod phase8_tests {
             assert!(!entry.args_json.contains("CONFIDENTIAL_DESCRIPTION_TEXT"));
             assert!(!entry.args_json.contains("PRIVATE_PULSE_NOTE"));
         }
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn move_board_card_to_board_mcp_tool_transfers_and_logs_id_only_audit() {
+        let path = std::env::temp_dir().join(format!(
+            "valdorian-mcp-move-card-board-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&path).expect("open store");
+        let board_a = store.list_boards().expect("boards").remove(0);
+        let col_a = store.list_columns(board_a.id).expect("cols a").remove(0);
+        let board_b = store.create_board("Destination").expect("board b");
+        let col_b = store.list_columns(board_b.id).expect("cols b").remove(0);
+        let card = store
+            .add_board_card(board_a.id, col_a.id, "SECRET_TRANSFER_TITLE")
+            .expect("card");
+
+        let outcome = perform(
+            &store,
+            "move_board_card_to_board",
+            &json!({
+                "card_id": card.id,
+                "target_board_id": board_b.id,
+                "target_column_id": col_b.id
+            }),
+        )
+        .expect("move_board_card_to_board");
+        assert!(outcome.change.is_some());
+        let moved = store.board_card(card.id).expect("moved card");
+        assert_eq!(moved.board_id, board_b.id);
+        assert_eq!(moved.column_id, col_b.id);
+
+        let audits = store
+            .append_mcp_audit("test_probe", "{}", "ok")
+            .expect("audit");
+        let entry = audits
+            .iter()
+            .find(|e| e.tool_name == "move_board_card_to_board")
+            .expect("audit entry");
+        assert!(!entry.args_json.contains("SECRET_TRANSFER_TITLE"));
+        assert!(entry.args_json.contains(&format!("\"card_id\":{}", card.id)));
+        assert!(entry
+            .args_json
+            .contains(&format!("\"target_board_id\":{}", board_b.id)));
+        assert!(entry
+            .args_json
+            .contains(&format!("\"target_column_id\":{}", col_b.id)));
 
         let _ = std::fs::remove_file(&path);
     }

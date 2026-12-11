@@ -62,6 +62,7 @@ pub fn is_url_allowed_for_config(raw_url: &str, config: &CalibreConfig) -> Resul
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 pub fn open_calibre_browser(
     app: &AppHandle,
     store: &LibraryAdlerStore,
@@ -71,6 +72,7 @@ pub fn open_calibre_browser(
     width: f64,
     height: f64,
     force_window: bool,
+    viewport: Option<(f64, f64)>,
 ) -> Result<String, String> {
     let cfg = store.calibre_config();
     let parsed = is_url_allowed_for_config(raw_url, &cfg)?;
@@ -94,7 +96,14 @@ pub fn open_calibre_browser(
             is_url_allowed_for_config(target.as_str(), &live_cfg).ok()
         })),
     };
-    docked_webview::open(app, &spec, parsed, Bounds { x, y, width, height }, force_window)
+    docked_webview::open(
+        app,
+        &spec,
+        parsed,
+        Bounds { x, y, width, height },
+        viewport,
+        force_window,
+    )
 }
 
 pub fn navigate_calibre_browser(app: &AppHandle, action: &str) -> Result<(), String> {
@@ -107,8 +116,15 @@ pub fn set_calibre_browser_bounds(
     y: f64,
     width: f64,
     height: f64,
+    viewport: Option<(f64, f64)>,
 ) -> Result<(), String> {
-    docked_webview::set_bounds(app, CHILD_LABEL, DISPLAY_NAME, Bounds { x, y, width, height })
+    docked_webview::set_bounds(
+        app,
+        CHILD_LABEL,
+        DISPLAY_NAME,
+        Bounds { x, y, width, height },
+        viewport,
+    )
 }
 
 pub fn set_calibre_browser_visible(app: &AppHandle, visible: bool) -> Result<(), String> {

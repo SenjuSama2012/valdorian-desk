@@ -218,6 +218,8 @@ pub(crate) fn research_browser_open(
     width: f64,
     height: f64,
     force_window: Option<bool>,
+    viewport_width: Option<f64>,
+    viewport_height: Option<f64>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<String, String> {
     app_lock.require_unlocked()?;
@@ -229,6 +231,7 @@ pub(crate) fn research_browser_open(
         width,
         height,
         force_window.unwrap_or(false),
+        viewport_width.zip(viewport_height),
     )
 }
 
@@ -249,10 +252,19 @@ pub(crate) fn research_browser_bounds(
     y: f64,
     width: f64,
     height: f64,
+    viewport_width: Option<f64>,
+    viewport_height: Option<f64>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<(), String> {
     app_lock.require_unlocked()?;
-    research_browser::set_research_browser_bounds(&app, x, y, width, height)
+    research_browser::set_research_browser_bounds(
+        &app,
+        x,
+        y,
+        width,
+        height,
+        viewport_width.zip(viewport_height),
+    )
 }
 
 #[tauri::command]

@@ -70,7 +70,7 @@ mod tests {
         let lock = Arc::new(AppLockState::new(locked));
         let write_notify = Arc::new(tokio::sync::Notify::new());
         let adler = Arc::new(crate::library_adler::LibraryAdlerStore::open(&dir, None));
-        let trust = Arc::new(McpTrustStore::open(&dir));
+        let trust = Arc::new(McpTrustStore::open(&dir, None));
         let host = HostState::open(&dir)
             .expect("open host")
             .with_app_lock(Arc::clone(&lock))

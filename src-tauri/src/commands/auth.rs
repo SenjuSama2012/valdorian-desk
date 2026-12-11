@@ -739,6 +739,7 @@ pub(crate) fn local_lock_lock_now(
     host: tauri::State<'_, HostState>,
     hermes: tauri::State<'_, crate::HermesState>,
     watcher: tauri::State<'_, crate::vault_watcher::VaultWatcherState>,
+    sync: tauri::State<'_, crate::sync_engine::SyncEngineState>,
 ) -> Result<(), String> {
     host.require_unlocked()?;
     if host.with_store(|s| s.get_local_app_lock())?.is_none() {
@@ -746,8 +747,10 @@ pub(crate) fn local_lock_lock_now(
     }
     // Set locked = true FIRST so no concurrent *_browser_open or watcher emit can race in,
     // then cancel active turns (including council runs), clear detach undo stash,
+    // clear transient sync display notices (without touching the recovery key),
     // close Research & Calibre webviews, and stop the vault watcher.
     host.set_locked(true);
+    sync.clear_transient_notices();
     let cancelled = host.active_runs().cancel_all_runs();
     if !cancelled.is_empty() {
         let gateway = hermes.maybe_port().ok().flatten();

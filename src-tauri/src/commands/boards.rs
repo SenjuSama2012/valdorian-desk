@@ -248,6 +248,18 @@ pub(crate) fn move_board_card(
 }
 
 #[tauri::command]
+pub(crate) fn move_board_card_to_board(
+    state: tauri::State<'_, HostState>,
+    card_id: i64,
+    target_board_id: i64,
+    target_column_id: i64,
+) -> Result<focus_core::BoardCard, String> {
+    state.with_store(|store| {
+        store.move_board_card_to_board(card_id, target_board_id, target_column_id)
+    })
+}
+
+#[tauri::command]
 pub(crate) fn place_board_card(
     state: tauri::State<'_, HostState>,
     id: i64,
