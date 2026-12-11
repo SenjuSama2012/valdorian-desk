@@ -10,6 +10,18 @@ const PREVIOUS_VERSION_KEY = "desk-previous-version";
 
 export const RELEASE_HIGHLIGHTS: readonly ReleaseHighlight[] = [
   {
+    version: "0.8.1",
+    headline: "Startup Hotfix + Hyprland Docked Browser, Opaque Sync & Daily-Driver Ergonomics",
+    summary:
+      "Fixes a startup Tokio runtime panic when Desk MCP initializes on boot, and delivers the full Phase 12 Hyprland browser, opaque sync, and ergonomics upgrade.",
+    highlights: [
+      "Startup Hotfix: enters Tauri's Tokio runtime before binding Desk MCP sockets on boot so Valdorian Desk launches cleanly when Desk MCP is enabled.",
+      "Hyprland / Linux Docked Browser Fix: self-calibrating viewport-to-container dock bounds (eliminating 0.8x fractional-scaling offset), NVIDIA-gated WEBKIT_DISABLE_DMABUF_RENDERER=1 crash mitigation, and shared auto-reload recovery across all child & companion webviews.",
+      "Sync Forward-Compatibility: opaque entity_type validation on valdorian-sync plus resilient batch partitioning and plain-language amber 'held' notices in Desk so older sync servers never stall your workspace on an app update.",
+      "Boards, Chat & Daily-Driver Power-Ups: Edit Columns modal with live visual preview, Transfer Card Between Boards, persistent Room UI State, Recently Touched Rail, Per-Column Sort, Host-grouped + sorted Chat agents, Home Next-Up & Scratchpad, Focus estimates + Play, Calendar NL Quick-Add, and Lyceum word goals.",
+    ],
+  },
+  {
     version: "0.8.0",
     headline: "Hyprland Docked Browser Fix, Opaque Sync & Daily-Driver Ergonomics",
     summary:
