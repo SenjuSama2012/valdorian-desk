@@ -43,6 +43,13 @@ export function useAccountSecurity() {
     setError(null);
     try {
       await desk.authLogout();
+      if (typeof window !== "undefined") {
+        try {
+          window.localStorage.removeItem("valdorian:home-scratchpad:v1");
+        } catch {
+          // Ignore storage unavailability during sign-out cleanup.
+        }
+      }
       await loadAll();
     } catch (err: unknown) {
       setError(sanitizeDiagnosticsText(err instanceof Error ? err.message : String(err)));

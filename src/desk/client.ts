@@ -128,6 +128,12 @@ export interface DeskClient {
     assignees?: string[] | null,
   ): Promise<BoardCard[]>;
   updateBoardCard(id: number, title: string): Promise<BoardCard[]>;
+  moveBoardCard(cardId: number, columnId: number, position: number | null): Promise<BoardCard[]>;
+  moveBoardCardToBoard(
+    cardId: number,
+    targetBoardId: number,
+    targetColumnId: number,
+  ): Promise<BoardCard>;
   placeBoardCard(
     id: number,
     columnId: number,
@@ -409,9 +415,18 @@ export interface DeskClient {
     width: number,
     height: number,
     forceWindow?: boolean,
+    viewportWidth?: number,
+    viewportHeight?: number,
   ): Promise<ResearchBrowserMode>;
   researchBrowserNav(action: "back" | "forward" | "reload"): Promise<void>;
-  researchBrowserBounds(x: number, y: number, width: number, height: number): Promise<void>;
+  researchBrowserBounds(
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    viewportWidth?: number,
+    viewportHeight?: number,
+  ): Promise<void>;
   researchBrowserSetVisible(visible: boolean): Promise<void>;
   researchBrowserClose(): Promise<void>;
 
@@ -454,9 +469,18 @@ export interface DeskClient {
     width: number,
     height: number,
     forceWindow?: boolean,
+    viewportWidth?: number,
+    viewportHeight?: number,
   ): Promise<ResearchBrowserMode>;
   calibreBrowserNav(action: "back" | "forward" | "reload"): Promise<void>;
-  calibreBrowserBounds(x: number, y: number, width: number, height: number): Promise<void>;
+  calibreBrowserBounds(
+    x: number,
+    y: number,
+    width: number,
+    height: number,
+    viewportWidth?: number,
+    viewportHeight?: number,
+  ): Promise<void>;
   calibreBrowserSetVisible(visible: boolean): Promise<void>;
   calibreBrowserClose(): Promise<void>;
 

@@ -34,7 +34,14 @@ export function sanitizeWebviewError(raw: string): string {
   return sanitizeDiagnosticsText(scrubbedUrls) || "Unable to open embedded browser.";
 }
 
-export type DockRect = { x: number; y: number; width: number; height: number };
+export type DockRect = {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+  viewportWidth: number;
+  viewportHeight: number;
+};
 
 export type WebviewControllerDeps = {
   host: DeskHost;
@@ -63,8 +70,22 @@ export function createWebviewController(deps: WebviewControllerDeps) {
 
   const setSlotBounds = (rect: DockRect): Promise<void> =>
     deps.slot === "research"
-      ? deps.host.researchBrowserBounds(rect.x, rect.y, rect.width, rect.height)
-      : deps.host.calibreBrowserBounds(rect.x, rect.y, rect.width, rect.height);
+      ? deps.host.researchBrowserBounds(
+          rect.x,
+          rect.y,
+          rect.width,
+          rect.height,
+          rect.viewportWidth,
+          rect.viewportHeight,
+        )
+      : deps.host.calibreBrowserBounds(
+          rect.x,
+          rect.y,
+          rect.width,
+          rect.height,
+          rect.viewportWidth,
+          rect.viewportHeight,
+        );
 
   const setSlotVisible = (visible: boolean): Promise<void> =>
     deps.slot === "research"
@@ -111,6 +132,8 @@ export function createWebviewController(deps: WebviewControllerDeps) {
               rect.width,
               rect.height,
               forceWindow,
+              rect.viewportWidth,
+              rect.viewportHeight,
             )
           : await deps.host.calibreBrowserOpen(
               safeUrl,
@@ -119,6 +142,8 @@ export function createWebviewController(deps: WebviewControllerDeps) {
               rect.width,
               rect.height,
               forceWindow,
+              rect.viewportWidth,
+              rect.viewportHeight,
             );
 
       if (!mounted || generation !== myGen) {
@@ -207,12 +232,16 @@ export function useEmbeddedWebview({
 
   const getRect = useCallback((): DockRect => {
     const rect = dockRef.current?.getBoundingClientRect();
+    const viewportWidth = window.innerWidth;
+    const viewportHeight = window.innerHeight;
     if (slot === "research") {
       return {
         x: rect ? rect.left : 600,
         y: rect ? rect.top : 100,
         width: rect && rect.width > 50 ? rect.width : 480,
         height: rect && rect.height > 50 ? rect.height : 600,
+        viewportWidth,
+        viewportHeight,
       };
     }
     return {
@@ -220,6 +249,8 @@ export function useEmbeddedWebview({
       y: rect ? rect.top : 110,
       width: rect && rect.width > 50 ? rect.width : 820,
       height: rect && rect.height > 50 ? rect.height : 640,
+      viewportWidth,
+      viewportHeight,
     };
   }, [dockRef, slot]);
 

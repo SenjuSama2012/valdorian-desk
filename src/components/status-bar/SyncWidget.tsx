@@ -6,7 +6,15 @@ import type { SharedWidgetProps } from "./HermesWidget";
 import { useVisibilityPoll } from "./statusBarModel";
 import { WidgetPopover } from "./WidgetPopover";
 
-type SyncPulseState = "synced" | "syncing" | "offline" | "error";
+type SyncPulseState = "synced" | "syncing" | "held" | "offline" | "error";
+
+function resolveHeldNotice(status: SyncStatusDto | null): string | null {
+  if (!status || status.last_error) {
+    return null;
+  }
+  const notice = status.held_notice;
+  return typeof notice === "string" && notice.trim().length > 0 ? notice.trim() : null;
+}
 
 function resolveSyncPulseState(status: SyncStatusDto | null, busy: boolean): SyncPulseState {
   if (!status || !status.enabled) {
@@ -18,6 +26,9 @@ function resolveSyncPulseState(status: SyncStatusDto | null, busy: boolean): Syn
   if (status.last_error || !status.key_loaded) {
     return "error";
   }
+  if (resolveHeldNotice(status) !== null) {
+    return "held";
+  }
   return "synced";
 }
 
@@ -27,6 +38,8 @@ function syncPulseDotClass(pulse: SyncPulseState): string {
       return "bg-emerald-500";
     case "syncing":
       return "bg-sky-500 animate-pulse";
+    case "held":
+      return "bg-amber-500";
     case "error":
       return "bg-destructive";
     case "offline":
@@ -46,6 +59,9 @@ function syncBadgeText(status: SyncStatusDto | null): string {
   }
   if (status.last_error) {
     return "Sync Error";
+  }
+  if (resolveHeldNotice(status) !== null) {
+    return "Sync Held";
   }
   if (status.pending_outbox_count > 0) {
     return `Pending (${status.pending_outbox_count})`;
@@ -99,6 +115,7 @@ export function SyncWidget({
   const label = syncBadgeText(status);
   const isEnabled = status !== null && status.enabled;
   const pulseState = resolveSyncPulseState(status, busy);
+  const heldNotice = resolveHeldNotice(status);
 
   return (
     <>
@@ -106,9 +123,14 @@ export function SyncWidget({
         ref={setTriggerRef}
         type="button"
         draggable
+        title={heldNotice ?? undefined}
         data-drop-edge={dropEdge ?? undefined}
         data-sync-pulse={pulseState}
-        className="desk-status-widget"
+        className={`desk-status-widget${
+          pulseState === "held"
+            ? " border-amber-500/40 bg-amber-500/10 text-amber-800 dark:text-amber-300"
+            : ""
+        }`}
         aria-expanded={open}
         onClick={onToggle}
         onDragStart={onDragStart}
@@ -151,6 +173,14 @@ export function SyncWidget({
               <span>Pending changes</span>
               <span className="font-medium text-foreground">{status.pending_outbox_count}</span>
             </div>
+          ) : null}
+          {heldNotice ? (
+            <p
+              role="status"
+              className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[11px] leading-snug text-amber-800 dark:text-amber-300"
+            >
+              {heldNotice}
+            </p>
           ) : null}
           {status?.last_error ? (
             <p className="rounded bg-destructive/10 px-2 py-1 text-[11px] text-destructive">
