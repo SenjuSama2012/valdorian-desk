@@ -21,7 +21,10 @@ import {
   Trash2,
 } from "lucide-react";
 import { useNavigate } from "react-router";
+import { DeskContextMenuWrapper, type DeskContextAction } from "@/components/ui/context-menu";
 import { useDeskToast } from "@/components/ui/toast";
+import { useOpenAgentDrawer } from "@/conclave/deskScope";
+import { formatEntityLink } from "@/desk/entityLinks";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { Markdown } from "@/markdown";
 import {
@@ -129,7 +132,45 @@ export function AthenaeumHall({
   const custodes = isCustodesSkin(paint);
   const navigate = useNavigate();
   const { pushToast } = useDeskToast();
+  const openAgentDrawer = useOpenAgentDrawer();
   const audiobook = useAudiobookPlayer();
+
+  function bookContextActions(book: ReaderBook): DeskContextAction[] {
+    const deskLink = formatEntityLink({ kind: "book", id: book.id });
+    return [
+      {
+        id: "copy-link",
+        label: "Copy Desk Link",
+        onSelect: () => {
+          void navigator.clipboard?.writeText(deskLink);
+          pushToast(`Copied ${deskLink}`, "info");
+        },
+      },
+      {
+        id: "pin-focus",
+        label: "Pin to Focus",
+        onSelect: () => {
+          void desk
+            .addFocusLine(
+              `Read: ${book.title}${book.author ? ` (${book.author})` : ""} ${deskLink}`,
+            )
+            .then(
+              () => pushToast(`Pinned "${book.title}" to Focus.`, "success"),
+              (err: unknown) => pushToast(errorMessage(err), "error"),
+            );
+        },
+      },
+      {
+        id: "send-hermes",
+        label: "Send to Hermes",
+        onSelect: () => {
+          openAgentDrawer(
+            `Help me with book ${deskLink} ("${book.title}"${book.author ? ` by ${book.author}` : ""}).`,
+          );
+        },
+      },
+    ];
+  }
 
   const [hallTab, setHallTab] = useState<HallTab>("shelf");
   const [filter, setFilter] = useState<ShelfFilter>("all");
@@ -686,16 +727,16 @@ export function AthenaeumHall({
                     ] as const;
                     const active = book.id === selectedBookId;
                     return (
-                      <div
-                        key={book.id}
-                        title="Double-click to open in Reading Carrel"
-                        onDoubleClick={() => onOpenCarrel(book.id)}
-                        className={`relative flex flex-col justify-between gap-2 rounded-lg border p-3 text-xs transition-colors ${
-                          active
-                            ? "border-primary bg-card shadow-sm"
-                            : "border-border bg-card/75 hover:border-primary/50"
-                        }`}
-                      >
+                      <DeskContextMenuWrapper key={book.id} actions={bookContextActions(book)}>
+                        <div
+                          title="Double-click to open in Reading Carrel"
+                          onDoubleClick={() => onOpenCarrel(book.id)}
+                          className={`relative flex flex-col justify-between gap-2 rounded-lg border p-3 text-xs transition-colors ${
+                            active
+                              ? "border-primary bg-card shadow-sm"
+                              : "border-border bg-card/75 hover:border-primary/50"
+                          }`}
+                        >
                         <FactionCorners paint={paint} />
                         <div className="space-y-1.5">
                           <div className="flex items-start justify-between gap-2">
@@ -783,7 +824,8 @@ export function AthenaeumHall({
                           <BookOpen size={11} aria-hidden="true" />
                           Resume in Carrel
                         </button>
-                      </div>
+                        </div>
+                      </DeskContextMenuWrapper>
                     );
                   })}
                 </div>
@@ -827,21 +869,21 @@ export function AthenaeumHall({
                     const adler = getBookAdler(adlerByBook, book.id);
                     const active = book.id === selectedBookId;
                     return (
-                      <button
-                        key={book.id}
-                        type="button"
-                        title="Double-click to open in Reading Carrel"
-                        onClick={() => {
-                          onSelectBook(book.id);
-                          setEditing(false);
-                        }}
-                        onDoubleClick={() => onOpenCarrel(book.id)}
-                        className={`flex items-start gap-2.5 rounded-md border p-2.5 text-left text-xs transition-colors ${
-                          active
-                            ? "border-primary bg-accent/40"
-                            : "border-border bg-card/60 hover:bg-accent/25"
-                        }`}
-                      >
+                      <DeskContextMenuWrapper key={book.id} actions={bookContextActions(book)}>
+                        <button
+                          type="button"
+                          title="Double-click to open in Reading Carrel"
+                          onClick={() => {
+                            onSelectBook(book.id);
+                            setEditing(false);
+                          }}
+                          onDoubleClick={() => onOpenCarrel(book.id)}
+                          className={`flex items-start gap-2.5 rounded-md border p-2.5 text-left text-xs transition-colors ${
+                            active
+                              ? "border-primary bg-accent/40"
+                              : "border-border bg-card/60 hover:bg-accent/25"
+                          }`}
+                        >
                         {adler.coverDataUrl ? (
                           <img
                             src={adler.coverDataUrl}
@@ -874,7 +916,8 @@ export function AthenaeumHall({
                             <span>{book.note_count} note(s)</span>
                           </div>
                         </div>
-                      </button>
+                        </button>
+                      </DeskContextMenuWrapper>
                     );
                   })}
                 </div>

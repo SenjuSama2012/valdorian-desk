@@ -12,6 +12,23 @@ export type WorkspaceModePreset = {
 
 export const WORKSPACE_MODES_STORAGE_KEY = "desk-workspace-modes-v1";
 export const MAX_CUSTOM_WORKSPACE_MODES = 20;
+
+export type PendingWorkspaceModeAction = {
+  action: "open-research-browser";
+  modeId: string;
+};
+
+let pendingWorkspaceModeAction: PendingWorkspaceModeAction | null = null;
+
+export function setPendingWorkspaceModeAction(next: PendingWorkspaceModeAction | null): void {
+  pendingWorkspaceModeAction = next;
+}
+
+export function consumePendingWorkspaceModeAction(): PendingWorkspaceModeAction | null {
+  const current = pendingWorkspaceModeAction;
+  pendingWorkspaceModeAction = null;
+  return current;
+}
 const MAX_FIELD_LEN = 120;
 const SAFE_MODE_ROUTE_RE = /^\/(home|focus|boards|calendar|lyceum|library|chat|settings)(\?[a-zA-Z0-9_=&%-]{0,256})?$/;
 const FORBIDDEN_KEYS = new Set(["__proto__", "constructor", "prototype"]);

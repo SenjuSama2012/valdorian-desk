@@ -52,6 +52,7 @@ import {
   type ReaderBook,
 } from "./desk";
 import { formatCountdown, useFocusTimer } from "./focus/focusTimer";
+import { executeQuickCapture, parseQuickCapture } from "./desk/quickCapture";
 import { Eagle, FactionEmblem, Spear } from "./emblems";
 import {
   CustodesCrest,
@@ -109,6 +110,9 @@ export function Home() {
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [dueCards, setDueCards] = useState<BoardCard[]>([]);
   const [dueMasteryItems, setDueMasteryItems] = useState<MasteryItem[]>([]);
+  const [vaultDueDecisions, setVaultDueDecisions] = useState<
+    Array<{ id: string; title: string; reviewDate: string }>
+  >([]);
 
   // Calendar mini-grid state
   const [calendarCursor, setCalendarCursor] = useState(() => new Date());
@@ -168,6 +172,31 @@ export function Home() {
             desk.listDueMasteryItems(new Date().toISOString(), 50).catch((): MasteryItem[] => []),
           ]);
         const cardBatches = await Promise.all(boardList.map((b) => desk.listBoardCards(b.id)));
+        const mountedVaults = await desk.vaultListMounted().catch(() => []);
+        const vaultDecisionEntries: Array<{ id: string; title: string; reviewDate: string }> = [];
+        await Promise.all(
+          mountedVaults.map(async (vault) => {
+            const hits = await desk.vaultSearchFiles(vault.id, "reviewDate:", 50).catch(() => []);
+            const seenPaths = new Set<string>();
+            for (const hit of hits) {
+              if (seenPaths.has(hit.rel_path)) continue;
+              seenPaths.add(hit.rel_path);
+              const note = await desk.vaultReadNote(vault.id, hit.rel_path).catch(() => null);
+              if (!note) continue;
+              const match = /^reviewDate:\s*(\d{4}-\d{2}-\d{2})/m.exec(note.body);
+              const reviewDate = match?.[1] ?? null;
+              if (reviewDate) {
+                const fileTitle =
+                  hit.rel_path.split("/").pop()?.replace(/\.md$/i, "") || hit.rel_path;
+                vaultDecisionEntries.push({
+                  id: `vault:${vault.id}:${hit.rel_path}`,
+                  title: fileTitle,
+                  reviewDate,
+                });
+              }
+            }
+          }),
+        );
         if (seq !== loadSeqRef.current) {
           return;
         }
@@ -185,6 +214,7 @@ export function Home() {
         setEvents(eventList);
         setDueCards(due);
         setDueMasteryItems(masteryDue);
+        setVaultDueDecisions(vaultDecisionEntries);
         setPinnedCard(
           sitting.pinned_card_id !== null
             ? active.find((c) => c.id === sitting.pinned_card_id) ?? null
@@ -268,6 +298,32 @@ export function Home() {
       return;
     }
     setActionError(null);
+    if (text.startsWith("+")) {
+      const parsed = parseQuickCapture(text);
+      if (!parsed.title) {
+        setActionError("Quick-capture needs a title.");
+        return;
+      }
+      setSubmittingCapture(true);
+      try {
+        const result = await executeQuickCapture(desk, parsed);
+        setCaptureText("");
+        pushToast(
+          result.kind === "calendar"
+            ? `Scheduled "${parsed.title}" for ${result.date}.`
+            : `Card "${result.card.title}" added to Boards.`,
+          "success",
+        );
+        await loadDashboard({ silent: true });
+      } catch (err: unknown) {
+        const message = errorMessage(err);
+        setActionError(message);
+        pushToast(message, "error");
+      } finally {
+        setSubmittingCapture(false);
+      }
+      return;
+    }
     if (captureTarget === "hermes") {
       setCaptureText("");
       openAgentDrawer(text);
@@ -661,13 +717,22 @@ export function Home() {
           {(() => {
             const latestBook = books[0] ?? null;
             const latestDraft = drafts[0] ?? null;
-            const dueDecisions = drafts
+            const draftDueDecisions = drafts
               .map((d) => {
                 const match = /^reviewDate:\s*(\d{4}-\d{2}-\d{2})/m.exec(d.body);
                 const reviewDate = match?.[1] ?? null;
-                return reviewDate && reviewDate <= todayIso ? { draft: d, reviewDate } : null;
+                return reviewDate && reviewDate <= todayIso
+                  ? { id: `draft:${d.id}`, title: d.title || "Decision", reviewDate }
+                  : null;
               })
-              .filter((entry): entry is { draft: DraftRecord; reviewDate: string } => entry !== null);
+              .filter(
+                (entry): entry is { id: string; title: string; reviewDate: string } =>
+                  entry !== null,
+              );
+            const dueDecisions = [
+              ...draftDueDecisions,
+              ...vaultDueDecisions.filter((d) => d.reviewDate <= todayIso),
+            ];
             const todayEvents = events.filter((e) => e.day === todayIso);
             const topPriorities = selectPriorityCards(allActiveCards, 5);
             const handleMorningBriefing = () => {
@@ -742,7 +807,7 @@ export function Home() {
                         </span>
                       </Link>
                       <Link
-                        to="/lyceum"
+                        to={latestDraft ? `/lyceum?draft=${latestDraft.id}` : "/lyceum"}
                         className="flex items-center gap-2 rounded px-1.5 py-1 text-muted-foreground hover:bg-accent hover:text-foreground"
                       >
                         <FileText size={13} className="shrink-0 text-amber-500" aria-hidden="true" />
@@ -826,7 +891,7 @@ export function Home() {
                       <span className="text-muted-foreground">
                         {dueDecisions
                           .slice(0, 3)
-                          .map((d) => `${d.draft.title || "Decision"} (${d.reviewDate})`)
+                          .map((d) => `${d.title} (${d.reviewDate})`)
                           .join(" · ")}
                       </span>
                     </div>

@@ -11,6 +11,7 @@ import {
 } from "react";
 import { ArrowDown, Search, Send, Square, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { DeskContextMenuWrapper, type DeskContextAction } from "@/components/ui/context-menu";
 import { useDeskToast } from "@/components/ui/toast";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
@@ -85,6 +86,7 @@ export type ConversationThreadProps = {
   onSlashCommand: (cmd: "new" | "retry" | "clear") => Promise<void>;
   composerPlugin?: ComposerPlugin;
   renderMessageActions?: (item: TranscriptItem) => ReactNode;
+  getMessageContextActions?: (item: TranscriptItem) => readonly DeskContextAction[];
   onLinkClick?: (href: string, event: ReactMouseEvent<HTMLAnchorElement>) => void;
   onPreview?: (lang: string, content: string) => void;
   density?: "drawer" | "room";
@@ -151,6 +153,7 @@ export function ConversationThread({
   onSlashCommand,
   composerPlugin,
   renderMessageActions,
+  getMessageContextActions,
   onLinkClick,
   onPreview,
   density = "room",
@@ -662,7 +665,7 @@ export function ConversationThread({
                   ? "max-w-[85%] rounded-[var(--desk-radius)] border border-border bg-card/80 px-3 py-2 text-foreground"
                   : "max-w-[85%] rounded-[var(--desk-radius)] border border-border bg-card px-3 py-2 text-foreground";
 
-            return (
+            const messageCard = (
               <div
                 key={item.id}
                 className={`group flex flex-col gap-1 ${isUser ? "items-end" : "items-start"}`}
@@ -780,6 +783,15 @@ export function ConversationThread({
                 ) : null}
               </div>
             );
+
+            if (getMessageContextActions) {
+              return (
+                <DeskContextMenuWrapper key={item.id} actions={getMessageContextActions(item)}>
+                  {messageCard}
+                </DeskContextMenuWrapper>
+              );
+            }
+            return messageCard;
           })}
 
           {/* Live streaming bubble */}

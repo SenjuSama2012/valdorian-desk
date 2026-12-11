@@ -22,7 +22,9 @@ import {
   X,
 } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router";
+import { DeskContextMenuWrapper, type DeskContextAction } from "@/components/ui/context-menu";
 import { useDeskToast } from "@/components/ui/toast";
+import { formatEntityLink } from "@/desk/entityLinks";
 import {
   DISMISS_PRIORITY,
   useDismissLayer,
@@ -548,69 +550,138 @@ export function Calendar() {
   const unscheduledCards = selectUnscheduledCards(allBoardCards, trayBoardFilter);
   const timelineDays = view === "week" ? weekDays : [parseIsoDate(selected) ?? cursor];
 
+  function calendarItemContextActions(item: CalendarItem): DeskContextAction[] {
+    if (item.kind === "card") {
+      const { card } = item;
+      const deskLink = formatEntityLink({ kind: "card", id: card.id });
+      return [
+        {
+          id: "copy-link",
+          label: "Copy Desk Link",
+          onSelect: () => {
+            void navigator.clipboard?.writeText(deskLink);
+            pushToast(`Copied ${deskLink}`, "info");
+          },
+        },
+        {
+          id: "pin-focus",
+          label: "Pin to Focus",
+          onSelect: () => {
+            void desk.setFocusPinnedCard(card.id).then(
+              () => pushToast(`Pinned "${card.title}" to Focus.`, "success"),
+              (err: unknown) => pushToast(errorMessage(err), "error"),
+            );
+          },
+        },
+        {
+          id: "send-hermes",
+          label: "Send to Hermes",
+          onSelect: () => {
+            openAgentDrawer(`Help me with scheduled board card ${deskLink} ("${card.title}").`);
+          },
+        },
+      ];
+    }
+
+    const { event: entry } = item;
+    const deskLink = `/calendar?day=${entry.day}`;
+    const focusText = entry.at_time ? `${entry.at_time} ${entry.text}` : entry.text;
+    return [
+      {
+        id: "copy-link",
+        label: "Copy Desk Link",
+        onSelect: () => {
+          void navigator.clipboard?.writeText(deskLink);
+          pushToast(`Copied ${deskLink}`, "info");
+        },
+      },
+      {
+        id: "pin-focus",
+        label: "Pin to Focus",
+        onSelect: () => {
+          void desk.addFocusLine(focusText).then(
+            () => pushToast("Pinned to Focus.", "success"),
+            (err: unknown) => pushToast(errorMessage(err), "error"),
+          );
+        },
+      },
+      {
+        id: "send-hermes",
+        label: "Send to Hermes",
+        onSelect: () => {
+          openAgentDrawer(
+            `Help me with calendar ${entry.kind} on ${entry.day}${entry.at_time ? ` at ${entry.at_time}` : ""}: "${entry.text}".`,
+          );
+        },
+      },
+    ];
+  }
+
   function renderPill(item: CalendarItem) {
     if (item.kind === "card") {
       const { card } = item;
       return (
-        <button
-          key={itemKey(item)}
-          type="button"
-          draggable
-          className={cardPillClasses(card)}
-          onClick={(event) => {
-            event.stopPropagation();
-            void navigate(`/boards?board=${card.board_id}&card=${card.id}`);
-          }}
-          onDragStart={(event) => {
-            event.stopPropagation();
-            event.dataTransfer.setData("text/plain", `card:${card.id}`);
-            event.dataTransfer.effectAllowed = "move";
-          }}
-        >
-          {card.priority !== null ? (
-            <span
-              className={`shrink-0 font-mono text-[10px] font-semibold ${
-                card.priority <= 9 ? "text-[var(--desk-warn)]" : "text-primary"
-              }`}
-            >
-              #{card.priority}
-            </span>
-          ) : null}
-          {card.diablo_marked_at !== null ? (
-            <span
-              className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"
-              title="Queued for Diablo"
-              aria-hidden="true"
-            />
-          ) : null}
-          <span className="min-w-0 flex-1 truncate">{card.title}</span>
-          {card.at_time ? (
-            <span className="shrink-0 text-[10px] text-muted-foreground">
-              {formatStoredTime(card.at_time, military)}
-            </span>
-          ) : null}
-        </button>
+        <DeskContextMenuWrapper key={itemKey(item)} actions={calendarItemContextActions(item)}>
+          <button
+            type="button"
+            draggable
+            className={cardPillClasses(card)}
+            onClick={(event) => {
+              event.stopPropagation();
+              void navigate(`/boards?board=${card.board_id}&card=${card.id}`);
+            }}
+            onDragStart={(event) => {
+              event.stopPropagation();
+              event.dataTransfer.setData("text/plain", `card:${card.id}`);
+              event.dataTransfer.effectAllowed = "move";
+            }}
+          >
+            {card.priority !== null ? (
+              <span
+                className={`shrink-0 font-mono text-[10px] font-semibold ${
+                  card.priority <= 9 ? "text-[var(--desk-warn)]" : "text-primary"
+                }`}
+              >
+                #{card.priority}
+              </span>
+            ) : null}
+            {card.diablo_marked_at !== null ? (
+              <span
+                className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"
+                title="Queued for Diablo"
+                aria-hidden="true"
+              />
+            ) : null}
+            <span className="min-w-0 flex-1 truncate">{card.title}</span>
+            {card.at_time ? (
+              <span className="shrink-0 text-[10px] text-muted-foreground">
+                {formatStoredTime(card.at_time, military)}
+              </span>
+            ) : null}
+          </button>
+        </DeskContextMenuWrapper>
       );
     }
 
     const { event: entry } = item;
     return (
-      <button
-        key={itemKey(item)}
-        type="button"
-        className={eventPillClasses(entry)}
-        onClick={(e) => {
-          e.stopPropagation();
-          selectDay(entry.day, { openInspector: true });
-        }}
-      >
-        {entry.at_time ? (
-          <span className="shrink-0 font-mono text-[10px] opacity-75">
-            {formatStoredTime(entry.at_time, military)}
-          </span>
-        ) : null}
-        <span className="min-w-0 flex-1 truncate">{entry.text}</span>
-      </button>
+      <DeskContextMenuWrapper key={itemKey(item)} actions={calendarItemContextActions(item)}>
+        <button
+          type="button"
+          className={eventPillClasses(entry)}
+          onClick={(e) => {
+            e.stopPropagation();
+            selectDay(entry.day, { openInspector: true });
+          }}
+        >
+          {entry.at_time ? (
+            <span className="shrink-0 font-mono text-[10px] opacity-75">
+              {formatStoredTime(entry.at_time, military)}
+            </span>
+          ) : null}
+          <span className="min-w-0 flex-1 truncate">{entry.text}</span>
+        </button>
+      </DeskContextMenuWrapper>
     );
   }
 
@@ -1457,62 +1528,69 @@ export function Calendar() {
                     if (item.kind === "card") {
                       const { card } = item;
                       return (
-                        <li
+                        <DeskContextMenuWrapper
                           key={itemKey(item)}
-                          draggable
-                          onDragStart={(event) => {
-                            event.dataTransfer.setData("text/plain", `card:${card.id}`);
-                            event.dataTransfer.effectAllowed = "move";
-                          }}
-                          className={`rounded-[var(--desk-radius)] border border-primary/30 bg-background p-2.5 shadow-xs ${
-                            card.completed_at ? "opacity-60" : ""
-                          }`}
+                          actions={calendarItemContextActions(item)}
                         >
-                          <div className="flex items-start justify-between gap-2">
-                            <div className="min-w-0 flex-1">
-                              <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[10px]">
-                                <span className="rounded bg-primary/15 px-1.5 py-0.5 font-medium text-primary">
-                                  {card.board_name}
-                                </span>
-                                {card.priority !== null ? (
-                                  <FactionSeal paint={paint} label={`#${card.priority}`} />
-                                ) : null}
-                                {card.at_time ? (
-                                  <span className="text-muted-foreground">
-                                    {formatStoredTime(card.at_time, military)}
+                          <li
+                            draggable
+                            onDragStart={(event) => {
+                              event.dataTransfer.setData("text/plain", `card:${card.id}`);
+                              event.dataTransfer.effectAllowed = "move";
+                            }}
+                            className={`rounded-[var(--desk-radius)] border border-primary/30 bg-background p-2.5 shadow-xs ${
+                              card.completed_at ? "opacity-60" : ""
+                            }`}
+                          >
+                            <div className="flex items-start justify-between gap-2">
+                              <div className="min-w-0 flex-1">
+                                <div className="mb-1 flex flex-wrap items-center gap-1.5 text-[10px]">
+                                  <span className="rounded bg-primary/15 px-1.5 py-0.5 font-medium text-primary">
+                                    {card.board_name}
                                   </span>
-                                ) : null}
-                                {card.diablo_marked_at !== null ? (
-                                  <span className="rounded bg-muted px-1.5 py-0.5 text-muted-foreground">
-                                    Queued for Diablo
-                                  </span>
-                                ) : null}
+                                  {card.priority !== null ? (
+                                    <FactionSeal paint={paint} label={`#${card.priority}`} />
+                                  ) : null}
+                                  {card.at_time ? (
+                                    <span className="text-muted-foreground">
+                                      {formatStoredTime(card.at_time, military)}
+                                    </span>
+                                  ) : null}
+                                  {card.diablo_marked_at !== null ? (
+                                    <span className="rounded bg-muted px-1.5 py-0.5 text-muted-foreground">
+                                      Queued for Diablo
+                                    </span>
+                                  ) : null}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    void navigate(`/boards?board=${card.board_id}&card=${card.id}`)
+                                  }
+                                  className={`inline-flex items-center gap-1 text-left text-xs font-medium text-foreground underline-offset-2 hover:underline ${
+                                    card.completed_at ? "line-through" : ""
+                                  }`}
+                                >
+                                  <span>{card.title}</span>
+                                  <ExternalLink size={11} className="shrink-0 opacity-60" aria-hidden="true" />
+                                </button>
                               </div>
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  void navigate(`/boards?board=${card.board_id}&card=${card.id}`)
-                                }
-                                className={`inline-flex items-center gap-1 text-left text-xs font-medium text-foreground underline-offset-2 hover:underline ${
-                                  card.completed_at ? "line-through" : ""
-                                }`}
-                              >
-                                <span>{card.title}</span>
-                                <ExternalLink size={11} className="shrink-0 opacity-60" aria-hidden="true" />
-                              </button>
                             </div>
-                          </div>
-                        </li>
+                          </li>
+                        </DeskContextMenuWrapper>
                       );
                     }
 
                     const { event: entry } = item;
                     const isEditing = editingEventId === entry.id;
                     return (
-                      <li
+                      <DeskContextMenuWrapper
                         key={itemKey(item)}
-                        className="rounded-[var(--desk-radius)] border border-border bg-background p-2.5 shadow-xs"
+                        actions={calendarItemContextActions(item)}
                       >
+                        <li
+                          className="rounded-[var(--desk-radius)] border border-border bg-background p-2.5 shadow-xs"
+                        >
                         {isEditing ? (
                           <form
                             className="space-y-2"
@@ -1611,7 +1689,8 @@ export function Calendar() {
                             </div>
                           </div>
                         )}
-                      </li>
+                        </li>
+                      </DeskContextMenuWrapper>
                     );
                   })}
                 </ul>

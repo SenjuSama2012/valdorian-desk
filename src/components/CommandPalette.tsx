@@ -17,7 +17,11 @@ import { errorMessage, useDesk } from "@/desk";
 import { useCommandUndo } from "@/desk/commandUndo";
 import { executeQuickCapture, parseQuickCapture } from "@/desk/quickCapture";
 import { useVoxBell } from "@/desk/voxBell";
-import { listWorkspaceModes, type WorkspaceModePreset } from "@/desk/workspaceModes";
+import {
+  listWorkspaceModes,
+  setPendingWorkspaceModeAction,
+  type WorkspaceModePreset,
+} from "@/desk/workspaceModes";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { isProceduralAmbientId, useAmbientSound } from "@/focus/ambientAudio";
 import { useFocusTimerControls } from "@/focus/focusTimer";
@@ -118,11 +122,13 @@ export function CommandPalette({
         }
       }
       if (mode.openResearchBrowser) {
-        window.dispatchEvent(
-          new CustomEvent("valdorian:workspace-mode-action", {
-            detail: { action: "open-research-browser", modeId: mode.id },
-          }),
-        );
+        const detail = { action: "open-research-browser" as const, modeId: mode.id };
+        setPendingWorkspaceModeAction(detail);
+        window.setTimeout(() => {
+          window.dispatchEvent(
+            new CustomEvent("valdorian:workspace-mode-action", { detail }),
+          );
+        }, 80);
       }
       pushToast(`Workspace mode: ${mode.name}`, "info");
     },

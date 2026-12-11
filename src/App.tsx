@@ -11,6 +11,7 @@ import { McpApprovalHost } from "./McpApprovalHost";
 import { shouldTriggerIdleLock } from "./settings/accountSecurityModel";
 import { purgeChatDraftsFromSessionStorage } from "./conclave/conversationModel";
 import { purgeVoxBellFromSessionStorage } from "./desk/voxBell";
+import { initProseMeasure } from "./desk/proseMeasure";
 import { clearSecretClipboardNow } from "./sync/clipboardGuard";
 import { Shell } from "./Shell";
 
@@ -133,6 +134,10 @@ export default function App() {
       });
     }
   }, [desk]);
+
+  useEffect(() => {
+    initProseMeasure();
+  }, []);
 
   useEffect(() => {
     void loadBootState();

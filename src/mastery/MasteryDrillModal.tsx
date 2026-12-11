@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
   CheckCircle2,
   Eye,
@@ -84,11 +84,29 @@ export function MasteryDrillModal() {
   const [newAnswer, setNewAnswer] = useState("");
   const [newRung, setNewRung] = useState<number>(1);
   const [savingNew, setSavingNew] = useState(false);
+  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
 
-  const close = useCallback(() => setOpen(false), []);
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
+  const close = useCallback(() => {
+    setConfirmDeleteId(null);
+    setOpen(false);
+  }, []);
   useDismissLayer("mastery-drill-modal", DISMISS_PRIORITY.blockingModal, open, close, {
     occludesWebview: true,
   });
+
+  useEffect(() => {
+    if (open) {
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      closeBtnRef.current?.focus();
+    } else if (previousFocusRef.current) {
+      previousFocusRef.current.focus();
+      previousFocusRef.current = null;
+    }
+  }, [open]);
 
   const refreshItems = useCallback(async () => {
     setLoading(true);
@@ -272,6 +290,7 @@ export function MasteryDrillModal() {
       setAllItems((prev) => prev.filter((i) => i.id !== id));
       setDueItems((prev) => prev.filter((i) => i.id !== id));
       setActiveDrillItem((prev) => (prev?.id === id ? null : prev));
+      setConfirmDeleteId((prev) => (prev === id ? null : prev));
       pushToast("Deleted mastery item.", "info");
     } catch (err: unknown) {
       pushToast(sanitizeDiagnosticsText(errorMessage(err)), "error");
@@ -305,6 +324,7 @@ export function MasteryDrillModal() {
             </div>
           </div>
           <button
+            ref={closeBtnRef}
             type="button"
             aria-label="Close Mastery Drill Modal"
             onClick={close}
@@ -548,14 +568,33 @@ export function MasteryDrillModal() {
                       >
                         Drill
                       </button>
-                      <button
-                        type="button"
-                        aria-label={`Delete ${item.title}`}
-                        onClick={() => void handleDeleteItem(item.id)}
-                        className="rounded p-1 text-destructive hover:bg-destructive/10"
-                      >
-                        <Trash2 size={13} aria-hidden="true" />
-                      </button>
+                      {confirmDeleteId === item.id ? (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => void handleDeleteItem(item.id)}
+                            className="rounded border border-destructive/50 bg-destructive px-2 py-1 text-[11px] font-medium text-destructive-foreground hover:opacity-90"
+                          >
+                            Confirm?
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmDeleteId(null)}
+                            className="rounded border border-border bg-card px-2 py-1 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+                          >
+                            Cancel
+                          </button>
+                        </>
+                      ) : (
+                        <button
+                          type="button"
+                          aria-label={`Delete ${item.title}`}
+                          onClick={() => setConfirmDeleteId(item.id)}
+                          className="rounded p-1 text-destructive hover:bg-destructive/10"
+                        >
+                          <Trash2 size={13} aria-hidden="true" />
+                        </button>
+                      )}
                     </div>
                   </div>
                 ))}

@@ -269,10 +269,24 @@ export function FocusRoom() {
     };
   }, [openWeeklyDigest]);
 
+  const digestCloseBtnRef = useRef<HTMLButtonElement | null>(null);
+  const digestPreviousFocusRef = useRef<HTMLElement | null>(null);
+
   useDismissLayer("focus-inline-edit", DISMISS_PRIORITY.boardOverlay, editingId !== null, cancelEdit);
   useDismissLayer("focus-weekly-digest", DISMISS_PRIORITY.blockingModal, digestOpen, closeDigest, {
     occludesWebview: true,
   });
+
+  useEffect(() => {
+    if (digestOpen) {
+      digestPreviousFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      digestCloseBtnRef.current?.focus();
+    } else if (digestPreviousFocusRef.current) {
+      digestPreviousFocusRef.current.focus();
+      digestPreviousFocusRef.current = null;
+    }
+  }, [digestOpen]);
 
   const pinnedCard = useMemo(
     () => (pinnedCardId === null ? null : allCards.find((c) => c.id === pinnedCardId) ?? null),
@@ -2162,6 +2176,7 @@ export function FocusRoom() {
                 <h2 className="text-sm font-semibold text-foreground">Weekly Synthesis Digest</h2>
               </div>
               <button
+                ref={digestCloseBtnRef}
                 type="button"
                 aria-label="Close Weekly Digest"
                 onClick={closeDigest}

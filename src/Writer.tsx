@@ -10,6 +10,7 @@ import {
 import { X } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router";
 import { isSafeNoteRelPath, parseEntityLinkTarget, resolveEntityLinkRoute } from "@/desk/entityLinks";
+import { consumePendingWorkspaceModeAction } from "@/desk/workspaceModes";
 import { useDeskToast } from "@/components/ui/toast";
 import { useHasBlockingModal } from "@/hooks/use-global-shortcuts";
 import {
@@ -246,6 +247,35 @@ export function Writer() {
   }, []);
 
   useEffect(() => {
+    const triggerResearchBrowser = () => {
+      if (!research.open) {
+        void research.openUrl(research.url);
+      }
+    };
+    const pending = consumePendingWorkspaceModeAction();
+    if (pending?.action === "open-research-browser") {
+      triggerResearchBrowser();
+    }
+    const onWorkspaceModeAction = (rawEvent: Event) => {
+      if (!(rawEvent instanceof CustomEvent)) return;
+      const detail: unknown = rawEvent.detail;
+      if (
+        typeof detail === "object" &&
+        detail !== null &&
+        "action" in detail &&
+        detail.action === "open-research-browser"
+      ) {
+        consumePendingWorkspaceModeAction();
+        triggerResearchBrowser();
+      }
+    };
+    window.addEventListener("valdorian:workspace-mode-action", onWorkspaceModeAction);
+    return () => {
+      window.removeEventListener("valdorian:workspace-mode-action", onWorkspaceModeAction);
+    };
+  }, [research.open, research.openUrl, research.url]);
+
+  useEffect(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (hasBlockingModal()) return;
       if ((event.ctrlKey || event.metaKey) && !event.altKey && event.key.toLowerCase() === "o") {
@@ -285,7 +315,12 @@ export function Writer() {
   const activeBacklinks = useMemo(
     () =>
       activeBuffer
-        ? computeBacklinks(activeBuffer.title, allIndexDocs, activeBuffer.key)
+        ? computeBacklinks(
+            activeBuffer.title,
+            allIndexDocs,
+            activeBuffer.key,
+            activeBuffer.ref.kind === "vault" ? activeBuffer.ref.relPath : null,
+          )
         : { linked: [], unlinked: [] },
     [activeBuffer, allIndexDocs],
   );

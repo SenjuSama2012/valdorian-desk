@@ -1167,7 +1167,7 @@ function EpubViewer({
         >
           <div
             ref={hostRef}
-            className={`mx-auto h-full w-full ${twoPageSpread ? "max-w-5xl" : "max-w-[72ch]"}`}
+            className={`mx-auto h-full w-full ${twoPageSpread ? "max-w-5xl" : "max-w-[var(--desk-prose-measure,68ch)]"}`}
           />
         </div>
       </div>
@@ -1286,7 +1286,7 @@ function MarkdownBookViewer({
             }
           }}
         >
-          <div className="mx-auto max-w-[68ch]">
+          <div className="mx-auto max-w-[var(--desk-prose-measure,68ch)]">
             <Markdown source={text} headingIds focusDim={focusDim} />
           </div>
         </div>

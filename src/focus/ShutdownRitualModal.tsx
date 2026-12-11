@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { CheckCircle2, ChevronLeft, ChevronRight, Moon, Save, X } from "lucide-react";
 import { isoDate } from "@/calendar/calendarModel";
 import { useDeskToast } from "@/components/ui/toast";
@@ -37,6 +37,9 @@ export function ShutdownRitualModal({
   const [queueCleaned, setQueueCleaned] = useState(false);
   const [saving, setSaving] = useState(false);
 
+  const closeBtnRef = useRef<HTMLButtonElement | null>(null);
+  const previousFocusRef = useRef<HTMLElement | null>(null);
+
   const handleClose = useCallback(() => {
     setStep(1);
     setQueueCleaned(false);
@@ -46,6 +49,17 @@ export function ShutdownRitualModal({
   useDismissLayer("focus-shutdown-ritual", DISMISS_PRIORITY.blockingModal, open, handleClose, {
     occludesWebview: true,
   });
+
+  useEffect(() => {
+    if (open) {
+      previousFocusRef.current =
+        document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      closeBtnRef.current?.focus();
+    } else if (previousFocusRef.current) {
+      previousFocusRef.current.focus();
+      previousFocusRef.current = null;
+    }
+  }, [open]);
 
   const todayIso = isoDate(new Date());
   const todaySittings = useMemo(() => {
@@ -189,6 +203,7 @@ export function ShutdownRitualModal({
             </h2>
           </div>
           <button
+            ref={closeBtnRef}
             type="button"
             aria-label="Close Shutdown Ritual"
             onClick={handleClose}

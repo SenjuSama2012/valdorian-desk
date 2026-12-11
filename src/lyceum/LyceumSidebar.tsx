@@ -16,9 +16,13 @@ import {
   Trash2,
   Unlock,
 } from "lucide-react";
+import { DeskContextMenuWrapper, type DeskContextAction } from "@/components/ui/context-menu";
 import { Skeleton } from "@/components/ui/skeleton";
+import { useDeskToast } from "@/components/ui/toast";
+import { useOpenAgentDrawer } from "@/conclave/deskScope";
 import { isoDate } from "@/calendar/calendarModel";
-import type { DraftRecord, MountedVault, VaultSearchHit } from "@/desk";
+import { errorMessage, useDesk, type DraftRecord, type MountedVault, type VaultSearchHit } from "@/desk";
+import { formatEntityLink } from "@/desk/entityLinks";
 import { FactionCorners } from "@/faction/FactionSeam";
 import type { PaintId } from "@/look";
 import {
@@ -115,8 +119,54 @@ export function LyceumSidebar({
   onSearchQueryChange,
   onSelectTag,
 }: LyceumSidebarProps) {
+  const desk = useDesk();
+  const { pushToast } = useDeskToast();
+  const openAgentDrawer = useOpenAgentDrawer();
   const [collapsedFolders, setCollapsedFolders] = useState<ReadonlySet<string>>(() => new Set());
   const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
+
+  function treeItemContextActions(item: TreeItem): DeskContextAction[] {
+    const deskLink =
+      item.ref.kind === "vault"
+        ? formatEntityLink({
+            kind: "note",
+            vaultId: item.ref.vaultId,
+            relPath: item.ref.relPath,
+          })
+        : `/lyceum?draft=${item.ref.draftId}`;
+    return [
+      {
+        id: "open-split",
+        label: "Open in Split",
+        onSelect: () => onOpenDocument(item.ref, { split: true }),
+      },
+      {
+        id: "copy-link",
+        label: "Copy Desk Link",
+        onSelect: () => {
+          void navigator.clipboard?.writeText(deskLink);
+          pushToast(`Copied ${deskLink}`, "info");
+        },
+      },
+      {
+        id: "pin-focus",
+        label: "Pin to Focus",
+        onSelect: () => {
+          void desk.addFocusLine(`${item.title} ${deskLink}`).then(
+            () => pushToast(`Pinned "${item.title}" to Focus.`, "success"),
+            (err: unknown) => pushToast(errorMessage(err), "error"),
+          );
+        },
+      },
+      {
+        id: "send-hermes",
+        label: "Send to Hermes",
+        onSelect: () => {
+          openAgentDrawer(`Help me with note ${deskLink} ("${item.title}").`);
+        },
+      },
+    ];
+  }
 
   function renderFolderNode(node: FolderNode, depth = 0) {
     return (
@@ -153,44 +203,45 @@ export function LyceumSidebar({
           const draftObj =
             itemRef.kind === "draft" ? drafts.find((d) => d.id === itemRef.draftId) : undefined;
           return (
-            <div
-              key={item.key}
-              style={{ paddingLeft: `${depth * 10 + 8}px` }}
-              className={`group flex items-center justify-between gap-1 rounded px-1.5 py-1 text-xs ${
-                isActive ? "bg-accent font-medium text-accent-foreground" : "hover:bg-accent/40"
-              }`}
-            >
-              <button
-                type="button"
-                onClick={(event) =>
-                  onOpenDocument(item.ref, { split: event.ctrlKey || event.metaKey })
-                }
-                className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
+            <DeskContextMenuWrapper key={item.key} actions={treeItemContextActions(item)}>
+              <div
+                style={{ paddingLeft: `${depth * 10 + 8}px` }}
+                className={`group flex items-center justify-between gap-1 rounded px-1.5 py-1 text-xs ${
+                  isActive ? "bg-accent font-medium text-accent-foreground" : "hover:bg-accent/40"
+                }`}
               >
-                <FileText size={12} className="shrink-0 text-muted-foreground" aria-hidden="true" />
-                <span className="truncate">{item.title}</span>
-              </button>
-              <div className="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
                 <button
                   type="button"
-                  aria-label={isPinned ? `Unpin ${item.title}` : `Pin ${item.title}`}
-                  onClick={() => onTogglePin(item.key)}
-                  className="rounded p-0.5 text-muted-foreground hover:text-foreground"
+                  onClick={(event) =>
+                    onOpenDocument(item.ref, { split: event.ctrlKey || event.metaKey })
+                  }
+                  className="flex min-w-0 flex-1 items-center gap-1.5 text-left"
                 >
-                  {isPinned ? <PinOff size={11} /> : <Pin size={11} />}
+                  <FileText size={12} className="shrink-0 text-muted-foreground" aria-hidden="true" />
+                  <span className="truncate">{item.title}</span>
                 </button>
-                {draftObj ? (
+                <div className="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
                   <button
                     type="button"
-                    aria-label={`Delete ${item.title}`}
-                    onClick={() => onRequestDeleteDraft(draftObj)}
-                    className="rounded p-0.5 text-muted-foreground hover:text-destructive"
+                    aria-label={isPinned ? `Unpin ${item.title}` : `Pin ${item.title}`}
+                    onClick={() => onTogglePin(item.key)}
+                    className="rounded p-0.5 text-muted-foreground hover:text-foreground"
                   >
-                    <Trash2 size={11} />
+                    {isPinned ? <PinOff size={11} /> : <Pin size={11} />}
                   </button>
-                ) : null}
+                  {draftObj ? (
+                    <button
+                      type="button"
+                      aria-label={`Delete ${item.title}`}
+                      onClick={() => onRequestDeleteDraft(draftObj)}
+                      className="rounded p-0.5 text-muted-foreground hover:text-destructive"
+                    >
+                      <Trash2 size={11} />
+                    </button>
+                  ) : null}
+                </div>
               </div>
-            </div>
+            </DeskContextMenuWrapper>
           );
         })}
       </div>

@@ -858,8 +858,7 @@ export function McpSection() {
 
           {createdToken ? (
             <div
-              role="dialog"
-              aria-modal="true"
+              role="region"
               aria-label="Copy-once per-agent MCP token"
               className="space-y-2 rounded border border-amber-500/50 bg-amber-500/10 p-3"
             >

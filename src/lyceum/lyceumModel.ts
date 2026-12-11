@@ -182,13 +182,17 @@ export function computeBacklinks(
   targetTitle: string,
   allDocs: readonly IndexDoc[],
   excludeKey: string,
+  targetRelPath?: string | null,
 ): { linked: BacklinkHit[]; unlinked: BacklinkHit[] } {
   const cleanTitle = targetTitle.trim();
-  if (cleanTitle.length < 2) {
+  const cleanRelPath = (targetRelPath ?? "").trim();
+  if (cleanTitle.length < 2 && cleanRelPath.length === 0) {
     return { linked: [], unlinked: [] };
   }
   const lowerTarget = cleanTitle.toLowerCase();
-  const wordRegex = new RegExp(`\\b${escapeRegExp(cleanTitle)}\\b`, "i");
+  const lowerRelPath = cleanRelPath.toLowerCase();
+  const wordRegex =
+    cleanTitle.length >= 2 ? new RegExp(`\\b${escapeRegExp(cleanTitle)}\\b`, "i") : null;
 
   const linked: BacklinkHit[] = [];
   const unlinked: BacklinkHit[] = [];
@@ -198,11 +202,38 @@ export function computeBacklinks(
       continue;
     }
     const links = extractWikiLinks(doc.body);
-    const hasWikiLink = links.some((link) => link.toLowerCase() === lowerTarget);
+    const hasWikiLink = links.some((link) => {
+      const lower = link.toLowerCase();
+      if (cleanTitle.length >= 2 && lower === lowerTarget) {
+        return true;
+      }
+      if (lowerRelPath.length > 0) {
+        if (lower === `note:${lowerRelPath}`) {
+          return true;
+        }
+        if (lower.startsWith("note:") && lower.endsWith(`:${lowerRelPath}`)) {
+          return true;
+        }
+      }
+      return false;
+    });
 
     const lines = doc.body.split(/\r?\n/);
     if (hasWikiLink) {
-      const idx = lines.findIndex((line) => line.toLowerCase().includes(`[[${lowerTarget}`));
+      const idx = lines.findIndex((line) => {
+        const lowerLine = line.toLowerCase();
+        if (cleanTitle.length >= 2 && lowerLine.includes(`[[${lowerTarget}`)) {
+          return true;
+        }
+        if (
+          lowerRelPath.length > 0 &&
+          lowerLine.includes("[[note:") &&
+          lowerLine.includes(lowerRelPath)
+        ) {
+          return true;
+        }
+        return false;
+      });
       const lineNum = idx >= 0 ? idx + 1 : 1;
       const snippet = (idx >= 0 ? lines[idx] ?? "" : "").trim().slice(0, 140);
       linked.push({
@@ -213,6 +244,10 @@ export function computeBacklinks(
         line: lineNum,
         readOnly: doc.readOnly,
       });
+      continue;
+    }
+
+    if (!wordRegex) {
       continue;
     }
 

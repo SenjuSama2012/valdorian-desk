@@ -20,7 +20,9 @@ import {
   Users,
   X,
 } from "lucide-react";
+import type { DeskContextAction } from "@/components/ui/context-menu";
 import { useDeskToast } from "@/components/ui/toast";
+import { useOpenAgentDrawer } from "./conclave/deskScope";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -87,6 +89,7 @@ export function ChatRoom() {
   const desk = useDesk();
   const { paint } = useLook();
   const { pushToast } = useDeskToast();
+  const openAgentDrawer = useOpenAgentDrawer();
   const { getTargetStatus } = useTurnAlerts();
   const { chatSelection: selection, setChatSelection: setSelection } = useTurnNavigation();
   const instanceId = useId();
@@ -1267,6 +1270,39 @@ export function ChatRoom() {
               density="room"
               ariaLabel="Chat transcript"
               defaultSpeaker={selectedAgent?.name ?? "Agent"}
+              getMessageContextActions={(item): DeskContextAction[] => {
+                const deskLink = `/chat?msg=${item.id}`;
+                const excerpt = item.content.replace(/\s+/g, " ").trim().slice(0, 120);
+                return [
+                  {
+                    id: "copy-link",
+                    label: "Copy Desk Link",
+                    onSelect: () => {
+                      void navigator.clipboard?.writeText(deskLink);
+                      pushToast(`Copied ${deskLink}`, "info");
+                    },
+                  },
+                  {
+                    id: "pin-focus",
+                    label: "Pin to Focus",
+                    onSelect: () => {
+                      void desk.addFocusLine(`${item.speaker}: ${excerpt}`).then(
+                        () => pushToast("Pinned message to Focus.", "success"),
+                        (err: unknown) => pushToast(errorMessage(err), "error"),
+                      );
+                    },
+                  },
+                  {
+                    id: "send-hermes",
+                    label: "Send to Hermes",
+                    onSelect: () => {
+                      openAgentDrawer(
+                        `Follow up on message from ${item.speaker}:\n${item.content.slice(0, 600)}`,
+                      );
+                    },
+                  },
+                ];
+              }}
               renderMessageActions={(item) =>
                 item.role === "assistant" ? (
                   <button
