@@ -118,7 +118,7 @@ A persisted assistant message together with its collapsible reasoning trace, too
 _Avoid_: raw reply, log dump
 
 **SyncCodec**:
-The single typed Rust module inside `focus-core` that defines canonical `SyncOp` (`Upsert` | `Tombstone`) and `SyncPayload` across all 15 synced workspace entities for backfill, live capture, and remote apply.
+The single typed Rust module inside `focus-core` that defines canonical `SyncOp` (`Upsert` | `Tombstone`) and `SyncPayload` across all 16 synced workspace entities for backfill, live capture, and remote apply.
 _Avoid_: sync JSON helper, delta mapper
 
 **DeskHost**:
@@ -164,6 +164,22 @@ _Avoid_: mp3 player, tts reader
 **Ambient Mixer**:
 The multi-layer Web Audio and local-loop soundscape mixer inside `Focus` and the `Desk Status Bar` supporting simultaneous blended layers, auto-ducking on system music or audiobooks, and auto-pause on focus breaks.
 _Avoid_: noise generator
+
+**Desk OS Command Layer**:
+The cross-room navigation, capture, and notification shell uniting the `Ctrl+K` Command Palette (fuzzy search + natural-language quick-capture + slash actions), chord navigation (`g h/b/l/r/f/c`, `?`), inline `[[card:#id]]` / `[[book:id]]` / `[[note:path]]` entity links with derived backlinks, Workspace Modes, Focus Quiet Mode, and the `Vox Bell` inbox.
+_Avoid_: global toolbar, launcher bar
+
+**Axiom Stripper**:
+The First Principles 4-stage decomposition canvas (`Surface Belief` -> `Constraint Audit` -> `Irreducible Axioms` -> `Rebuild`) stored as YAML-frontmatter Markdown in the `Lyceum` vault with optional grounded Hermes Socratic interrogation.
+_Avoid_: brainstorm template
+
+**Mastery Ladder**:
+The 4-rung active-recall progression (`1: Recall`, `2: Contrast`, `3: Transfer`, `4: Defend`) for terms, propositions, and axioms, scheduled via local FSRS in the synced `mastery_items` SQLite table and surfaced in the Home 5-minute drill and Library study rail.
+_Avoid_: flashcards only
+
+**Vox Bell**:
+The unified, non-intrusive Desk notification and activity inbox in the shell/status bar collecting background Hermes turns, MCP approvals/auto-approved audit entries, Focus completions, and Sync alerts — acting as the quiet sink during Focus Quiet Mode.
+_Avoid_: toast history
 
 **Iron Hands**:
 A paint. Home Medusa, Focus Gorgon, Boards Clan, Lyceum Father, Library Vault, Chat Signal, Calendar Council. Medusa is their world. The Gorgon is the primarch's emblem. Father is the Iron Father. Council is the Iron Council.
