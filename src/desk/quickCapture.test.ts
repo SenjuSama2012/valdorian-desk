@@ -1,6 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import { createPreviewDeskClient } from "./previewAdapter";
-import { executeQuickCapture, parseQuickCapture } from "./quickCapture";
+import {
+  detectNaturalCalendarIntent,
+  executeQuickCapture,
+  parseQuickCapture,
+} from "./quickCapture";
 
 describe("quickCapture parser & executor", () => {
   // 2026-12-11 is a Friday (getDay() === 5)
@@ -84,5 +88,44 @@ describe("quickCapture parser & executor", () => {
       expect(calRes.event?.text).toBe("Sync call");
       expect(calRes.event?.at_time).toBe("14:00");
     }
+  });
+
+  test("detectNaturalCalendarIntent detects natural dates/times and excludes +, >, empty, and >500 chars", () => {
+    expect(detectNaturalCalendarIntent("", friday)).toBeNull();
+    expect(detectNaturalCalendarIntent("   ", friday)).toBeNull();
+    expect(detectNaturalCalendarIntent("+ Dentist tomorrow 2pm", friday)).toBeNull();
+    expect(detectNaturalCalendarIntent("> start 25m focus", friday)).toBeNull();
+    expect(detectNaturalCalendarIntent(`Dentist tomorrow ${"a".repeat(500)}`, friday)).toBeNull();
+    expect(detectNaturalCalendarIntent("tomorrow", friday)).toBeNull();
+    expect(detectNaturalCalendarIntent("just a plain search query", friday)).toBeNull();
+
+    const natural = detectNaturalCalendarIntent("Dentist tomorrow 2pm", friday);
+    expect(natural).not.toBeNull();
+    expect(natural?.title).toBe("Dentist");
+    expect(natural?.date).toBe("2026-12-12");
+    expect(natural?.time).toBe("14:00");
+
+    const calPrefix = detectNaturalCalendarIntent("cal: Quarterly review", friday);
+    expect(calPrefix).not.toBeNull();
+    expect(calPrefix?.kind).toBe("calendar");
+    expect(calPrefix?.title).toBe("Quarterly review");
+
+    // "Sun Tzu" has weekday token "sun" -> detected, title is "Tzu" (CommandPalette ranks after high-score matches)
+    const sunTzu = detectNaturalCalendarIntent("Sun Tzu", friday);
+    expect(sunTzu).not.toBeNull();
+    expect(sunTzu?.title).toBe("Tzu");
+    expect(sunTzu?.time).toBeNull();
+  });
+
+  test("previewAdapter updateCalendarEvent clears duration_minutes when durationMinutes is undefined", async () => {
+    const desk = createPreviewDeskClient();
+    const added = await desk.addCalendarEvent("2026-12-12", "note", "Deep Work", "10:00", 60);
+    const created = added.find((ev) => ev.text === "Deep Work");
+    expect(created?.duration_minutes).toBe(60);
+    if (!created) return;
+
+    const updated = await desk.updateCalendarEvent(created.id, "Deep Work", "10:00", undefined);
+    const after = updated.find((ev) => ev.id === created.id);
+    expect(after?.duration_minutes).toBeNull();
   });
 });

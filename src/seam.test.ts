@@ -28,6 +28,8 @@ const custodesCoats = [
 const otherPaints = [
   "iron-hands",
   "necrons",
+  "sororitas",
+  "dark-angels",
   "aeldari",
   "drukhari",
   "black-templars",

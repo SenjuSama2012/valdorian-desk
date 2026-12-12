@@ -15,11 +15,12 @@ import { FactionCorners } from "@/faction/FactionSeam";
 import type { PaintId } from "@/look";
 import { FeynmanTeachBack } from "./FeynmanTeachBack";
 import { FirstPrinciplesRail } from "./FirstPrinciplesRail";
-import type {
-  BacklinkHit,
-  DocRef,
-  DocSnapshot,
-  HeadingItem,
+import {
+  findNextNonDescendantHeadingIndex,
+  type BacklinkHit,
+  type DocRef,
+  type DocSnapshot,
+  type HeadingItem,
 } from "./lyceumModel";
 import type { DocBuffer } from "./lyceumWorkspace";
 
@@ -136,6 +137,7 @@ export function LyceumInspectorRail({
               {activeHeadings.map((h, index) => {
                 const isDragOver =
                   dragOverHeadingIdx === index && draggingHeadingIdx !== index;
+                const nextDownIndex = findNextNonDescendantHeadingIndex(activeHeadings, index);
                 return (
                   <li
                     key={`${h.line}-${h.slug}-${index}`}
@@ -226,10 +228,14 @@ export function LyceumInspectorRail({
                         </button>
                         <button
                           type="button"
-                          disabled={index === activeHeadings.length - 1}
+                          disabled={nextDownIndex < 0}
                           aria-label={`Move "${h.text}" down`}
                           title="Move section down"
-                          onClick={() => onReorderHeading(index, index + 1)}
+                          onClick={() => {
+                            if (nextDownIndex >= 0) {
+                              onReorderHeading(index, nextDownIndex);
+                            }
+                          }}
                           className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-30"
                         >
                           <ArrowDown size={11} aria-hidden="true" />

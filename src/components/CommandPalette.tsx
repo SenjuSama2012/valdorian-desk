@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import {
   BookOpen,
   Bot,
@@ -16,7 +17,12 @@ import { isoDate } from "@/calendar/calendarModel";
 import { useDeskToast } from "@/components/ui/toast";
 import { errorMessage, useDesk } from "@/desk";
 import { useCommandUndo } from "@/desk/commandUndo";
-import { executeQuickCapture, parseQuickCapture } from "@/desk/quickCapture";
+import {
+  detectNaturalCalendarIntent,
+  executeQuickCapture,
+  parseQuickCapture,
+  type ParsedQuickCapture,
+} from "@/desk/quickCapture";
 import { useVoxBell } from "@/desk/voxBell";
 import {
   listWorkspaceModes,
@@ -24,9 +30,11 @@ import {
   type WorkspaceModePreset,
 } from "@/desk/workspaceModes";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
+import { FactionCorners } from "@/faction/FactionSeam";
 import { isProceduralAmbientId, useAmbientSound } from "@/focus/ambientAudio";
 import { useFocusTimerControls } from "@/focus/focusTimer";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
+import { useLook } from "@/look";
 
 type CommandPaletteProps = {
   open: boolean;
@@ -76,6 +84,7 @@ export function CommandPalette({
   onLockNow,
 }: CommandPaletteProps) {
   const desk = useDesk();
+  const { paint } = useLook();
   const navigate = useNavigate();
   const { pushToast } = useDeskToast();
   const focusTimer = useFocusTimerControls();
@@ -391,36 +400,10 @@ export function CommandPalette({
     () => (isCaptureMode ? parseQuickCapture(trimmed) : null),
     [isCaptureMode, trimmed],
   );
-
-  const visibleItems = useMemo(() => {
-    if (isCaptureMode) {
-      return [];
-    }
-    if (isActionMode) {
-      const actionQuery = trimmed.slice(1).trim();
-      return slashActions
-        .map((item) => ({ item, score: fuzzyScore(item.searchText, actionQuery) }))
-        .filter((entry) => entry.score > 0)
-        .sort((a, b) => b.score - a.score)
-        .map((entry) => entry.item);
-    }
-    if (!trimmed) {
-      return [...slashActions.slice(0, 6), ...indexedItems.slice(0, 12)];
-    }
-    const pool = [...slashActions, ...indexedItems];
-    return pool
-      .map((item) => ({ item, score: fuzzyScore(`${item.title} ${item.searchText}`, trimmed) }))
-      .filter((entry) => entry.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 24)
-      .map((entry) => entry.item);
-  }, [indexedItems, isActionMode, isCaptureMode, slashActions, trimmed]);
-
-  const clampedIndex = isCaptureMode
-    ? Math.min(selectedIndex, 1)
-    : visibleItems.length > 0
-      ? Math.min(selectedIndex, visibleItems.length - 1)
-      : 0;
+  const naturalCalendarIntent = useMemo(
+    () => (!isCaptureMode && !isActionMode ? detectNaturalCalendarIntent(trimmed) : null),
+    [isActionMode, isCaptureMode, trimmed],
+  );
 
   const submitBoardCardCapture = useCallback(async () => {
     if (!parsedCapture || !parsedCapture.title || submitting) {
@@ -451,45 +434,107 @@ export function CommandPalette({
     }
   }, [desk, navigate, onClose, parsedCapture, pushToast, registerUndo, submitting]);
 
-  const submitCalendarEventCapture = useCallback(async () => {
-    if (!parsedCapture || !parsedCapture.title || submitting) {
-      return;
-    }
-    setSubmitting(true);
-    try {
-      const day = parsedCapture.date ?? isoDate(new Date());
-      const title = parsedCapture.title;
-      const time = parsedCapture.time;
-      const events = await desk.addCalendarEvent(day, "task", title, time);
-      const created =
-        [...events]
-          .reverse()
-          .find((ev) => ev.day === day && ev.text === title && ev.at_time === time) ?? null;
-      onClose();
-      if (created) {
-        registerUndo({
-          label: `Added calendar event "${title}"`,
-          undo: async () => {
-            await desk.deleteCalendarEvent(created.id);
-          },
-        });
+  const submitCalendarEventCapture = useCallback(
+    async (parsed: ParsedQuickCapture) => {
+      if (!parsed.title || submitting) {
+        return;
       }
-      pushToast(
-        `Added calendar event "${title}" on ${day}${time ? ` at ${time}` : ""}`,
-        "success",
-        {
-          actionLabel: "Calendar",
-          onAction: () => {
-            void navigate(`/calendar?date=${day}`);
+      setSubmitting(true);
+      try {
+        const day = parsed.date ?? isoDate(new Date());
+        const title = parsed.title;
+        const time = parsed.time;
+        const events = await desk.addCalendarEvent(day, "note", title, time);
+        const created =
+          [...events]
+            .reverse()
+            .find((ev) => ev.day === day && ev.text === title && ev.at_time === time) ?? null;
+        onClose();
+        if (created) {
+          registerUndo({
+            label: `Added calendar event "${title}"`,
+            undo: async () => {
+              await desk.deleteCalendarEvent(created.id);
+            },
+          });
+        }
+        pushToast(
+          `Added calendar event "${title}" on ${day}${time ? ` at ${time}` : ""}`,
+          "success",
+          {
+            actionLabel: "Calendar",
+            onAction: () => {
+              void navigate(`/calendar?date=${day}`);
+            },
           },
-        },
-      );
-    } catch (err: unknown) {
-      pushToast(sanitizeDiagnosticsText(errorMessage(err)), "error");
-    } finally {
-      setSubmitting(false);
+        );
+      } catch (err: unknown) {
+        pushToast(sanitizeDiagnosticsText(errorMessage(err)), "error");
+      } finally {
+        setSubmitting(false);
+      }
+    },
+    [desk, navigate, onClose, pushToast, registerUndo, submitting],
+  );
+
+  const visibleItems = useMemo(() => {
+    if (isCaptureMode) {
+      return [];
     }
-  }, [desk, navigate, onClose, parsedCapture, pushToast, registerUndo, submitting]);
+    if (isActionMode) {
+      const actionQuery = trimmed.slice(1).trim();
+      return slashActions
+        .map((item) => ({ item, score: fuzzyScore(item.searchText, actionQuery) }))
+        .filter((entry) => entry.score > 0)
+        .sort((a, b) => b.score - a.score)
+        .map((entry) => entry.item);
+    }
+    if (!trimmed) {
+      return [...slashActions.slice(0, 6), ...indexedItems.slice(0, 12)];
+    }
+    const pool = [...slashActions, ...indexedItems];
+    const scored = pool
+      .map((item) => ({ item, score: fuzzyScore(`${item.title} ${item.searchText}`, trimmed) }))
+      .filter((entry) => entry.score > 0)
+      .sort((a, b) => b.score - a.score)
+      .slice(0, 24);
+    const items = scored.map((entry) => entry.item);
+
+    if (naturalCalendarIntent) {
+      const resolvedDay = naturalCalendarIntent.date ?? isoDate(new Date());
+      const calendarItem: PaletteItem = {
+        id: "natural-calendar-capture",
+        kind: "calendar",
+        title: `Add Calendar Event: "${naturalCalendarIntent.title}"`,
+        subtitle: `Schedule on ${resolvedDay}${naturalCalendarIntent.time ? ` at ${naturalCalendarIntent.time}` : ""}`,
+        searchText: trimmed,
+        run: () => submitCalendarEventCapture(naturalCalendarIntent),
+      };
+      const hasHighScoreMatch = (scored[0]?.score ?? 0) >= 50;
+      const hasExplicitCalOrTime =
+        /^cal:\s*/i.test(trimmed) || naturalCalendarIntent.time !== null;
+      if (!hasHighScoreMatch || hasExplicitCalOrTime) {
+        return [calendarItem, ...items];
+      }
+      return [...items, calendarItem];
+    }
+
+    return items;
+  }, [
+    indexedItems,
+    isActionMode,
+    isCaptureMode,
+    naturalCalendarIntent,
+    slashActions,
+    submitCalendarEventCapture,
+    trimmed,
+  ]);
+
+  const clampedIndex = isCaptureMode
+    ? Math.min(selectedIndex, 1)
+    : visibleItems.length > 0
+      ? Math.min(selectedIndex, visibleItems.length - 1)
+      : 0;
 
   const captureTargets = useMemo<
     ReadonlyArray<{
@@ -514,8 +559,8 @@ export function CommandPalette({
     const calendarTarget = {
       id: "calendar" as const,
       title: "Add Calendar Event",
-      subtitle: `Schedule task on ${resolvedDay}${parsedCapture.time ? ` at ${parsedCapture.time}` : ""}`,
-      run: submitCalendarEventCapture,
+      subtitle: `Schedule on ${resolvedDay}${parsedCapture.time ? ` at ${parsedCapture.time}` : ""}`,
+      run: () => submitCalendarEventCapture(parsedCapture),
     };
     return parsedCapture.kind === "calendar"
       ? [calendarTarget, cardTarget]
@@ -544,9 +589,9 @@ export function CommandPalette({
     }
   }
 
-  return (
+  const overlay = (
     <div
-      className="fixed inset-0 z-50 flex items-start justify-center bg-black/55 px-4 pt-[12vh] backdrop-blur-xs"
+      className="fixed inset-0 z-50 flex items-start justify-center bg-black/55 px-4 pt-[10vh] backdrop-blur-xs"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
           onClose();
@@ -557,8 +602,9 @@ export function CommandPalette({
         role="dialog"
         aria-modal="true"
         aria-label="Global Command Palette"
-        className="w-full max-w-2xl overflow-hidden rounded-[var(--desk-radius)] border border-border bg-popover text-popover-foreground shadow-2xl"
+        className="relative faction-framed flex max-h-[85vh] w-full max-w-2xl flex-col overflow-hidden rounded-[var(--desk-radius)] border border-border bg-popover text-popover-foreground shadow-2xl"
       >
+        <FactionCorners paint={paint} />
         <div className="flex items-center gap-2 border-b border-border px-3.5 py-2.5">
           {isCaptureMode ? (
             <Plus size={16} className="shrink-0 text-primary" aria-hidden="true" />
@@ -617,7 +663,7 @@ export function CommandPalette({
                 }
               }
             }}
-            placeholder='Search cards, notes, books, agents · ">" actions · "+ " quick-capture'
+            placeholder='Search cards, notes, books · type a date/time to schedule · ">" actions · "+" capture'
             className="w-full bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
           />
           <button
@@ -719,8 +765,10 @@ export function CommandPalette({
               </p>
             ) : visibleItems.length === 0 ? (
               <p className="px-3 py-4 text-center text-xs text-muted-foreground">
-                No matches. Prefix with <kbd className="rounded bg-muted px-1">+</kbd> to
-                quick-capture or <kbd className="rounded bg-muted px-1">&gt;</kbd> for actions.
+                No matches. Type a natural date/time (e.g.{" "}
+                <code className="rounded bg-muted px-1">Dentist tomorrow 2pm</code>), prefix{" "}
+                <kbd className="rounded bg-muted px-1">+</kbd> to quick-capture, or{" "}
+                <kbd className="rounded bg-muted px-1">&gt;</kbd> for actions.
               </p>
             ) : (
               <ul role="listbox" aria-label="Command palette results" className="flex flex-col gap-0.5">
@@ -755,10 +803,13 @@ export function CommandPalette({
         <div className="flex items-center justify-between border-t border-border/70 bg-muted/30 px-3.5 py-1.5 text-[10px] text-muted-foreground">
           <span>↑↓ navigate · Enter open · Esc close</span>
           <span>
-            <code>&gt;</code> actions · <code>+</code> quick-capture · <code>?</code> shortcuts
+            natural date/time schedules · <code>+</code> capture · <code>&gt;</code> actions ·{" "}
+            <code>?</code> shortcuts
           </span>
         </div>
       </div>
     </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(overlay, document.body) : overlay;
 }

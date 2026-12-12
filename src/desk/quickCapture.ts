@@ -186,6 +186,28 @@ export function parseQuickCapture(rawInput: string, now: Date = new Date()): Par
   };
 }
 
+export function detectNaturalCalendarIntent(
+  rawInput: string,
+  now: Date = new Date(),
+): ParsedQuickCapture | null {
+  const trimmed = rawInput.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > 500 ||
+    trimmed.startsWith(">") ||
+    trimmed.startsWith("+")
+  ) {
+    return null;
+  }
+  const parsed = parseQuickCapture(trimmed, now);
+  const hasCalendarSignal =
+    parsed.date !== null || parsed.time !== null || /^cal:\s*/i.test(trimmed);
+  if (!hasCalendarSignal || parsed.title.length === 0) {
+    return null;
+  }
+  return parsed;
+}
+
 export async function executeQuickCapture(
   desk: DeskHost,
   parsed: ParsedQuickCapture,

@@ -53,9 +53,8 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
   {
     label: "General",
     items: [
-      { id: "preferences", label: "Preferences" },
       { id: "account", label: "Account & Security" },
-      { id: "updates", label: "Updates & Rollback" },
+      { id: "preferences", label: "Preferences" },
     ],
   },
   {
@@ -67,7 +66,10 @@ export const SETTINGS_NAV_GROUPS: readonly SettingsNavGroup[] = [
   },
   {
     label: "System",
-    items: [{ id: "diagnostics", label: "Diagnostics & Issues" }],
+    items: [
+      { id: "updates", label: "Updates & Rollback" },
+      { id: "diagnostics", label: "Diagnostics & Issues" },
+    ],
   },
 ];
 
@@ -93,7 +95,7 @@ export function readSettingsSection(
   } catch {
     // Ignore storage errors
   }
-  return "preferences";
+  return "account";
 }
 
 export function writeSettingsSection(

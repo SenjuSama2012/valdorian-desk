@@ -1,6 +1,22 @@
 import { Mic, RefreshCw, Speaker } from "lucide-react";
 import { useMediaStatus } from "./mediaStatus";
 
+export function formatAudioDeviceLabel(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return "";
+  }
+  const cleaned = trimmed
+    .replace(/\bEasy Effects Sink\b/gi, "EasyEffects")
+    .replace(/\s*\bDigital Stereo \(IEC958\)\s*$/i, "")
+    .replace(/\s*\bAnalog Stereo\s*$/i, "")
+    .replace(/\s*\bPro Audio\s*$/i, "")
+    .replace(/\s*\bMultichannel\s*$/i, "")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+  return cleaned.length > 0 ? cleaned : trimmed;
+}
+
 export type AudioDevicePickerProps = {
   compact?: boolean;
 };
@@ -16,10 +32,13 @@ export function AudioDevicePicker({ compact = false }: AudioDevicePickerProps) {
   } = useMediaStatus();
 
   const sinks = audioDevices.devices.filter((device) => device.kind === "sink");
-  const sources = audioDevices.devices.filter((device) => device.kind === "source");
+  const orderedSources = audioDevices.devices
+    .filter((device) => device.kind === "source")
+    .sort((a, b) => Number(b.is_default) - Number(a.is_default));
   const selectedExists =
     preferredAudioSinkName !== null && sinks.some((sink) => sink.name === preferredAudioSinkName);
   const selectValue = selectedExists && preferredAudioSinkName ? preferredAudioSinkName : "";
+  const activeSourceValue = orderedSources[0]?.name ?? "";
 
   return (
     <div
@@ -75,53 +94,46 @@ export function AudioDevicePicker({ compact = false }: AudioDevicePickerProps) {
               const next = event.currentTarget.value;
               selectAudioSink(next.length > 0 ? next : null);
             }}
-            className="w-full rounded border border-border bg-card px-1.5 py-1 text-[11px] text-foreground outline-none focus:border-primary"
+            className="w-full rounded border border-border bg-card px-2 py-1.5 text-xs text-foreground outline-none focus:border-primary"
           >
             <option value="">System Default</option>
-            {sinks.map((sink) => (
-              <option key={sink.id} value={sink.name}>
-                {sink.is_default ? `* ${sink.name}` : sink.name}
-              </option>
-            ))}
+            {sinks.map((sink) => {
+              const friendly = formatAudioDeviceLabel(sink.name);
+              return (
+                <option key={sink.id} value={sink.name} title={sink.name}>
+                  {sink.is_default ? `* ${friendly}` : friendly}
+                </option>
+              );
+            })}
           </select>
 
           {preferredAudioSinkName && !selectedExists ? (
             <p className="text-[10px] text-amber-800 dark:text-amber-300">
-              Saved output &ldquo;{preferredAudioSinkName}&rdquo; is offline — using System Default.
+              Saved output &ldquo;{formatAudioDeviceLabel(preferredAudioSinkName)}&rdquo; is offline — using System Default.
             </p>
           ) : null}
 
-          {sources.length > 0 ? (
+          {orderedSources.length > 0 ? (
             <div className="space-y-1 pt-0.5">
               <span className="inline-flex items-center gap-1 text-[10px] font-medium text-muted-foreground">
                 <Mic size={10} aria-hidden="true" />
                 Input Sources
               </span>
-              <ul className="space-y-0.5 text-[10px] text-muted-foreground">
-                {sources.map((source) => (
-                  <li
-                    key={source.id}
-                    className="flex items-center justify-between gap-1.5 truncate rounded bg-muted/40 px-1.5 py-0.5"
-                  >
-                    <span className="min-w-0 flex-1 truncate">
-                      {source.is_default ? (
-                        <span
-                          className="mr-1 font-semibold text-primary"
-                          title="Default input source"
-                        >
-                          *
-                        </span>
-                      ) : null}
-                      {source.name}
-                    </span>
-                    {source.is_default ? (
-                      <span className="shrink-0 rounded bg-primary/10 px-1 text-[9px] font-medium text-primary">
-                        Default
-                      </span>
-                    ) : null}
-                  </li>
-                ))}
-              </ul>
+              <select
+                disabled
+                aria-label="PipeWire input sources (read-only)"
+                value={activeSourceValue}
+                className="w-full cursor-not-allowed rounded border border-border/70 bg-muted/40 px-2 py-1.5 text-xs text-muted-foreground opacity-90"
+              >
+                {orderedSources.map((source) => {
+                  const friendly = formatAudioDeviceLabel(source.name);
+                  return (
+                    <option key={source.id} value={source.name} title={source.name}>
+                      {source.is_default ? `${friendly} (Default)` : friendly}
+                    </option>
+                  );
+                })}
+              </select>
             </div>
           ) : null}
         </div>

@@ -11,6 +11,7 @@ import {
   docKey,
   extractHeadings,
   extractWikiLinks,
+  findNextNonDescendantHeadingIndex,
   LYCEUM_SNAPSHOTS_KEY,
   NOTE_TEMPLATES,
   parseFrontmatter,
@@ -133,6 +134,24 @@ describe("Markdown intelligence helpers", () => {
     expect(reorderMarkdownHeadingSection(md, -1, 1)).toBe(md);
     expect(reorderMarkdownHeadingSection(md, 0, 99)).toBe(md);
     expect(reorderMarkdownHeadingSection(md, 1, 1)).toBe(md);
+  });
+
+  test("findNextNonDescendantHeadingIndex skips nested children and returns -1 at end", () => {
+    const headings = [
+      { level: 2 as const },
+      { level: 2 as const },
+      { level: 3 as const },
+      { level: 4 as const },
+      { level: 2 as const },
+      { level: 3 as const },
+    ];
+    expect(findNextNonDescendantHeadingIndex(headings, 0)).toBe(1);
+    expect(findNextNonDescendantHeadingIndex(headings, 1)).toBe(4);
+    expect(findNextNonDescendantHeadingIndex(headings, 2)).toBe(4);
+    expect(findNextNonDescendantHeadingIndex(headings, 4)).toBe(-1);
+    expect(findNextNonDescendantHeadingIndex(headings, 5)).toBe(-1);
+    expect(findNextNonDescendantHeadingIndex(headings, -1)).toBe(-1);
+    expect(findNextNonDescendantHeadingIndex(headings, 99)).toBe(-1);
   });
 
   test("reorderMarkdownHeadingSection skips fenced headings and preserves CRLF and trailing newline", () => {

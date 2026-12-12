@@ -146,6 +146,30 @@ export function extractHeadings(body: string): HeadingItem[] {
 }
 
 /**
+ * Finds the next heading index after `index` that is not nested under `headings[index]`
+ * (i.e., first subsequent heading with `level <= headings[index].level`), or `-1` if none exists.
+ */
+export function findNextNonDescendantHeadingIndex(
+  headings: readonly Pick<HeadingItem, "level">[],
+  index: number,
+): number {
+  if (!Number.isInteger(index) || index < 0 || index >= headings.length) {
+    return -1;
+  }
+  const current = headings[index];
+  if (!current) {
+    return -1;
+  }
+  for (let i = index + 1; i < headings.length; i += 1) {
+    const candidate = headings[i];
+    if (candidate && candidate.level <= current.level) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+/**
  * Reorders a Markdown heading section (including its nested subheadings) from
  * `fromIndex` to `toIndex` in linear time relative to the document lines.
  * Skips both ``` and ~~~ fenced code blocks. Returns `markdown` unchanged on

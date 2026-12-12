@@ -1293,19 +1293,17 @@ export function createPreviewDeskClient(): DeskHost {
     },
 
     async updateCalendarEvent(id, text, at, durationMinutes) {
-      let cleanDuration: number | null | undefined = undefined;
-      if (durationMinutes !== undefined) {
-        if (durationMinutes === null) {
-          cleanDuration = null;
-        } else if (
-          !Number.isInteger(durationMinutes) ||
-          durationMinutes < 1 ||
-          durationMinutes > 1440
+      const normalizedDuration = durationMinutes ?? null;
+      let cleanDuration: number | null = null;
+      if (normalizedDuration !== null) {
+        if (
+          !Number.isInteger(normalizedDuration) ||
+          normalizedDuration < 1 ||
+          normalizedDuration > 1440
         ) {
           throw new Error("Calendar event duration must be between 1 and 1440 minutes.");
-        } else {
-          cleanDuration = durationMinutes;
         }
+        cleanDuration = normalizedDuration;
       }
       events = events.map((event) =>
         event.id === id
@@ -1313,7 +1311,7 @@ export function createPreviewDeskClient(): DeskHost {
               ...event,
               text,
               at_time: at,
-              ...(cleanDuration !== undefined ? { duration_minutes: cleanDuration } : {}),
+              duration_minutes: cleanDuration,
             }
           : event,
       );

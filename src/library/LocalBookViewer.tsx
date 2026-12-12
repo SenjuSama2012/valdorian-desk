@@ -322,6 +322,7 @@ function PdfViewer({
   const [leftTextSpans, setLeftTextSpans] = useState<PdfTextSpan[]>([]);
   const [rightTextSpans, setRightTextSpans] = useState<PdfTextSpan[]>([]);
   const [outlineOpen, setOutlineOpen] = useState(false);
+  const [outlineLoading, setOutlineLoading] = useState(false);
   const [outlineEntries, setOutlineEntries] = useState<PdfOutlineEntry[]>([]);
   const [selection, setSelection] = useState<ReaderSelectionCapture | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -341,6 +342,7 @@ function PdfViewer({
       null;
     setError(null);
     setOutlineEntries([]);
+    setOutlineLoading(false);
 
     async function loadDoc() {
       try {
@@ -393,10 +395,16 @@ function PdfViewer({
     const doc = docRef.current;
     if (!doc || docReady === 0) return;
     let cancelled = false;
+    setOutlineLoading(true);
 
     async function loadOutline() {
       const currentDoc = docRef.current;
-      if (!currentDoc) return;
+      if (!currentDoc) {
+        if (!cancelled) {
+          setOutlineLoading(false);
+        }
+        return;
+      }
       try {
         const rawOutline = await currentDoc.getOutline();
         if (cancelled) return;
@@ -435,6 +443,10 @@ function PdfViewer({
       } catch {
         if (!cancelled) {
           setOutlineEntries([]);
+        }
+      } finally {
+        if (!cancelled) {
+          setOutlineLoading(false);
         }
       }
     }
@@ -760,7 +772,11 @@ function PdfViewer({
               </button>
             </div>
             <div className="min-h-0 flex-1 overflow-y-auto p-2">
-              {outlineEntries.length === 0 ? (
+              {outlineLoading ? (
+                <p className="rounded border border-dashed border-border bg-background/50 p-3 text-center text-[11px] text-muted-foreground">
+                  Loading table of contents…
+                </p>
+              ) : outlineEntries.length === 0 ? (
                 <p className="rounded border border-dashed border-border bg-background/50 p-3 text-center text-[11px] text-muted-foreground">
                   No table of contents in this PDF
                 </p>
@@ -944,18 +960,22 @@ function EpubViewer({
   onAskAgent: (agentName: "Raphael" | "Luminous", capture: ReaderSelectionCapture) => void;
 }) {
   const desk = useDesk();
+  const { state: roomUi } = useRoomUiState();
+  const appZoom = roomUi.appZoom;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const renditionRef = useRef<{
     prev: () => Promise<void>;
     next: () => Promise<void>;
     display: (target?: string) => Promise<void>;
     spread: (mode: string) => void;
+    resize: (width: number, height: number) => void;
     themes: {
       fontSize: (size: string) => void;
       font: (family: string) => void;
       override: (name: string, value: string) => void;
     };
   } | null>(null);
+  const lastSizeRef = useRef<{ w: number; h: number; spread: boolean } | null>(null);
   const lastCfiRef = useRef<string>(initialLocation);
   const backStackRef = useRef<string[]>([]);
   const clearIframeSelectionRef = useRef<(() => void) | null>(null);
@@ -1020,6 +1040,7 @@ function EpubViewer({
   useEffect(() => {
     let cancelled = false;
     let cleanup: (() => void) | null = null;
+    lastSizeRef.current = null;
     setError(null);
 
     async function load() {
@@ -1034,6 +1055,7 @@ function EpubViewer({
         const book = ePub(arrayBuf);
         cleanup = () => {
           renditionRef.current = null;
+          lastSizeRef.current = null;
           spineResolveRef.current = null;
           clearIframeSelectionRef.current = null;
           book.destroy();
@@ -1047,6 +1069,7 @@ function EpubViewer({
           width: "100%",
           height: "100%",
           spread: twoPageSpread ? "always" : "none",
+          minSpreadWidth: 0,
           allowScriptedContent: false,
         });
 
@@ -1132,6 +1155,7 @@ function EpubViewer({
           next: () => rendition.next(),
           display: (target?: string) => rendition.display(target),
           spread: (mode: string) => rendition.spread(mode),
+          resize: (width: number, height: number) => rendition.resize(width, height),
           themes: rendition.themes,
         };
 
@@ -1188,6 +1212,7 @@ function EpubViewer({
     void load();
     return () => {
       cancelled = true;
+      lastSizeRef.current = null;
       cleanup?.();
     };
     // Mount per bytes buffer; typography updates run in the effect below
@@ -1201,8 +1226,6 @@ function EpubViewer({
     r.themes.fontSize(`${fontSize}px`);
     r.themes.font(fontFamily === "serif" ? "Georgia, 'Cormorant Garamond', serif" : "system-ui, sans-serif");
     r.themes.override("line-height", String(LINE_HEIGHT_VALUES[lineHeight]));
-    r.themes.override("padding-left", PAGE_MARGIN_VALUES[pageMargin]);
-    r.themes.override("padding-right", PAGE_MARGIN_VALUES[pageMargin]);
     r.spread(twoPageSpread ? "always" : "none");
     if (paper === "sepia") {
       r.themes.override("background", "#f5ecd7");
@@ -1214,7 +1237,65 @@ function EpubViewer({
       r.themes.override("background", "transparent");
       r.themes.override("color", "inherit");
     }
-  }, [renditionReady, fontSize, fontFamily, lineHeight, pageMargin, paper, twoPageSpread]);
+  }, [renditionReady, fontSize, fontFamily, lineHeight, paper, twoPageSpread]);
+
+  // Guarded ResizeObserver + rAF debounced resize for EPUB 2-page spread under App Zoom
+  useEffect(() => {
+    const r = renditionRef.current;
+    const container = hostRef.current;
+    if (!r || !container || renditionReady === 0) return;
+
+    let rafId: number | null = null;
+
+    const applyResize = () => {
+      rafId = null;
+      if (renditionRef.current !== r) {
+        return;
+      }
+      const w = Math.floor(container.clientWidth);
+      const h = Math.floor(container.clientHeight);
+      if (w < 64 || h < 64) {
+        return;
+      }
+      const evenW = twoPageSpread ? w - (w % 2) : w;
+      const prev = lastSizeRef.current;
+      if (prev && prev.w === evenW && prev.h === h && prev.spread === twoPageSpread) {
+        return;
+      }
+      const spreadToggled = prev !== null && prev.spread !== twoPageSpread;
+      lastSizeRef.current = { w: evenW, h, spread: twoPageSpread };
+      r.resize(evenW, h);
+      if (spreadToggled && lastCfiRef.current) {
+        void r.display(lastCfiRef.current);
+      }
+    };
+
+    const scheduleResize = () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+      }
+      rafId = requestAnimationFrame(applyResize);
+    };
+
+    scheduleResize();
+
+    if (typeof ResizeObserver === "undefined") {
+      return () => {
+        if (rafId !== null) {
+          cancelAnimationFrame(rafId);
+        }
+      };
+    }
+
+    const observer = new ResizeObserver(scheduleResize);
+    observer.observe(container);
+    return () => {
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+      }
+      observer.disconnect();
+    };
+  }, [renditionReady, twoPageSpread, appZoom, pageMargin]);
 
   const tocMarkCounts = useMemo(() => {
     const counts = new Map<string, number>();
@@ -1476,7 +1557,11 @@ function EpubViewer({
         ) : null}
 
         <div
-          className={`min-h-0 flex-1 overflow-hidden p-4 ${
+          style={{
+            paddingLeft: PAGE_MARGIN_VALUES[pageMargin],
+            paddingRight: PAGE_MARGIN_VALUES[pageMargin],
+          }}
+          className={`min-h-0 flex-1 overflow-hidden py-4 ${
             paper === "sepia" ? "bg-[#f5ecd7]" : paper === "dark" ? "bg-[#18181b]" : "bg-background"
           }`}
         >
