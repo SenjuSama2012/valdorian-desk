@@ -1805,30 +1805,197 @@ html.dark[data-paint="dark-angels"][data-subfaction="inner-circle"] {
     radial-gradient(ellipse at 85% 95%, rgba(19, 41, 32, 0.28), transparent 56%);
 }
 
+/* Aeldari Full Faction Skin — Webway Obsidian & Craftworld Wraithbone (WCAG AA verified) */
 html[data-paint="aeldari"] {
-  --desk-bg: #f5f2e9;
-  --desk-surface: #fdfcf7;
-  --desk-surface-2: #eae5d8;
-  --desk-ink: #171a24;
-  --desk-ink-soft: #50576b;
-  --desk-border: rgba(30, 79, 168, 0.18);
-  --desk-accent: #1e4fa8;
-  --desk-accent-soft: rgba(30, 79, 168, 0.11);
-  --desk-accent-ink: #ffffff;
-  --desk-gradient: radial-gradient(circle at 12% 10%, rgba(30, 79, 168, 0.12), transparent 46%),
-    radial-gradient(circle at 86% 86%, rgba(217, 180, 90, 0.12), transparent 46%);
+  --desk-bg: #f3f0e6;
+  --desk-surface: #fcfaf3;
+  --desk-surface-2: #e6e1d3;
+  --desk-ink: #161b20;
+  --desk-ink-soft: #47535c;
+  --desk-border: rgba(110, 90, 40, 0.30);
+  --desk-accent: #0d6b66;
+  --desk-accent-soft: rgba(13, 107, 102, 0.12);
+  --desk-accent-ink: #fafaf6;
+  --desk-ornament: #6e5a28;
+  --desk-ornament-bright: #b39448;
+  --desk-ornament-soft: rgba(110, 90, 40, 0.38);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #1c222a;
+  --desk-cloth-ink: #f5f1e4;
+  --desk-cloth-border: #b39448;
+  --desk-backdrop: url("../assets/themes/aeldari-craftworld-light.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(243, 240, 230, 0.84) 0%, rgba(243, 240, 230, 0.70) 60%, rgba(230, 225, 211, 0.44) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 18% 0%, rgba(13, 107, 102, 0.10), transparent 56%),
+    radial-gradient(ellipse at 86% 90%, rgba(179, 148, 72, 0.12), transparent 54%);
 }
 html.dark[data-paint="aeldari"] {
-  --desk-bg: #0d1220;
-  --desk-surface: #141c30;
-  --desk-surface-2: #1c2742;
-  --desk-ink: #f0efe8;
-  --desk-ink-soft: #9eabca;
-  --desk-border: rgba(106, 166, 255, 0.2);
-  --desk-accent: #6aa6ff;
-  --desk-accent-soft: rgba(106, 166, 255, 0.16);
-  --desk-accent-ink: #091121;
-  --desk-gradient: radial-gradient(circle at 14% 10%, rgba(106, 166, 255, 0.2), transparent 48%);
+  --desk-bg: #0b0e14;
+  --desk-surface: #131822;
+  --desk-surface-2: #1c2331;
+  --desk-ink: #f2eee2;
+  --desk-ink-soft: #b3bcc9;
+  --desk-border: rgba(212, 190, 122, 0.28);
+  --desk-accent: #4fd1c5;
+  --desk-accent-soft: rgba(79, 209, 197, 0.15);
+  --desk-accent-ink: #091718;
+  --desk-ornament: #d4be7a;
+  --desk-ornament-bright: #ede0ae;
+  --desk-ornament-soft: rgba(212, 190, 122, 0.38);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #1e2736;
+  --desk-cloth-ink: #f4efe2;
+  --desk-cloth-border: #d4be7a;
+  --desk-backdrop: url("../assets/themes/aeldari-craftworld-dark.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(11, 14, 20, 0.78) 0%, rgba(11, 14, 20, 0.62) 60%, rgba(9, 12, 18, 0.34) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(79, 209, 197, 0.14), transparent 54%),
+    radial-gradient(ellipse at 88% 92%, rgba(212, 190, 122, 0.12), transparent 54%);
+}
+
+/* Aeldari Craftworld Overrides (Light & Dark — WCAG AA verified) */
+html[data-paint="aeldari"][data-subfaction="ulthwe"] {
+  --desk-ornament: #6e5a28;
+  --desk-ornament-bright: #b39448;
+  --desk-ornament-soft: rgba(110, 90, 40, 0.38);
+  --desk-cloth: #1c222a;
+  --desk-cloth-ink: #f5f1e4;
+  --desk-cloth-border: #b39448;
+}
+html.dark[data-paint="aeldari"][data-subfaction="ulthwe"] {
+  --desk-ornament: #d4be7a;
+  --desk-ornament-bright: #ede0ae;
+  --desk-ornament-soft: rgba(212, 190, 122, 0.38);
+  --desk-cloth: #1e2736;
+  --desk-cloth-ink: #f4efe2;
+  --desk-cloth-border: #d4be7a;
+}
+
+html[data-paint="aeldari"][data-subfaction="biel-tan"] {
+  --desk-bg: #f1f4ee;
+  --desk-surface: #fafcf8;
+  --desk-surface-2: #e1e8dd;
+  --desk-ink: #121f17;
+  --desk-ink-soft: #3f5748;
+  --desk-border: rgba(20, 104, 64, 0.28);
+  --desk-accent: #146840;
+  --desk-accent-soft: rgba(20, 104, 64, 0.12);
+  --desk-accent-ink: #f7fbf8;
+  --desk-ornament: #6b5a24;
+  --desk-ornament-bright: #ad9240;
+  --desk-ornament-soft: rgba(107, 90, 36, 0.38);
+  --desk-cloth: #115435;
+  --desk-cloth-ink: #f6faf7;
+  --desk-cloth-border: #ad9240;
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(20, 104, 64, 0.11), transparent 56%),
+    radial-gradient(ellipse at 86% 90%, rgba(173, 146, 64, 0.11), transparent 54%);
+}
+html.dark[data-paint="aeldari"][data-subfaction="biel-tan"] {
+  --desk-bg: #09110d;
+  --desk-surface: #101c16;
+  --desk-surface-2: #182921;
+  --desk-ink: #eef4ec;
+  --desk-ink-soft: #a9bfb1;
+  --desk-border: rgba(74, 214, 140, 0.28);
+  --desk-accent: #4ad68c;
+  --desk-accent-soft: rgba(74, 214, 140, 0.15);
+  --desk-accent-ink: #07180f;
+  --desk-ornament: #d2be78;
+  --desk-ornament-bright: #ebe0ab;
+  --desk-ornament-soft: rgba(210, 190, 120, 0.38);
+  --desk-cloth: #115435;
+  --desk-cloth-ink: #f2f8f4;
+  --desk-cloth-border: #d2be78;
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(74, 214, 140, 0.14), transparent 54%),
+    radial-gradient(ellipse at 88% 92%, rgba(210, 190, 120, 0.11), transparent 54%);
+}
+
+html[data-paint="aeldari"][data-subfaction="saim-hann"] {
+  --desk-bg: #f6f1e9;
+  --desk-surface: #fdfbf7;
+  --desk-surface-2: #eae1d4;
+  --desk-ink: #1d1616;
+  --desk-ink-soft: #594847;
+  --desk-border: rgba(153, 17, 21, 0.28);
+  --desk-accent: #991115;
+  --desk-accent-soft: rgba(153, 17, 21, 0.12);
+  --desk-accent-ink: #fdf9f6;
+  --desk-ornament: #735822;
+  --desk-ornament-bright: #c29b44;
+  --desk-ornament-soft: rgba(115, 88, 34, 0.40);
+  --desk-cloth: #991115;
+  --desk-cloth-ink: #fdf9f6;
+  --desk-cloth-border: #ceae65;
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(153, 17, 21, 0.11), transparent 56%),
+    radial-gradient(ellipse at 86% 90%, rgba(194, 155, 68, 0.12), transparent 54%);
+}
+html.dark[data-paint="aeldari"][data-subfaction="saim-hann"] {
+  --desk-bg: #120c0e;
+  --desk-surface: #1c1316;
+  --desk-surface-2: #281c20;
+  --desk-ink: #f6efe8;
+  --desk-ink-soft: #c5b0b2;
+  --desk-border: rgba(216, 188, 116, 0.30);
+  --desk-accent: #f06870;
+  --desk-accent-soft: rgba(240, 104, 112, 0.16);
+  --desk-accent-ink: #1a080a;
+  --desk-ornament: #d8bc74;
+  --desk-ornament-bright: #f0dca0;
+  --desk-ornament-soft: rgba(216, 188, 116, 0.40);
+  --desk-cloth: #991115;
+  --desk-cloth-ink: #fdf9f6;
+  --desk-cloth-border: #ceae65;
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(240, 104, 112, 0.15), transparent 54%),
+    radial-gradient(ellipse at 88% 92%, rgba(216, 188, 116, 0.12), transparent 54%);
+}
+
+html[data-paint="aeldari"][data-subfaction="alaitoc"] {
+  --desk-bg: #eef1f6;
+  --desk-surface: #f8fafd;
+  --desk-surface-2: #dfe6f0;
+  --desk-ink: #131926;
+  --desk-ink-soft: #44516b;
+  --desk-border: rgba(33, 78, 130, 0.28);
+  --desk-accent: #214e82;
+  --desk-accent-soft: rgba(33, 78, 130, 0.12);
+  --desk-accent-ink: #f7faff;
+  --desk-ornament: #735b20;
+  --desk-ornament-bright: #c49e3e;
+  --desk-ornament-soft: rgba(115, 91, 32, 0.38);
+  --desk-cloth: #1c3f6b;
+  --desk-cloth-ink: #f5f8fc;
+  --desk-cloth-border: #c49e3e;
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(33, 78, 130, 0.12), transparent 56%),
+    radial-gradient(ellipse at 86% 90%, rgba(196, 158, 62, 0.11), transparent 54%);
+}
+html.dark[data-paint="aeldari"][data-subfaction="alaitoc"] {
+  --desk-bg: #0a0f1a;
+  --desk-surface: #121a2b;
+  --desk-surface-2: #1b263d;
+  --desk-ink: #eef2f8;
+  --desk-ink-soft: #a9b7cf;
+  --desk-border: rgba(223, 194, 107, 0.28);
+  --desk-accent: #6db0f7;
+  --desk-accent-soft: rgba(109, 176, 247, 0.16);
+  --desk-accent-ink: #091322;
+  --desk-ornament: #dfc26b;
+  --desk-ornament-bright: #f5e29e;
+  --desk-ornament-soft: rgba(223, 194, 107, 0.38);
+  --desk-cloth: #1c3f6b;
+  --desk-cloth-ink: #f2f6fc;
+  --desk-cloth-border: #dfc26b;
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(109, 176, 247, 0.15), transparent 54%),
+    radial-gradient(ellipse at 88% 92%, rgba(223, 194, 107, 0.12), transparent 54%);
 }
 
 html[data-paint="drukhari"] {
@@ -1857,29 +2024,197 @@ html.dark[data-paint="drukhari"] {
     radial-gradient(circle at 86% 86%, rgba(16, 185, 129, 0.12), transparent 48%);
 }
 
+/* Black Templars Full Faction Skin — Eternal Crusade Obsidian Plate & Oath-Parchment (WCAG AA verified) */
 html[data-paint="black-templars"] {
-  --desk-bg: #f2f0ec;
-  --desk-surface: #fcfbf9;
-  --desk-surface-2: #e7e4de;
-  --desk-ink: #141414;
-  --desk-ink-soft: #52504c;
-  --desk-border: rgba(20, 20, 20, 0.18);
-  --desk-accent: #9e1b1b;
-  --desk-accent-soft: rgba(158, 27, 27, 0.11);
-  --desk-accent-ink: #ffffff;
-  --desk-gradient: radial-gradient(circle at 14% 10%, rgba(20, 20, 20, 0.06), transparent 46%);
+  --desk-bg: #ede8dd;
+  --desk-surface: #f7f3ea;
+  --desk-surface-2: #e1dacb;
+  --desk-ink: #141416;
+  --desk-ink-soft: #47464a;
+  --desk-border: rgba(71, 82, 89, 0.34);
+  --desk-accent: #991115;
+  --desk-accent-soft: rgba(153, 17, 21, 0.12);
+  --desk-accent-ink: #faf6ee;
+  --desk-ornament: #475259;
+  --desk-ornament-bright: #66747d;
+  --desk-ornament-soft: rgba(71, 82, 89, 0.42);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #1c1c20;
+  --desk-cloth-ink: #f4efe4;
+  --desk-cloth-border: #991115;
+  --desk-backdrop: url("../assets/themes/black-templars-crusade-light.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(237, 232, 221, 0.84) 0%, rgba(237, 232, 221, 0.70) 60%, rgba(225, 218, 203, 0.44) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 50% 0%, rgba(71, 82, 89, 0.10), transparent 56%),
+    radial-gradient(ellipse at 88% 92%, rgba(153, 17, 21, 0.08), transparent 52%);
 }
 html.dark[data-paint="black-templars"] {
-  --desk-bg: #101012;
-  --desk-surface: #19191d;
-  --desk-surface-2: #232329;
-  --desk-ink: #f5f4f0;
-  --desk-ink-soft: #a8a6a1;
-  --desk-border: rgba(245, 244, 240, 0.16);
-  --desk-accent: #f06565;
-  --desk-accent-soft: rgba(240, 101, 101, 0.16);
-  --desk-accent-ink: #1a0808;
-  --desk-gradient: radial-gradient(circle at 14% 10%, rgba(240, 101, 101, 0.14), transparent 46%);
+  --desk-bg: #0b0c0e;
+  --desk-surface: #131519;
+  --desk-surface-2: #1c1f25;
+  --desk-ink: #f2ede2;
+  --desk-ink-soft: #b3b0a6;
+  --desk-border: rgba(181, 191, 198, 0.30);
+  --desk-accent: #e35b5f;
+  --desk-accent-soft: rgba(227, 91, 95, 0.16);
+  --desk-accent-ink: #160708;
+  --desk-ornament: #b5bfc6;
+  --desk-ornament-bright: #dce3e8;
+  --desk-ornament-soft: rgba(181, 191, 198, 0.38);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #8c1419;
+  --desk-cloth-ink: #f7f2e8;
+  --desk-cloth-border: #c4cdd2;
+  --desk-backdrop: url("../assets/themes/black-templars-crusade-dark.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(11, 12, 14, 0.78) 0%, rgba(11, 12, 14, 0.62) 60%, rgba(9, 10, 12, 0.34) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 50% 0%, rgba(181, 191, 198, 0.10), transparent 54%),
+    radial-gradient(ellipse at 86% 94%, rgba(140, 20, 25, 0.22), transparent 54%);
+}
+
+/* Black Templars Crusade Overrides (Light & Dark — WCAG AA verified) */
+html[data-paint="black-templars"][data-subfaction="eternal"] {
+  --desk-ornament: #475259;
+  --desk-ornament-bright: #66747d;
+  --desk-ornament-soft: rgba(71, 82, 89, 0.42);
+  --desk-cloth: #1c1c20;
+  --desk-cloth-ink: #f4efe4;
+  --desk-cloth-border: #991115;
+}
+html.dark[data-paint="black-templars"][data-subfaction="eternal"] {
+  --desk-ornament: #b5bfc6;
+  --desk-ornament-bright: #dce3e8;
+  --desk-ornament-soft: rgba(181, 191, 198, 0.38);
+  --desk-cloth: #8c1419;
+  --desk-cloth-ink: #f7f2e8;
+  --desk-cloth-border: #c4cdd2;
+}
+
+html[data-paint="black-templars"][data-subfaction="armageddon"] {
+  --desk-bg: #eee7d5;
+  --desk-surface: #f8f3e6;
+  --desk-surface-2: #e2d7be;
+  --desk-ink: #1a1610;
+  --desk-ink-soft: #52493a;
+  --desk-border: rgba(102, 77, 20, 0.34);
+  --desk-accent: #8f3218;
+  --desk-accent-soft: rgba(143, 50, 24, 0.12);
+  --desk-accent-ink: #faf5ea;
+  --desk-ornament: #664d14;
+  --desk-ornament-bright: #8f6d1e;
+  --desk-ornament-soft: rgba(102, 77, 20, 0.42);
+  --desk-cloth: #2b2319;
+  --desk-cloth-ink: #f4ead5;
+  --desk-cloth-border: #b08422;
+  --desk-gradient:
+    radial-gradient(ellipse at 50% 0%, rgba(143, 109, 30, 0.12), transparent 56%),
+    radial-gradient(ellipse at 88% 92%, rgba(143, 50, 24, 0.10), transparent 54%);
+}
+html.dark[data-paint="black-templars"][data-subfaction="armageddon"] {
+  --desk-bg: #0e0c09;
+  --desk-surface: #17140f;
+  --desk-surface-2: #221d16;
+  --desk-ink: #f3ead8;
+  --desk-ink-soft: #bfb59f;
+  --desk-border: rgba(207, 176, 99, 0.30);
+  --desk-accent: #df8642;
+  --desk-accent-soft: rgba(223, 134, 66, 0.16);
+  --desk-accent-ink: #170c04;
+  --desk-ornament: #cfb063;
+  --desk-ornament-bright: #ead18e;
+  --desk-ornament-soft: rgba(207, 176, 99, 0.40);
+  --desk-cloth: #6e2714;
+  --desk-cloth-ink: #f8efe0;
+  --desk-cloth-border: #d6b35c;
+  --desk-gradient:
+    radial-gradient(ellipse at 50% 0%, rgba(207, 176, 99, 0.13), transparent 54%),
+    radial-gradient(ellipse at 88% 92%, rgba(110, 39, 20, 0.24), transparent 54%);
+}
+
+html[data-paint="black-templars"][data-subfaction="helsreach"] {
+  --desk-bg: #e7eaec;
+  --desk-surface: #f4f6f7;
+  --desk-surface-2: #d8dfe3;
+  --desk-ink: #11161a;
+  --desk-ink-soft: #424c54;
+  --desk-border: rgba(61, 76, 87, 0.34);
+  --desk-accent: #8f1920;
+  --desk-accent-soft: rgba(143, 25, 32, 0.12);
+  --desk-accent-ink: #f7f8f9;
+  --desk-ornament: #3d4c57;
+  --desk-ornament-bright: #5c6f7d;
+  --desk-ornament-soft: rgba(61, 76, 87, 0.42);
+  --desk-cloth: #1b242b;
+  --desk-cloth-ink: #eef2f4;
+  --desk-cloth-border: #8f1920;
+  --desk-gradient:
+    radial-gradient(ellipse at 50% 0%, rgba(61, 76, 87, 0.12), transparent 56%),
+    radial-gradient(ellipse at 88% 92%, rgba(143, 25, 32, 0.09), transparent 54%);
+}
+html.dark[data-paint="black-templars"][data-subfaction="helsreach"] {
+  --desk-bg: #090c0f;
+  --desk-surface: #10151b;
+  --desk-surface-2: #182029;
+  --desk-ink: #edf1f4;
+  --desk-ink-soft: #a9b4bd;
+  --desk-border: rgba(169, 187, 199, 0.28);
+  --desk-accent: #d96b70;
+  --desk-accent-soft: rgba(217, 107, 112, 0.16);
+  --desk-accent-ink: #170709;
+  --desk-ornament: #a9bbc7;
+  --desk-ornament-bright: #d2e0e8;
+  --desk-ornament-soft: rgba(169, 187, 199, 0.38);
+  --desk-cloth: #22303b;
+  --desk-cloth-ink: #f0f4f7;
+  --desk-cloth-border: #c9d4dc;
+  --desk-gradient:
+    radial-gradient(ellipse at 50% 0%, rgba(169, 187, 199, 0.12), transparent 54%),
+    radial-gradient(ellipse at 88% 92%, rgba(34, 48, 59, 0.28), transparent 54%);
+}
+
+html[data-paint="black-templars"][data-subfaction="declates"] {
+  --desk-bg: #efe8e6;
+  --desk-surface: #f9f4f2;
+  --desk-surface-2: #e3d6d3;
+  --desk-ink: #1a1112;
+  --desk-ink-soft: #544143;
+  --desk-border: rgba(94, 35, 38, 0.34);
+  --desk-accent: #a6121a;
+  --desk-accent-soft: rgba(166, 18, 26, 0.13);
+  --desk-accent-ink: #fcf6f5;
+  --desk-ornament: #5e2326;
+  --desk-ornament-bright: #873338;
+  --desk-ornament-soft: rgba(94, 35, 38, 0.42);
+  --desk-cloth: #7d1016;
+  --desk-cloth-ink: #faf3f2;
+  --desk-cloth-border: #1c1c20;
+  --desk-gradient:
+    radial-gradient(ellipse at 50% 0%, rgba(166, 18, 26, 0.12), transparent 56%),
+    radial-gradient(ellipse at 88% 92%, rgba(94, 35, 38, 0.10), transparent 54%);
+}
+html.dark[data-paint="black-templars"][data-subfaction="declates"] {
+  --desk-bg: #0d090a;
+  --desk-surface: #171012;
+  --desk-surface-2: #23181b;
+  --desk-ink: #f6ecea;
+  --desk-ink-soft: #c2adb0;
+  --desk-border: rgba(212, 158, 162, 0.30);
+  --desk-accent: #eb6067;
+  --desk-accent-soft: rgba(235, 96, 103, 0.16);
+  --desk-accent-ink: #1a0608;
+  --desk-ornament: #d49ea2;
+  --desk-ornament-bright: #eed0d2;
+  --desk-ornament-soft: rgba(212, 158, 162, 0.38);
+  --desk-cloth: #7a1218;
+  --desk-cloth-ink: #faf2f0;
+  --desk-cloth-border: #e3c5c0;
+  --desk-gradient:
+    radial-gradient(ellipse at 50% 0%, rgba(235, 96, 103, 0.15), transparent 54%),
+    radial-gradient(ellipse at 88% 92%, rgba(122, 18, 24, 0.26), transparent 54%);
 }
 
 html[data-paint="world-eaters"] {
@@ -1908,29 +2243,197 @@ html.dark[data-paint="world-eaters"] {
   --desk-gradient: radial-gradient(circle at 14% 10%, rgba(242, 92, 84, 0.2), transparent 48%);
 }
 
+/* Adeptus Mechanicus Full Faction Skin — Mars Forge-Cathedral & Cogitator Ochre (WCAG AA verified) */
 html[data-paint="mechanicus"] {
-  --desk-bg: #f5eee6;
-  --desk-surface: #fcf8f3;
-  --desk-surface-2: #ece0d3;
-  --desk-ink: #211512;
-  --desk-ink-soft: #664940;
-  --desk-border: rgba(163, 38, 29, 0.2);
-  --desk-accent: #a3261d;
-  --desk-accent-soft: rgba(163, 38, 29, 0.12);
-  --desk-accent-ink: #ffffff;
-  --desk-gradient: radial-gradient(circle at 14% 12%, rgba(163, 38, 29, 0.12), transparent 46%);
+  --desk-bg: #f2e9dc;
+  --desk-surface: #faf4ea;
+  --desk-surface-2: #e5d7c3;
+  --desk-ink: #1c1411;
+  --desk-ink-soft: #594338;
+  --desk-border: rgba(110, 78, 38, 0.34);
+  --desk-accent: #991115;
+  --desk-accent-soft: rgba(153, 17, 21, 0.12);
+  --desk-accent-ink: #fdf7f2;
+  --desk-ornament: #6e4e26;
+  --desk-ornament-bright: #9e733b;
+  --desk-ornament-soft: rgba(110, 78, 38, 0.42);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #7c1115;
+  --desk-cloth-ink: #fcf4ed;
+  --desk-cloth-border: #c49a5c;
+  --desk-backdrop: url("../assets/themes/mechanicus-forge-light.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(242, 233, 220, 0.84) 0%, rgba(242, 233, 220, 0.70) 60%, rgba(229, 215, 195, 0.44) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(153, 17, 21, 0.10), transparent 56%),
+    radial-gradient(ellipse at 86% 90%, rgba(158, 115, 59, 0.12), transparent 54%);
 }
 html.dark[data-paint="mechanicus"] {
-  --desk-bg: #15100e;
-  --desk-surface: #201815;
-  --desk-surface-2: #2b201c;
-  --desk-ink: #f7ede7;
-  --desk-ink-soft: #bfa297;
-  --desk-border: rgba(232, 106, 88, 0.22);
-  --desk-accent: #e86a58;
-  --desk-accent-soft: rgba(232, 106, 88, 0.16);
-  --desk-accent-ink: #1b0907;
-  --desk-gradient: radial-gradient(circle at 14% 10%, rgba(232, 106, 88, 0.18), transparent 48%);
+  --desk-bg: #120d0a;
+  --desk-surface: #1c1410;
+  --desk-surface-2: #281d17;
+  --desk-ink: #f4e9dc;
+  --desk-ink-soft: #bfa895;
+  --desk-border: rgba(201, 164, 108, 0.30);
+  --desk-accent: #e05a47;
+  --desk-accent-soft: rgba(224, 90, 71, 0.16);
+  --desk-accent-ink: #160705;
+  --desk-ornament: #c9a46c;
+  --desk-ornament-bright: #e3c48f;
+  --desk-ornament-soft: rgba(201, 164, 108, 0.40);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #7c1115;
+  --desk-cloth-ink: #fcf2e8;
+  --desk-cloth-border: #d4ae72;
+  --desk-backdrop: url("../assets/themes/mechanicus-forge-dark.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(18, 13, 10, 0.78) 0%, rgba(18, 13, 10, 0.62) 60%, rgba(14, 10, 8, 0.34) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(224, 90, 71, 0.14), transparent 54%),
+    radial-gradient(ellipse at 86% 92%, rgba(201, 164, 108, 0.14), transparent 54%);
+}
+
+/* Adeptus Mechanicus Forge World Overrides (Light & Dark — WCAG AA verified) */
+html[data-paint="mechanicus"][data-subfaction="mars"] {
+  --desk-ornament: #6e4e26;
+  --desk-ornament-bright: #9e733b;
+  --desk-ornament-soft: rgba(110, 78, 38, 0.42);
+  --desk-cloth: #7c1115;
+  --desk-cloth-ink: #fcf4ed;
+  --desk-cloth-border: #c49a5c;
+}
+html.dark[data-paint="mechanicus"][data-subfaction="mars"] {
+  --desk-ornament: #c9a46c;
+  --desk-ornament-bright: #e3c48f;
+  --desk-ornament-soft: rgba(201, 164, 108, 0.40);
+  --desk-cloth: #7c1115;
+  --desk-cloth-ink: #fcf2e8;
+  --desk-cloth-border: #d4ae72;
+}
+
+html[data-paint="mechanicus"][data-subfaction="ryza"] {
+  --desk-bg: #f4ece2;
+  --desk-surface: #fbf6ef;
+  --desk-surface-2: #e8d9c7;
+  --desk-ink: #1f150e;
+  --desk-ink-soft: #5c4535;
+  --desk-border: rgba(181, 66, 9, 0.30);
+  --desk-accent: #b54209;
+  --desk-accent-soft: rgba(181, 66, 9, 0.13);
+  --desk-accent-ink: #fffaf5;
+  --desk-ornament: #6b4b22;
+  --desk-ornament-bright: #a37030;
+  --desk-ornament-soft: rgba(107, 75, 34, 0.42);
+  --desk-cloth: #8f3407;
+  --desk-cloth-ink: #fff6ee;
+  --desk-cloth-border: #e07a32;
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(181, 66, 9, 0.12), transparent 56%),
+    radial-gradient(ellipse at 86% 90%, rgba(163, 112, 48, 0.12), transparent 54%);
+}
+html.dark[data-paint="mechanicus"][data-subfaction="ryza"] {
+  --desk-bg: #140e0a;
+  --desk-surface: #1e150f;
+  --desk-surface-2: #2b1f16;
+  --desk-ink: #f7ece0;
+  --desk-ink-soft: #c4aa94;
+  --desk-border: rgba(240, 123, 56, 0.30);
+  --desk-accent: #f07b38;
+  --desk-accent-soft: rgba(240, 123, 56, 0.16);
+  --desk-accent-ink: #180a03;
+  --desk-ornament: #d1a362;
+  --desk-ornament-bright: #ebc486;
+  --desk-ornament-soft: rgba(209, 163, 98, 0.40);
+  --desk-cloth: #8c3508;
+  --desk-cloth-ink: #fff4ea;
+  --desk-cloth-border: #f29450;
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(240, 123, 56, 0.16), transparent 54%),
+    radial-gradient(ellipse at 86% 92%, rgba(209, 163, 98, 0.13), transparent 54%);
+}
+
+html[data-paint="mechanicus"][data-subfaction="stygies-viii"] {
+  --desk-bg: #e9ebec;
+  --desk-surface: #f4f6f7;
+  --desk-surface-2: #dadfe2;
+  --desk-ink: #141618;
+  --desk-ink-soft: #414b52;
+  --desk-border: rgba(42, 105, 97, 0.30);
+  --desk-accent: #991115;
+  --desk-accent-soft: rgba(153, 17, 21, 0.12);
+  --desk-accent-ink: #fcf6f5;
+  --desk-ornament: #2a6961;
+  --desk-ornament-bright: #329b8d;
+  --desk-ornament-soft: rgba(42, 105, 97, 0.38);
+  --desk-cloth: #231f20;
+  --desk-cloth-ink: #f2ece9;
+  --desk-cloth-border: #c21920;
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(42, 105, 97, 0.11), transparent 56%),
+    radial-gradient(ellipse at 86% 90%, rgba(153, 17, 21, 0.09), transparent 54%);
+}
+html.dark[data-paint="mechanicus"][data-subfaction="stygies-viii"] {
+  --desk-bg: #0b0c0e;
+  --desk-surface: #141619;
+  --desk-surface-2: #1e2227;
+  --desk-ink: #eceff2;
+  --desk-ink-soft: #a4b0ba;
+  --desk-border: rgba(82, 184, 170, 0.28);
+  --desk-accent: #e35454;
+  --desk-accent-soft: rgba(227, 84, 84, 0.16);
+  --desk-accent-ink: #170606;
+  --desk-ornament: #52b8aa;
+  --desk-ornament-bright: #7ad4c8;
+  --desk-ornament-soft: rgba(82, 184, 170, 0.38);
+  --desk-cloth: #2b1618;
+  --desk-cloth-ink: #f7eaea;
+  --desk-cloth-border: #d94848;
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(82, 184, 170, 0.13), transparent 54%),
+    radial-gradient(ellipse at 86% 92%, rgba(227, 84, 84, 0.14), transparent 54%);
+}
+
+html[data-paint="mechanicus"][data-subfaction="metalica"] {
+  --desk-bg: #f1efe9;
+  --desk-surface: #faf9f5;
+  --desk-surface-2: #e3dfd6;
+  --desk-ink: #1a1715;
+  --desk-ink-soft: #524a44;
+  --desk-border: rgba(90, 83, 74, 0.32);
+  --desk-accent: #991115;
+  --desk-accent-soft: rgba(153, 17, 21, 0.12);
+  --desk-accent-ink: #ffffff;
+  --desk-ornament: #5a534a;
+  --desk-ornament-bright: #8a7f70;
+  --desk-ornament-soft: rgba(90, 83, 74, 0.40);
+  --desk-cloth: #8a1418;
+  --desk-cloth-ink: #ffffff;
+  --desk-cloth-border: #bcafa0;
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(153, 17, 21, 0.09), transparent 56%),
+    radial-gradient(ellipse at 86% 90%, rgba(138, 127, 112, 0.10), transparent 54%);
+}
+html.dark[data-paint="mechanicus"][data-subfaction="metalica"] {
+  --desk-bg: #141312;
+  --desk-surface: #1e1c1a;
+  --desk-surface-2: #2a2724;
+  --desk-ink: #f5f2ec;
+  --desk-ink-soft: #bab2a8;
+  --desk-border: rgba(201, 191, 178, 0.28);
+  --desk-accent: #eb605b;
+  --desk-accent-soft: rgba(235, 96, 91, 0.16);
+  --desk-accent-ink: #190707;
+  --desk-ornament: #c9bfb2;
+  --desk-ornament-bright: #e3dcd2;
+  --desk-ornament-soft: rgba(201, 191, 178, 0.38);
+  --desk-cloth: #7d1418;
+  --desk-cloth-ink: #faf5f0;
+  --desk-cloth-border: #d6cdc0;
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(235, 96, 91, 0.14), transparent 54%),
+    radial-gradient(ellipse at 86% 92%, rgba(201, 191, 178, 0.11), transparent 54%);
 }
 
 html[data-paint="dark-mechanicum"] {
@@ -1956,6 +2459,199 @@ html.dark[data-paint="dark-mechanicum"] {
   --desk-accent-soft: rgba(232, 121, 185, 0.16);
   --desk-accent-ink: #1a0714;
   --desk-gradient: radial-gradient(circle at 14% 10%, rgba(232, 121, 185, 0.18), transparent 48%);
+}
+
+/* Blood Angels Full Faction Skin — Arx Angelicum Sanguine Velvet & Baalite Marble (WCAG AA verified) */
+html[data-paint="blood-angels"] {
+  --desk-bg: #f7f1ec;
+  --desk-surface: #fffcf9;
+  --desk-surface-2: #ede2d9;
+  --desk-ink: #1e1214;
+  --desk-ink-soft: #5e4347;
+  --desk-border: rgba(130, 94, 24, 0.34);
+  --desk-accent: #991115;
+  --desk-accent-soft: rgba(153, 17, 21, 0.12);
+  --desk-accent-ink: #fffaf6;
+  --desk-ornament: #825e18;
+  --desk-ornament-bright: #ceae65;
+  --desk-ornament-soft: rgba(130, 94, 24, 0.42);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #8f1014;
+  --desk-cloth-ink: #fffaf6;
+  --desk-cloth-border: #ceae65;
+  --desk-backdrop: url("../assets/themes/blood-angels-arx-light.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(247, 241, 236, 0.84) 0%, rgba(247, 241, 236, 0.70) 60%, rgba(237, 226, 217, 0.44) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 50% 0%, rgba(153, 17, 21, 0.10), transparent 56%),
+    radial-gradient(ellipse at 86% 90%, rgba(206, 174, 101, 0.14), transparent 54%);
+}
+html.dark[data-paint="blood-angels"] {
+  --desk-bg: #130a0c;
+  --desk-surface: #1d1013;
+  --desk-surface-2: #2a171b;
+  --desk-ink: #f8efe9;
+  --desk-ink-soft: #cbb0b4;
+  --desk-border: rgba(206, 174, 101, 0.32);
+  --desk-accent: #f06a70;
+  --desk-accent-soft: rgba(240, 106, 112, 0.16);
+  --desk-accent-ink: #18080a;
+  --desk-ornament: #ceae65;
+  --desk-ornament-bright: #ecd08b;
+  --desk-ornament-soft: rgba(206, 174, 101, 0.40);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #991115;
+  --desk-cloth-ink: #fffaf6;
+  --desk-cloth-border: #ceae65;
+  --desk-backdrop: url("../assets/themes/blood-angels-arx-dark.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(19, 10, 12, 0.78) 0%, rgba(19, 10, 12, 0.62) 60%, rgba(15, 8, 10, 0.34) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 50% 0%, rgba(240, 106, 112, 0.14), transparent 54%),
+    radial-gradient(ellipse at 85% 94%, rgba(153, 17, 21, 0.24), transparent 54%);
+}
+
+/* Blood Angels Host of Baal Overrides (Light & Dark — WCAG AA verified) */
+html[data-paint="blood-angels"][data-subfaction="baal-host"] {
+  --desk-ornament: #825e18;
+  --desk-ornament-bright: #ceae65;
+  --desk-ornament-soft: rgba(130, 94, 24, 0.42);
+  --desk-cloth: #8f1014;
+  --desk-cloth-ink: #fffaf6;
+  --desk-cloth-border: #ceae65;
+}
+html.dark[data-paint="blood-angels"][data-subfaction="baal-host"] {
+  --desk-ornament: #ceae65;
+  --desk-ornament-bright: #ecd08b;
+  --desk-ornament-soft: rgba(206, 174, 101, 0.40);
+  --desk-cloth: #991115;
+  --desk-cloth-ink: #fffaf6;
+  --desk-cloth-border: #ceae65;
+}
+
+html[data-paint="blood-angels"][data-subfaction="sanguinary-guard"] {
+  --desk-bg: #f8f3e6;
+  --desk-surface: #fffdf7;
+  --desk-surface-2: #eee5ce;
+  --desk-ink: #1f180b;
+  --desk-ink-soft: #5d4e32;
+  --desk-border: rgba(122, 86, 18, 0.34);
+  --desk-accent: #7c5711;
+  --desk-accent-soft: rgba(124, 87, 17, 0.13);
+  --desk-accent-ink: #fffdf7;
+  --desk-ornament: #7a5612;
+  --desk-ornament-bright: #ceae65;
+  --desk-ornament-soft: rgba(122, 86, 18, 0.44);
+  --desk-cloth: #991115;
+  --desk-cloth-ink: #fffaf6;
+  --desk-cloth-border: #ceae65;
+  --desk-gradient:
+    radial-gradient(ellipse at 50% 0%, rgba(206, 174, 101, 0.16), transparent 56%),
+    radial-gradient(ellipse at 86% 90%, rgba(153, 17, 21, 0.08), transparent 54%);
+}
+html.dark[data-paint="blood-angels"][data-subfaction="sanguinary-guard"] {
+  --desk-bg: #141009;
+  --desk-surface: #1f190e;
+  --desk-surface-2: #2c2314;
+  --desk-ink: #faf4e6;
+  --desk-ink-soft: #cfc2a5;
+  --desk-border: rgba(223, 185, 92, 0.34);
+  --desk-accent: #e6c36a;
+  --desk-accent-soft: rgba(230, 195, 106, 0.16);
+  --desk-accent-ink: #140f07;
+  --desk-ornament: #dfb95c;
+  --desk-ornament-bright: #f5db96;
+  --desk-ornament-soft: rgba(223, 185, 92, 0.42);
+  --desk-cloth: #991115;
+  --desk-cloth-ink: #fffaf6;
+  --desk-cloth-border: #dfb95c;
+  --desk-gradient:
+    radial-gradient(ellipse at 50% 0%, rgba(230, 195, 106, 0.16), transparent 54%),
+    radial-gradient(ellipse at 86% 92%, rgba(153, 17, 21, 0.20), transparent 54%);
+}
+
+html[data-paint="blood-angels"][data-subfaction="death-company"] {
+  --desk-bg: #f3f1f0;
+  --desk-surface: #fcfbfa;
+  --desk-surface-2: #e6e2e0;
+  --desk-ink: #181516;
+  --desk-ink-soft: #534b4d;
+  --desk-border: rgba(125, 26, 32, 0.32);
+  --desk-accent: #9c1218;
+  --desk-accent-soft: rgba(156, 18, 24, 0.12);
+  --desk-accent-ink: #fffafa;
+  --desk-ornament: #7d1a20;
+  --desk-ornament-bright: #c21920;
+  --desk-ornament-soft: rgba(125, 26, 32, 0.40);
+  --desk-cloth: #231f20;
+  --desk-cloth-ink: #f7f4f2;
+  --desk-cloth-border: #9c1218;
+  --desk-gradient:
+    radial-gradient(ellipse at 50% 0%, rgba(156, 18, 24, 0.10), transparent 56%),
+    radial-gradient(ellipse at 86% 90%, rgba(35, 31, 32, 0.08), transparent 54%);
+}
+html.dark[data-paint="blood-angels"][data-subfaction="death-company"] {
+  --desk-bg: #0d0c0d;
+  --desk-surface: #171516;
+  --desk-surface-2: #231f20;
+  --desk-ink: #f5f2f1;
+  --desk-ink-soft: #bdb6b4;
+  --desk-border: rgba(201, 196, 194, 0.28);
+  --desk-accent: #f26369;
+  --desk-accent-soft: rgba(242, 99, 105, 0.16);
+  --desk-accent-ink: #140607;
+  --desk-ornament: #c9c4c2;
+  --desk-ornament-bright: #e6e1df;
+  --desk-ornament-soft: rgba(201, 196, 194, 0.38);
+  --desk-cloth: #8f1116;
+  --desk-cloth-ink: #fff8f8;
+  --desk-cloth-border: #f26369;
+  --desk-gradient:
+    radial-gradient(ellipse at 50% 0%, rgba(242, 99, 105, 0.14), transparent 54%),
+    radial-gradient(ellipse at 86% 92%, rgba(143, 17, 22, 0.24), transparent 54%);
+}
+
+html[data-paint="blood-angels"][data-subfaction="flesh-tearers"] {
+  --desk-bg: #f2eeec;
+  --desk-surface: #fbf9f8;
+  --desk-surface-2: #e4ddd9;
+  --desk-ink: #1c1313;
+  --desk-ink-soft: #594646;
+  --desk-border: rgba(107, 72, 50, 0.34);
+  --desk-accent: #7a0b0e;
+  --desk-accent-soft: rgba(122, 11, 14, 0.12);
+  --desk-accent-ink: #fdf8f6;
+  --desk-ornament: #6b4832;
+  --desk-ornament-bright: #a36c48;
+  --desk-ornament-soft: rgba(107, 72, 50, 0.42);
+  --desk-cloth: #6a0002;
+  --desk-cloth-ink: #fdf8f6;
+  --desk-cloth-border: #8f5c3c;
+  --desk-gradient:
+    radial-gradient(ellipse at 50% 0%, rgba(122, 11, 14, 0.11), transparent 56%),
+    radial-gradient(ellipse at 86% 90%, rgba(163, 108, 72, 0.11), transparent 54%);
+}
+html.dark[data-paint="blood-angels"][data-subfaction="flesh-tearers"] {
+  --desk-bg: #110b0b;
+  --desk-surface: #1b1212;
+  --desk-surface-2: #281a1a;
+  --desk-ink: #f5eeec;
+  --desk-ink-soft: #c7b2b0;
+  --desk-border: rgba(212, 155, 106, 0.30);
+  --desk-accent: #f06858;
+  --desk-accent-soft: rgba(240, 104, 88, 0.16);
+  --desk-accent-ink: #180807;
+  --desk-ornament: #d49b6a;
+  --desk-ornament-bright: #ebb98c;
+  --desk-ornament-soft: rgba(212, 155, 106, 0.40);
+  --desk-cloth: #78090c;
+  --desk-cloth-ink: #fdf8f6;
+  --desk-cloth-border: #d49b6a;
+  --desk-gradient:
+    radial-gradient(ellipse at 50% 0%, rgba(240, 104, 88, 0.15), transparent 54%),
+    radial-gradient(ellipse at 86% 92%, rgba(120, 9, 12, 0.26), transparent 54%);
 }
 
 /* Structural Skins */
@@ -2022,6 +2718,34 @@ html[data-faction-skin="true"][data-paint="sororitas"] {
 html[data-faction-skin="true"][data-paint="dark-angels"] {
   --desk-radius: 2px;
   --desk-radius-frame: 2px;
+  --desk-font-display-faction: "Cormorant Garamond", Georgia, serif;
+  --desk-font-editorial-faction: "Cormorant Garamond", Georgia, serif;
+}
+
+html[data-faction-skin="true"][data-paint="mechanicus"] {
+  --desk-radius: 2px;
+  --desk-radius-frame: 2px;
+  --desk-font-display-faction: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --desk-font-editorial-faction: "IBM Plex Sans", system-ui, sans-serif;
+}
+
+html[data-faction-skin="true"][data-paint="black-templars"] {
+  --desk-radius: 1px;
+  --desk-radius-frame: 1px;
+  --desk-font-display-faction: "Cinzel", "Cormorant Garamond", Georgia, serif;
+  --desk-font-editorial-faction: "Cormorant Garamond", Georgia, serif;
+}
+
+html[data-faction-skin="true"][data-paint="aeldari"] {
+  --desk-radius: 8px;
+  --desk-radius-frame: 14px 14px 8px 8px;
+  --desk-font-display-faction: "Cormorant Garamond", Georgia, serif;
+  --desk-font-editorial-faction: "Cormorant Garamond", Georgia, serif;
+}
+
+html[data-faction-skin="true"][data-paint="blood-angels"] {
+  --desk-radius: 4px;
+  --desk-radius-frame: 5px 5px 3px 3px;
   --desk-font-display-faction: "Cormorant Garamond", Georgia, serif;
   --desk-font-editorial-faction: "Cormorant Garamond", Georgia, serif;
 }
@@ -2958,6 +3682,645 @@ html[data-faction-skin="true"][data-paint="dark-angels"] [data-slot="sidebar"]:n
   box-shadow: 0 3px 10px rgba(0, 0, 0, 0.40);
 }
 
+/* ============================================================================
+   5. Adeptus Mechanicus — Mars Forge-Cathedral & Cogitator Brass (2px Detents)
+   ============================================================================ */
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell {
+  background-image:
+    repeating-linear-gradient(0deg, color-mix(in srgb, var(--desk-ornament) 3%, transparent) 0 1px, transparent 1px 16px),
+    var(--desk-gradient),
+    var(--desk-backdrop-scrim),
+    var(--desk-backdrop);
+  background-size: auto, cover, cover, cover;
+  background-position: top left, center, center, center;
+  background-repeat: repeat, no-repeat, no-repeat, no-repeat;
+}
+
+html[data-faction-skin="true"][data-paint="mechanicus"] .shell-room {
+  font-family: var(--desk-font-display-faction);
+  font-size: 0.94rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: var(--desk-ornament);
+}
+html.dark[data-faction-skin="true"][data-paint="mechanicus"] .shell-room {
+  color: var(--desk-ornament-bright);
+  text-shadow: 0 0 10px color-mix(in srgb, var(--desk-accent) 28%, transparent);
+}
+
+html[data-faction-skin="true"][data-paint="mechanicus"] .faction-masthead,
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell h1,
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell h2,
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell h3 {
+  font-family: var(--desk-font-display-faction);
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  font-weight: 700;
+}
+
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell h2 {
+  color: var(--desk-ornament);
+}
+
+/* Cogitator Brass & Riveted Conduit Borders */
+html[data-faction-skin="true"][data-paint="mechanicus"] [data-sidebar="sidebar"] {
+  background-image:
+    linear-gradient(90deg, var(--desk-accent) 0%, var(--desk-ornament-bright) 58%, transparent 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-ornament) 12%, transparent) 0%, transparent 30%, rgba(0, 0, 0, 0.24) 100%);
+  background-size: 100% 2px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  border-right: 2px solid color-mix(in srgb, var(--desk-ornament) 58%, transparent);
+  box-shadow:
+    inset -1px 0 0 color-mix(in srgb, var(--desk-ornament-bright) 32%, transparent),
+    inset -3px 0 0 color-mix(in srgb, var(--desk-accent) 16%, transparent),
+    6px 0 26px rgba(0, 0, 0, 0.34);
+}
+html[data-faction-skin="true"][data-paint="mechanicus"] .shell-head {
+  background-image:
+    linear-gradient(90deg, var(--desk-accent) 0%, var(--desk-ornament-bright) 50%, transparent 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-ornament) 11%, transparent) 0%, transparent 100%);
+  background-size: 100% 2px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  border-bottom: 2px solid color-mix(in srgb, var(--desk-ornament) 58%, transparent);
+  box-shadow:
+    inset 0 -1px 0 color-mix(in srgb, var(--desk-ornament-bright) 34%, transparent),
+    0 6px 20px rgba(0, 0, 0, 0.26);
+}
+html[data-faction-skin="true"][data-paint="mechanicus"] .faction-framed {
+  border-radius: var(--desk-radius);
+  border: 1.5px solid color-mix(in srgb, var(--desk-ornament) 52%, transparent);
+  background-image:
+    linear-gradient(90deg, var(--desk-accent) 0%, var(--desk-ornament-bright) 42%, transparent 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-ornament) 8%, transparent) 0%, transparent 32%, rgba(0, 0, 0, 0.12) 100%);
+  background-size: 100% 2px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament) 26%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--desk-ornament-bright) 28%, transparent),
+    0 8px 24px rgba(0, 0, 0, 0.22);
+}
+html.dark[data-faction-skin="true"][data-paint="mechanicus"] .faction-framed {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament) 30%, transparent),
+    inset 0 2px 14px color-mix(in srgb, var(--desk-accent) 12%, transparent),
+    0 12px 32px rgba(0, 0, 0, 0.66);
+}
+
+/* Mechanicus stepper-detent mechanical motion (110ms) */
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell button,
+html[data-faction-skin="true"][data-paint="mechanicus"] [data-slot="sidebar-menu-button"],
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell article,
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell [data-card],
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell [data-card-id] {
+  transition:
+    background-color 110ms cubic-bezier(0.2, 0, 0, 1),
+    border-color 110ms cubic-bezier(0.2, 0, 0, 1),
+    color 110ms cubic-bezier(0.2, 0, 0, 1),
+    box-shadow 110ms cubic-bezier(0.2, 0, 0, 1),
+    transform 110ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell article,
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell [data-card],
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell [data-card-id] {
+  border-radius: var(--desk-radius);
+  border-color: var(--desk-ornament-soft);
+  background-image: linear-gradient(90deg, var(--desk-accent) 0%, var(--desk-ornament-bright) 100%);
+  background-size: 100% 2px;
+  background-position: top left;
+  background-repeat: no-repeat;
+}
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell article:hover,
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell [data-card]:hover,
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell [data-card-id]:hover {
+  border-color: var(--desk-ornament-bright);
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament-bright) 28%, transparent),
+    0 6px 18px rgba(0, 0, 0, 0.28);
+}
+
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-status-bar {
+  font-family: var(--desk-font-display-faction);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  border-top: 2px solid color-mix(in srgb, var(--desk-ornament) 55%, transparent);
+}
+
+/* Brass-Cog Priority Seal (clip-path on ::before so :focus-visible never clips) */
+html[data-faction-skin="true"][data-paint="mechanicus"] .faction-seal {
+  position: relative;
+  z-index: 0;
+  border-radius: 2px;
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+html[data-faction-skin="true"][data-paint="mechanicus"] .faction-seal::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: var(--desk-cloth);
+  border: 1.5px solid var(--desk-cloth-border);
+  clip-path: polygon(12% 0%, 88% 0%, 100% 22%, 94% 50%, 100% 78%, 88% 100%, 12% 100%, 0% 78%, 6% 50%, 0% 22%);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.40);
+}
+
+/* Cogitator-Tape Active Sidebar Banner */
+html[data-faction-skin="true"][data-paint="mechanicus"] [data-slot="sidebar"]:not([data-collapsible="icon"]) [data-slot="sidebar-menu-button"][data-active="true"]::before {
+  content: "";
+  position: absolute;
+  inset: -1px -3px -1px -2px;
+  z-index: -1;
+  background: linear-gradient(90deg, var(--desk-cloth) 0%, color-mix(in srgb, var(--desk-cloth) 80%, black) 100%);
+  border-left: 4px solid var(--desk-cloth-border);
+  border-top: 1px solid var(--desk-cloth-border);
+  border-bottom: 1px solid var(--desk-cloth-border);
+  clip-path: polygon(0 0, 100% 0, calc(100% - 6px) 25%, 100% 50%, calc(100% - 6px) 75%, 100% 100%, 0 100%);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.42);
+}
+
+/* ============================================================================
+   6. Black Templars — Eternal Crusade Forged Iron Plate & Chains (1px Plate)
+   ============================================================================ */
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell {
+  background-image:
+    repeating-linear-gradient(90deg, color-mix(in srgb, var(--desk-ink) 2.5%, transparent) 0 1px, transparent 1px 28px),
+    var(--desk-gradient),
+    var(--desk-backdrop-scrim),
+    var(--desk-backdrop);
+  background-size: auto, cover, cover, cover;
+  background-position: top left, center, center, center;
+  background-repeat: repeat, no-repeat, no-repeat, no-repeat;
+}
+
+html[data-faction-skin="true"][data-paint="black-templars"] .shell-room {
+  font-family: var(--desk-font-display-faction);
+  font-size: 1.04rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.15em;
+  color: var(--desk-ornament);
+}
+html.dark[data-faction-skin="true"][data-paint="black-templars"] .shell-room {
+  color: var(--desk-ornament-bright);
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85);
+}
+
+html[data-faction-skin="true"][data-paint="black-templars"] .faction-masthead,
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell h1,
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell h2,
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell h3 {
+  font-family: var(--desk-font-display-faction);
+  text-transform: uppercase;
+  letter-spacing: 0.10em;
+  font-weight: 700;
+}
+
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell h2 {
+  color: var(--desk-ornament);
+}
+
+/* Forged Iron Plate & Chained Heavy Borders */
+html[data-faction-skin="true"][data-paint="black-templars"] [data-sidebar="sidebar"] {
+  background-image:
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-ornament) 12%, transparent) 0%, transparent 28%, rgba(0, 0, 0, 0.30) 100%);
+  border-right: 2px solid color-mix(in srgb, var(--desk-ornament) 60%, transparent);
+  box-shadow:
+    inset -1px 0 0 color-mix(in srgb, var(--desk-ornament-bright) 28%, transparent),
+    inset -3px 0 0 rgba(0, 0, 0, 0.24),
+    6px 0 28px rgba(0, 0, 0, 0.42);
+}
+html[data-faction-skin="true"][data-paint="black-templars"] .shell-head {
+  background-image:
+    linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--desk-accent) 48%, var(--desk-ornament-bright)) 50%, transparent 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-ornament) 10%, transparent) 0%, rgba(0, 0, 0, 0.14) 100%);
+  background-size: 100% 2px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  border-bottom: 2px solid color-mix(in srgb, var(--desk-ornament) 60%, transparent);
+  box-shadow:
+    inset 0 -1px 0 color-mix(in srgb, var(--desk-ornament-bright) 30%, transparent),
+    0 6px 22px rgba(0, 0, 0, 0.32);
+}
+html[data-faction-skin="true"][data-paint="black-templars"] .faction-framed {
+  border-radius: var(--desk-radius);
+  border: 2px solid color-mix(in srgb, var(--desk-ornament) 56%, transparent);
+  background-image:
+    linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--desk-ornament-bright) 48%, transparent) 50%, transparent 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-ornament) 7%, transparent) 0%, transparent 30%, rgba(0, 0, 0, 0.14) 100%);
+  background-size: 100% 1px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament-bright) 22%, transparent),
+    inset 0 2px 8px rgba(0, 0, 0, 0.18),
+    0 8px 26px rgba(0, 0, 0, 0.26);
+}
+html.dark[data-faction-skin="true"][data-paint="black-templars"] .faction-framed {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament-bright) 24%, transparent),
+    inset 0 3px 14px rgba(0, 0, 0, 0.68),
+    0 12px 34px rgba(0, 0, 0, 0.72);
+}
+
+/* Crusade-Snap decisive motion (100ms) */
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell button,
+html[data-faction-skin="true"][data-paint="black-templars"] [data-slot="sidebar-menu-button"],
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell article,
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell [data-card],
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell [data-card-id] {
+  transition:
+    background-color 100ms cubic-bezier(0.18, 0.9, 0.25, 1),
+    border-color 100ms cubic-bezier(0.18, 0.9, 0.25, 1),
+    color 100ms cubic-bezier(0.18, 0.9, 0.25, 1),
+    box-shadow 100ms cubic-bezier(0.18, 0.9, 0.25, 1),
+    transform 100ms cubic-bezier(0.18, 0.9, 0.25, 1);
+}
+
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell article,
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell [data-card],
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell [data-card-id] {
+  border-radius: var(--desk-radius);
+  border-color: var(--desk-ornament-soft);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--desk-ornament-bright) 20%, transparent), 0 3px 10px rgba(0, 0, 0, 0.18);
+}
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell article:hover,
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell [data-card]:hover,
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell [data-card-id]:hover {
+  border-color: var(--desk-accent);
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-accent) 32%, transparent),
+    0 6px 18px rgba(0, 0, 0, 0.32);
+}
+
+/* Maltese Iron Priority Seal (clip-path on ::before so :focus-visible never clips) */
+html[data-faction-skin="true"][data-paint="black-templars"] .faction-seal {
+  position: relative;
+  z-index: 0;
+  border-radius: 1px;
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+html[data-faction-skin="true"][data-paint="black-templars"] .faction-seal::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: var(--desk-cloth);
+  border: 1.5px solid var(--desk-cloth-border);
+  clip-path: polygon(0% 18%, 18% 0%, 50% 10%, 82% 0%, 100% 18%, 92% 50%, 100% 82%, 82% 100%, 50% 90%, 18% 100%, 0% 82%, 8% 50%);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+/* Iron-Studded Oath-Banner Active Sidebar */
+html[data-faction-skin="true"][data-paint="black-templars"] [data-slot="sidebar"]:not([data-collapsible="icon"]) [data-slot="sidebar-menu-button"][data-active="true"]::before {
+  content: "";
+  position: absolute;
+  inset: -1px -4px -1px -2px;
+  z-index: -1;
+  background: linear-gradient(90deg, var(--desk-cloth) 0%, color-mix(in srgb, var(--desk-cloth) 80%, black) 100%);
+  border-left: 4px solid var(--desk-cloth-border);
+  border-top: 1px solid var(--desk-cloth-border);
+  border-bottom: 1px solid var(--desk-cloth-border);
+  clip-path: polygon(0 0, 100% 0, calc(100% - 9px) 50%, 100% 100%, 0 100%);
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.48);
+}
+
+/* ============================================================================
+   7. Aeldari — Craftworld Wraithbone Arches & Spiritstone Glow (8px / 14 14 8 8)
+   ============================================================================ */
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell {
+  background-image:
+    radial-gradient(ellipse 64% 24% at 50% 0%, color-mix(in srgb, var(--desk-accent) 16%, transparent), transparent 70%),
+    var(--desk-gradient),
+    var(--desk-backdrop-scrim),
+    var(--desk-backdrop);
+  background-size: cover, cover, cover, cover;
+  background-position: top center, center, center, center;
+  background-repeat: no-repeat;
+}
+
+html[data-faction-skin="true"][data-paint="aeldari"] .shell-room {
+  font-family: var(--desk-font-display-faction);
+  font-size: 1.16rem;
+  font-weight: 600;
+  font-variant-caps: small-caps;
+  letter-spacing: 0.11em;
+  color: var(--desk-ornament);
+}
+html.dark[data-faction-skin="true"][data-paint="aeldari"] .shell-room {
+  color: var(--desk-ornament-bright);
+  text-shadow: 0 0 12px color-mix(in srgb, var(--desk-accent) 34%, transparent);
+}
+
+html[data-faction-skin="true"][data-paint="aeldari"] .faction-masthead,
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell h1,
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell h2,
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell h3 {
+  font-family: var(--desk-font-display-faction);
+  font-variant-caps: small-caps;
+  letter-spacing: 0.08em;
+  font-weight: 600;
+}
+
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell h2 {
+  color: var(--desk-accent);
+}
+
+/* Wraithbone Arches & Spiritstone Luminous Borders */
+html[data-faction-skin="true"][data-paint="aeldari"] [data-sidebar="sidebar"] {
+  background-image:
+    radial-gradient(ellipse 110% 24% at 50% 0%, color-mix(in srgb, var(--desk-accent) 18%, transparent), transparent 72%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-ornament) 10%, transparent) 0%, transparent 32%, rgba(0, 0, 0, 0.18) 100%);
+  border-right: 1.5px solid color-mix(in srgb, var(--desk-accent) 42%, var(--desk-ornament-soft));
+  box-shadow:
+    inset -1px 0 0 color-mix(in srgb, var(--desk-ornament-bright) 34%, transparent),
+    6px 0 26px rgba(0, 0, 0, 0.28);
+}
+html[data-faction-skin="true"][data-paint="aeldari"] .shell-head {
+  background-image:
+    linear-gradient(90deg, transparent 0%, var(--desk-accent) 32%, var(--desk-ornament-bright) 68%, transparent 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-accent) 10%, transparent) 0%, transparent 100%);
+  background-size: 100% 2px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  border-bottom: 1.5px solid color-mix(in srgb, var(--desk-accent) 40%, var(--desk-ornament-soft));
+  box-shadow:
+    inset 0 -1px 0 color-mix(in srgb, var(--desk-ornament-bright) 32%, transparent),
+    0 6px 20px rgba(0, 0, 0, 0.22);
+}
+html[data-faction-skin="true"][data-paint="aeldari"] .faction-framed {
+  border-radius: var(--desk-radius-frame);
+  border: 1.5px solid color-mix(in srgb, var(--desk-accent) 36%, var(--desk-ornament-soft));
+  background-image:
+    linear-gradient(90deg, transparent 0%, var(--desk-accent) 34%, var(--desk-ornament-bright) 66%, transparent 100%),
+    radial-gradient(ellipse 76% 32% at 50% 0%, color-mix(in srgb, var(--desk-accent) 14%, transparent), transparent 68%);
+  background-size: 100% 2px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament-bright) 24%, transparent),
+    inset 0 2px 12px color-mix(in srgb, var(--desk-accent) 10%, transparent),
+    0 8px 26px rgba(0, 0, 0, 0.20);
+}
+html.dark[data-faction-skin="true"][data-paint="aeldari"] .faction-framed {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament-bright) 28%, transparent),
+    inset 0 2px 16px color-mix(in srgb, var(--desk-accent) 16%, transparent),
+    0 12px 32px rgba(0, 0, 0, 0.64);
+}
+
+/* Webway-Glide fluid motion (240ms) */
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell button,
+html[data-faction-skin="true"][data-paint="aeldari"] [data-slot="sidebar-menu-button"],
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell article,
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell [data-card],
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell [data-card-id] {
+  transition:
+    background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell article,
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell [data-card],
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell [data-card-id] {
+  border-radius: var(--desk-radius-frame);
+  border-color: color-mix(in srgb, var(--desk-accent) 32%, var(--desk-ornament-soft));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--desk-ornament-bright) 22%, transparent), 0 3px 12px rgba(0, 0, 0, 0.14);
+}
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell article:hover,
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell [data-card]:hover,
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell [data-card-id]:hover {
+  border-color: var(--desk-accent);
+  transform: translateY(-1px);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--desk-accent) 32%, transparent),
+    0 0 16px color-mix(in srgb, var(--desk-accent) 20%, transparent),
+    0 6px 18px rgba(0, 0, 0, 0.24);
+}
+
+/* Oval Spiritstone Cabochon Priority Seal (styled on ::before so :focus-visible never clips) */
+html[data-faction-skin="true"][data-paint="aeldari"] .faction-seal {
+  position: relative;
+  z-index: 0;
+  border-radius: 9999px;
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+html[data-faction-skin="true"][data-paint="aeldari"] .faction-seal::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: 9999px;
+  background-color: var(--desk-cloth);
+  background-image: radial-gradient(ellipse 68% 52% at 34% 28%, rgba(255, 255, 255, 0.28), transparent 62%);
+  border: 1.5px solid var(--desk-cloth-border);
+  box-shadow:
+    inset 0 -2px 4px rgba(0, 0, 0, 0.32),
+    0 0 10px color-mix(in srgb, var(--desk-accent) 34%, transparent);
+}
+
+/* Tapered Spiritstone-Gem Active Sidebar Ribbon */
+html[data-faction-skin="true"][data-paint="aeldari"] [data-slot="sidebar"]:not([data-collapsible="icon"]) [data-slot="sidebar-menu-button"][data-active="true"]::before {
+  content: "";
+  position: absolute;
+  inset: -1px -2px -1px -2px;
+  z-index: -1;
+  background: linear-gradient(90deg, var(--desk-cloth) 0%, color-mix(in srgb, var(--desk-cloth) 84%, black) 100%);
+  border-left: 3.5px solid var(--desk-cloth-border);
+  border-top: 1px solid color-mix(in srgb, var(--desk-cloth-border) 72%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--desk-cloth-border) 72%, transparent);
+  border-right: 1px solid color-mix(in srgb, var(--desk-accent) 55%, transparent);
+  border-radius: 12px 6px 6px 12px;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.34);
+}
+html[data-faction-skin="true"][data-paint="aeldari"] [data-slot="sidebar"]:not([data-collapsible="icon"]) [data-slot="sidebar-menu-button"][data-active="true"]::after {
+  content: "";
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  width: 5px;
+  height: 9px;
+  border-radius: 9999px;
+  transform: translateY(-50%);
+  background: var(--desk-accent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--desk-accent) 75%, transparent);
+  pointer-events: none;
+}
+
+/* ============================================================================
+   8. Blood Angels — Arx Angelicum Sanguine Velvet & Gilded Baroque (4px / 5 5 3 3)
+   ============================================================================ */
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell {
+  background-image:
+    radial-gradient(ellipse 68% 28% at 50% 0%, color-mix(in srgb, var(--desk-ornament-bright) 18%, transparent), transparent 72%),
+    var(--desk-gradient),
+    var(--desk-backdrop-scrim),
+    var(--desk-backdrop);
+  background-size: cover, cover, cover, cover;
+  background-position: top center, center, center, center;
+  background-repeat: no-repeat;
+}
+
+html[data-faction-skin="true"][data-paint="blood-angels"] .shell-room {
+  font-family: var(--desk-font-display-faction);
+  font-size: 1.16rem;
+  font-weight: 700;
+  font-variant-caps: small-caps;
+  letter-spacing: 0.10em;
+  color: var(--desk-ornament);
+}
+html.dark[data-faction-skin="true"][data-paint="blood-angels"] .shell-room {
+  color: var(--desk-ornament-bright);
+  text-shadow: 0 1px 10px color-mix(in srgb, var(--desk-ornament-bright) 34%, transparent);
+}
+
+html[data-faction-skin="true"][data-paint="blood-angels"] .faction-masthead,
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell h1,
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell h2,
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell h3 {
+  font-family: var(--desk-font-display-faction);
+  font-variant-caps: small-caps;
+  letter-spacing: 0.07em;
+  font-weight: 700;
+}
+
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell h2 {
+  color: var(--desk-ornament);
+}
+
+/* Crimson-Velvet & Gilded Baroque Borders */
+html[data-faction-skin="true"][data-paint="blood-angels"] [data-sidebar="sidebar"] {
+  background-image:
+    radial-gradient(ellipse 120% 24% at 50% 0%, color-mix(in srgb, var(--desk-accent) 20%, transparent), transparent 70%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-ornament-bright) 14%, transparent) 0%, transparent 30%, rgba(0, 0, 0, 0.28) 100%);
+  border-right: 2px solid color-mix(in srgb, var(--desk-ornament) 62%, transparent);
+  box-shadow:
+    inset -1px 0 0 color-mix(in srgb, var(--desk-ornament-bright) 34%, transparent),
+    inset -3px 0 0 color-mix(in srgb, var(--desk-accent) 18%, transparent),
+    6px 0 28px rgba(0, 0, 0, 0.36);
+}
+html[data-faction-skin="true"][data-paint="blood-angels"] .shell-head {
+  background-image:
+    linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--desk-ornament-bright) 58%, transparent) 50%, transparent 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-accent) 12%, transparent) 0%, transparent 100%);
+  background-size: 100% 2px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  border-bottom: 2px solid color-mix(in srgb, var(--desk-ornament) 62%, transparent);
+  box-shadow:
+    inset 0 -1px 0 color-mix(in srgb, var(--desk-ornament-bright) 36%, transparent),
+    0 6px 22px rgba(0, 0, 0, 0.28);
+}
+html[data-faction-skin="true"][data-paint="blood-angels"] .faction-framed {
+  border-radius: var(--desk-radius-frame);
+  border: 1.5px solid color-mix(in srgb, var(--desk-ornament) 58%, transparent);
+  background-image:
+    linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--desk-ornament-bright) 68%, transparent) 50%, transparent 100%),
+    radial-gradient(ellipse 80% 34% at 50% 0%, color-mix(in srgb, var(--desk-accent) 14%, transparent), transparent 68%);
+  background-size: 100% 2px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament-bright) 28%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--desk-ornament-bright) 34%, transparent),
+    0 8px 26px rgba(0, 0, 0, 0.22);
+}
+html.dark[data-faction-skin="true"][data-paint="blood-angels"] .faction-framed {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament-bright) 30%, transparent),
+    inset 0 2px 16px color-mix(in srgb, var(--desk-accent) 14%, transparent),
+    0 12px 34px rgba(0, 0, 0, 0.66);
+}
+
+/* Elegiac graceful baroque motion (220ms) */
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell button,
+html[data-faction-skin="true"][data-paint="blood-angels"] [data-slot="sidebar-menu-button"],
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell article,
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell [data-card],
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell [data-card-id] {
+  transition:
+    background-color 220ms cubic-bezier(0.25, 0.46, 0.45, 0.94),
+    border-color 220ms cubic-bezier(0.25, 0.46, 0.45, 0.94),
+    color 220ms cubic-bezier(0.25, 0.46, 0.45, 0.94),
+    box-shadow 220ms cubic-bezier(0.25, 0.46, 0.45, 0.94),
+    transform 220ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+}
+
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell article,
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell [data-card],
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell [data-card-id] {
+  border-radius: var(--desk-radius-frame);
+  border-color: var(--desk-ornament-soft);
+  background-image: linear-gradient(90deg, transparent 0%, var(--desk-ornament-bright) 50%, transparent 100%);
+  background-size: 100% 2px;
+  background-position: top left;
+  background-repeat: no-repeat;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--desk-ornament-bright) 20%, transparent), 0 3px 10px rgba(0, 0, 0, 0.16);
+}
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell article:hover,
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell [data-card]:hover,
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell [data-card-id]:hover {
+  border-color: var(--desk-ornament-bright);
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament-bright) 28%, transparent),
+    0 6px 18px rgba(0, 0, 0, 0.28);
+}
+
+/* Teardrop Chalice Priority Seal (clip-path on ::before so :focus-visible never clips) */
+html[data-faction-skin="true"][data-paint="blood-angels"] .faction-seal {
+  position: relative;
+  z-index: 0;
+  border-radius: 4px;
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+html[data-faction-skin="true"][data-paint="blood-angels"] .faction-seal::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: var(--desk-cloth);
+  background-image: radial-gradient(circle at 34% 30%, rgba(255, 255, 255, 0.22), transparent 58%);
+  border: 1.5px solid var(--desk-cloth-border);
+  clip-path: polygon(50% 0%, 92% 28%, 100% 62%, 82% 94%, 50% 100%, 18% 94%, 0% 62%, 8% 28%);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.42);
+}
+
+/* Crimson-Velvet Stole Active Sidebar Banner */
+html[data-faction-skin="true"][data-paint="blood-angels"] [data-slot="sidebar"]:not([data-collapsible="icon"]) [data-slot="sidebar-menu-button"][data-active="true"]::before {
+  content: "";
+  position: absolute;
+  inset: -1px -4px -1px -2px;
+  z-index: -1;
+  background: linear-gradient(90deg, var(--desk-cloth) 0%, color-mix(in srgb, var(--desk-cloth) 82%, black) 100%);
+  border-left: 4px solid var(--desk-cloth-border);
+  border-top: 1px solid var(--desk-cloth-border);
+  border-bottom: 1px solid var(--desk-cloth-border);
+  border-radius: 4px 0 0 4px;
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 100%, 0 100%);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.42);
+}
+
 .desk-status-bar {
   display: flex;
   align-items: center;
@@ -3080,16 +4443,16 @@ html[data-faction-skin="true"][data-paint="dark-angels"] [data-slot="sidebar"]:n
   html[data-faction-skin="true"][data-paint="necrons"] [data-slot="sidebar"]:not([data-collapsible="icon"]) [data-slot="sidebar-menu-button"][data-active="true"]::before {
     animation: none;
   }
-  html[data-faction-skin="true"] .desk-shell article,
-  html[data-faction-skin="true"] .desk-shell [data-card],
-  html[data-faction-skin="true"] .desk-shell [data-card-id],
-  html[data-faction-skin="true"] .desk-shell button,
-  html[data-faction-skin="true"] [data-slot="sidebar-menu-button"] {
+  html[data-faction-skin="true"][data-paint] .desk-shell article,
+  html[data-faction-skin="true"][data-paint] .desk-shell [data-card],
+  html[data-faction-skin="true"][data-paint] .desk-shell [data-card-id],
+  html[data-faction-skin="true"][data-paint] .desk-shell button,
+  html[data-faction-skin="true"][data-paint] [data-slot="sidebar-menu-button"] {
     transition: none;
   }
-  html[data-faction-skin="true"] .desk-shell article:hover,
-  html[data-faction-skin="true"] .desk-shell [data-card]:hover,
-  html[data-faction-skin="true"] .desk-shell [data-card-id]:hover {
+  html[data-faction-skin="true"][data-paint] .desk-shell article:hover,
+  html[data-faction-skin="true"][data-paint] .desk-shell [data-card]:hover,
+  html[data-faction-skin="true"][data-paint] .desk-shell [data-card-id]:hover {
     transform: none;
   }
 }

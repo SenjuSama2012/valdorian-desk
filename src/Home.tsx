@@ -875,12 +875,11 @@ export function Home() {
             <p className="truncate text-xs text-muted-foreground">
               {quiet ? summaryLine : `${todayLabel} · ${summaryLine}`}
             </p>
-            {hasSkin && showEpigraph ? (
-              <FactionEpigraph paint={paint} className="mt-1" />
-            ) : null}
           </div>
         </div>
       </header>
+
+      {hasSkin && showEpigraph ? <FactionEpigraph paint={paint} /> : null}
 
       {/* Top-level load error banner */}
       {loadError ? (
