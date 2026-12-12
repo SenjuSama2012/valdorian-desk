@@ -193,6 +193,18 @@ _Avoid_: hardcoded scale multiplier
 The versioned per-device `localStorage` persistence layer (`src/desk/roomUiState.ts`) storing non-domain layout preferences (collapsed board groups, per-column sort, collapsible Assignee/Chat categories, Chat agent sort order, and the Recently Touched Cards rail) across room navigation and app restarts.
 _Avoid_: global store dump
 
+**Desk Field Manual**:
+The searchable built-in room-by-room guide modal (`F1` or sidebar above Themes/Settings) carrying per-feature `sinceVersion` badges, a dynamic "What's New" section for the active release, and a plain-language Release History.
+_Avoid_: help popup, faq tab
+
+**Ultrawide Studio Mode**:
+The per-device workspace width toggle (`Standard` vs `Ultrawide Studio`) expanding multi-column canvases up to `2200px`, widening Home/Boards/Focus/Lyceum layouts, and defaulting Library PDF 2-page spread ON for 32"–49" monitors.
+_Avoid_: G9 hardcode
+
+**Linux Compatibility Mode**:
+The opt-in Settings toggle writing `<app_data_dir>/disable_dmabuf` read before GTK initialization to set `WEBKIT_DISABLE_DMABUF_RENDERER=1` on systems hitting NVIDIA DMA-BUF crashes, while keeping GPU DMA-BUF enabled by default for high-resolution displays.
+_Avoid_: forced software mode
+
 **Iron Hands**:
 A paint. Home Medusa, Focus Gorgon, Boards Clan, Lyceum Father, Library Vault, Chat Signal, Calendar Council. Medusa is their world. The Gorgon is the primarch's emblem. Father is the Iron Father. Council is the Iron Council.
 
