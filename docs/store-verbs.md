@@ -141,9 +141,11 @@ Each line is the method name, what it does in plain words, and the day it appear
 
 ## Calendar
 
-- `list_calendar_events` — Lists the calendar notes and tasks. Landed 2026-12-01.
+- `list_calendar_events` — Lists the calendar notes and tasks (including optional duration_minutes). Landed 2026-12-01 (duration_minutes 2026-12-12).
 - `add_calendar_event` — Adds a calendar note or task. Landed 2026-12-01.
+- `add_calendar_event_with_duration` — Adds a calendar note or task with a validated optional duration in minutes (1..=1440). Landed 2026-12-12.
 - `update_calendar_event` — Updates a calendar note or task. Landed 2026-12-01.
+- `update_calendar_event_with_duration` — Updates a calendar note or task including its validated optional duration in minutes (1..=1440). Landed 2026-12-12.
 - `delete_calendar_event` — Deletes a calendar note or task. Landed 2026-12-01.
 
 ## Chat
@@ -171,6 +173,7 @@ Each line is the method name, what it does in plain words, and the day it appear
 - `set_focus_line_done` — Marks a Focus line open or done. Landed 2026-12-08.
 - `update_focus_line` — Edits the text of one Focus line. Landed 2026-12-08.
 - `delete_focus_line` — Deletes one Focus line. Landed 2026-12-08.
+- `reorder_focus_lines` — Transactionally reorders Focus sheet lines to match a validated unique ID list (up to 512) and enqueues sync updates for changed rows. Landed 2026-12-12.
 - `focus_sitting` — Returns the Focus sitting note and pinned board card, clearing archived pins. Landed 2026-12-08.
 - `save_focus_sitting` — Saves the Focus sitting note body. Landed 2026-12-08.
 - `set_focus_pinned_card` — Pins or unpins one live board card on the Focus sitting. Landed 2026-12-08.

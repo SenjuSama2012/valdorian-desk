@@ -1833,22 +1833,23 @@ impl Store {
             return Ok(ApplyOutcome::Applied);
         }
         let p = payload.ok_or_else(|| "Missing payload".to_string())?;
+        let duration_minutes = super::calendar::validate_calendar_duration(p.duration_minutes)?;
         let now = utc_now_rfc3339(&self.conn);
         let created_at = non_empty_ts(p.created_at.as_deref(), &now);
         let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
         if let Some((id, _)) = local {
             self.conn
                 .execute(
-                    "UPDATE calendar_events SET day = ?1, kind = ?2, text = ?3, at_time = ?4, updated_at = ?5, sync_hlc = ?6, deleted_at = NULL WHERE id = ?7",
-                    params![p.day, p.kind, p.text, p.at_time, updated_at, hlc, id],
+                    "UPDATE calendar_events SET day = ?1, kind = ?2, text = ?3, at_time = ?4, duration_minutes = ?5, updated_at = ?6, sync_hlc = ?7, deleted_at = NULL WHERE id = ?8",
+                    params![p.day, p.kind, p.text, p.at_time, duration_minutes, updated_at, hlc, id],
                 )
                 .map_err(|_| "Failed to update calendar_event".to_string())?;
         } else {
             self.conn
                 .execute(
-                    "INSERT INTO calendar_events (day, kind, text, at_time, created_at, updated_at, sync_id, sync_hlc)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-                    params![p.day, p.kind, p.text, p.at_time, created_at, updated_at, d.entity_sync_id, hlc],
+                    "INSERT INTO calendar_events (day, kind, text, at_time, duration_minutes, created_at, updated_at, sync_id, sync_hlc)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+                    params![p.day, p.kind, p.text, p.at_time, duration_minutes, created_at, updated_at, d.entity_sync_id, hlc],
                 )
                 .map_err(|_| "Failed to insert calendar_event".to_string())?;
         }

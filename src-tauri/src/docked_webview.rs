@@ -26,6 +26,13 @@ struct WebviewUrlPayload {
     url: String,
 }
 
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct WebviewCrashLoopPayload {
+    slot: &'static str,
+}
+
 pub(crate) type NavigationValidator = Arc<dyn Fn(&AppHandle, &Url) -> bool + Send + Sync>;
 pub(crate) type NewWindowRedirect = Arc<dyn Fn(&AppHandle, &Url) -> Option<Url> + Send + Sync>;
 
@@ -90,17 +97,102 @@ fn scale_bounds_to_main_container(
     bounds: Bounds,
     viewport: Option<(f64, f64)>,
 ) -> Bounds {
-    let container = app.get_webview("main").and_then(|main_wv| {
-        let rect = main_wv.bounds().ok()?;
-        let scale_factor = app
-            .get_window("main")
-            .and_then(|w| w.scale_factor().ok())
-            .filter(|s| s.is_finite() && *s > 0.0)
-            .unwrap_or(1.0);
-        let logical = rect.size.to_logical::<f64>(scale_factor);
-        Some((logical.width, logical.height))
-    });
+    let scale_factor = app
+        .get_window("main")
+        .and_then(|w| w.scale_factor().ok())
+        .filter(|s| s.is_finite() && *s > 0.0)
+        .unwrap_or(1.0);
+    let container = app
+        .get_window("main")
+        .and_then(|main_win| {
+            let phys = main_win.inner_size().ok()?;
+            let logical = phys.to_logical::<f64>(scale_factor);
+            Some((logical.width, logical.height))
+        })
+        .or_else(|| {
+            app.get_webview("main").and_then(|main_wv| {
+                let rect = main_wv.bounds().ok()?;
+                let logical = rect.size.to_logical::<f64>(scale_factor);
+                Some((logical.width, logical.height))
+            })
+        });
     calibrate_bounds(bounds, container, viewport)
+}
+
+#[cfg(target_os = "linux")]
+fn raise_and_redraw_gtk_webview(webview: &tauri::Webview) {
+    use gtk::prelude::WidgetExt;
+    let _ = webview.with_webview(|platform_webview| {
+        let gtk_wv = platform_webview.inner();
+        gtk_wv.queue_draw();
+        if let Some(gdk_win) = gtk_wv.window() {
+            gdk_win.raise();
+        }
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+fn raise_and_redraw_gtk_webview(_webview: &tauri::Webview) {}
+
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+struct CrashLoopTracker {
+    last_reload: Option<std::time::Instant>,
+    terminations: std::collections::VecDeque<std::time::Instant>,
+    last_crash_loop_emit: Option<std::time::Instant>,
+}
+
+#[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
+impl CrashLoopTracker {
+    const RELOAD_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(3);
+    const WINDOW: std::time::Duration = std::time::Duration::from_secs(30);
+    const MAX_WINDOW_ENTRIES: usize = 8;
+    const CRASH_LOOP_THRESHOLD: usize = 3;
+    const EMIT_COOLDOWN: std::time::Duration = std::time::Duration::from_secs(60);
+
+    fn new() -> Self {
+        Self {
+            last_reload: None,
+            terminations: std::collections::VecDeque::with_capacity(Self::MAX_WINDOW_ENTRIES),
+            last_crash_loop_emit: None,
+        }
+    }
+
+    fn record_termination(&mut self, now: std::time::Instant) -> (bool, bool) {
+        while let Some(&oldest) = self.terminations.front() {
+            if now.saturating_duration_since(oldest) > Self::WINDOW {
+                self.terminations.pop_front();
+            } else {
+                break;
+            }
+        }
+        while self.terminations.len() >= Self::MAX_WINDOW_ENTRIES {
+            self.terminations.pop_front();
+        }
+        self.terminations.push_back(now);
+
+        let should_reload = self
+            .last_reload
+            .map(|prev| now.saturating_duration_since(prev) >= Self::RELOAD_COOLDOWN)
+            .unwrap_or(true);
+        if should_reload {
+            self.last_reload = Some(now);
+        }
+
+        let should_emit = if self.terminations.len() >= Self::CRASH_LOOP_THRESHOLD {
+            let ok = self
+                .last_crash_loop_emit
+                .map(|prev| now.saturating_duration_since(prev) >= Self::EMIT_COOLDOWN)
+                .unwrap_or(true);
+            if ok {
+                self.last_crash_loop_emit = Some(now);
+            }
+            ok
+        } else {
+            false
+        };
+
+        (should_reload, should_emit)
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -113,25 +205,31 @@ fn register_gtk_web_process_recovery(
     use webkit2gtk::WebViewExt;
 
     let diag_handle = app.clone();
-    let last_reload = Arc::new(Mutex::new(Option::<std::time::Instant>::None));
+    let tracker = Arc::new(Mutex::new(CrashLoopTracker::new()));
     gtk_wv.connect_web_process_terminated(move |wv, reason| {
-        diag_handle.state::<crate::diagnostics::DiagnosticsLog>().record(
-            "ERROR",
-            "webview",
-            &format!("{label} WebKitWebProcess terminated ({reason:?})"),
-        );
-        let should_reload = if let Ok(mut guard) = last_reload.lock() {
-            let now = std::time::Instant::now();
-            let ok = guard
-                .map(|prev| now.duration_since(prev) >= std::time::Duration::from_secs(3))
-                .unwrap_or(true);
-            if ok {
-                *guard = Some(now);
-            }
-            ok
+        if let Some(diag) = diag_handle.try_state::<crate::diagnostics::DiagnosticsLog>() {
+            diag.record(
+                "ERROR",
+                "webview",
+                &format!("{label} WebKitWebProcess terminated ({reason:?})"),
+            );
+        }
+        let (should_reload, should_emit) = if let Ok(mut guard) = tracker.lock() {
+            guard.record_termination(std::time::Instant::now())
         } else {
-            false
+            (false, false)
         };
+        if should_emit
+            && diag_handle
+                .try_state::<Arc<crate::auth::AppLockState>>()
+                .is_some_and(|l| !l.is_locked())
+        {
+            let _ = diag_handle.emit_to(
+                "main",
+                "desk://webview-crash-loop",
+                WebviewCrashLoopPayload { slot: label },
+            );
+        }
         if should_reload {
             wv.reload();
         }
@@ -218,6 +316,7 @@ pub(crate) fn open(
                 let calibrated = scale_bounds_to_main_container(app, bounds, viewport);
                 let _ = existing.set_bounds(bounds_to_rect(calibrated));
                 let _ = existing.show();
+                raise_and_redraw_gtk_webview(&existing);
             }
             existing
                 .navigate(parsed)
@@ -268,6 +367,7 @@ pub(crate) fn open(
                     LogicalSize::new(norm.width, norm.height),
                 ) {
                     attach_web_process_recovery(app, &child_wv, spec.child_label);
+                    raise_and_redraw_gtk_webview(&child_wv);
                     if let Some(stale_win) = app.get_webview_window(spec.window_label) {
                         let _ = stale_win.close();
                     }
@@ -434,7 +534,9 @@ pub(crate) fn set_bounds(
     let calibrated = scale_bounds_to_main_container(app, bounds, viewport);
     webview
         .set_bounds(bounds_to_rect(calibrated))
-        .map_err(|_| format!("Could not update {display_name} bounds."))
+        .map_err(|_| format!("Could not update {display_name} bounds."))?;
+    raise_and_redraw_gtk_webview(&webview);
+    Ok(())
 }
 
 pub(crate) fn set_visible(
@@ -449,7 +551,9 @@ pub(crate) fn set_visible(
     if visible {
         webview
             .show()
-            .map_err(|_| format!("Could not show {display_name}."))
+            .map_err(|_| format!("Could not show {display_name}."))?;
+        raise_and_redraw_gtk_webview(&webview);
+        Ok(())
     } else {
         webview
             .hide()
@@ -594,5 +698,36 @@ mod tests {
         assert!(validate_nav_action("eval").is_err());
         assert!(validate_nav_action("javascript:alert(1)").is_err());
         assert!(validate_nav_action("").is_err());
+    }
+
+    #[test]
+    fn crash_loop_tracker_triggers_at_three_in_30s_and_throttles_60s() {
+        use std::time::{Duration, Instant};
+
+        let mut tracker = super::CrashLoopTracker::new();
+        let t0 = Instant::now();
+
+        let (reload1, emit1) = tracker.record_termination(t0);
+        assert!(reload1);
+        assert!(!emit1);
+
+        let (reload2, emit2) = tracker.record_termination(t0 + Duration::from_secs(5));
+        assert!(reload2);
+        assert!(!emit2);
+
+        // Third within 30s triggers crash-loop emit
+        let (reload3, emit3) = tracker.record_termination(t0 + Duration::from_secs(10));
+        assert!(reload3);
+        assert!(emit3);
+
+        // Fourth 5s later is throttled (< 60s since last emit)
+        let (_, emit4) = tracker.record_termination(t0 + Duration::from_secs(15));
+        assert!(!emit4);
+
+        // After 60s cooldown, 3 more crashes in 30s emit again
+        let t_later = t0 + Duration::from_secs(75);
+        assert!(!tracker.record_termination(t_later).1);
+        assert!(!tracker.record_termination(t_later + Duration::from_secs(4)).1);
+        assert!(tracker.record_termination(t_later + Duration::from_secs(8)).1);
     }
 }

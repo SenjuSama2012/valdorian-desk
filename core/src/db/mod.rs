@@ -14,6 +14,7 @@ mod sync_codec;
 mod writer;
 
 pub use auth::{LocalAppLockRow, SyncAccountState, is_valid_idle_timeout};
+pub use calendar::validate_calendar_duration;
 pub use cards::{diablo_calendar_body, diablo_calendar_message};
 pub use mastery::{
     AgentTelemetryRow, FsrsReviewUpdate, MasteryItem, MasteryItemInput, MasteryRating,
@@ -459,6 +460,7 @@ pub struct CalendarEvent {
     pub kind: String,
     pub text: String,
     pub at_time: Option<String>,
+    pub duration_minutes: Option<i64>,
 }
 
 
@@ -2639,6 +2641,255 @@ mod tests {
                 .hermes_session_id
                 .as_deref(),
             Some("sess-scoped-1")
+        );
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn phase13_migrate_v38_calendar_duration_crud_sync_and_fail_closed() {
+        use super::{
+            ApplyOutcome, DecryptedRemoteDelta, EntityType, SyncCodec, SyncPayload,
+            validate_calendar_duration,
+        };
+        let path = std::env::temp_dir().join(format!(
+            "valdorian-phase13-v38-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&path).expect("open store");
+
+        let version: i64 = store
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("user_version");
+        assert_eq!(version, 38);
+        // Idempotent re-run
+        store.migrate_v38().expect("idempotent migrate_v38");
+
+        // Canonical validator boundaries
+        assert_eq!(validate_calendar_duration(None), Ok(None));
+        assert_eq!(validate_calendar_duration(Some(1)), Ok(Some(1)));
+        assert_eq!(validate_calendar_duration(Some(90)), Ok(Some(90)));
+        assert_eq!(validate_calendar_duration(Some(1440)), Ok(Some(1440)));
+        assert!(validate_calendar_duration(Some(0)).is_err());
+        assert!(validate_calendar_duration(Some(-30)).is_err());
+        assert!(validate_calendar_duration(Some(1441)).is_err());
+
+        // CRUD with duration
+        let ev = store
+            .add_calendar_event_with_duration("2026-12-12", "task", "Deep Work", Some("09:00"), Some(90))
+            .expect("add with duration");
+        assert_eq!(ev.duration_minutes, Some(90));
+
+        assert!(store
+            .add_calendar_event_with_duration("2026-12-12", "task", "Bad Zero", Some("10:00"), Some(0))
+            .is_err());
+        assert!(store
+            .add_calendar_event_with_duration("2026-12-12", "task", "Bad Over", Some("10:00"), Some(1441))
+            .is_err());
+
+        let updated = store
+            .update_calendar_event_with_duration(ev.id, "Deep Work Updated", Some("09:30"), Some(120))
+            .expect("update duration");
+        assert_eq!(updated.duration_minutes, Some(120));
+
+        assert!(store
+            .update_calendar_event_with_duration(ev.id, "Bad", Some("09:30"), Some(-5))
+            .is_err());
+
+        let cleared = store
+            .update_calendar_event_with_duration(ev.id, "Deep Work Cleared", Some("09:30"), None)
+            .expect("clear duration");
+        assert_eq!(cleared.duration_minutes, None);
+
+        // SyncCodec encode/decode roundtrip + fail-closed
+        let ev2 = store
+            .add_calendar_event_with_duration("2026-12-13", "note", "Sync Duration", Some("14:00"), Some(45))
+            .expect("add ev2");
+        let encoded = SyncCodec::encode_row(&store.conn, EntityType::CalendarEvent, ev2.id)
+            .expect("encode")
+            .expect("some payload");
+        let encoded_json = SyncCodec::to_json_string(&encoded).expect("encode json");
+        let val: serde_json::Value = serde_json::from_str(&encoded_json).expect("parse json");
+        let decoded = SyncCodec::decode_payload(EntityType::CalendarEvent, &val).expect("decode");
+        match decoded {
+            SyncPayload::CalendarEvent(p) => assert_eq!(p.duration_minutes, Some(45)),
+            other => panic!("unexpected payload: {other:?}"),
+        }
+
+        // Legacy payload without duration_minutes decodes cleanly to None
+        let legacy_val = serde_json::json!({
+            "day": "2026-12-14",
+            "kind": "note",
+            "text": "Legacy",
+            "at_time": "11:00"
+        });
+        let legacy_decoded =
+            SyncCodec::decode_payload(EntityType::CalendarEvent, &legacy_val).expect("legacy");
+        match legacy_decoded {
+            SyncPayload::CalendarEvent(p) => assert_eq!(p.duration_minutes, None),
+            other => panic!("unexpected payload: {other:?}"),
+        }
+
+        // Fail-closed SyncCodec::decode_payload on invalid duration_minutes
+        for bad in [0i64, -1, 1441, 99999] {
+            let bad_val = serde_json::json!({
+                "day": "2026-12-14",
+                "kind": "task",
+                "text": "Bad",
+                "at_time": "11:00",
+                "duration_minutes": bad
+            });
+            assert!(
+                SyncCodec::decode_payload(EntityType::CalendarEvent, &bad_val).is_err(),
+                "expected decode_payload to reject duration_minutes={bad}"
+            );
+        }
+
+        // apply_calendar_event INSERT, UPDATE, and fail-closed rejection
+        let insert_delta = DecryptedRemoteDelta {
+            delta_id: "d-cal-1".to_string(),
+            entity_type: "calendar_event".to_string(),
+            entity_sync_id: "cal-sync-13".to_string(),
+            op: "upsert".to_string(),
+            hlc: "2026-12-12T01:00:00.000Z-0001-peer".to_string(),
+            base_hlc: None,
+            device_name: "Peer".to_string(),
+            payload: Some(serde_json::json!({
+                "day": "2026-12-15",
+                "kind": "task",
+                "text": "Remote Block",
+                "at_time": "08:00",
+                "duration_minutes": 60
+            })),
+        };
+        assert_eq!(
+            store.apply_remote_delta(&insert_delta).expect("apply insert"),
+            ApplyOutcome::Applied
+        );
+        let synced_ev = store
+            .list_calendar_events()
+            .expect("list")
+            .into_iter()
+            .find(|e| e.text == "Remote Block")
+            .expect("remote block inserted");
+        assert_eq!(synced_ev.duration_minutes, Some(60));
+
+        let update_delta = DecryptedRemoteDelta {
+            delta_id: "d-cal-2".to_string(),
+            entity_type: "calendar_event".to_string(),
+            entity_sync_id: "cal-sync-13".to_string(),
+            op: "upsert".to_string(),
+            hlc: "2026-12-12T02:00:00.000Z-0001-peer".to_string(),
+            base_hlc: Some("2026-12-12T01:00:00.000Z-0001-peer".to_string()),
+            device_name: "Peer".to_string(),
+            payload: Some(serde_json::json!({
+                "day": "2026-12-15",
+                "kind": "task",
+                "text": "Remote Block Longer",
+                "at_time": "08:00",
+                "duration_minutes": 180
+            })),
+        };
+        assert_eq!(
+            store.apply_remote_delta(&update_delta).expect("apply update"),
+            ApplyOutcome::Applied
+        );
+        let synced_ev2 = store
+            .list_calendar_events()
+            .expect("list")
+            .into_iter()
+            .find(|e| e.id == synced_ev.id)
+            .expect("remote block updated");
+        assert_eq!(synced_ev2.duration_minutes, Some(180));
+
+        let bad_delta = DecryptedRemoteDelta {
+            delta_id: "d-cal-3".to_string(),
+            entity_type: "calendar_event".to_string(),
+            entity_sync_id: "cal-sync-13".to_string(),
+            op: "upsert".to_string(),
+            hlc: "2026-12-12T03:00:00.000Z-0001-peer".to_string(),
+            base_hlc: Some("2026-12-12T02:00:00.000Z-0001-peer".to_string()),
+            device_name: "Peer".to_string(),
+            payload: Some(serde_json::json!({
+                "day": "2026-12-15",
+                "kind": "task",
+                "text": "Invalid Duration",
+                "at_time": "08:00",
+                "duration_minutes": 1500
+            })),
+        };
+        assert!(store.apply_remote_delta(&bad_delta).is_err());
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn phase13_reorder_focus_lines_validation_and_sync_outbox() {
+        use super::SyncAccountState;
+        let path = std::env::temp_dir().join(format!(
+            "valdorian-phase13-focus-reorder-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&path).expect("open store");
+
+        let l1 = store.add_focus_line("First").expect("l1");
+        let l2 = store.add_focus_line("Second").expect("l2");
+        let l3 = store.add_focus_line("Third").expect("l3");
+
+        // Enable sync so reorder enqueues focus_line upsert deltas
+        store
+            .set_sync_account_state(&SyncAccountState {
+                server_url: "https://sync.example.invalid".to_string(),
+                account_id: "acct-p13".to_string(),
+                username: "senju".to_string(),
+                device_id: "dev-p13".to_string(),
+                device_name: "Main".to_string(),
+                is_owner: true,
+                totp_enabled: false,
+                using_local_http: false,
+                signed_in_at: "2026-12-12T00:00:00Z".to_string(),
+            })
+            .expect("set sync");
+        store.backfill_sync_ids("dev-p13", false).expect("backfill");
+        let initial_outbox = store.list_outbox_batch(100).expect("outbox");
+        let ack_ids: Vec<String> = initial_outbox.iter().map(|d| d.delta_id.clone()).collect();
+        store.ack_outbox_deltas(&ack_ids).expect("ack");
+
+        // Reject duplicates
+        assert!(store.reorder_focus_lines(&[l1.id, l1.id]).is_err());
+        // Reject > 512 items
+        let too_many: Vec<i64> = (1..=513).collect();
+        assert!(store.reorder_focus_lines(&too_many).is_err());
+
+        // Reorder [l1, l3, l2] (ignoring non-existent id 999999)
+        let reordered = store
+            .reorder_focus_lines(&[l1.id, 999_999, l3.id, l2.id])
+            .expect("reorder");
+        let ids: Vec<i64> = reordered.iter().map(|l| l.id).collect();
+        assert_eq!(ids, vec![l1.id, l3.id, l2.id]);
+        assert_eq!(reordered[0].position, 0);
+        assert_eq!(reordered[1].position, 1);
+        assert_eq!(reordered[2].position, 2);
+
+        // Verify persisted order
+        let listed: Vec<i64> = store
+            .list_focus_lines()
+            .expect("list")
+            .into_iter()
+            .map(|l| l.id)
+            .collect();
+        assert_eq!(listed, vec![l1.id, l3.id, l2.id]);
+
+        // Verify sync outbox received focus_line upsert deltas
+        let outbox = store.list_outbox_batch(100).expect("outbox after reorder");
+        let focus_deltas: Vec<_> = outbox
+            .iter()
+            .filter(|d| d.entity_type == "focus_line" && d.op == "upsert")
+            .collect();
+        assert!(
+            !focus_deltas.is_empty(),
+            "expected reorder_focus_lines to enqueue focus_line sync upserts"
         );
 
         let _ = std::fs::remove_file(&path);

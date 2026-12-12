@@ -584,6 +584,8 @@ pub struct CalendarEventPayload {
     #[serde(default)]
     pub at_time: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub duration_minutes: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_at: Option<String>,
@@ -819,9 +821,13 @@ impl SyncCodec {
             EntityType::CardDiabloLine => serde_json::from_value(value.clone())
                 .map(SyncPayload::CardDiabloLine)
                 .map_err(|_| "Invalid card_diablo_line sync payload".to_string()),
-            EntityType::CalendarEvent => serde_json::from_value(value.clone())
-                .map(SyncPayload::CalendarEvent)
-                .map_err(|_| "Invalid calendar_event sync payload".to_string()),
+            EntityType::CalendarEvent => {
+                let raw: CalendarEventPayload = serde_json::from_value(value.clone())
+                    .map_err(|_| "Invalid calendar_event sync payload".to_string())?;
+                super::calendar::validate_calendar_duration(raw.duration_minutes)
+                    .map_err(|_| "Invalid calendar_event duration_minutes".to_string())?;
+                Ok(SyncPayload::CalendarEvent(raw))
+            }
             EntityType::FocusSitting => serde_json::from_value(value.clone())
                 .map(SyncPayload::FocusSitting)
                 .map_err(|_| "Invalid focus_sitting sync payload".to_string()),
@@ -1149,7 +1155,7 @@ impl SyncCodec {
 
             EntityType::CalendarEvent => conn
                 .query_row(
-                    "SELECT day, kind, text, at_time, created_at, updated_at
+                    "SELECT day, kind, text, at_time, duration_minutes, created_at, updated_at
                      FROM calendar_events
                      WHERE id = ?1 AND deleted_at IS NULL",
                     params![row_id],
@@ -1159,8 +1165,9 @@ impl SyncCodec {
                             kind: r.get(1)?,
                             text: r.get(2)?,
                             at_time: r.get(3)?,
-                            created_at: r.get(4)?,
-                            updated_at: r.get(5)?,
+                            duration_minutes: r.get(4)?,
+                            created_at: r.get(5)?,
+                            updated_at: r.get(6)?,
                         }))
                     },
                 )

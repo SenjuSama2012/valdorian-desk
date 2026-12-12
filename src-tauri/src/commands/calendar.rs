@@ -15,9 +15,10 @@ pub(crate) fn add_calendar_event(
     kind: String,
     text: String,
     at: Option<String>,
+    duration_minutes: Option<i64>,
 ) -> Result<Vec<focus_core::CalendarEvent>, String> {
     state.with_store(|store| {
-        store.add_calendar_event(&day, &kind, &text, at.as_deref())?;
+        store.add_calendar_event_with_duration(&day, &kind, &text, at.as_deref(), duration_minutes)?;
         store.list_calendar_events()
     })
 }
@@ -28,9 +29,10 @@ pub(crate) fn update_calendar_event(
     id: i64,
     text: String,
     at: Option<String>,
+    duration_minutes: Option<i64>,
 ) -> Result<Vec<focus_core::CalendarEvent>, String> {
     state.with_store(|store| {
-        store.update_calendar_event(id, &text, at.as_deref())?;
+        store.update_calendar_event_with_duration(id, &text, at.as_deref(), duration_minutes)?;
         store.list_calendar_events()
     })
 }
