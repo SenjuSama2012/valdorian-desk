@@ -1,6 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
+  ArrowDown,
   ArrowRight,
+  ArrowUp,
   Bell,
   BookOpen,
   Bot,
@@ -57,7 +59,10 @@ import {
   type ReaderBook,
 } from "./desk";
 import { formatCountdown, useFocusTimer } from "./focus/focusTimer";
+import { useOptionalCommandUndo } from "./desk/commandUndo";
 import { executeQuickCapture, parseQuickCapture } from "./desk/quickCapture";
+import { useRoomUiState } from "./desk/roomUiState";
+import { sanitizeDiagnosticsText } from "./diagnosticsFormat";
 import {
   computeNextUpItem,
   deriveScratchpadPromotion,
@@ -80,6 +85,7 @@ import {
   buildHomeDayMap,
   formatLocalNow,
   isEditableKeyboardEvent,
+  planPrioritySwap,
   readCaptureDestination,
   resolveBoardId,
   selectPriorityCards,
@@ -104,6 +110,8 @@ export function Home() {
   const hasBlockingModal = useHasBlockingModal();
   const focusTimer = useFocusTimer();
   const homelabHealth = useOptionalHomelabHealth();
+  const commandUndo = useOptionalCommandUndo();
+  const { state: roomUi } = useRoomUiState();
 
   const [now, setNow] = useState(() => new Date());
   const todayIso = isoDate(now);
@@ -153,6 +161,7 @@ export function Home() {
   // In-flight mutation guards
   const [busyFocusIds, setBusyFocusIds] = useState<ReadonlySet<number>>(() => new Set());
   const [busyReminderIds, setBusyReminderIds] = useState<ReadonlySet<number>>(() => new Set());
+  const [busyPriorityIds, setBusyPriorityIds] = useState<ReadonlySet<number>>(() => new Set());
 
   // Pinned Scratchpad Tile (#94)
   const [scratchpad, setScratchpad] = useState<string>(() => readHomeScratchpad());
@@ -472,7 +481,7 @@ export function Home() {
       pushToast(`Promoted "${title}" to ${boardsLabel}.`, "success");
       await loadDashboard({ silent: true });
     } catch (err: unknown) {
-      const message = errorMessage(err);
+      const message = sanitizeDiagnosticsText(errorMessage(err));
       setActionError(message);
       pushToast(message, "error");
     } finally {
@@ -492,11 +501,93 @@ export function Home() {
       pushToast(`Saved "${title}" as a Lyceum draft.`, "success");
       await loadDashboard({ silent: true });
     } catch (err: unknown) {
-      const message = errorMessage(err);
+      const message = sanitizeDiagnosticsText(errorMessage(err));
       setActionError(message);
       pushToast(message, "error");
     } finally {
       setPromotingScratchpad(null);
+    }
+  }
+
+  async function quickCompletePriorityCard(card: BoardCard) {
+    if (busyPriorityIds.has(card.id)) {
+      return;
+    }
+    setActionError(null);
+    setBusyPriorityIds((prev) => {
+      const next = new Set(prev);
+      next.add(card.id);
+      return next;
+    });
+    const isRecurringDated = card.cadence !== null && card.card_date !== null;
+    const previousDate = card.card_date;
+    try {
+      await desk.setBoardCardCompleted(card.id, true);
+      commandUndo?.registerUndo({
+        label: isRecurringDated
+          ? `Advanced recurring "${card.title}"`
+          : `Completed "${card.title}"`,
+        undo: async () => {
+          if (isRecurringDated && previousDate !== null) {
+            await desk.setBoardCardDate(card.id, previousDate);
+          } else {
+            await desk.setBoardCardCompleted(card.id, false);
+          }
+          await loadDashboard({ silent: true });
+        },
+      });
+      pushToast(
+        isRecurringDated ? `Advanced "${card.title}" to next cadence.` : `Completed "${card.title}".`,
+        "success",
+      );
+      await loadDashboard({ silent: true });
+    } catch (err: unknown) {
+      const message = sanitizeDiagnosticsText(errorMessage(err));
+      setActionError(message);
+      pushToast(message, "error");
+    } finally {
+      setBusyPriorityIds((prev) => {
+        const next = new Set(prev);
+        next.delete(card.id);
+        return next;
+      });
+    }
+  }
+
+  async function reorderPriorityCard(cardId: number, delta: -1 | 1) {
+    const updates = planPrioritySwap(allPrioritized, cardId, delta);
+    if (updates.length === 0) {
+      return;
+    }
+    const lockedIds = updates.map((update) => update.cardId);
+    if (lockedIds.some((id) => busyPriorityIds.has(id))) {
+      return;
+    }
+    setActionError(null);
+    setBusyPriorityIds((prev) => {
+      const next = new Set(prev);
+      for (const id of lockedIds) {
+        next.add(id);
+      }
+      return next;
+    });
+    try {
+      for (const update of updates) {
+        await desk.setBoardCardPriority(update.cardId, update.priority);
+      }
+      await loadDashboard({ silent: true });
+    } catch (err: unknown) {
+      const message = sanitizeDiagnosticsText(errorMessage(err));
+      setActionError(message);
+      pushToast(message, "error");
+    } finally {
+      setBusyPriorityIds((prev) => {
+        const next = new Set(prev);
+        for (const id of lockedIds) {
+          next.delete(id);
+        }
+        return next;
+      });
     }
   }
 
@@ -616,8 +707,140 @@ export function Home() {
       ? `Today · ${formatDayInspectorHeading(selectedIso)}`
       : formatDayInspectorHeading(selectedIso);
 
+  const utilitySections = (
+    <>
+      {/* Pinned Scratchpad Tile (#94) */}
+      <section
+        className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
+        aria-label="Pinned scratchpad"
+      >
+        <FactionCorners paint={paint} />
+        <div className="mb-2.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <StickyNote
+              size={15}
+              className={custodes ? "text-[var(--desk-gold)]" : "text-primary"}
+              aria-hidden="true"
+            />
+            <h2 className={`text-sm font-semibold ${custodes ? "custodes-masthead" : ""}`}>
+              Scratchpad
+            </h2>
+          </div>
+          <div className="flex items-center gap-2">
+            {scratchpadBytes >= Math.floor(HOME_SCRATCHPAD_MAX_BYTES * 0.8) ? (
+              <span className="font-mono text-[10px] text-muted-foreground">
+                {Math.round(scratchpadBytes / 1024)} / {HOME_SCRATCHPAD_MAX_BYTES / 1024} KiB
+              </span>
+            ) : null}
+            <button
+              type="button"
+              disabled={scratchpad.length === 0 || promotingScratchpad !== null}
+              onClick={clearScratchpad}
+              className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+            >
+              <Trash2 size={11} aria-hidden="true" />
+              Clear
+            </button>
+          </div>
+        </div>
+        <AutoGrowTextarea
+          value={scratchpad}
+          onChange={(event) => handleScratchpadChange(event.target.value)}
+          minHeightClassName="min-h-[96px]"
+          maxHeightClassName="max-h-[32vh]"
+          placeholder="Jot down quick notes, links, or ideas… (auto-saved locally)"
+          aria-label="Pinned scratchpad"
+          className="mb-2.5 text-xs"
+        />
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            disabled={
+              scratchpad.trim().length === 0 ||
+              promotingScratchpad !== null ||
+              boards.length === 0
+            }
+            onClick={() => void promoteScratchpadToCard()}
+            className="inline-flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+          >
+            <Kanban size={12} aria-hidden="true" />
+            {promotingScratchpad === "card" ? "Promoting…" : "Promote to Card"}
+          </button>
+          <button
+            type="button"
+            disabled={scratchpad.trim().length === 0 || promotingScratchpad !== null}
+            onClick={() => void promoteScratchpadToDraft()}
+            className="inline-flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+          >
+            <FileText size={12} aria-hidden="true" />
+            {promotingScratchpad === "draft" ? "Saving…" : "Promote to Lyceum Draft"}
+          </button>
+        </div>
+      </section>
+
+      {/* Hermes Pulse Card */}
+      <section
+        className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
+        aria-label="Hermes pulse"
+      >
+        <FactionCorners paint={paint} />
+        <div className="mb-2.5 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Bot
+              size={16}
+              className={custodes ? "text-[var(--desk-gold)]" : "text-primary"}
+              aria-hidden="true"
+            />
+            <h2 className={`text-sm font-semibold ${custodes ? "custodes-masthead" : ""}`}>
+              Hermes Pulse
+            </h2>
+          </div>
+          <span className="text-xs text-muted-foreground">
+            {agents.length} agent{agents.length === 1 ? "" : "s"}
+          </span>
+        </div>
+
+        {agents.length === 0 ? (
+          <p className="mb-3 text-xs text-muted-foreground">No agents configured.</p>
+        ) : (
+          <div className="mb-3 flex flex-wrap items-center gap-1.5">
+            {agents.slice(0, 3).map((agent) => (
+              <span
+                key={agent.id}
+                className="rounded border border-border bg-background/80 px-2 py-0.5 text-xs font-medium"
+              >
+                {agent.name}
+              </span>
+            ))}
+            {agents.length > 3 ? (
+              <span className="text-xs text-muted-foreground">+{agents.length - 3}</span>
+            ) : null}
+          </div>
+        )}
+
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <button
+            type="button"
+            onClick={() => openAgentDrawer()}
+            className="inline-flex items-center gap-1.5 rounded border border-border bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            <Bot size={13} aria-hidden="true" />
+            Summon Drawer
+          </button>
+          <Link
+            to="/chat"
+            className="inline-flex items-center gap-1 text-xs text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          >
+            Open {chatLabel}
+            <ArrowRight size={13} aria-hidden="true" />
+          </Link>
+        </div>
+      </section>
+    </>
+  );
+
   return (
-    <main className="mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 sm:p-6">
+    <main className="desk-studio-container mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 sm:p-6">
       {/* Dual-Register Masthead */}
       <header
         className={`relative flex flex-wrap items-center justify-between gap-3 rounded-[var(--desk-radius)] border border-border bg-card px-4 py-3.5 ${custodes ? "custodes-framed" : "shadow-xs"}`}
@@ -1018,10 +1241,22 @@ export function Home() {
             );
           })()}
 
-          {/* Asymmetric 2-Column Command Deck */}
-          <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-            {/* Left Column (~60%): Focus + Priority Orders & Due Reminders */}
-            <div className="flex flex-col gap-5 lg:col-span-7">
+          {/* Main Command Deck (2-Column Standard / 3-Column Ultrawide Studio at >= 1536px) */}
+          <div
+            className={
+              roomUi.ultrawideStudio
+                ? "desk-studio-3col grid grid-cols-1 gap-5 lg:grid-cols-2"
+                : "grid grid-cols-1 gap-5 lg:grid-cols-12"
+            }
+          >
+            {/* Left Column: Focus + Priority Orders & Due Reminders */}
+            <div
+              className={
+                roomUi.ultrawideStudio
+                  ? "flex flex-col gap-5"
+                  : "flex flex-col gap-5 lg:col-span-7"
+              }
+            >
               {/* Focus (Vigil) Panel */}
               <section
                 className={`plate relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
@@ -1162,32 +1397,83 @@ export function Home() {
                   </div>
                 ) : (
                   <ul className="space-y-1.5">
-                    {priorityCards.map((card) => (
-                      <li key={card.id}>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void navigate(`/boards?board=${card.board_id}&card=${card.id}`)
-                          }
-                          className="flex w-full items-center justify-between gap-2 rounded border border-transparent px-2 py-1.5 text-left text-sm transition-colors hover:border-border hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                    {priorityCards.map((card, idx) => {
+                      const busy = busyPriorityIds.has(card.id);
+                      const canMoveUp = idx > 0;
+                      const canMoveDown = idx < allPrioritized.length - 1;
+                      return (
+                        <li
+                          key={card.id}
+                          className="flex items-center gap-1 rounded border border-transparent px-1 py-0.5 transition-colors hover:border-border hover:bg-accent/50"
                         >
-                          <span className="flex min-w-0 items-center gap-2">
-                            {card.priority !== null ? (
-                              <FactionSeal paint={paint} label={`#${card.priority}`} />
-                            ) : null}
-                            <span className="truncate font-medium">{card.title}</span>
-                          </span>
-                          <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
-                            {card.card_date !== null ? (
-                              <span>{formatStoredDate(card.card_date, dateStyle)}</span>
-                            ) : null}
-                            <span className="rounded border border-border bg-background/80 px-1.5 py-0.5 text-[11px]">
-                              {card.board_name}
+                          <button
+                            type="button"
+                            disabled={busy}
+                            aria-label={`Complete "${card.title}"`}
+                            title={
+                              card.cadence !== null && card.card_date !== null
+                                ? `Complete and advance recurring "${card.title}"`
+                                : `Mark "${card.title}" complete`
+                            }
+                            onClick={() => void quickCompletePriorityCard(card)}
+                            className="group flex h-5 w-5 shrink-0 items-center justify-center rounded border border-border bg-background text-muted-foreground transition-colors hover:border-primary hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
+                          >
+                            <Check
+                              size={11}
+                              strokeWidth={2.2}
+                              className={busy ? "opacity-100" : "opacity-0 group-hover:opacity-70"}
+                              aria-hidden="true"
+                            />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() =>
+                              void navigate(`/boards?board=${card.board_id}&card=${card.id}`)
+                            }
+                            className="flex min-w-0 flex-1 items-center justify-between gap-2 rounded px-1.5 py-1 text-left text-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          >
+                            <span className="flex min-w-0 items-center gap-2">
+                              {card.priority !== null ? (
+                                <FactionSeal paint={paint} label={`#${card.priority}`} />
+                              ) : null}
+                              <span className="truncate font-medium">{card.title}</span>
                             </span>
-                          </span>
-                        </button>
-                      </li>
-                    ))}
+                            <span className="flex shrink-0 items-center gap-2 text-xs text-muted-foreground">
+                              {card.card_date !== null ? (
+                                <span>{formatStoredDate(card.card_date, dateStyle)}</span>
+                              ) : null}
+                              <span className="rounded border border-border bg-background/80 px-1.5 py-0.5 text-[11px]">
+                                {card.board_name}
+                              </span>
+                            </span>
+                          </button>
+                          {allPrioritized.length > 1 ? (
+                            <div className="flex shrink-0 items-center gap-0.5">
+                              <button
+                                type="button"
+                                disabled={busy || !canMoveUp}
+                                title="Increase priority"
+                                aria-label={`Increase priority of "${card.title}"`}
+                                onClick={() => void reorderPriorityCard(card.id, -1)}
+                                className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-30"
+                              >
+                                <ArrowUp size={12} aria-hidden="true" />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={busy || !canMoveDown}
+                                title="Decrease priority"
+                                aria-label={`Decrease priority of "${card.title}"`}
+                                onClick={() => void reorderPriorityCard(card.id, 1)}
+                                className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-30"
+                              >
+                                <ArrowDown size={12} aria-hidden="true" />
+                              </button>
+                            </div>
+                          ) : null}
+                        </li>
+                      );
+                    })}
                   </ul>
                 )}
 
@@ -1244,8 +1530,14 @@ export function Home() {
               </section>
             </div>
 
-            {/* Right Column (~40%): Calendar Mini-Grid & Day Preview + Hermes Pulse */}
-            <div className="flex flex-col gap-5 lg:col-span-5">
+            {/* Middle / Right Column: Calendar Mini-Grid & Day Preview (plus Scratchpad & Hermes Pulse in 2-col mode) */}
+            <div
+              className={
+                roomUi.ultrawideStudio
+                  ? "flex flex-col gap-5"
+                  : "flex flex-col gap-5 lg:col-span-5"
+              }
+            >
               {/* Calendar (Chronarium) Mini-Grid & Day Preview */}
               <section
                 className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
@@ -1445,134 +1737,14 @@ export function Home() {
                 </div>
               </section>
 
-              {/* Pinned Scratchpad Tile (#94) */}
-              <section
-                className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
-                aria-label="Pinned scratchpad"
-              >
-                <FactionCorners paint={paint} />
-                <div className="mb-2.5 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <StickyNote
-                      size={15}
-                      className={custodes ? "text-[var(--desk-gold)]" : "text-primary"}
-                      aria-hidden="true"
-                    />
-                    <h2 className={`text-sm font-semibold ${custodes ? "custodes-masthead" : ""}`}>
-                      Scratchpad
-                    </h2>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    {scratchpadBytes >= Math.floor(HOME_SCRATCHPAD_MAX_BYTES * 0.8) ? (
-                      <span className="font-mono text-[10px] text-muted-foreground">
-                        {Math.round(scratchpadBytes / 1024)} / {HOME_SCRATCHPAD_MAX_BYTES / 1024} KiB
-                      </span>
-                    ) : null}
-                    <button
-                      type="button"
-                      disabled={scratchpad.length === 0 || promotingScratchpad !== null}
-                      onClick={clearScratchpad}
-                      className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 text-[11px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
-                    >
-                      <Trash2 size={11} aria-hidden="true" />
-                      Clear
-                    </button>
-                  </div>
-                </div>
-                <AutoGrowTextarea
-                  value={scratchpad}
-                  onChange={(event) => handleScratchpadChange(event.target.value)}
-                  minHeightClassName="min-h-[96px]"
-                  maxHeightClassName="max-h-[32vh]"
-                  placeholder="Jot down quick notes, links, or ideas… (auto-saved locally)"
-                  aria-label="Pinned scratchpad"
-                  className="mb-2.5 text-xs"
-                />
-                <div className="flex flex-wrap items-center gap-1.5">
-                  <button
-                    type="button"
-                    disabled={
-                      scratchpad.trim().length === 0 ||
-                      promotingScratchpad !== null ||
-                      boards.length === 0
-                    }
-                    onClick={() => void promoteScratchpadToCard()}
-                    className="inline-flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
-                  >
-                    <Kanban size={12} aria-hidden="true" />
-                    {promotingScratchpad === "card" ? "Promoting…" : "Promote to Card"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={scratchpad.trim().length === 0 || promotingScratchpad !== null}
-                    onClick={() => void promoteScratchpadToDraft()}
-                    className="inline-flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1 text-[11px] font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
-                  >
-                    <FileText size={12} aria-hidden="true" />
-                    {promotingScratchpad === "draft" ? "Saving…" : "Promote to Lyceum Draft"}
-                  </button>
-                </div>
-              </section>
-
-              {/* Hermes Pulse Card */}
-              <section
-                className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
-                aria-label="Hermes pulse"
-              >
-                <FactionCorners paint={paint} />
-                <div className="mb-2.5 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <Bot
-                      size={16}
-                      className={custodes ? "text-[var(--desk-gold)]" : "text-primary"}
-                      aria-hidden="true"
-                    />
-                    <h2 className={`text-sm font-semibold ${custodes ? "custodes-masthead" : ""}`}>
-                      Hermes Pulse
-                    </h2>
-                  </div>
-                  <span className="text-xs text-muted-foreground">
-                    {agents.length} agent{agents.length === 1 ? "" : "s"}
-                  </span>
-                </div>
-
-                {agents.length === 0 ? (
-                  <p className="mb-3 text-xs text-muted-foreground">No agents configured.</p>
-                ) : (
-                  <div className="mb-3 flex flex-wrap items-center gap-1.5">
-                    {agents.slice(0, 3).map((agent) => (
-                      <span
-                        key={agent.id}
-                        className="rounded border border-border bg-background/80 px-2 py-0.5 text-xs font-medium"
-                      >
-                        {agent.name}
-                      </span>
-                    ))}
-                    {agents.length > 3 ? (
-                      <span className="text-xs text-muted-foreground">+{agents.length - 3}</span>
-                    ) : null}
-                  </div>
-                )}
-
-                <div className="flex flex-wrap items-center justify-between gap-2">
-                  <button
-                    type="button"
-                    onClick={() => openAgentDrawer()}
-                    className="inline-flex items-center gap-1.5 rounded border border-border bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground transition-opacity hover:opacity-90 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    <Bot size={13} aria-hidden="true" />
-                    Summon Drawer
-                  </button>
-                  <Link
-                    to="/chat"
-                    className="inline-flex items-center gap-1 text-xs text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
-                  >
-                    Open {chatLabel}
-                    <ArrowRight size={13} aria-hidden="true" />
-                  </Link>
-                </div>
-              </section>
+              {!roomUi.ultrawideStudio ? utilitySections : null}
             </div>
+
+            {roomUi.ultrawideStudio ? (
+              <div className="flex flex-col gap-5 lg:col-span-2 2xl:col-span-1">
+                {utilitySections}
+              </div>
+            ) : null}
           </div>
 
           {/* Bottom Anchor: Enriched Live Room Doors */}

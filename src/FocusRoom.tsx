@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
 import {
+  ArrowDown,
+  ArrowUp,
   ArrowUpRight,
   Bell,
   BellOff,
@@ -9,6 +11,7 @@ import {
   Copy,
   FileText,
   FolderOpen,
+  GripVertical,
   Headphones,
   Moon,
   Pause,
@@ -120,6 +123,15 @@ export function FocusRoom() {
   const [busyLineIds, setBusyLineIds] = useState<ReadonlySet<number>>(() => new Set());
   const [celebratingIds, setCelebratingIds] = useState<ReadonlySet<number>>(() => new Set());
   const [clearingDone, setClearingDone] = useState(false);
+  const [reorderingLines, setReorderingLines] = useState(false);
+  const [draggedLineId, setDraggedLineId] = useState<number | null>(null);
+  const [dragOverLineId, setDragOverLineId] = useState<number | null>(null);
+  const suppressLineClickUntilRef = useRef(0);
+
+  // Today's Board Queue drag-reorder state
+  const [draggedQueueCardId, setDraggedQueueCardId] = useState<number | null>(null);
+  const [dragOverQueueCardId, setDragOverQueueCardId] = useState<number | null>(null);
+  const suppressQueueClickUntilRef = useRef(0);
 
   // Inline edit state
   const [editingId, setEditingId] = useState<number | null>(null);
@@ -637,6 +649,89 @@ export function FocusRoom() {
     });
   }
 
+  async function reorderLinesByIds(sourceId: number, targetId: number) {
+    if (sourceId === targetId || reorderingLines) {
+      return;
+    }
+    const fromIdx = lines.findIndex((item) => item.id === sourceId);
+    const toIdx = lines.findIndex((item) => item.id === targetId);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) {
+      return;
+    }
+    const previousLines = lines;
+    const nextLines = [...lines];
+    const [moved] = nextLines.splice(fromIdx, 1);
+    if (!moved) {
+      return;
+    }
+    nextLines.splice(toIdx, 0, moved);
+    const nextIds = nextLines.map((item) => item.id);
+
+    setActionError(null);
+    setReorderingLines(true);
+    setLines(nextLines);
+    try {
+      const saved = await desk.reorderFocusLines(nextIds);
+      setLines(saved);
+    } catch (err: unknown) {
+      setLines(previousLines);
+      const message = safeError(err);
+      setActionError(message);
+      pushToast(message, "error");
+    } finally {
+      setReorderingLines(false);
+    }
+  }
+
+  function nudgeFocusLine(lineId: number, delta: -1 | 1) {
+    const idx = visibleLines.findIndex((item) => item.id === lineId);
+    if (idx < 0) {
+      return;
+    }
+    const target = visibleLines[idx + delta];
+    if (!target) {
+      return;
+    }
+    void reorderLinesByIds(lineId, target.id);
+  }
+
+  function reorderTodayQueueByIds(sourceCardId: number, targetCardId: number) {
+    if (sourceCardId === targetCardId) {
+      return;
+    }
+    const visibleIds = queuedCards.map((card) => card.id);
+    const fromIdx = visibleIds.indexOf(sourceCardId);
+    const toIdx = visibleIds.indexOf(targetCardId);
+    if (fromIdx < 0 || toIdx < 0 || fromIdx === toIdx) {
+      return;
+    }
+    const reorderedVisible = [...visibleIds];
+    const [moved] = reorderedVisible.splice(fromIdx, 1);
+    if (moved === undefined) {
+      return;
+    }
+    reorderedVisible.splice(toIdx, 0, moved);
+    const visibleSet = new Set(reorderedVisible);
+    const nextIds = [
+      ...reorderedVisible,
+      ...todayQueueIds.filter((id) => !visibleSet.has(id)),
+    ];
+    setTodayQueueIds(nextIds);
+    writeTodayQueue(nextIds);
+  }
+
+  function nudgeTodayQueueCard(cardId: number, delta: -1 | 1) {
+    const idx = queuedCards.findIndex((card) => card.id === cardId);
+    if (idx < 0) {
+      return;
+    }
+    const target = queuedCards[idx + delta];
+    if (!target) {
+      return;
+    }
+    reorderTodayQueueByIds(cardId, target.id);
+  }
+
   async function completeCard(card: BoardCard) {
     if (busyCardIds.has(card.id)) {
       return;
@@ -977,11 +1072,13 @@ export function FocusRoom() {
                   </p>
                 ) : (
                   <ul className="space-y-1.5">
-                    {visibleLines.map((line) => {
+                    {visibleLines.map((line, visibleIdx) => {
                       const busy = busyLineIds.has(line.id);
                       const celebrating = celebratingIds.has(line.id);
                       const isEditing = editingId === line.id;
                       const isLinkedTask = activeTaskId === line.id;
+                      const isDragging = draggedLineId === line.id;
+                      const isDragOver = dragOverLineId === line.id && draggedLineId !== line.id;
                       const estimate = Object.prototype.hasOwnProperty.call(
                         estimates,
                         String(line.id),
@@ -991,12 +1088,66 @@ export function FocusRoom() {
                       return (
                         <li
                           key={line.id}
+                          draggable={!isEditing && !busy && !reorderingLines}
+                          onDragStart={(event) => {
+                            if (isEditing || busy || reorderingLines) {
+                              event.preventDefault();
+                              return;
+                            }
+                            event.dataTransfer.setData("text/plain", `focus-line:${line.id}`);
+                            event.dataTransfer.effectAllowed = "move";
+                            setDraggedLineId(line.id);
+                          }}
+                          onDragOver={(event) => {
+                            if (draggedLineId === null || draggedLineId === line.id) {
+                              return;
+                            }
+                            event.preventDefault();
+                            event.dataTransfer.dropEffect = "move";
+                            setDragOverLineId(line.id);
+                          }}
+                          onDragLeave={() => {
+                            setDragOverLineId((cur) => (cur === line.id ? null : cur));
+                          }}
+                          onDrop={(event) => {
+                            event.preventDefault();
+                            const raw = event.dataTransfer.getData("text/plain");
+                            const parsedId = raw.startsWith("focus-line:")
+                              ? Number(raw.slice("focus-line:".length))
+                              : draggedLineId;
+                            setDraggedLineId(null);
+                            setDragOverLineId(null);
+                            suppressLineClickUntilRef.current = Date.now() + 250;
+                            if (
+                              parsedId !== null &&
+                              Number.isInteger(parsedId) &&
+                              parsedId !== line.id
+                            ) {
+                              void reorderLinesByIds(parsedId, line.id);
+                            }
+                          }}
+                          onDragEnd={() => {
+                            setDraggedLineId(null);
+                            setDragOverLineId(null);
+                            suppressLineClickUntilRef.current = Date.now() + 250;
+                          }}
                           className={`flex items-center gap-2 rounded border px-2.5 py-2 text-sm transition-colors ${
-                            isLinkedTask
-                              ? "border-primary/60 bg-primary/5"
-                              : "border-border/70 bg-background/60"
-                          } ${celebrating ? "focus-celebrate" : ""}`}
+                            isDragOver
+                              ? "border-primary bg-primary/10 ring-1 ring-primary/40"
+                              : isLinkedTask
+                                ? "border-primary/60 bg-primary/5"
+                                : "border-border/70 bg-background/60"
+                          } ${isDragging ? "opacity-50" : ""} ${celebrating ? "focus-celebrate" : ""}`}
                         >
+                          {!isEditing ? (
+                            <span
+                              title="Drag to reorder"
+                              aria-hidden="true"
+                              className="cursor-grab text-muted-foreground/60 hover:text-muted-foreground active:cursor-grabbing"
+                            >
+                              <GripVertical size={13} />
+                            </span>
+                          ) : null}
                           <button
                             type="button"
                             disabled={busy}
@@ -1006,7 +1157,10 @@ export function FocusRoom() {
                                 ? `Mark "${line.text}" open`
                                 : `Mark "${line.text}" complete`
                             }
-                            onClick={() => void toggleLine(line)}
+                            onClick={() => {
+                              if (Date.now() < suppressLineClickUntilRef.current) return;
+                              void toggleLine(line);
+                            }}
                             className={`flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40 ${
                               line.done
                                 ? "border-primary bg-primary text-primary-foreground"
@@ -1054,14 +1208,43 @@ export function FocusRoom() {
                           ) : (
                             <>
                               <span
-                                onDoubleClick={() => startEdit(line)}
+                                onDoubleClick={() => {
+                                  if (Date.now() < suppressLineClickUntilRef.current) return;
+                                  startEdit(line);
+                                }}
                                 className={`min-w-0 flex-1 break-words ${
                                   line.done ? "text-muted-foreground line-through" : ""
                                 }`}
                               >
                                 {line.text}
                               </span>
-                              <div className="flex shrink-0 items-center gap-1">
+                              <div className="flex shrink-0 items-center gap-0.5">
+                                {visibleLines.length > 1 ? (
+                                  <>
+                                    <button
+                                      type="button"
+                                      disabled={reorderingLines || busy || visibleIdx === 0}
+                                      title="Move line up"
+                                      aria-label={`Move "${line.text}" up`}
+                                      onClick={() => nudgeFocusLine(line.id, -1)}
+                                      className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-30"
+                                    >
+                                      <ArrowUp size={12} aria-hidden="true" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={
+                                        reorderingLines || busy || visibleIdx === visibleLines.length - 1
+                                      }
+                                      title="Move line down"
+                                      aria-label={`Move "${line.text}" down`}
+                                      onClick={() => nudgeFocusLine(line.id, 1)}
+                                      className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-30"
+                                    >
+                                      <ArrowDown size={12} aria-hidden="true" />
+                                    </button>
+                                  </>
+                                ) : null}
                                 <button
                                   type="button"
                                   title={
@@ -1074,7 +1257,10 @@ export function FocusRoom() {
                                       ? `Sitting estimate ${estimate} times 25 minutes for ${line.text}`
                                       : `Set sitting estimate for ${line.text}`
                                   }
-                                  onClick={() => handleCycleEstimate(line.id)}
+                                  onClick={() => {
+                                    if (Date.now() < suppressLineClickUntilRef.current) return;
+                                    handleCycleEstimate(line.id);
+                                  }}
                                   className={`min-w-7 rounded border px-1.5 py-0.5 font-mono text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                                     estimate !== undefined
                                       ? "border-primary/40 bg-primary/10 text-primary hover:bg-primary/20"
@@ -1094,7 +1280,10 @@ export function FocusRoom() {
                                           : `Start focus sitting for "${line.text}"`
                                     }
                                     aria-label={`Play focus timer for "${line.text}"`}
-                                    onClick={() => handlePlayTask(line)}
+                                    onClick={() => {
+                                      if (Date.now() < suppressLineClickUntilRef.current) return;
+                                      handlePlayTask(line);
+                                    }}
                                     className={`rounded border p-1 transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                                       isLinkedTask && isTimerActive
                                         ? "border-primary bg-primary text-primary-foreground"
@@ -1108,7 +1297,10 @@ export function FocusRoom() {
                                   type="button"
                                   title="Edit line"
                                   aria-label={`Edit "${line.text}"`}
-                                  onClick={() => startEdit(line)}
+                                  onClick={() => {
+                                    if (Date.now() < suppressLineClickUntilRef.current) return;
+                                    startEdit(line);
+                                  }}
                                   className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                 >
                                   <Pencil size={13} aria-hidden="true" />
@@ -1118,7 +1310,10 @@ export function FocusRoom() {
                                     type="button"
                                     title={`Graduate to ${boardsLabel}`}
                                     aria-label={`Graduate "${line.text}" to ${boardsLabel}`}
-                                    onClick={() => openGraduate(line.id)}
+                                    onClick={() => {
+                                      if (Date.now() < suppressLineClickUntilRef.current) return;
+                                      openGraduate(line.id);
+                                    }}
                                     className="rounded border border-border px-1.5 py-0.5 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                   >
                                     <ArrowUpRight size={13} aria-hidden="true" />
@@ -1129,7 +1324,10 @@ export function FocusRoom() {
                                   disabled={busy}
                                   title="Delete line"
                                   aria-label={`Delete "${line.text}"`}
-                                  onClick={() => void removeLine(line.id)}
+                                  onClick={() => {
+                                    if (Date.now() < suppressLineClickUntilRef.current) return;
+                                    void removeLine(line.id);
+                                  }}
                                   className="rounded p-1 text-muted-foreground hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
                                 >
                                   <Trash2 size={13} aria-hidden="true" />
@@ -1708,14 +1906,71 @@ export function FocusRoom() {
                   </p>
                 ) : (
                   <ul className="space-y-1.5 text-xs">
-                    {queuedCards.map((card) => {
+                    {queuedCards.map((card, queueIdx) => {
                       const busy = busyCardIds.has(card.id);
+                      const isDragging = draggedQueueCardId === card.id;
+                      const isDragOver =
+                        dragOverQueueCardId === card.id && draggedQueueCardId !== card.id;
                       return (
                         <li
                           key={card.id}
-                          className="flex flex-col gap-1.5 rounded border border-border/70 bg-background/50 p-2"
+                          draggable={!busy}
+                          onDragStart={(event) => {
+                            if (busy) {
+                              event.preventDefault();
+                              return;
+                            }
+                            event.dataTransfer.setData("text/plain", `focus-queue:${card.id}`);
+                            event.dataTransfer.effectAllowed = "move";
+                            setDraggedQueueCardId(card.id);
+                          }}
+                          onDragOver={(event) => {
+                            if (draggedQueueCardId === null || draggedQueueCardId === card.id) {
+                              return;
+                            }
+                            event.preventDefault();
+                            event.dataTransfer.dropEffect = "move";
+                            setDragOverQueueCardId(card.id);
+                          }}
+                          onDragLeave={() => {
+                            setDragOverQueueCardId((cur) => (cur === card.id ? null : cur));
+                          }}
+                          onDrop={(event) => {
+                            event.preventDefault();
+                            const raw = event.dataTransfer.getData("text/plain");
+                            const parsedId = raw.startsWith("focus-queue:")
+                              ? Number(raw.slice("focus-queue:".length))
+                              : draggedQueueCardId;
+                            setDraggedQueueCardId(null);
+                            setDragOverQueueCardId(null);
+                            suppressQueueClickUntilRef.current = Date.now() + 250;
+                            if (
+                              parsedId !== null &&
+                              Number.isInteger(parsedId) &&
+                              parsedId !== card.id
+                            ) {
+                              reorderTodayQueueByIds(parsedId, card.id);
+                            }
+                          }}
+                          onDragEnd={() => {
+                            setDraggedQueueCardId(null);
+                            setDragOverQueueCardId(null);
+                            suppressQueueClickUntilRef.current = Date.now() + 250;
+                          }}
+                          className={`flex flex-col gap-1.5 rounded border p-2 transition-colors ${
+                            isDragOver
+                              ? "border-primary bg-primary/10 ring-1 ring-primary/40"
+                              : "border-border/70 bg-background/50"
+                          } ${isDragging ? "opacity-50" : ""}`}
                         >
                           <div className="flex items-center gap-1.5">
+                            <span
+                              title="Drag to reorder"
+                              aria-hidden="true"
+                              className="cursor-grab text-muted-foreground/60 hover:text-muted-foreground active:cursor-grabbing"
+                            >
+                              <GripVertical size={12} />
+                            </span>
                             {card.priority !== null ? (
                               <FactionSeal paint={paint} label={`#${card.priority}`} />
                             ) : null}
@@ -1730,41 +1985,79 @@ export function FocusRoom() {
                               {card.board_name}
                             </span>
                           </div>
-                          <div className="flex flex-wrap items-center justify-end gap-1">
-                            <button
-                              type="button"
-                              onClick={() => void pinCard(card.id)}
-                              className="rounded border border-border px-1.5 py-0.5 hover:bg-accent"
-                            >
-                              Pin
-                            </button>
-                            {!card.completed_at ? (
+                          <div className="flex flex-wrap items-center justify-between gap-1">
+                            <div className="flex items-center gap-0.5">
+                              {queuedCards.length > 1 ? (
+                                <>
+                                  <button
+                                    type="button"
+                                    disabled={busy || queueIdx === 0}
+                                    title="Move card up in queue"
+                                    aria-label={`Move "${card.title}" up in today's queue`}
+                                    onClick={() => nudgeTodayQueueCard(card.id, -1)}
+                                    className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-30"
+                                  >
+                                    <ArrowUp size={12} aria-hidden="true" />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    disabled={busy || queueIdx === queuedCards.length - 1}
+                                    title="Move card down in queue"
+                                    aria-label={`Move "${card.title}" down in today's queue`}
+                                    onClick={() => nudgeTodayQueueCard(card.id, 1)}
+                                    className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-30"
+                                  >
+                                    <ArrowDown size={12} aria-hidden="true" />
+                                  </button>
+                                </>
+                              ) : null}
+                            </div>
+                            <div className="flex flex-wrap items-center justify-end gap-1">
                               <button
                                 type="button"
-                                disabled={busy}
-                                onClick={() => void completeCard(card)}
-                                className="rounded border border-border px-1.5 py-0.5 hover:bg-accent disabled:opacity-40"
+                                onClick={() => {
+                                  if (Date.now() < suppressQueueClickUntilRef.current) return;
+                                  void pinCard(card.id);
+                                }}
+                                className="rounded border border-border px-1.5 py-0.5 hover:bg-accent"
                               >
-                                Complete
+                                Pin
                               </button>
-                            ) : null}
-                            <button
-                              type="button"
-                              onClick={() =>
-                                void navigate(`/boards?board=${card.board_id}&card=${card.id}`)
-                              }
-                              className="rounded border border-border px-1.5 py-0.5 hover:bg-accent"
-                            >
-                              Open
-                            </button>
-                            <button
-                              type="button"
-                              aria-label={`Remove "${card.title}" from today's queue`}
-                              onClick={() => removeFromTodayQueue(card.id)}
-                              className="rounded p-0.5 text-muted-foreground hover:text-destructive"
-                            >
-                              <X size={12} aria-hidden="true" />
-                            </button>
+                              {!card.completed_at ? (
+                                <button
+                                  type="button"
+                                  disabled={busy}
+                                  onClick={() => {
+                                    if (Date.now() < suppressQueueClickUntilRef.current) return;
+                                    void completeCard(card);
+                                  }}
+                                  className="rounded border border-border px-1.5 py-0.5 hover:bg-accent disabled:opacity-40"
+                                >
+                                  Complete
+                                </button>
+                              ) : null}
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (Date.now() < suppressQueueClickUntilRef.current) return;
+                                  void navigate(`/boards?board=${card.board_id}&card=${card.id}`);
+                                }}
+                                className="rounded border border-border px-1.5 py-0.5 hover:bg-accent"
+                              >
+                                Open
+                              </button>
+                              <button
+                                type="button"
+                                aria-label={`Remove "${card.title}" from today's queue`}
+                                onClick={() => {
+                                  if (Date.now() < suppressQueueClickUntilRef.current) return;
+                                  removeFromTodayQueue(card.id);
+                                }}
+                                className="rounded p-0.5 text-muted-foreground hover:text-destructive"
+                              >
+                                <X size={12} aria-hidden="true" />
+                              </button>
+                            </div>
                           </div>
                         </li>
                       );

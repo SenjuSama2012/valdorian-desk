@@ -5,6 +5,7 @@ import {
   formatLocalNow,
   HOME_CAPTURE_DEST_KEY,
   isEditableKeyboardEvent,
+  planPrioritySwap,
   readCaptureDestination,
   resolveBoardId,
   resolveColumnId,
@@ -130,6 +131,81 @@ describe("selectPriorityCards", () => {
     ];
     expect(selectPriorityCards(cards, 5).map((c) => c.id)).toEqual([13, 12, 11, 15, 16]);
     expect(selectPriorityCards(cards, Number.POSITIVE_INFINITY).length).toBe(7);
+  });
+});
+
+describe("planPrioritySwap", () => {
+  function applyUpdates(
+    cards: readonly BoardCard[],
+    updates: ReadonlyArray<{ cardId: number; priority: number }>,
+  ): BoardCard[] {
+    const patch = new Map(updates.map((u) => [u.cardId, u.priority]));
+    return cards.map((card) => {
+      const next = patch.get(card.id);
+      return next !== undefined ? { ...card, priority: next } : card;
+    });
+  }
+
+  test("swaps distinct priorities directly even across gaps", () => {
+    const ordered = [
+      makeCard({ id: 1, priority: 1 }),
+      makeCard({ id: 2, priority: 5 }),
+      makeCard({ id: 3, priority: 12 }),
+    ];
+    const updates = planPrioritySwap(ordered, 2, -1);
+    expect(updates).toEqual([
+      { cardId: 2, priority: 1 },
+      { cardId: 1, priority: 5 },
+    ]);
+    const next = selectPriorityCards(applyUpdates(ordered, updates), 10);
+    expect(next.map((c) => c.id)).toEqual([2, 1, 3]);
+  });
+
+  test("breaks tied priorities cleanly without colliding with earlier or later priorities", () => {
+    const ordered = [
+      makeCard({ id: 1, priority: 1 }),
+      makeCard({ id: 2, priority: 2 }),
+      makeCard({ id: 3, priority: 2 }),
+      makeCard({ id: 4, priority: 5 }),
+    ];
+    const updates = planPrioritySwap(ordered, 3, -1);
+    expect(updates).toEqual([{ cardId: 2, priority: 3 }]);
+    const next = selectPriorityCards(applyUpdates(ordered, updates), 10);
+    expect(next.map((c) => [c.id, c.priority])).toEqual([
+      [1, 1],
+      [3, 2],
+      [2, 3],
+      [4, 5],
+    ]);
+  });
+
+  test("respects 1..=99 lower and upper bounds on ties at 1 and 99", () => {
+    const atMin = [
+      makeCard({ id: 1, priority: 1 }),
+      makeCard({ id: 2, priority: 1 }),
+      makeCard({ id: 3, priority: 1 }),
+    ];
+    const upAtMin = planPrioritySwap(atMin, 2, -1);
+    expect(upAtMin.every((u) => u.priority >= 1 && u.priority <= 99)).toBe(true);
+    const nextMin = selectPriorityCards(applyUpdates(atMin, upAtMin), 10);
+    expect(nextMin.map((c) => c.id)).toEqual([2, 1, 3]);
+
+    const atMax = [
+      makeCard({ id: 10, priority: 98 }),
+      makeCard({ id: 11, priority: 99 }),
+      makeCard({ id: 12, priority: 99 }),
+    ];
+    const upAtMax = planPrioritySwap(atMax, 12, -1);
+    expect(upAtMax.every((u) => u.priority >= 1 && u.priority <= 99)).toBe(true);
+    const nextMax = selectPriorityCards(applyUpdates(atMax, upAtMax), 10);
+    expect(nextMax.map((c) => c.id)).toEqual([10, 12, 11]);
+  });
+
+  test("returns empty plan for out-of-bounds moves or missing card", () => {
+    const ordered = [makeCard({ id: 1, priority: 1 }), makeCard({ id: 2, priority: 2 })];
+    expect(planPrioritySwap(ordered, 1, -1)).toEqual([]);
+    expect(planPrioritySwap(ordered, 2, 1)).toEqual([]);
+    expect(planPrioritySwap(ordered, 999, -1)).toEqual([]);
   });
 });
 

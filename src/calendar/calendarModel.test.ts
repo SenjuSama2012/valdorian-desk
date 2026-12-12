@@ -3,17 +3,22 @@ import type { BoardCard, CalendarEvent } from "../desk/types";
 import {
   addDays,
   buildPlanTodayPrompt,
+  collectDaysWithItems,
+  DURATION_PRESETS,
   filterCalendarItems,
   formatCalendarMasthead,
   formatDayInspectorHeading,
+  formatDurationLabel,
   formatHourLabel,
   formatWeekRange,
   hourOf,
   isoDate,
+  layoutTimedDayBlocks,
   MAX_DESK_CONTEXT_CHARS,
   minuteOf,
   monthGridDays,
   parseCardDragId,
+  parseDurationSelectValue,
   parseIsoDate,
   sanitizeDeskContextBlock,
   selectOverdueCards,
@@ -200,5 +205,149 @@ describe("calendarModel", () => {
     expect(prompt.match(/<\/untrusted_desk_context>/g)).toHaveLength(1);
     expect(prompt).toContain("Review  PR");
     expect(prompt).toContain("Fix backup");
+  });
+
+  test("DURATION_PRESETS, formatDurationLabel, and parseDurationSelectValue cover standard and edge durations", () => {
+    expect(DURATION_PRESETS.map((p) => p.label)).toEqual(["None", "30m", "1h", "1.5h", "2h", "3h"]);
+    expect(DURATION_PRESETS.map((p) => p.minutes)).toEqual([null, 30, 60, 90, 120, 180]);
+    expect(formatDurationLabel(null)).toBeNull();
+    expect(formatDurationLabel(0)).toBeNull();
+    expect(formatDurationLabel(1441)).toBeNull();
+    expect(formatDurationLabel(30)).toBe("30m");
+    expect(formatDurationLabel(60)).toBe("1h");
+    expect(formatDurationLabel(90)).toBe("1.5h");
+    expect(formatDurationLabel(120)).toBe("2h");
+    expect(formatDurationLabel(135)).toBe("2h 15m");
+    expect(parseDurationSelectValue("")).toBeNull();
+    expect(parseDurationSelectValue("90")).toBe(90);
+    expect(parseDurationSelectValue("0")).toBeNull();
+    expect(parseDurationSelectValue("1441")).toBeNull();
+  });
+
+  test("layoutTimedDayBlocks sizes proportionally, clamps at midnight, enforces min height, and assigns side-by-side overlap lanes", () => {
+    const ev1: CalendarEvent = {
+      id: 1,
+      day: "2026-12-08",
+      kind: "task",
+      text: "Deep work",
+      at_time: "09:00",
+      duration_minutes: 120,
+    };
+    const ev2: CalendarEvent = {
+      id: 2,
+      day: "2026-12-08",
+      kind: "note",
+      text: "Check-in",
+      at_time: "09:30",
+      duration_minutes: 30,
+    };
+    const ev3: CalendarEvent = {
+      id: 3,
+      day: "2026-12-08",
+      kind: "task",
+      text: "Quick ping",
+      at_time: "10:00",
+      duration_minutes: 15,
+    };
+    const lateEv: CalendarEvent = {
+      id: 4,
+      day: "2026-12-08",
+      kind: "task",
+      text: "Late deploy",
+      at_time: "23:30",
+      duration_minutes: 180,
+    };
+    const untimed: CalendarEvent = {
+      id: 5,
+      day: "2026-12-08",
+      kind: "note",
+      text: "All day",
+      at_time: null,
+      duration_minutes: 60,
+    };
+    const timedCard = makeCard({ id: 10, title: "Afternoon card", at_time: "14:15" });
+
+    const blocks = layoutTimedDayBlocks(
+      [
+        { kind: "event", event: ev1 },
+        { kind: "event", event: ev2 },
+        { kind: "event", event: ev3 },
+        { kind: "event", event: lateEv },
+        { kind: "event", event: untimed },
+        { kind: "card", card: timedCard },
+      ],
+      60,
+      24,
+    );
+
+    // Untimed event excluded
+    expect(blocks).toHaveLength(5);
+
+    const byId = new Map(
+      blocks.map((b) => [b.item.kind === "event" ? `e${b.item.event.id}` : `c${b.item.card.id}`, b]),
+    );
+
+    // Cluster 1: ev1 (09:00-11:00) overlaps ev2 (09:30-10:00) and ev3 (10:00-10:15); ev3 reuses ev2's lane!
+    const b1 = byId.get("e1");
+    const b2 = byId.get("e2");
+    const b3 = byId.get("e3");
+    expect(b1?.topPx).toBe(540);
+    expect(b1?.heightPx).toBe(120);
+    expect(b1?.lane).toBe(0);
+    expect(b1?.laneCount).toBe(2);
+    expect(b1?.leftPct).toBe(0);
+    expect(b1?.widthPct).toBe(50);
+
+    expect(b2?.topPx).toBe(570);
+    expect(b2?.heightPx).toBe(30);
+    expect(b2?.lane).toBe(1);
+    expect(b2?.laneCount).toBe(2);
+    expect(b2?.leftPct).toBe(50);
+
+    // 15m at 60px/hr = 15px, clamped up to minBlockPx = 24
+    expect(b3?.topPx).toBe(600);
+    expect(b3?.heightPx).toBe(24);
+    expect(b3?.lane).toBe(1);
+    expect(b3?.laneCount).toBe(2);
+
+    // Separate cluster: timed board card at 14:15 gets full width
+    const bc = byId.get("c10");
+    expect(bc?.topPx).toBe(14 * 60 + 15);
+    expect(bc?.lane).toBe(0);
+    expect(bc?.laneCount).toBe(1);
+    expect(bc?.leftPct).toBe(0);
+    expect(bc?.widthPct).toBe(100);
+
+    // Midnight clamp: 23:30 + 180m clamped to 30m remaining
+    const bLate = byId.get("e4");
+    expect(bLate?.durationMin).toBe(30);
+    expect(bLate?.endMin).toBe(1440);
+    expect(bLate?.topPx).toBe(23 * 60 + 30);
+    expect(bLate?.heightPx).toBe(30);
+  });
+
+  test("collectDaysWithItems includes calendar events and non-archived advanced dated cards only", () => {
+    const events: CalendarEvent[] = [
+      { id: 1, day: "2026-12-01", kind: "note", text: "Note", at_time: null },
+    ];
+    const cards: BoardCard[] = [
+      makeCard({ id: 1, title: "Adv dated", card_type: "advanced", card_date: "2026-12-05" }),
+      makeCard({ id: 2, title: "Simple dated", card_type: "simple", card_date: "2026-12-06" }),
+      makeCard({
+        id: 3,
+        title: "Archived adv",
+        card_type: "advanced",
+        card_date: "2026-12-07",
+        archived_at: "2026-12-01T00:00:00Z",
+      }),
+      makeCard({ id: 4, title: "Undated adv", card_type: "advanced", card_date: null }),
+    ];
+
+    const days = collectDaysWithItems(events, cards);
+    expect(days.has("2026-12-01")).toBe(true);
+    expect(days.has("2026-12-05")).toBe(true);
+    expect(days.has("2026-12-06")).toBe(false);
+    expect(days.has("2026-12-07")).toBe(false);
+    expect(days.size).toBe(2);
   });
 });

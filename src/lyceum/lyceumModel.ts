@@ -96,18 +96,33 @@ export type HeadingItem = {
   slug: string;
 };
 
+const FENCE_MARKER_RE = /^\s*(`{3,}|~{3,})/;
+
+function updateFenceMarker(openMarker: string | null, line: string): { nextMarker: string | null; isFenceLine: boolean } {
+  const match = FENCE_MARKER_RE.exec(line);
+  if (!match) {
+    return { nextMarker: openMarker, isFenceLine: openMarker !== null };
+  }
+  const marker = match[1] ?? "";
+  if (openMarker === null) {
+    return { nextMarker: marker, isFenceLine: true };
+  }
+  if (marker[0] === openMarker[0] && marker.length >= openMarker.length) {
+    return { nextMarker: null, isFenceLine: true };
+  }
+  return { nextMarker: openMarker, isFenceLine: true };
+}
+
 export function extractHeadings(body: string): HeadingItem[] {
   const headings: HeadingItem[] = [];
   const lines = body.split(/\r?\n/);
-  let inFence = false;
+  let openFence: string | null = null;
 
   for (let i = 0; i < lines.length; i += 1) {
     const line = lines[i] ?? "";
-    if (/^\s*```/.test(line)) {
-      inFence = !inFence;
-      continue;
-    }
-    if (inFence) {
+    const fence = updateFenceMarker(openFence, line);
+    openFence = fence.nextMarker;
+    if (fence.isFenceLine) {
       continue;
     }
     const match = /^(#{1,4})\s+(.+?)\s*#*$/.exec(line);
@@ -128,6 +143,131 @@ export function extractHeadings(body: string): HeadingItem[] {
     headings.push({ level, text, line: i + 1, slug: slug || `h-${i + 1}` });
   }
   return headings;
+}
+
+/**
+ * Reorders a Markdown heading section (including its nested subheadings) from
+ * `fromIndex` to `toIndex` in linear time relative to the document lines.
+ * Skips both ``` and ~~~ fenced code blocks. Returns `markdown` unchanged on
+ * invalid indices, no-op moves, or attempts to move a heading inside its own subtree.
+ */
+export function reorderMarkdownHeadingSection(
+  markdown: string,
+  fromIndex: number,
+  toIndex: number,
+): string {
+  if (
+    !Number.isInteger(fromIndex) ||
+    !Number.isInteger(toIndex) ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex === toIndex
+  ) {
+    return markdown;
+  }
+
+  const lineEnding = markdown.includes("\r\n") ? "\r\n" : "\n";
+  const hadTrailingNewline = markdown.endsWith(lineEnding);
+  const bodyWithoutTrailing = hadTrailingNewline
+    ? markdown.slice(0, markdown.length - lineEnding.length)
+    : markdown;
+  const lines = bodyWithoutTrailing.length === 0 ? [] : bodyWithoutTrailing.split(/\r?\n/);
+
+  const headings: Array<{ lineIdx: number; level: number }> = [];
+  let openFence: string | null = null;
+  for (let i = 0; i < lines.length; i += 1) {
+    const line = lines[i] ?? "";
+    const fence = updateFenceMarker(openFence, line);
+    openFence = fence.nextMarker;
+    if (fence.isFenceLine) {
+      continue;
+    }
+    const match = /^(#{1,4})\s+(.+?)\s*#*$/.exec(line);
+    if (!match) {
+      continue;
+    }
+    const text = (match[2] ?? "").trim();
+    if (!text) {
+      continue;
+    }
+    headings.push({ lineIdx: i, level: (match[1] ?? "#").length });
+  }
+
+  if (fromIndex >= headings.length || toIndex >= headings.length) {
+    return markdown;
+  }
+
+  const fromH = headings[fromIndex];
+  const toH = headings[toIndex];
+  if (!fromH || !toH) {
+    return markdown;
+  }
+
+  const sectionEnd = (idx: number): number => {
+    const startHeading = headings[idx];
+    if (!startHeading) return lines.length;
+    for (let k = idx + 1; k < headings.length; k += 1) {
+      const candidate = headings[k];
+      if (candidate && candidate.level <= startHeading.level) {
+        return candidate.lineIdx;
+      }
+    }
+    return lines.length;
+  };
+
+  const fromStart = fromH.lineIdx;
+  const fromEnd = sectionEnd(fromIndex);
+
+  // Moving a parent heading into its own nested child is a no-op
+  if (toH.lineIdx >= fromStart && toH.lineIdx < fromEnd) {
+    return markdown;
+  }
+
+  const toStart = toH.lineIdx;
+  const toEnd = sectionEnd(toIndex);
+
+  let nextLines: string[];
+
+  if (toIndex < fromIndex) {
+    // Moving section UP before `toStart`
+    let moving = lines.slice(fromStart, fromEnd);
+    let prefixEnd = fromStart;
+    if (
+      fromEnd === lines.length &&
+      fromStart > toStart &&
+      lines[fromStart - 1] === "" &&
+      moving[moving.length - 1] !== ""
+    ) {
+      prefixEnd = fromStart - 1;
+      moving = [...moving, ""];
+    }
+    nextLines = [
+      ...lines.slice(0, toStart),
+      ...moving,
+      ...lines.slice(toStart, prefixEnd),
+      ...lines.slice(fromEnd),
+    ];
+  } else {
+    // Moving section DOWN after `toEnd`
+    let moving = lines.slice(fromStart, fromEnd);
+    if (
+      toEnd === lines.length &&
+      moving.length > 0 &&
+      moving[moving.length - 1] === "" &&
+      lines[toEnd - 1] !== ""
+    ) {
+      moving = ["", ...moving.slice(0, moving.length - 1)];
+    }
+    nextLines = [
+      ...lines.slice(0, fromStart),
+      ...lines.slice(fromEnd, toEnd),
+      ...moving,
+      ...lines.slice(toEnd),
+    ];
+  }
+
+  const joined = nextLines.join(lineEnding);
+  return hadTrailingNewline ? `${joined}${lineEnding}` : joined;
 }
 
 export function extractWikiLinks(body: string): string[] {

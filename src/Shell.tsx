@@ -1,11 +1,17 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bot, Lock, Palette, Search, Settings } from "lucide-react";
+import { BookOpen, Bot, Lock, Palette, Search, Settings } from "lucide-react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { CommandPalette } from "@/components/CommandPalette";
 import { DeskStatusBar } from "@/components/DeskStatusBar";
 import { ModeToggle } from "@/components/mode-toggle";
 import { ErrorBoundary, RoomErrorBoundary } from "@/components/RoomErrorBoundary";
 import { ShortcutSheetModal } from "@/components/ShortcutSheetModal";
+import { FieldManualModal } from "@/help/FieldManualModal";
+import {
+  CURRENT_FIELD_MANUAL_VERSION,
+  isFieldManualSectionId,
+  type FieldManualSectionId,
+} from "@/help/fieldManualData";
 import { MasteryDrillModal } from "@/mastery/MasteryDrillModal";
 import { useDesk } from "@/desk";
 import { CommandUndoProvider } from "@/desk/commandUndo";
@@ -163,6 +169,9 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
   const [agentDrawerOpen, setAgentDrawerOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [shortcutSheetOpen, setShortcutSheetOpen] = useState(false);
+  const [fieldManualOpen, setFieldManualOpen] = useState(false);
+  const [fieldManualSection, setFieldManualSection] = useState<FieldManualSectionId>("quick-start");
+  const [appVersion, setAppVersion] = useState<string>(CURRENT_FIELD_MANUAL_VERSION);
   const [drawerPrompt, setDrawerPrompt] = useState<string | null>(null);
   const [drawerPreferredAgent, setDrawerPreferredAgent] = useState<string | null>(null);
 
@@ -300,6 +309,39 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
     return () => window.removeEventListener("valdorian:navigate", onDeskNavigate);
   }, [navigate]);
 
+  useEffect(() => {
+    let cancelled = false;
+    void host
+      .updateStatus()
+      .then((info) => {
+        if (!cancelled && info.version.trim().length > 0) {
+          setAppVersion(info.version);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [host]);
+
+  useEffect(() => {
+    const onOpenFieldManual = (event: Event) => {
+      if (
+        event instanceof CustomEvent &&
+        typeof event.detail === "object" &&
+        event.detail !== null
+      ) {
+        const rawSection: unknown = Reflect.get(event.detail, "section");
+        if (isFieldManualSectionId(rawSection)) {
+          setFieldManualSection(rawSection);
+        }
+      }
+      setFieldManualOpen(true);
+    };
+    window.addEventListener("valdorian:open-field-manual", onOpenFieldManual);
+    return () => window.removeEventListener("valdorian:open-field-manual", onOpenFieldManual);
+  }, []);
+
   // Apply global app zoom (native Tauri webview zoom on desktop, CSS fontSize fallback in preview)
   useEffect(() => {
     if (host.isDesktop) {
@@ -412,6 +454,16 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
               </SidebarMenuItem>
             ) : null}
             <SidebarMenuItem>
+              <SidebarMenuButton
+                onClick={() => setFieldManualOpen(true)}
+                isActive={fieldManualOpen}
+                tooltip="Field Manual (F1)"
+              >
+                <BookOpen strokeWidth={1.5} />
+                <span>Field Manual</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+            <SidebarMenuItem>
               <SidebarMenuButton asChild isActive={location.pathname === "/themes"} tooltip="Themes">
                 <NavLink to="/themes">
                   <Palette strokeWidth={1.5} />
@@ -513,6 +565,13 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
       <ShortcutSheetModal
         open={shortcutSheetOpen}
         onClose={() => setShortcutSheetOpen(false)}
+      />
+      <FieldManualModal
+        open={fieldManualOpen}
+        activeSection={fieldManualSection}
+        onSelectSection={setFieldManualSection}
+        currentVersion={appVersion}
+        onClose={() => setFieldManualOpen(false)}
       />
       <MasteryDrillModal />
     </SidebarInset>

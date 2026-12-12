@@ -340,6 +340,8 @@ export function EditColumnsModal({
   const [draft, setDraft] = useState<DraftColumn[]>(() => createInitialDraftColumns(columns));
   const [archivedCards, setArchivedCards] = useState<BoardCard[]>([]);
   const [archivedLoaded, setArchivedLoaded] = useState(false);
+  const [archivedLoadError, setArchivedLoadError] = useState<string | null>(null);
+  const [archivedReloadTick, setArchivedReloadTick] = useState(0);
   const [customTemplates, setCustomTemplates] = useState<BoardTemplate[]>([]);
   const [selectedTemplateId, setSelectedTemplateId] = useState<string>("builtin:classic-kanban");
   const [newColumnName, setNewColumnName] = useState("");
@@ -351,21 +353,49 @@ export function EditColumnsModal({
 
   useEffect(() => {
     let cancelled = false;
-    void Promise.all([
-      desk.listArchivedBoardCards(boardId).catch((): BoardCard[] => []),
-      desk.listBoardTemplates().catch((): BoardTemplate[] => []),
-    ]).then(([archived, templates]) => {
-      if (cancelled) {
-        return;
-      }
-      setArchivedCards(archived);
-      setArchivedLoaded(true);
-      setCustomTemplates(templates);
-    });
+    setArchivedLoaded(false);
+    setArchivedLoadError(null);
+    void desk
+      .listArchivedBoardCards(boardId)
+      .then((archived) => {
+        if (cancelled) {
+          return;
+        }
+        setArchivedCards(archived);
+        setArchivedLoaded(true);
+        setArchivedLoadError(null);
+      })
+      .catch((err: unknown) => {
+        if (cancelled) {
+          return;
+        }
+        setArchivedCards([]);
+        setArchivedLoaded(false);
+        setArchivedLoadError(sanitizeDiagnosticsText(errorMessage(err)));
+      });
     return () => {
       cancelled = true;
     };
-  }, [boardId, desk]);
+  }, [boardId, desk, archivedReloadTick]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void desk
+      .listBoardTemplates()
+      .then((templates) => {
+        if (!cancelled) {
+          setCustomTemplates(templates);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setCustomTemplates([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [desk]);
 
   function handleClose() {
     if (applying) {
@@ -479,6 +509,9 @@ export function EditColumnsModal({
       if (target.existingId === null) {
         return prev.filter((c) => c.draftKey !== draftKey);
       }
+      if (!archivedLoaded || archivedLoadError !== null) {
+        return prev;
+      }
       const nextSurviving = prev.filter(
         (c) => !c.markedForDelete && c.draftKey !== draftKey,
       );
@@ -514,8 +547,17 @@ export function EditColumnsModal({
     setError(null);
   }
 
+  const hasExistingDeleteMarked = useMemo(
+    () => draft.some((col) => col.markedForDelete && col.existingId !== null),
+    [draft],
+  );
+  const canApplyChanges =
+    !applying &&
+    validationError === null &&
+    (archivedLoaded || (archivedLoadError !== null && !hasExistingDeleteMarked));
+
   async function handleApply() {
-    if (applying || validationError !== null || !archivedLoaded) {
+    if (!canApplyChanges) {
       return;
     }
     setApplying(true);
@@ -736,9 +778,40 @@ export function EditColumnsModal({
                 Columns
               </span>
               <span className="text-[11px] text-muted-foreground">
-                {archivedLoaded ? "Counts include open & archived cards" : "Loading archived counts..."}
+                {archivedLoadError
+                  ? "Archived card counts unavailable"
+                  : archivedLoaded
+                    ? "Counts include open & archived cards"
+                    : "Loading archived counts..."}
               </span>
             </div>
+
+            {archivedLoadError ? (
+              <div
+                role="alert"
+                className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300"
+              >
+                <div className="flex min-w-0 flex-1 items-start gap-2">
+                  <AlertTriangle className="mt-0.5 size-3.5 shrink-0" aria-hidden="true" />
+                  <div className="space-y-0.5">
+                    <p className="font-medium">
+                      Could not load archived cards — deleting existing columns is disabled to keep
+                      archived cards safe.
+                    </p>
+                    <p className="text-[11px] opacity-90">{archivedLoadError}</p>
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  disabled={applying}
+                  onClick={() => setArchivedReloadTick((n) => n + 1)}
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-amber-500/50 bg-background px-2.5 py-1 text-[11px] font-medium text-foreground hover:bg-accent disabled:opacity-40"
+                >
+                  <RotateCcw className="size-3" aria-hidden="true" />
+                  Retry
+                </button>
+              </div>
+            ) : null}
 
             <div className="space-y-1.5">
               {draft.map((col) => {
@@ -747,7 +820,9 @@ export function EditColumnsModal({
                 const survivingIdx = survivingColumns.findIndex(
                   (c) => c.draftKey === col.draftKey,
                 );
-                const canDelete = survivingColumns.length > 1;
+                const deleteBlockedByArchiveLoad =
+                  col.existingId !== null && (!archivedLoaded || archivedLoadError !== null);
+                const canDelete = survivingColumns.length > 1 && !deleteBlockedByArchiveLoad;
                 if (col.markedForDelete) {
                   return (
                     <div
@@ -874,9 +949,11 @@ export function EditColumnsModal({
                         type="button"
                         disabled={applying || !canDelete}
                         title={
-                          canDelete
-                            ? "Mark column for deletion"
-                            : "At least one column must remain on the board"
+                          deleteBlockedByArchiveLoad
+                            ? "Retry loading archived cards before deleting an existing column"
+                            : canDelete
+                              ? "Mark column for deletion"
+                              : "At least one column must remain on the board"
                         }
                         aria-label={`Delete ${col.name || "column"}`}
                         onClick={() => handleMarkDelete(col.draftKey)}
@@ -945,7 +1022,7 @@ export function EditColumnsModal({
           </button>
           <button
             type="button"
-            disabled={applying || !archivedLoaded || validationError !== null}
+            disabled={!canApplyChanges}
             onClick={() => void handleApply()}
             className="rounded-md bg-primary px-3.5 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
           >

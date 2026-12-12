@@ -137,17 +137,26 @@ mod tests {
     #[test]
     fn resolve_linux_app_data_dir_requires_non_empty_absolute_paths() {
         assert_eq!(
-            resolve_linux_app_data_dir(Some(OsStr::new("/tmp/xdg")), Some(OsStr::new("/home/u"))),
+            resolve_linux_app_data_dir(
+                Some(OsStr::new("/tmp/xdg")),
+                Some(OsStr::new("/tmp/test-home")),
+            ),
             Some(PathBuf::from("/tmp/xdg/valdorian.desk"))
         );
         // Relative or empty XDG_DATA_HOME is ignored in favor of absolute HOME
         assert_eq!(
-            resolve_linux_app_data_dir(Some(OsStr::new("relative/xdg")), Some(OsStr::new("/home/u"))),
-            Some(PathBuf::from("/home/u/.local/share/valdorian.desk"))
+            resolve_linux_app_data_dir(
+                Some(OsStr::new("relative/xdg")),
+                Some(OsStr::new("/tmp/test-home")),
+            ),
+            Some(PathBuf::from("/tmp/test-home/.local/share/valdorian.desk"))
         );
         assert_eq!(
-            resolve_linux_app_data_dir(Some(OsStr::new("")), Some(OsStr::new("/home/u"))),
-            Some(PathBuf::from("/home/u/.local/share/valdorian.desk"))
+            resolve_linux_app_data_dir(
+                Some(OsStr::new("")),
+                Some(OsStr::new("/tmp/test-home")),
+            ),
+            Some(PathBuf::from("/tmp/test-home/.local/share/valdorian.desk"))
         );
         // Relative or missing HOME returns None
         assert_eq!(

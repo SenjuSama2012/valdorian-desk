@@ -445,9 +445,11 @@ export function McpSection() {
             <p className="max-w-3xl text-[11px] leading-relaxed text-muted-foreground">
               <strong>Hermes &amp; Homelab (:8642)</strong> lets Desk chat <em>to</em> your agents.{" "}
               <strong>Desk MCP (:{savedPort})</strong> is the front door on <em>this</em> computer
-              that lets your agents read and update Valdorian Desk (<strong>72 tools</strong> across
-              Boards, Calendar, Focus, Writer, Library, and Conclave — with an in-app approval
-              dialog before any delete).
+              that lets your agents read and update Valdorian Desk (<strong>85 tools</strong> across
+              Boards — including multi-assignees, live Kanban mirroring, and{" "}
+              <code className="font-mono">move_board_card_to_board</code> — Calendar with event
+              durations, Focus with <code className="font-mono">reorder_focus_lines</code>, Lyceum,
+              Library, and Conclave, with an in-app approval dialog before any delete).
             </p>
           </div>
           {listenerError ? (
@@ -794,7 +796,8 @@ export function McpSection() {
             </div>
             <p className="text-[11px] text-muted-foreground">
               Once your agent confirms MCP is reloaded, run a quick read test. If it lists your real
-              boards, all 72 Desk MCP tools are live.
+              boards, all 85 Desk MCP tools (including multi-assignees, Kanban mirroring, cross-board
+              transfers, Focus line reordering, and Calendar durations) are live.
             </p>
           </div>
           <button

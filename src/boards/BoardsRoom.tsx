@@ -70,6 +70,7 @@ import {
   type AssigneeOption,
   type BoardCard,
   type BoardColumn,
+  type BoardGroup,
   type BoardRecord,
   type CardDiabloLine,
   type CardEventRecord,
@@ -302,11 +303,13 @@ function ColumnSortPopover({
 function TransferCardPopover({
   card,
   boards,
+  groups,
   currentBoardId,
   onTransferred,
 }: {
   card: BoardCard;
   boards: readonly BoardRecord[];
+  groups: readonly BoardGroup[];
   currentBoardId: number | null;
   onTransferred: (targetBoard: BoardRecord) => Promise<void> | void;
 }) {
@@ -316,7 +319,28 @@ function TransferCardPopover({
     () => boards.filter((b) => b.id !== currentBoardId),
     [boards, currentBoardId],
   );
-  const [targetBoardId, setTargetBoardId] = useState<number | null>(otherBoards[0]?.id ?? null);
+  const groupedBoards = useMemo(() => {
+    const sortedGroups = [...groups].sort((a, b) => a.position - b.position || a.id - b.id);
+    const knownGroupIds = new Set(sortedGroups.map((g) => g.id));
+    const sections: Array<{ key: string; label: string; boards: BoardRecord[] }> = [];
+    for (const group of sortedGroups) {
+      const members = otherBoards
+        .filter((b) => b.group_id === group.id)
+        .sort((a, b) => a.position - b.position || a.id - b.id);
+      if (members.length > 0) {
+        sections.push({ key: `group:${group.id}`, label: group.name, boards: members });
+      }
+    }
+    const ungrouped = otherBoards
+      .filter((b) => !knownGroupIds.has(b.group_id))
+      .sort((a, b) => a.position - b.position || a.id - b.id);
+    if (ungrouped.length > 0) {
+      sections.push({ key: "ungrouped", label: "Ungrouped", boards: ungrouped });
+    }
+    return sections;
+  }, [groups, otherBoards]);
+  const firstGroupedBoardId = groupedBoards[0]?.boards[0]?.id ?? otherBoards[0]?.id ?? null;
+  const [targetBoardId, setTargetBoardId] = useState<number | null>(firstGroupedBoardId);
   const [targetColumns, setTargetColumns] = useState<BoardColumn[]>([]);
   const [targetColumnId, setTargetColumnId] = useState<number | null>(null);
   const [loadingCols, setLoadingCols] = useState(false);
@@ -327,7 +351,7 @@ function TransferCardPopover({
   const effectiveBoardId =
     targetBoardId !== null && otherBoards.some((b) => b.id === targetBoardId)
       ? targetBoardId
-      : (otherBoards[0]?.id ?? null);
+      : firstGroupedBoardId;
 
   useDismissLayer(
     `transfer-card-${card.id}`,
@@ -447,10 +471,14 @@ function TransferCardPopover({
                   onChange={(e) => setTargetBoardId(Number(e.currentTarget.value))}
                   className="w-full rounded border border-border bg-background px-2 py-1 text-xs text-foreground"
                 >
-                  {otherBoards.map((b) => (
-                    <option key={b.id} value={b.id}>
-                      {b.name}
-                    </option>
+                  {groupedBoards.map((section) => (
+                    <optgroup key={section.key} label={section.label}>
+                      {section.boards.map((b) => (
+                        <option key={b.id} value={b.id}>
+                          {b.name}
+                        </option>
+                      ))}
+                    </optgroup>
                   ))}
                 </select>
               </div>
@@ -2958,6 +2986,7 @@ export function BoardsRoom() {
                     <TransferCardPopover
                       card={openCard}
                       boards={boardList}
+                      groups={boardGroups}
                       currentBoardId={boardId}
                       onTransferred={async (targetBoard) => {
                         const transferredTitle = openCard.title;

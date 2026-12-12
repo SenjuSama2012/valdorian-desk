@@ -725,16 +725,16 @@ export function LyceumEditorPanes({
                               type="button"
                               onClick={() => openGoalEditor(pane.id, targetWords)}
                               title="Click to edit or clear word goal"
-                              className="inline-flex items-center gap-1.5 rounded border border-primary/35 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-primary/15 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                              className="inline-flex items-center gap-1.5 rounded-full border border-primary/50 bg-primary/15 px-2.5 py-0.5 text-[11px] font-semibold text-foreground shadow-2xs transition-colors hover:border-primary hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                             >
-                              <Target size={11} className="shrink-0 text-primary" aria-hidden="true" />
-                              <span>
+                              <Target size={12} className="shrink-0 text-primary" aria-hidden="true" />
+                              <span className="tabular-nums">
                                 {stats.words.toLocaleString()} / {targetWords.toLocaleString()} words ·{" "}
                                 {goalPct}%
                               </span>
                               <span
                                 aria-hidden="true"
-                                className="h-1.5 w-12 overflow-hidden rounded-full bg-muted"
+                                className="h-1.5 w-14 overflow-hidden rounded-full bg-background/80 ring-1 ring-border/70"
                               >
                                 <span
                                   className="block h-full rounded-full bg-primary transition-[width] duration-300"
@@ -744,17 +744,17 @@ export function LyceumEditorPanes({
                             </button>
                           ) : stats ? (
                             <>
-                              <span>
+                              <span className="tabular-nums">
                                 {stats.words.toLocaleString()} words · {stats.readingMinutes} min read
                               </span>
                               {goalKey ? (
                                 <button
                                   type="button"
                                   onClick={() => openGoalEditor(pane.id, undefined)}
-                                  className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                                  className="inline-flex items-center gap-1.5 rounded-full border border-border bg-card px-2.5 py-0.5 text-[11px] font-medium text-foreground shadow-2xs transition-colors hover:border-primary/60 hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                                 >
-                                  <Target size={10} aria-hidden="true" />
-                                  Set goal
+                                  <Target size={11} className="shrink-0 text-primary" aria-hidden="true" />
+                                  Word goal
                                 </button>
                               ) : null}
                             </>
