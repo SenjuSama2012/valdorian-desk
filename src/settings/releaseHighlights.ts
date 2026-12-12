@@ -11,6 +11,21 @@ const PREVIOUS_VERSION_KEY = "desk-previous-version";
 
 export const RELEASE_HIGHLIGHTS: readonly ReleaseHighlight[] = [
   {
+    version: "0.10.0",
+    headline: "Flagship Warhammer 40K Faction Skins, Custodes Polish & Everyday Ergonomics",
+    summary:
+      "Transforms Valdorian Desk when switching between flagship Warhammer 40K themes—adding full Necrons, Adeptus Sororitas, and Dark Angels skins alongside a polished Adeptus Custodes—plus smoother audio controls, smarter Ctrl+K scheduling, cleaner Settings, and a rock-solid zoomed EPUB reader.",
+    highlights: [
+      "Four Full Flagship Faction Skins: switch between Adeptus Custodes, Necrons, Adeptus Sororitas, and Dark Angels in Themes to transform the entire workspace with custom Light & Dark atmospheric backdrops, unique panel geometry, bespoke sidebar crests and room icons, custom controls, card bookmarks, subtle watermarks, optional daily epigraphs, and 4 sub-faction variants each (remembered per faction).",
+      "Adeptus Custodes Polish & Live Themes Preview: sharpened Light-mode gold contrast and ultrawide readability, restored Auramite card borders and sheen on Boards, extended Custodes craft to the Status Bar, Ctrl+K, Field Manual, Focus Audio Deck, Conclave Council, and Calendar, and added a Live Faction Preview Card in Themes.",
+      "Cleaner Settings & Preferences: Account & Security now sits right at the top of Settings, Updates & Rollback lives under System, and Preferences uses neat card groups with theme-matched buttons.",
+      "Smoother Focus Audio & PipeWire Controls: Ambient Mixer now sits in its own matching card, the system volume slider glides smoothly without jumping mid-drag, and PipeWire speaker/microphone names are easier to read.",
+      "Smarter Ctrl+K Calendar Scheduling & Zoomed EPUB Fix: type a natural date or time directly in Ctrl+K (like 'Dentist tomorrow 2pm') to schedule a Calendar event without needing '+', and read EPUB books in 2-page spread cleanly at any zoom level.",
+    ],
+    technicalNote:
+      "Introduces declarative Faction Skin Manifests (src/faction/registry.ts + packs/*) with 32 WCAG AA-verified Light/Dark palettes (256 contrast pairs), 6 metadata-stripped WebP backdrops, portaled CommandPalette, guarded EPUB ResizeObserver, unmount-safe SystemVolumeSlider, and Forgejo #91 polish fixes.",
+  },
+  {
     version: "0.9.0",
     headline: "Ultrawide Studio, Global Zoom, Desk Field Manual & Faster Browsing",
     summary:

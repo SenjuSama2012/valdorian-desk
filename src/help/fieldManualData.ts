@@ -122,6 +122,35 @@ export function isFieldManualSectionId(value: unknown): value is FieldManualSect
 export const FIELD_MANUAL_ENTRIES: readonly FieldManualEntry[] = [
   // Quick Start
   {
+    id: "qs-flagship-faction-skins",
+    section: "quick-start",
+    title: "Flagship Faction Skins, Sub-Factions & Daily Epigraphs",
+    summary:
+      "Transform the entire Desk atmosphere with four handcrafted Full Faction Skins—Adeptus Custodes, Necrons, Adeptus Sororitas, and Dark Angels—each with Light & Dark backdrops and four sub-faction variants.",
+    steps: [
+      "Open Themes from the left sidebar to preview and pick any 'Full Skin' faction alongside Quiet palettes.",
+      "Choose a sub-faction accent (Shield Host, Dynasty, Order Militant, or Wing)—Desk remembers your choice for each faction separately.",
+      "Use the Daily Faction Epigraph switch in Themes to show or hide the quiet daily line on your Home header.",
+    ],
+    sinceVersion: "0.10.0",
+    technicalNote:
+      "Backed by declarative Faction Skin Manifests (src/faction/registry.ts) with 32 WCAG AA-verified palettes and zero-flash boot seeding in index.html.",
+  },
+  {
+    id: "qs-natural-calendar-and-smooth-audio",
+    section: "quick-start",
+    title: "Natural Ctrl+K Calendar Scheduling, Smooth Audio & Clean Settings",
+    summary:
+      "Schedule events straight from Ctrl+K by typing a date or time, drag system volume smoothly without jitter, and find Account & Security right at the top of Settings.",
+    steps: [
+      "Press Ctrl+K and type a natural date or time (such as 'Dentist tomorrow 2pm' or 'cal: Standup Fri 10:00') to jump straight to Add Calendar Event—no '+' prefix needed.",
+      "In Focus or the bottom status bar, drag the system volume slider smoothly and pick friendly-named PipeWire speakers.",
+      "Open Settings to find Account & Security first under General, Updates & Rollback under System, and card-grouped Preferences.",
+    ],
+    shortcut: "Ctrl+K",
+    sinceVersion: "0.10.0",
+  },
+  {
     id: "qs-rooms-and-command-palette",
     section: "quick-start",
     title: "Move around rooms and open anything with Ctrl+K",
