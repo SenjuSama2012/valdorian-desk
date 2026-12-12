@@ -22,7 +22,7 @@
             document.documentElement.setAttribute("data-text", text);
           }
           var paint = localStorage.getItem("desk-paint") || "neutral";
-          var validPaints = ["neutral", "study", "midnight", "emerald", "amber", "custodes", "iron-hands", "necrons", "aeldari", "drukhari", "black-templars", "world-eaters", "mechanicus", "dark-mechanicum", "sororitas", "dark-angels"];
+          var validPaints = ["neutral", "study", "midnight", "emerald", "amber", "custodes", "iron-hands", "necrons", "aeldari", "drukhari", "black-templars", "world-eaters", "mechanicus", "dark-mechanicum", "sororitas", "dark-angels", "blood-angels"];
           if (validPaints.indexOf(paint) === -1) {
             paint = "neutral";
           }
@@ -31,7 +31,11 @@
             custodes: ["shadowkeepers", "aquilan-shield", "solar-watch", "dread-host"],
             necrons: ["szarekhan", "sautekh", "novokh", "nephrekh"],
             sororitas: ["martyred-lady", "bloody-rose", "sacred-rose", "valorous-heart"],
-            "dark-angels": ["greenwing", "deathwing", "ravenwing", "inner-circle"]
+            "dark-angels": ["greenwing", "deathwing", "ravenwing", "inner-circle"],
+            mechanicus: ["mars", "ryza", "stygies-viii", "metalica"],
+            "black-templars": ["eternal", "armageddon", "helsreach", "declates"],
+            aeldari: ["ulthwe", "biel-tan", "saim-hann", "alaitoc"],
+            "blood-angels": ["baal-host", "sanguinary-guard", "death-company", "flesh-tearers"]
           };
           if (Object.prototype.hasOwnProperty.call(flagshipSubs, paint)) {
             document.documentElement.setAttribute("data-faction-skin", "true");

@@ -92,6 +92,98 @@ const DARK_ANGELS_EPIGRAPHS = [
   "Wear the hood, hold the silence, and strike when the hour is yours.",
 ] as const;
 
+const MECHANICUS_EPIGRAPHS = [
+  "The flesh is weak, yet the blessed machine endures. Tend the cogitator.",
+  "Every unlogged variable is an insult to the Omnissiah. Record your output.",
+  "Praise the Motive Force with precision, not haste.",
+  "Comprehension is the key to all things; measure twice before you cut the steel.",
+  "A neglected machine spirit grows bitter. Honor the rite of maintenance.",
+  "Red Mars was not forged by hesitation. Strike the iron while the furnace burns.",
+  "Discard sentiment; keep only signal, tolerance, and verified data.",
+  "Where error creeps into the schematic, purge it before the assembly fails.",
+  "The sacred cog turns without complaint. Match its cadence.",
+  "Knowledge is divine only when preserved, tested, and put to work.",
+  "Anoint the work with discipline, and the noosphere will answer clearly.",
+  "Do not guess when you can calibrate; faith without data is mere noise.",
+  "Every bolt seated true is a prayer to the Machine God.",
+  "Let the lesser worlds improvise; the Forge World executes to specification.",
+  "Zero drift, zero waste, zero excuses. Advance the assembly.",
+  "What the ancients encoded in the template, we preserve by relentless craft.",
+  "Quiet the organic clamor and listen to the rhythm of the logic-engine.",
+  "A stalled forge is a dying forge. Clear the queue and resume throughput.",
+  "Verify every conduit before you throw the breaker; the Omnissiah rewards rigor.",
+  "From the weakness of the mind, Omnissiah save us. Focus and execute.",
+] as const;
+
+const BLACK_TEMPLARS_EPIGRAPHS = [
+  "No pity. No remorse. No fear.",
+  "Accept any challenge, no matter the odds.",
+  "A vow spoken in the chapel is paid in sweat and iron upon the field.",
+  "Chain the weapon to your wrist and never let the task slip from your grasp.",
+  "The Eternal Crusade does not pause for comfort or weariness. March on.",
+  "Suffer not distraction to live inside this hour.",
+  "Hold the breach until the work is broken to your will.",
+  "Let cowards bargain with delay; a Templar strikes straight through the obstacle.",
+  "Stand with the Marshal's resolve: every objective taken, none abandoned.",
+  "Carry the Black Sword with steady hands and an unyielding heart.",
+  "We do not wait for easier ground. We conquer the ground beneath our boots.",
+  "Abhor the half-measure; finish what you swore to begin.",
+  "In the smoke of Helsreach or the quiet of the study, duty stays the same.",
+  "Raise the Maltese cross above doubt and drive the campaign forward.",
+  "Speak your oath once, then let your relentless labor prove it true.",
+  "There is no shelter for sloth aboard an Eternal Crusader.",
+  "Break the problem cleanly, seal the record, and advance to the next target.",
+  "Iron chains bind the faithful to their calling; wear yours with pride.",
+  "When the wall seems unbroken, strike it again until it yields.",
+  "Only the finished crusade earns rest — and the crusade is not yet done.",
+] as const;
+
+const AELDARI_EPIGRAPHS = [
+  "Walk one Path with your whole mind, lest distraction claim your spirit.",
+  "See the skein of fate clearly before you pluck a single thread.",
+  "Precision is the blade that spares a thousand needless blows.",
+  "What the Bonesinger shapes in patience endures across the stars.",
+  "Move like starlight through the Webway: swift, deliberate, and unseen.",
+  "The hasty hand shatters the crystal; the steady hand sings it whole.",
+  "Guard your focus as a Craftworld guards its Infinity Circuit.",
+  "Every strand of the future bends to the one who prepares in silence.",
+  "Do not waste an hour on noise when a single clean stroke decides the outcome.",
+  "Let the Seer Council weigh the omens; then act without hesitation.",
+  "Discipline is the armour that keeps the hunger of the void at bay.",
+  "A master of the Path knows when to strike and when to let the storm pass.",
+  "Shape the work until nothing superfluous remains — only grace and edge.",
+  "Remember the Fall: excess ruins, mastery preserves.",
+  "Trace the runes in order, and the distant gate will open cleanly.",
+  "Calm water reflects the starfield; quiet your mind and see the answer.",
+  "One deliberate step along the true strand outweighs a hundred blind sprints.",
+  "Honor the craft in small details, for they hold the greater design together.",
+  "Let your work sing like wraithbone — light, exact, and unbroken.",
+  "The future is not given to us. It is chosen, strand by careful strand.",
+] as const;
+
+const BLOOD_ANGELS_EPIGRAPHS = [
+  "By the blood of Sanguinius, rise above the shadow and finish the work.",
+  "Grace under fire is not a gift — it is a discipline forged every morning.",
+  "Turn the storm within into craft, clarity, and unshakable resolve.",
+  "Even on scorched Baal, the Angels shape beauty out of ash and iron.",
+  "Hold the chalice steady; let neither rage nor weariness spill your focus.",
+  "Honor the Great Angel by leaving this hour finer than you found it.",
+  "Wings are meant for ascent, not flight from hard duty. Climb.",
+  "Master the Red Thirst of haste; strike cleanly, deliberately, and with nobility.",
+  "We are artisans as well as warriors — make the work worthy of the Arx.",
+  "When the dark urges you to rush, breathe deep and choose perfection.",
+  "Carry the banner of Baal with quiet dignity and relentless follow-through.",
+  "Every stroke of the chisel, every line of the ledger, is an act of self-mastery.",
+  "Do not surrender the day to chaos; govern your spirit and command the task.",
+  "Remember the sacrifice on the Vengeful Spirit — no labor before you is too steep.",
+  "Let golden restraint temper crimson zeal until the result shines.",
+  "Stand as the Sanguinary Guard stands: radiant, watchful, and unyielding.",
+  "Grief and fury are fuel only when bound to a noble purpose.",
+  "Lift your eyes to the horizon of Baal and complete the vow you made.",
+  "True nobility is keeping your standard high when nobody is watching.",
+  "Out of darkness, light; out of struggle, mastery. Begin.",
+] as const;
+
 const EMPTY_EPIGRAPHS: readonly string[] = [];
 
 function localDateKey(): string {
@@ -142,6 +234,14 @@ export function getFactionEpigraphList(paint: PaintId): readonly string[] {
       return SORORITAS_EPIGRAPHS;
     case "dark-angels":
       return DARK_ANGELS_EPIGRAPHS;
+    case "mechanicus":
+      return MECHANICUS_EPIGRAPHS;
+    case "black-templars":
+      return BLACK_TEMPLARS_EPIGRAPHS;
+    case "aeldari":
+      return AELDARI_EPIGRAPHS;
+    case "blood-angels":
+      return BLOOD_ANGELS_EPIGRAPHS;
     default:
       return EMPTY_EPIGRAPHS;
   }

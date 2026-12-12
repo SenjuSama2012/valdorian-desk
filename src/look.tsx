@@ -61,9 +61,9 @@ export const factionPaints = [
   {
     id: "aeldari",
     label: "Aeldari",
-    gist: "Wraithbone ivory paired with Craftworld sapphire.",
+    gist: "Webway obsidian, curved Craftworld wraithbone, and spiritstone cabochons.",
     flagship: false,
-    fullSkin: false,
+    fullSkin: true,
     swatch: "#3b82f6",
   },
   {
@@ -77,9 +77,9 @@ export const factionPaints = [
   {
     id: "black-templars",
     label: "Black Templars",
-    gist: "Crusade iron black, vow parchment, and heraldic red.",
+    gist: "Eternal Crusade obsidian plate, iron chains, vow parchment, and Maltese seals.",
     flagship: false,
-    fullSkin: false,
+    fullSkin: true,
     swatch: "#9e1b1b",
   },
   {
@@ -93,9 +93,9 @@ export const factionPaints = [
   {
     id: "mechanicus",
     label: "Adeptus Mechanicus",
-    gist: "Mars ochre parchment, forge crimson, and sacred cogs.",
+    gist: "Mars forge-cathedral ochre, cog-tooth brass, and sacred cogitator optics.",
     flagship: false,
-    fullSkin: false,
+    fullSkin: true,
     swatch: "#b91c1c",
   },
   {
@@ -105,6 +105,14 @@ export const factionPaints = [
     flagship: false,
     fullSkin: false,
     swatch: "#c026d3",
+  },
+  {
+    id: "blood-angels",
+    label: "Blood Angels",
+    gist: "Arx Angelicum sanguine velvet, Baalite marble, and Sanguinary gold.",
+    flagship: false,
+    fullSkin: true,
+    swatch: "#991115",
   },
 ] as const satisfies ReadonlyArray<{
   id: FactionPaintId;
@@ -182,7 +190,8 @@ export type FactionPaintId =
   | "mechanicus"
   | "dark-mechanicum"
   | "sororitas"
-  | "dark-angels";
+  | "dark-angels"
+  | "blood-angels";
 
 export type PaintId = QuietPaintId | FactionPaintId;
 
@@ -199,7 +208,8 @@ export type PaletteId =
   | "mechanicus"
   | "dark-mechanicum"
   | "sororitas"
-  | "dark-angels";
+  | "dark-angels"
+  | "blood-angels";
 
 export const PAINT_STORAGE_KEY = "desk-paint";
 export const SKIN_STORAGE_KEY = "desk-skin";
@@ -237,6 +247,7 @@ export function isLivePaint(id: string): id is PaintId {
     case "dark-mechanicum":
     case "sororitas":
     case "dark-angels":
+    case "blood-angels":
       return true;
     default:
       return false;
