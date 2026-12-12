@@ -110,11 +110,34 @@ describe("quickCapture parser & executor", () => {
     expect(calPrefix?.kind).toBe("calendar");
     expect(calPrefix?.title).toBe("Quarterly review");
 
-    // "Sun Tzu" has weekday token "sun" -> detected, title is "Tzu" (CommandPalette ranks after high-score matches)
-    const sunTzu = detectNaturalCalendarIntent("Sun Tzu", friday);
-    expect(sunTzu).not.toBeNull();
-    expect(sunTzu?.title).toBe("Tzu");
-    expect(sunTzu?.time).toBeNull();
+    // Strips dangling trailing preposition ("at") after removing date/time tokens
+    const withPreposition = detectNaturalCalendarIntent("Dentist tomorrow at 2PM", friday);
+    expect(withPreposition).not.toBeNull();
+    expect(withPreposition?.title).toBe("Dentist");
+    expect(withPreposition?.date).toBe("2026-12-12");
+    expect(withPreposition?.time).toBe("14:00");
+
+    // Bare 3-letter weekday abbreviation without time, cal:, or preposition must not false-positive
+    expect(detectNaturalCalendarIntent("Sun Tzu", friday)).toBeNull();
+
+    // Bare 3-letter weekday WITH explicit time, full weekday name, or date preposition still triggers
+    const abbrevWithTime = detectNaturalCalendarIntent("Dentist sun 2pm", friday);
+    expect(abbrevWithTime).not.toBeNull();
+    expect(abbrevWithTime?.title).toBe("Dentist");
+    expect(abbrevWithTime?.date).toBe("2026-12-13");
+    expect(abbrevWithTime?.time).toBe("14:00");
+
+    const fullWeekday = detectNaturalCalendarIntent("Meeting Sunday", friday);
+    expect(fullWeekday).not.toBeNull();
+    expect(fullWeekday?.title).toBe("Meeting");
+    expect(fullWeekday?.date).toBe("2026-12-13");
+    expect(fullWeekday?.time).toBeNull();
+
+    const withOnPreposition = detectNaturalCalendarIntent("Standup on fri", friday);
+    expect(withOnPreposition).not.toBeNull();
+    expect(withOnPreposition?.title).toBe("Standup");
+    expect(withOnPreposition?.date).toBe("2026-12-18");
+    expect(withOnPreposition?.time).toBeNull();
   });
 
   test("previewAdapter updateCalendarEvent clears duration_minutes when durationMinutes is undefined", async () => {

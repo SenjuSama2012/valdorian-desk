@@ -1,20 +1,128 @@
 import { Mic, RefreshCw, Speaker } from "lucide-react";
 import { useMediaStatus } from "./mediaStatus";
 
+function formatAlsaPortLabel(profilePart: string): string {
+  const trimmed = profilePart.trim();
+  if (trimmed.length === 0) {
+    return "";
+  }
+  const lower = trimmed.toLowerCase();
+  if (
+    lower === "analog-stereo" ||
+    lower === "digital-stereo" ||
+    lower === "iec958-stereo" ||
+    lower === "pro-audio" ||
+    lower === "multichannel"
+  ) {
+    return "";
+  }
+  if (lower.startsWith("hdmi")) {
+    return "HDMI";
+  }
+  if (trimmed.includes("__")) {
+    const parts = trimmed.split("__").filter((part) => part.length > 0);
+    const filtered = parts.filter((part, idx) => {
+      const partLower = part.toLowerCase();
+      if (idx === 0 && partLower === "hifi") {
+        return false;
+      }
+      if (idx === parts.length - 1 && (partLower === "sink" || partLower === "source")) {
+        return false;
+      }
+      return true;
+    });
+    if (filtered.length === 0) {
+      return "";
+    }
+    return filtered
+      .map((part) =>
+        part
+          .replace(/[_-]+/g, " ")
+          .replace(/([a-zA-Z])(\d+)\b/g, "$1 $2")
+          .replace(/\s{2,}/g, " ")
+          .trim(),
+      )
+      .filter((part) => part.length > 0)
+      .join(" ");
+  }
+  return trimmed
+    .replace(/[_-]+/g, " ")
+    .replace(/([a-zA-Z])(\d+)\b/g, "$1 $2")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+}
+
+function formatPipeWireAlsaNode(rawNode: string): string | null {
+  const withoutPrefix = rawNode.startsWith("alsa_output.")
+    ? rawNode.slice("alsa_output.".length)
+    : rawNode.startsWith("alsa_input.")
+      ? rawNode.slice("alsa_input.".length)
+      : null;
+  if (withoutPrefix === null) {
+    return null;
+  }
+
+  const dotIdx = withoutPrefix.indexOf(".");
+  const deviceSegment = dotIdx >= 0 ? withoutPrefix.slice(0, dotIdx) : withoutPrefix;
+  const profileSegment = dotIdx >= 0 ? withoutPrefix.slice(dotIdx + 1) : "";
+
+  let deviceName = deviceSegment
+    .replace(/^(?:usb|pci|platform|bluez)[-_]/i, "")
+    .replace(/-\d{2}$/, "");
+  // PipeWire/udev encodes "+" (e.g. "SSL 2+ Mk II") as double underscores ("SSL_2__Mk_II")
+  deviceName = deviceName
+    .replace(/(\d)__/g, "$1+ ")
+    .replace(/_+/g, " ")
+    .replace(/\s{2,}/g, " ")
+    .trim();
+
+  const portLabel = formatAlsaPortLabel(profileSegment);
+  if (deviceName.length === 0) {
+    return portLabel.length > 0 ? portLabel : null;
+  }
+  return portLabel.length > 0 ? `${deviceName} — ${portLabel}` : deviceName;
+}
+
 export function formatAudioDeviceLabel(raw: string): string {
   const trimmed = raw.trim();
   if (trimmed.length === 0) {
     return "";
   }
-  const cleaned = trimmed
-    .replace(/\bEasy Effects Sink\b/gi, "EasyEffects")
+  const isDefaultMarker = trimmed.startsWith("* ");
+  const withoutMarker = isDefaultMarker ? trimmed.slice(2).trim() : trimmed;
+  if (withoutMarker.length === 0) {
+    return trimmed;
+  }
+
+  if (/^(?:easyeffects_sink|easy\s*effects\s*sink)$/i.test(withoutMarker)) {
+    return "EasyEffects Sink";
+  }
+
+  const alsaFormatted = formatPipeWireAlsaNode(withoutMarker);
+  if (alsaFormatted !== null && alsaFormatted.length > 0) {
+    return alsaFormatted;
+  }
+
+  const nvidiaHdmiMatch =
+    /^(?:GA|AD|TU|GP|GM|GB)\d+\s+High Definition Audio Controller\b.*?\bHDMI\b(?:\))?\s*(?:\[([^\]]+)\])?/i.exec(
+      withoutMarker,
+    );
+  if (nvidiaHdmiMatch) {
+    const monitorTag = nvidiaHdmiMatch[1]?.trim() ?? "";
+    return monitorTag.length > 0 ? `NVIDIA HDMI (${monitorTag})` : "NVIDIA HDMI";
+  }
+
+  const cleaned = withoutMarker
+    .replace(/\bEasy Effects Sink\b/gi, "EasyEffects Sink")
+    .replace(/\bHigh Definition Audio Controller\b/gi, "")
     .replace(/\s*\bDigital Stereo \(IEC958\)\s*$/i, "")
+    .replace(/\s*\bDigital Stereo\b/gi, "")
     .replace(/\s*\bAnalog Stereo\s*$/i, "")
     .replace(/\s*\bPro Audio\s*$/i, "")
     .replace(/\s*\bMultichannel\s*$/i, "")
     .replace(/\s{2,}/g, " ")
     .trim();
-  return cleaned.length > 0 ? cleaned : trimmed;
+  return cleaned.length > 0 ? cleaned : withoutMarker;
 }
 
 export type AudioDevicePickerProps = {

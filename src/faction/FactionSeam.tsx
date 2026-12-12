@@ -1,8 +1,8 @@
-import type { ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import type { CoatSeat } from "@/coats";
 import type { PaintId } from "@/look";
-import { getDailyFactionEpigraph } from "./epigraphs";
+import { getFactionEpigraphList, getRotatedFactionEpigraph } from "./epigraphs";
 import { CustodesCrest, CustodesMastheadWing } from "./packs/custodes";
 import { getFactionManifest, hasFactionSkin } from "./registry";
 
@@ -279,7 +279,7 @@ export function FactionWatermark({
 }
 
 /**
- * Deterministic daily lore-grounded faction epigraph (#97).
+ * Deterministic daily lore-grounded faction epigraph (#97) with on-demand decree cycling.
  */
 export function FactionEpigraph({
   paint,
@@ -290,15 +290,49 @@ export function FactionEpigraph({
   dateKey?: string;
   className?: string;
 }) {
-  const epigraph = getDailyFactionEpigraph(paint, dateKey);
+  const [rotation, setRotation] = useState<{ paint: PaintId; offset: number }>({
+    paint,
+    offset: 0,
+  });
+  const activeOffset = rotation.paint === paint ? rotation.offset : 0;
+  const epigraph = getRotatedFactionEpigraph(paint, activeOffset, dateKey);
   if (!epigraph) {
     return null;
   }
+  const total = getFactionEpigraphList(paint).length;
+  const handleNext = () => {
+    setRotation((prev) => ({
+      paint,
+      offset: prev.paint === paint ? (prev.offset + 1) % Math.max(total, 1) : 1,
+    }));
+  };
   return (
-    <p
-      className={`text-xs italic tracking-wide text-[var(--desk-ink-soft)] ${className}`}
+    <div
+      className={`group/epigraph inline-flex items-baseline gap-1.5 text-xs italic tracking-wide text-[var(--desk-ink-soft)] ${className}`}
     >
-      &ldquo;{epigraph}&rdquo;
-    </p>
+      <p className="m-0">&ldquo;{epigraph}&rdquo;</p>
+      <button
+        type="button"
+        onClick={handleNext}
+        aria-label="Next faction decree"
+        title="Next faction decree"
+        className="inline-flex h-4 w-4 shrink-0 translate-y-[1px] items-center justify-center rounded-sm text-[var(--desk-ornament,var(--desk-ink-soft))] opacity-55 transition-opacity hover:opacity-100 focus-visible:opacity-100"
+      >
+        <svg
+          className="h-3 w-3"
+          viewBox="0 0 16 16"
+          fill="none"
+          aria-hidden="true"
+        >
+          <path
+            d="M13.5 8a5.5 5.5 0 1 1-1.42-3.68M13.5 3v2.75H10.75"
+            stroke="currentColor"
+            strokeWidth="1.5"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </button>
+    </div>
   );
 }

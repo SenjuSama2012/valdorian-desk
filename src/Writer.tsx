@@ -758,7 +758,7 @@ export function Writer() {
 
       <LyceumModals
         desk={desk}
-        custodes={custodes}
+        factionSkin={custodes}
         drafts={drafts}
         vaults={vaults}
         vaultFiles={vaultFiles}

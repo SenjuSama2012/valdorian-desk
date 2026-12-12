@@ -105,26 +105,59 @@ function parseTimeToken(token: string): string | null {
   return null;
 }
 
-export function parseQuickCapture(rawInput: string, now: Date = new Date()): ParsedQuickCapture {
+const BARE_WEEKDAY_ABBREVS: ReadonlySet<string> = new Set([
+  "sun",
+  "mon",
+  "tue",
+  "wed",
+  "thu",
+  "fri",
+  "sat",
+]);
+
+const DATE_PREPOSITIONS: ReadonlySet<string> = new Set(["on", "next", "this"]);
+const TRAILING_PREPOSITIONS: ReadonlySet<string> = new Set(["at", "on", "for"]);
+
+type DateMatchSource = "today" | "tomorrow" | "iso" | "weekday-full" | "weekday-abbrev" | null;
+
+type DetailedQuickCapture = {
+  parsed: ParsedQuickCapture;
+  hasExplicitCalPrefix: boolean;
+  dateSource: DateMatchSource;
+  dateHadPreposition: boolean;
+};
+
+function parseQuickCaptureDetailed(
+  rawInput: string,
+  now: Date = new Date(),
+): DetailedQuickCapture {
   let working = rawInput.trim();
   if (working.startsWith("+")) {
     working = working.slice(1).trim();
   }
 
   let kind: QuickCaptureDestinationKind = "card";
+  let hasExplicitCalPrefix = false;
   if (/^cal:\s*/i.test(working)) {
     kind = "calendar";
+    hasExplicitCalPrefix = true;
     working = working.replace(/^cal:\s*/i, "").trim();
   }
 
   const tokens = working.length > 0 ? working.split(/\s+/) : [];
   const titleTokens: string[] = [];
   let date: string | null = null;
+  let dateSource: DateMatchSource = null;
+  let dateHadPreposition = false;
   let time: string | null = null;
   let priority: 1 | 2 | 3 | null = null;
   let assignee: string | null = null;
 
-  for (const token of tokens) {
+  for (let i = 0; i < tokens.length; i += 1) {
+    const token = tokens[i];
+    if (!token) {
+      continue;
+    }
     const lower = token.toLowerCase();
 
     if (priority === null && (lower === "#p1" || lower === "#p2" || lower === "#p3")) {
@@ -140,22 +173,35 @@ export function parseQuickCapture(rawInput: string, now: Date = new Date()): Par
     if (date === null) {
       if (lower === "today") {
         date = formatLocalIsoDate(now);
+        dateSource = "today";
         continue;
       }
       if (lower === "tomorrow") {
         date = formatLocalIsoDate(addLocalDays(now, 1));
+        dateSource = "tomorrow";
         continue;
       }
       if (isValidIsoDate(token)) {
         date = token;
+        dateSource = "iso";
         continue;
       }
       const weekday = WEEKDAY_INDEX.get(lower);
       if (weekday !== undefined) {
+        const prevToken = i > 0 ? (tokens[i - 1] ?? "").toLowerCase() : "";
+        dateHadPreposition = DATE_PREPOSITIONS.has(prevToken);
+        if (
+          dateHadPreposition &&
+          titleTokens.length > 0 &&
+          (titleTokens[titleTokens.length - 1] ?? "").toLowerCase() === prevToken
+        ) {
+          titleTokens.pop();
+        }
         const currentDow = now.getDay();
         const delta = (weekday - currentDow + 7) % 7;
         const offset = delta === 0 ? 7 : delta;
         date = formatLocalIsoDate(addLocalDays(now, offset));
+        dateSource = BARE_WEEKDAY_ABBREVS.has(lower) ? "weekday-abbrev" : "weekday-full";
         continue;
       }
     }
@@ -171,19 +217,38 @@ export function parseQuickCapture(rawInput: string, now: Date = new Date()): Par
     titleTokens.push(token);
   }
 
+  // Strip dangling trailing prepositions ("at", "on", "for") left behind after removing date/time tokens
+  if (date !== null || time !== null) {
+    while (
+      titleTokens.length > 0 &&
+      TRAILING_PREPOSITIONS.has((titleTokens[titleTokens.length - 1] ?? "").toLowerCase())
+    ) {
+      titleTokens.pop();
+    }
+  }
+
   // Time-only defaults date to today
   if (time !== null && date === null) {
     date = formatLocalIsoDate(now);
   }
 
   return {
-    kind,
-    title: titleTokens.join(" ").trim(),
-    date,
-    time,
-    priority,
-    assignee,
+    parsed: {
+      kind,
+      title: titleTokens.join(" ").trim(),
+      date,
+      time,
+      priority,
+      assignee,
+    },
+    hasExplicitCalPrefix,
+    dateSource,
+    dateHadPreposition,
   };
+}
+
+export function parseQuickCapture(rawInput: string, now: Date = new Date()): ParsedQuickCapture {
+  return parseQuickCaptureDetailed(rawInput, now).parsed;
 }
 
 export function detectNaturalCalendarIntent(
@@ -199,10 +264,21 @@ export function detectNaturalCalendarIntent(
   ) {
     return null;
   }
-  const parsed = parseQuickCapture(trimmed, now);
+  const { parsed, hasExplicitCalPrefix, dateSource, dateHadPreposition } =
+    parseQuickCaptureDetailed(trimmed, now);
   const hasCalendarSignal =
-    parsed.date !== null || parsed.time !== null || /^cal:\s*/i.test(trimmed);
+    parsed.date !== null || parsed.time !== null || hasExplicitCalPrefix;
   if (!hasCalendarSignal || parsed.title.length === 0) {
+    return null;
+  }
+  // Avoid false positives like "Sun Tzu" where a bare 3-letter weekday abbreviation
+  // appears without a time token, without `cal:`, and without a date preposition.
+  if (
+    dateSource === "weekday-abbrev" &&
+    parsed.time === null &&
+    !hasExplicitCalPrefix &&
+    !dateHadPreposition
+  ) {
     return null;
   }
   return parsed;
