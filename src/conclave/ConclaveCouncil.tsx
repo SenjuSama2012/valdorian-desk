@@ -16,7 +16,7 @@ import { useDeskToast } from "@/components/ui/toast";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { wrapFencedBlock } from "@/desk/promptFence";
 import { errorMessage, useDesk, type AgentStreamPayload, type AgentSummary } from "@/desk";
-import { isCustodesSkin } from "@/faction/FactionSeam";
+import { FactionCorners, FactionDivider, hasFactionSkin } from "@/faction/FactionSeam";
 import type { PaintId } from "@/look";
 import { ChatMessageBody } from "./ChatMessageBody";
 import {
@@ -600,13 +600,22 @@ export function ConclaveCouncil({
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 space-y-4">
       {/* Seat Configuration Bar */}
-      <div className="rounded-[var(--desk-radius)] border border-border bg-card/80 p-3.5 space-y-3">
+      <div
+        className={`relative rounded-[var(--desk-radius)] border border-border bg-card/80 p-3.5 space-y-3 ${
+          hasFactionSkin(paint) ? "faction-framed" : ""
+        }`}
+      >
+        <FactionCorners paint={paint} />
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Scale size={14} className="text-primary" aria-hidden="true" />
+            <Scale
+              size={14}
+              className={hasFactionSkin(paint) ? "text-[var(--desk-ornament)]" : "text-primary"}
+              aria-hidden="true"
+            />
             <h2
               className={`text-xs font-semibold text-foreground ${
-                isCustodesSkin(paint) ? "custodes-masthead" : ""
+                hasFactionSkin(paint) ? "faction-masthead" : ""
               }`}
             >
               Council Seats ({seats.length}/3)
@@ -883,7 +892,9 @@ export function ConclaveCouncil({
             <section
               key={seat.id}
               aria-label={`Council seat ${idx + 1}: ${agent?.name ?? "Agent"}`}
-              className="flex min-h-[240px] flex-col rounded-[var(--desk-radius)] border border-border bg-card/90"
+              className={`relative flex min-h-[240px] flex-col rounded-[var(--desk-radius)] border border-border bg-card/90 ${
+                hasFactionSkin(paint) ? "faction-framed" : ""
+              }`}
             >
               <header className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
                 <div className="min-w-0">
@@ -944,15 +955,30 @@ export function ConclaveCouncil({
         })}
       </div>
 
+      <FactionDivider paint={paint} />
+
       {/* Synthesis Verdict & Promotion Bar */}
       <section
         aria-label="Synthesized Verdict"
-        className="rounded-[var(--desk-radius)] border border-border bg-card p-3.5 space-y-3"
+        className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-3.5 space-y-3 ${
+          hasFactionSkin(paint) ? "faction-framed" : ""
+        }`}
       >
+        <FactionCorners paint={paint} />
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
-            <Sparkles size={14} className="text-primary" aria-hidden="true" />
-            <h3 className="text-xs font-semibold text-foreground">Synthesized Verdict</h3>
+            <Sparkles
+              size={14}
+              className={hasFactionSkin(paint) ? "text-[var(--desk-ornament)]" : "text-primary"}
+              aria-hidden="true"
+            />
+            <h3
+              className={`text-xs font-semibold text-foreground ${
+                hasFactionSkin(paint) ? "faction-masthead" : ""
+              }`}
+            >
+              Synthesized Verdict
+            </h3>
             {verdict.elapsedMs > 0 ? (
               <span className="font-mono text-[10px] text-muted-foreground">
                 {formatElapsed(verdict.elapsedMs)} · {verdict.promptTokens}↑ /{" "}

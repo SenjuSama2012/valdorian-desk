@@ -28,7 +28,7 @@ import { useOpenAgentDrawer } from "./conclave/deskScope";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { FactionCorners, isCustodesSkin } from "./faction/FactionSeam";
+import { FactionCorners, hasFactionSkin } from "./faction/FactionSeam";
 import { useLook, wornName } from "./look";
 import { ChatMessageBody } from "./conclave/ChatMessageBody";
 import { ConclaveCouncil } from "./conclave/ConclaveCouncil";
@@ -990,7 +990,7 @@ export function ChatRoom() {
             <div className="flex items-center justify-between gap-2 border-b border-border bg-card/90 px-3 py-2.5">
               <span
                 className={`text-xs font-semibold tracking-tight text-foreground ${
-                  isCustodesSkin(paint) ? "custodes-masthead" : ""
+                  hasFactionSkin(paint) ? "faction-masthead" : ""
                 }`}
               >
                 {wornName("Chat", "chat", paint)}
@@ -1343,7 +1343,7 @@ export function ChatRoom() {
               <div className="min-w-0">
                 <h1
                   className={`flex items-center gap-2 truncate text-sm font-semibold text-foreground ${
-                    isCustodesSkin(paint) ? "custodes-masthead" : ""
+                    hasFactionSkin(paint) ? "faction-masthead" : ""
                   }`}
                 >
                   {selectedAgent ? (
@@ -1602,7 +1602,7 @@ export function ChatRoom() {
           <aside
             className={`relative flex shrink-0 flex-col overflow-hidden border-l border-border bg-card ${
               inspectorTab === "preview" ? "w-[420px]" : "w-72"
-            } ${isCustodesSkin(paint) ? "custodes-framed" : ""}`}
+            } ${hasFactionSkin(paint) ? "faction-framed" : ""}`}
           >
             <FactionCorners paint={paint} />
             <header className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">

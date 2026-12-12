@@ -35,7 +35,17 @@ Apply the **deletion test** to anything you suspect is shallow: would deleting i
 
 ### 2. Present candidates as an HTML report
 
-Write a self-contained HTML file to the OS temp directory so nothing lands in the repo. Resolve the temp dir from `$TMPDIR`, falling back to `/tmp` (or `%TEMP%` on Windows), and write to `<tmpdir>/architecture-review-<timestamp>.html` so each run gets a fresh file. Open it for the user (`xdg-open <path>` on Linux, `open <path>` on macOS, `start <path>` on Windows) and tell them the absolute path.
+Write a self-contained HTML file to the OS temp directory so nothing lands in the repo. Resolve the temp dir from `$TMPDIR`, falling back to `/tmp` (or `%TEMP%` on Windows), and write to `<tmpdir>/architecture-review-<timestamp>.html` so each run gets a fresh file.
+
+Launch the hardened single-file loopback preview server in the background and read its `ready` NDJSON URL (`http://127.0.0.1:<port>/`):
+
+```sh
+node skills/improve-codebase-architecture/preview.mjs --file <tmpdir>/architecture-review-<timestamp>.html
+```
+
+**Browser opening priority:**
+1. If the host harness provides a built-in browser tool or subagent (e.g., Antigravity's `browser` subagent or IDE preview), open `http://127.0.0.1:<port>/` directly in the harness browser so the rendered HTML report opens automatically (instead of a raw file link that opens as HTML source).
+2. Otherwise, attempt to open `http://127.0.0.1:<port>/` with the OS launcher (`xdg-open <url>` on Linux, `open <url>` on macOS, `start <url>` on Windows) and print both the clickable loopback URL and the local HTML file path in chat.
 
 The report uses **Tailwind via CDN** for layout and styling, and **Mermaid via CDN** for diagrams where a graph/flow/sequence reliably communicates the structure. Mix Mermaid with hand-crafted CSS/SVG visuals: use Mermaid when relationships are graph-shaped (call graphs, dependencies, sequences), and hand-built divs/SVG when you want something more editorial (mass diagrams, cross-sections, collapse animations). Each candidate gets a **before/after visualisation**. Be visual.
 

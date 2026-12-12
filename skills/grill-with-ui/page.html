@@ -958,7 +958,7 @@
   function requestSessionToken() {
     if (authPrompted) return;
     authPrompted = true;
-    var entered = window.prompt("Enter Grill session token (run: node skills/grill-with-ui/server.mjs token --session <dir>):");
+    var entered = window.prompt("Enter Grill session token (run: node skills/grill-with-ui/server.mjs token --session <dir> --copy):");
     if (entered && entered.trim()) {
       try { sessionStorage.setItem(tokenStorageKey, entered.trim()); } catch (e) {}
       authPrompted = false;

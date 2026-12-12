@@ -20,13 +20,22 @@ Prints JSON: `{ "session": "<dir>", "id": "...", "topic": "..." }`.
 ## 2. Serve & Listen (Two Modes)
 
 ### Mode A — Wait Mode (Recommended Default · Works in Every Harness)
-Start `serve` in the **background** (it prints `{"type":"ready","url":"http://127.0.0.1:<port>/",...}`), give the user the URL, publish Round 1 with `patch`, then block on `wait`:
+Start `serve` in the **background** (it prints `{"type":"ready","url":"http://127.0.0.1:<port>/",...}`), give the user the URL **and immediately print the `--copy` unlock-key command right below it in chat** (never paste the raw secret into chat or append it to the URL), publish Round 1 with `patch`, then block on `wait`:
 
 ```sh
 node skills/grill-with-ui/server.mjs serve --session <dir> &
 node skills/grill-with-ui/server.mjs patch --session <dir> < round1.json
 node skills/grill-with-ui/server.mjs wait --session <dir> --timeout 600
 ```
+
+**Mandatory Unlock Key Handoff (Non-Negotiable):** Whenever **any** `grill-with-ui` browser session is opened or resumed, print this copy-pasteable code block in chat right below `http://127.0.0.1:<port>/` and direct the user to run it in their terminal (or open the harness terminal pane where supported):
+
+```sh
+node skills/grill-with-ui/server.mjs token --session <dir> --copy
+```
+
+* `--copy` copies the session secret straight to the OS clipboard (`wl-copy`, `xclip`, `xsel`, `pbcopy`, or `clip`) without echoing the secret to stdout or stderr, and prints: `Session key copied to your clipboard — paste it into the Card UI in your browser.`
+* Without `--copy`, `token --session <dir>` prints the raw token (preserved for scripts and headless environments).
 
 * `wait` exits `0` and prints every unhandled `send` event as NDJSON once the user clicks **Send to agent**.
 * If `--timeout` seconds elapse (default `600`, overridable via `GRILL_WAIT_TIMEOUT`), `wait` prints `{"type":"timeout",...}` and exits `124`.
@@ -126,6 +135,8 @@ After processing Send `seq: N`, include `"agent": { "handled": N, "status": "wai
 * **List sessions (for resume):** `node skills/grill-with-ui/server.mjs list`
 * **Inspect unhandled Sends:** `node skills/grill-with-ui/server.mjs pending --session <dir>`
 * **Get live URL (verifies PID liveness):** `node skills/grill-with-ui/server.mjs url --session <dir>`
+* **Copy session unlock key to clipboard (preferred):** `node skills/grill-with-ui/server.mjs token --session <dir> --copy`
+* **Print raw session unlock key (headless/scripts):** `node skills/grill-with-ui/server.mjs token --session <dir>`
 
 ## 6. Chat Parity Rule
 

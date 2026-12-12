@@ -11,7 +11,7 @@ Use this skill for any TypeScript edit, review, or refactor.
 
 For any TypeScript file, read [typescript/idiomatic-typescript.md](typescript/idiomatic-typescript.md) first. That file is the core style guide. Do not paste it into the prompt.
 
-For a specific rule, open only the matching files the change needs, directly under [typescript/rules/](typescript/rules/). The file name is the index: `ban-` banned forms, `unknown-` the unknown boundary, `narrow-` runtime narrowing, `assert-` assertion limits, `strict-` strictNullChecks and noImplicitAny. Do not list the directory. Do not open [typescript/restricted/](typescript/restricted/) as part of that lookup. The core guide's lookup means this same lookup.
+For a specific rule, open only the matching files the change needs, directly under [typescript/rules/](typescript/rules/). The file name is the index: `ban-` banned forms, `unknown-` the unknown boundary, `narrow-` runtime narrowing (including `narrow-tristate-tagged-union.md` for explicit `keep`/`clear`/`set` patch unions and `narrow-prototype-safe-lookup.md` for `Map`/`Object.create(null)` + capped `localStorage` maps), `wire-` cross-language wire contracts (`wire-casing-parity.md` for `snake_case`/`camelCase` DTO parity tests), `assert-` assertion limits, `strict-` strictNullChecks and noImplicitAny. Do not list the directory. Do not open [typescript/restricted/](typescript/restricted/) as part of that lookup. The core guide's lookup means this same lookup.
 
 When the core guide and a rule file disagree, the core guide wins. The ban below wins over both.
 

@@ -22,11 +22,43 @@
             document.documentElement.setAttribute("data-text", text);
           }
           var paint = localStorage.getItem("desk-paint") || "neutral";
-          var validPaints = ["neutral", "study", "midnight", "emerald", "amber", "custodes", "iron-hands", "necrons", "aeldari", "drukhari", "black-templars", "world-eaters", "mechanicus", "dark-mechanicum"];
+          var validPaints = ["neutral", "study", "midnight", "emerald", "amber", "custodes", "iron-hands", "necrons", "aeldari", "drukhari", "black-templars", "world-eaters", "mechanicus", "dark-mechanicum", "sororitas", "dark-angels"];
           if (validPaints.indexOf(paint) === -1) {
             paint = "neutral";
           }
           document.documentElement.setAttribute("data-paint", paint);
+          var flagshipSubs = {
+            custodes: ["shadowkeepers", "aquilan-shield", "solar-watch", "dread-host"],
+            necrons: ["szarekhan", "sautekh", "novokh", "nephrekh"],
+            sororitas: ["martyred-lady", "bloody-rose", "sacred-rose", "valorous-heart"],
+            "dark-angels": ["greenwing", "deathwing", "ravenwing", "inner-circle"]
+          };
+          if (Object.prototype.hasOwnProperty.call(flagshipSubs, paint)) {
+            document.documentElement.setAttribute("data-faction-skin", "true");
+            var allowed = flagshipSubs[paint];
+            var sub = allowed[0];
+            var rawSubs = localStorage.getItem("desk-subfactions");
+            if (rawSubs !== null) {
+              try {
+                var parsedSubs = JSON.parse(rawSubs);
+                if (parsedSubs && typeof parsedSubs === "object" && !Array.isArray(parsedSubs) && Object.prototype.hasOwnProperty.call(parsedSubs, paint)) {
+                  var candidate = parsedSubs[paint];
+                  if (typeof candidate === "string" && allowed.indexOf(candidate) !== -1) {
+                    sub = candidate;
+                  }
+                }
+              } catch (e) {}
+            } else if (paint === "custodes") {
+              var legacyHost = localStorage.getItem("desk-host");
+              if (typeof legacyHost === "string" && allowed.indexOf(legacyHost) !== -1) {
+                sub = legacyHost;
+              }
+            }
+            document.documentElement.setAttribute("data-subfaction", sub);
+            if (paint === "custodes") {
+              document.documentElement.setAttribute("data-host", sub);
+            }
+          }
           var skin = localStorage.getItem("desk-skin") || "command-studio";
           if (skin !== "command-studio" && skin !== "atelier" && skin !== "monolith") {
             skin = "command-studio";

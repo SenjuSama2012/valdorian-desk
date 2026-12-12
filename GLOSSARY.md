@@ -228,3 +228,21 @@ A paint, id mechanicus. Home Forge, Focus Rite, Boards Synod, Lyceum Schema, Lib
 
 **Dark Mechanicum**:
 A paint, id dark-mechanicum. Home Schism, Focus Warp, Boards Coven, Lyceum Heretek, Library Blight, Chat Scrapcode, Calendar Unmaking. Scrapcode is their corrupted signal. Unmaking is their opposite of a litany.
+
+**Adeptus Sororitas**:
+A flagship faction skin, id `sororitas`. Home Sanctum, Focus Oratory, Boards Preceptory, Lyceum Missal, Library Canonry, Chat Chantry, Calendar Matins. Four Orders Militant (`martyred-lady`, `bloody-rose`, `sacred-rose`, `valorous-heart`).
+
+**Dark Angels**:
+A flagship faction skin, id `dark-angels`. Home The Rock, Focus Watch, Boards Hexagram, Lyceum Chronicle, Library Librarius, Chat Cloister, Calendar Reckoning. Four Wings (`greenwing`, `deathwing`, `ravenwing`, `inner-circle`).
+
+**Faction Skin Manifest**:
+The declarative TypeScript descriptor (`src/faction/registry.ts`) bundling a flagship faction's room coats, four sub-factions, structural geometry, motion profile, inline SVG crest/icons/corners/dividers/watermarks, curated daily epigraphs, and Light/Dark WebP backdrop asset references.
+_Avoid_: theme config, custodes flags
+
+**Sub-Faction**:
+The per-faction variant persisted in `localStorage` (`desk-subfactions`, migrating legacy `desk-host`) and applied to `<html>` via `data-subfaction` (Shield Host for Custodes, Dynasty for Necrons, Order Militant for Sororitas, Wing for Dark Angels).
+_Avoid_: host only
+
+**Purity Seal / Faction Bookmark**:
+The compact heraldic seal and corner ribbon/glyph bookmark rendered on high-priority (`P1`–`P9`) or pinned cards across flagship faction skins without obscuring card titles or changing column density.
+_Avoid_: card sticker

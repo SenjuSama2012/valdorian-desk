@@ -1,5 +1,10 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { coatFor, type CoatSeat } from "./coats";
+import {
+  FACTION_SKIN_MANIFESTS,
+  getFactionManifest,
+  resolveSubFaction,
+} from "./faction/registry";
 
 export const quietPaintIds = ["quiet", "neutral", "study", "midnight", "emerald", "amber"] as const;
 export type QuietPaintId = (typeof quietPaintIds)[number];
@@ -18,27 +23,47 @@ export const factionPaints = [
     label: "Adeptus Custodes",
     gist: "Flagship — Retributor gold, parchment, obsidian, and Mephiston crimson.",
     flagship: true,
+    fullSkin: true,
     swatch: "#c89b3c",
+  },
+  {
+    id: "necrons",
+    label: "Necrons",
+    gist: "Living metal obsidian, octagonal chamfers, and blazing gauss emerald.",
+    flagship: false,
+    fullSkin: true,
+    swatch: "#2bd97c",
+  },
+  {
+    id: "sororitas",
+    label: "Adeptus Sororitas",
+    gist: "Cathedrum obsidian, gothic lancet frames, stained rose, and Leadbelcher tracery.",
+    flagship: false,
+    fullSkin: true,
+    swatch: "#991115",
+  },
+  {
+    id: "dark-angels",
+    label: "Dark Angels",
+    gist: "The Rock Caliban pine, carved ashlar stonework, and Deathwing bone vellum.",
+    flagship: false,
+    fullSkin: true,
+    swatch: "#00401e",
   },
   {
     id: "iron-hands",
     label: "Iron Hands",
     gist: "Forged Medusa steel, gunmetal slate, and cold iron discipline.",
     flagship: false,
+    fullSkin: false,
     swatch: "#64748b",
-  },
-  {
-    id: "necrons",
-    label: "Necrons",
-    gist: "Living metal obsidian accented with gauss emerald.",
-    flagship: false,
-    swatch: "#2bd97c",
   },
   {
     id: "aeldari",
     label: "Aeldari",
     gist: "Wraithbone ivory paired with Craftworld sapphire.",
     flagship: false,
+    fullSkin: false,
     swatch: "#3b82f6",
   },
   {
@@ -46,6 +71,7 @@ export const factionPaints = [
     label: "Drukhari",
     gist: "Commorragh obsidian, Kabal amethyst, and venom highlights.",
     flagship: false,
+    fullSkin: false,
     swatch: "#a855f7",
   },
   {
@@ -53,6 +79,7 @@ export const factionPaints = [
     label: "Black Templars",
     gist: "Crusade iron black, vow parchment, and heraldic red.",
     flagship: false,
+    fullSkin: false,
     swatch: "#9e1b1b",
   },
   {
@@ -60,6 +87,7 @@ export const factionPaints = [
     label: "World Eaters",
     gist: "Brass, warhost crimson, and pre-heresy ivory.",
     flagship: false,
+    fullSkin: false,
     swatch: "#dc2626",
   },
   {
@@ -67,6 +95,7 @@ export const factionPaints = [
     label: "Adeptus Mechanicus",
     gist: "Mars ochre parchment, forge crimson, and sacred cogs.",
     flagship: false,
+    fullSkin: false,
     swatch: "#b91c1c",
   },
   {
@@ -74,6 +103,7 @@ export const factionPaints = [
     label: "Dark Mechanicum",
     gist: "Schism void, warp magenta, and scrapcode copper.",
     flagship: false,
+    fullSkin: false,
     swatch: "#c026d3",
   },
 ] as const satisfies ReadonlyArray<{
@@ -81,6 +111,7 @@ export const factionPaints = [
   label: string;
   gist: string;
   flagship: boolean;
+  fullSkin: boolean;
   swatch: string;
 }>;
 
@@ -149,7 +180,9 @@ export type FactionPaintId =
   | "black-templars"
   | "world-eaters"
   | "mechanicus"
-  | "dark-mechanicum";
+  | "dark-mechanicum"
+  | "sororitas"
+  | "dark-angels";
 
 export type PaintId = QuietPaintId | FactionPaintId;
 
@@ -164,11 +197,15 @@ export type PaletteId =
   | "black-templars"
   | "world-eaters"
   | "mechanicus"
-  | "dark-mechanicum";
+  | "dark-mechanicum"
+  | "sororitas"
+  | "dark-angels";
 
 export const PAINT_STORAGE_KEY = "desk-paint";
 export const SKIN_STORAGE_KEY = "desk-skin";
 export const HOST_STORAGE_KEY = "desk-host";
+export const SUBFACTION_STORAGE_KEY = "desk-subfactions";
+export const EPIGRAPH_STORAGE_KEY = "desk-faction-epigraph";
 
 export function isQuietPaint(paint: PaintId): paint is QuietPaintId {
   return (
@@ -198,6 +235,8 @@ export function isLivePaint(id: string): id is PaintId {
     case "world-eaters":
     case "mechanicus":
     case "dark-mechanicum":
+    case "sororitas":
+    case "dark-angels":
       return true;
     default:
       return false;
@@ -232,13 +271,70 @@ export function normalizeStoredHost(raw: string | null): HostId {
   return raw && isHostId(raw) ? raw : "shadowkeepers";
 }
 
+export function normalizeStoredShowEpigraph(raw: string | null): boolean {
+  return raw === "false" ? false : true;
+}
+
+/**
+ * Prototype-safe deserialization of `desk-subfactions` from localStorage.
+ * Rejects arrays and non-plain objects, iterates own enumerable entries, requires string values,
+ * and copies only allowlisted (factionId, subFactionId) entries matching FACTION_SKIN_MANIFESTS.
+ * When `raw` is null (key absent), migrates valid legacy `desk-host` into `"custodes"`.
+ */
+export function parseStoredSubFactions(
+  raw: string | null,
+  legacyHostRaw?: string | null,
+): Map<FactionPaintId, string> {
+  const result = new Map<FactionPaintId, string>();
+  if (raw !== null) {
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (typeof parsed === "object" && parsed !== null && !Array.isArray(parsed)) {
+        for (const [key, val] of Object.entries(parsed)) {
+          if (typeof val !== "string") {
+            continue;
+          }
+          for (const [manifestId, manifest] of FACTION_SKIN_MANIFESTS) {
+            if (manifestId === key && manifest.subFactions.some((sf) => sf.id === val)) {
+              result.set(manifestId, val);
+              break;
+            }
+          }
+        }
+      }
+    } catch {
+      // ignore malformed JSON
+    }
+    return result;
+  }
+  if (typeof legacyHostRaw === "string" && isHostId(legacyHostRaw)) {
+    result.set("custodes", legacyHostRaw);
+  }
+  return result;
+}
+
+function serializeSubFactions(map: ReadonlyMap<FactionPaintId, string>): string {
+  const out: Record<string, string> = {};
+  for (const [factionId, subId] of map) {
+    const manifest = FACTION_SKIN_MANIFESTS.get(factionId);
+    if (manifest && manifest.subFactions.some((sf) => sf.id === subId)) {
+      out[factionId] = subId;
+    }
+  }
+  return JSON.stringify(out);
+}
+
 type Look = {
   paint: PaintId;
   skin: SkinId;
   host: HostId;
+  subFaction: string | null;
+  showEpigraph: boolean;
   setPaint: (paint: PaintId) => void;
   setSkin: (skin: SkinId) => void;
   setHost: (host: HostId) => void;
+  setSubFaction: (id: string) => void;
+  setShowEpigraph: (show: boolean) => void;
 };
 
 const LookContext = createContext<Look | null>(null);
@@ -258,25 +354,52 @@ export function LookProvider({ children }: { children: ReactNode }) {
       return "command-studio";
     }
   });
-  const [host, setHostState] = useState<HostId>(() => {
+  const [subFactions, setSubFactionsState] = useState<Map<FactionPaintId, string>>(() => {
     try {
-      return normalizeStoredHost(localStorage.getItem(HOST_STORAGE_KEY));
+      return parseStoredSubFactions(
+        localStorage.getItem(SUBFACTION_STORAGE_KEY),
+        localStorage.getItem(HOST_STORAGE_KEY),
+      );
     } catch {
-      return "shadowkeepers";
+      return new Map<FactionPaintId, string>();
+    }
+  });
+  const [showEpigraph, setShowEpigraphState] = useState<boolean>(() => {
+    try {
+      return normalizeStoredShowEpigraph(localStorage.getItem(EPIGRAPH_STORAGE_KEY));
+    } catch {
+      return true;
     }
   });
 
+  const activePaint: PaintId = paint === "quiet" ? "neutral" : paint;
+  const activeManifest = getFactionManifest(activePaint);
+  const subFaction = activeManifest
+    ? resolveSubFaction(activePaint, subFactions.get(activeManifest.id))
+    : null;
+
+  const savedCustodes = subFactions.get("custodes");
+  const host: HostId =
+    savedCustodes && isHostId(savedCustodes) ? savedCustodes : "shadowkeepers";
+
   useEffect(() => {
     const root = document.documentElement;
-    const activePaint = paint === "quiet" ? "neutral" : paint;
     root.setAttribute("data-paint", activePaint);
     root.setAttribute("data-skin", skin);
-    if (activePaint === "custodes") {
-      root.setAttribute("data-host", host);
+    if (activeManifest && subFaction) {
+      root.dataset.factionSkin = "true";
+      root.dataset.subfaction = subFaction;
+      if (activePaint === "custodes") {
+        root.dataset.host = subFaction;
+      } else {
+        delete root.dataset.host;
+      }
     } else {
-      root.removeAttribute("data-host");
+      delete root.dataset.factionSkin;
+      delete root.dataset.subfaction;
+      delete root.dataset.host;
     }
-  }, [paint, skin, host]);
+  }, [activePaint, activeManifest, skin, subFaction]);
 
   function setPaint(next: PaintId) {
     const normalized = next === "quiet" ? "neutral" : next;
@@ -297,17 +420,65 @@ export function LookProvider({ children }: { children: ReactNode }) {
     }
   }
 
-  function setHost(next: HostId) {
-    setHostState(next);
+  function setSubFaction(id: string) {
+    if (!activeManifest) {
+      return;
+    }
+    if (!activeManifest.subFactions.some((sf) => sf.id === id)) {
+      return;
+    }
+    const nextMap = new Map(subFactions);
+    nextMap.set(activeManifest.id, id);
+    setSubFactionsState(nextMap);
     try {
+      localStorage.setItem(SUBFACTION_STORAGE_KEY, serializeSubFactions(nextMap));
+      if (activeManifest.id === "custodes") {
+        localStorage.setItem(HOST_STORAGE_KEY, id);
+      }
+    } catch {
+      // ignore storage failures in restricted contexts
+    }
+  }
+
+  function setHost(next: HostId) {
+    if (!isHostId(next)) {
+      return;
+    }
+    const nextMap = new Map(subFactions);
+    nextMap.set("custodes", next);
+    setSubFactionsState(nextMap);
+    try {
+      localStorage.setItem(SUBFACTION_STORAGE_KEY, serializeSubFactions(nextMap));
       localStorage.setItem(HOST_STORAGE_KEY, next);
     } catch {
       // ignore storage failures in restricted contexts
     }
   }
 
+  function setShowEpigraph(next: boolean) {
+    setShowEpigraphState(next);
+    try {
+      localStorage.setItem(EPIGRAPH_STORAGE_KEY, next ? "true" : "false");
+    } catch {
+      // ignore storage failures in restricted contexts
+    }
+  }
+
   return (
-    <LookContext.Provider value={{ paint, skin, host, setPaint, setSkin, setHost }}>
+    <LookContext.Provider
+      value={{
+        paint,
+        skin,
+        host,
+        subFaction,
+        showEpigraph,
+        setPaint,
+        setSkin,
+        setHost,
+        setSubFaction,
+        setShowEpigraph,
+      }}
+    >
       {children}
     </LookContext.Provider>
   );

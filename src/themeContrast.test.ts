@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { FACTION_SKIN_MANIFESTS } from "./faction/registry";
 import { factionPaints, shieldHostOptions, standardPaints } from "./look";
 
 function hexToRgb(hex: string): [number, number, number] {
@@ -25,56 +26,222 @@ function contrastRatio(a: string, b: string): number {
   return (lighter + 0.05) / (darker + 0.05);
 }
 
-function extractBlock(css: string, selector: string): Record<string, string> {
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const matches = [...css.matchAll(new RegExp(`^${escaped}\\s*\\{([\\s\\S]*?)\\}`, "gm"))];
-  const block = matches.find((m) => m[1]?.includes("--desk-bg"))?.[1];
-  if (!block) {
-    throw new Error(`Missing CSS block with --desk-bg for ${selector}`);
-  }
+type CssRuleBlock = {
+  readonly selectors: readonly string[];
+  readonly declarations: Readonly<Record<string, string>>;
+};
+
+function normalizeSelector(raw: string): string {
+  return raw.trim().replace(/\s+/g, " ");
+}
+
+function parseDeclarations(body: string): Record<string, string> {
   const tokens: Record<string, string> = {};
-  for (const line of block.split("\n")) {
-    const kv = line.match(/(--desk-[a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;/);
-    if (kv?.[1] && kv[2]) {
-      tokens[kv[1]] = kv[2];
+  for (const part of body.split(";")) {
+    const trimmed = part.trim();
+    const match = trimmed.match(
+      /^(--desk-[a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6}|var\(--desk-[a-z0-9-]+\))$/,
+    );
+    if (match?.[1] && match[2]) {
+      tokens[match[1]] = match[2];
     }
   }
   return tokens;
 }
 
-function extractHostBlock(css: string, hostId: string): Record<string, string> {
-  const selector = `html[data-paint="custodes"][data-host="${hostId}"]`;
-  const escaped = selector.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-  const match = css.match(new RegExp(`^${escaped}\\s*\\{([\\s\\S]*?)\\}`, "m"));
-  if (!match?.[1]) {
-    throw new Error(`Missing CSS host block for ${selector}`);
-  }
-  const tokens: Record<string, string> = {};
-  for (const line of match[1].split("\n")) {
-    const kv = line.match(/(--desk-[a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6})\s*;/);
-    if (kv?.[1] && kv[2]) {
-      tokens[kv[1]] = kv[2];
+/**
+ * Parses top-level CSS rule blocks, splitting comma-separated selector lists
+ * and capturing `--desk-*` hex and `var(--desk-*)` declarations in source order.
+ */
+function parseCssRules(css: string): CssRuleBlock[] {
+  const stripped = css.replace(/\/\*[\s\S]*?\*\//g, "");
+  const rules: CssRuleBlock[] = [];
+  let depth = 0;
+  let quote: string | null = null;
+  let headerStart = 0;
+  let currentHeader = "";
+  let bodyStart = 0;
+
+  for (let i = 0; i < stripped.length; i += 1) {
+    const ch = stripped[i];
+    if (quote !== null) {
+      if (ch === "\\" && i + 1 < stripped.length) {
+        i += 1;
+        continue;
+      }
+      if (ch === quote) {
+        quote = null;
+      }
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === ";" && depth === 0) {
+      headerStart = i + 1;
+      continue;
+    }
+    if (ch === "{") {
+      if (depth === 0) {
+        currentHeader = stripped.slice(headerStart, i).trim();
+        bodyStart = i + 1;
+      }
+      depth += 1;
+      continue;
+    }
+    if (ch === "}") {
+      depth -= 1;
+      if (depth === 0) {
+        const body = stripped.slice(bodyStart, i);
+        if (currentHeader.length > 0 && !currentHeader.startsWith("@")) {
+          const selectors = currentHeader
+            .split(",")
+            .map(normalizeSelector)
+            .filter((s) => s.length > 0);
+          const declarations = parseDeclarations(body);
+          if (selectors.length > 0 && Object.keys(declarations).length > 0) {
+            rules.push({ selectors, declarations });
+          }
+        }
+        headerStart = i + 1;
+        currentHeader = "";
+      }
     }
   }
-  return tokens;
+
+  return rules;
 }
 
-describe("WCAG AA contrast across Custodes Shield Host cloth tokens", () => {
-  const css = readFileSync(new URL("./styles/globals.css", import.meta.url), "utf8");
-  for (const host of shieldHostOptions) {
-    test(`custodes host ${host.id} passes WCAG AA >= 4.5:1 for cloth-ink on cloth`, () => {
-      const tokens = extractHostBlock(css, host.id);
-      const cloth = tokens["--desk-cloth"];
-      const clothInk = tokens["--desk-cloth-ink"];
-      expect(cloth).toBeDefined();
-      expect(clothInk).toBeDefined();
-      expect(contrastRatio(clothInk ?? "", cloth ?? "")).toBeGreaterThanOrEqual(4.5);
-    });
+function collectTokens(
+  rules: readonly CssRuleBlock[],
+  selector: string,
+): Record<string, string> {
+  const target = normalizeSelector(selector);
+  const merged: Record<string, string> = {};
+  for (const rule of rules) {
+    if (rule.selectors.includes(target)) {
+      Object.assign(merged, rule.declarations);
+    }
+  }
+  return merged;
+}
+
+function resolveHexToken(
+  tokens: Readonly<Record<string, string>>,
+  key: string,
+  maxDepth = 5,
+): string | undefined {
+  let current = tokens[key];
+  let steps = 0;
+  while (current !== undefined && steps < maxDepth) {
+    if (/^#[0-9a-fA-F]{6}$/.test(current)) {
+      return current;
+    }
+    const varMatch = current.match(/^var\((--desk-[a-z0-9-]+)\)$/);
+    if (!varMatch?.[1]) {
+      return undefined;
+    }
+    current = tokens[varMatch[1]];
+    steps += 1;
+  }
+  return undefined;
+}
+
+const css = readFileSync(new URL("./styles/globals.css", import.meta.url), "utf8");
+const parsedRules = parseCssRules(css);
+
+describe("WCAG AA contrast across all 4 flagship factions x 4 sub-factions x Light & Dark (32 combos / 256 pairs)", () => {
+  for (const manifest of FACTION_SKIN_MANIFESTS.values()) {
+    for (const subFaction of manifest.subFactions) {
+      for (const dark of [false, true]) {
+        const mode = dark ? "dark" : "light";
+        const baseSelector = dark
+          ? `html.dark[data-paint="${manifest.id}"]`
+          : `html[data-paint="${manifest.id}"]`;
+        const subSelector = dark
+          ? `html.dark[data-paint="${manifest.id}"][data-subfaction="${subFaction.id}"]`
+          : `html[data-paint="${manifest.id}"][data-subfaction="${subFaction.id}"]`;
+
+        test(`${manifest.id} / ${subFaction.id} (${mode}) passes WCAG AA >= 4.5:1 across all 8 contrast pairs`, () => {
+          const baseTokens = collectTokens(parsedRules, baseSelector);
+          const subTokens = collectTokens(parsedRules, subSelector);
+          expect(Object.keys(baseTokens).length).toBeGreaterThan(0);
+          expect(Object.keys(subTokens).length).toBeGreaterThan(0);
+
+          const merged: Record<string, string> = { ...baseTokens, ...subTokens };
+
+          const bg = resolveHexToken(merged, "--desk-bg");
+          const surface = resolveHexToken(merged, "--desk-surface");
+          const surface2 = resolveHexToken(merged, "--desk-surface-2");
+          const ink = resolveHexToken(merged, "--desk-ink");
+          const inkSoft = resolveHexToken(merged, "--desk-ink-soft");
+          const accent = resolveHexToken(merged, "--desk-accent");
+          const accentInk = resolveHexToken(merged, "--desk-accent-ink");
+          const cloth = resolveHexToken(merged, "--desk-cloth");
+          const clothInk = resolveHexToken(merged, "--desk-cloth-ink");
+          const ornament = resolveHexToken(merged, "--desk-ornament");
+          const gold = resolveHexToken(merged, "--desk-gold");
+
+          expect(bg).toBeDefined();
+          expect(surface).toBeDefined();
+          expect(surface2).toBeDefined();
+          expect(ink).toBeDefined();
+          expect(inkSoft).toBeDefined();
+          expect(accent).toBeDefined();
+          expect(accentInk).toBeDefined();
+          expect(cloth).toBeDefined();
+          expect(clothInk).toBeDefined();
+          expect(ornament).toBeDefined();
+          expect(gold).toBe(ornament);
+
+          // 8 required WCAG AA pairs per combo (32 combos x 8 = 256 pairs)
+          expect(contrastRatio(ink ?? "", bg ?? "")).toBeGreaterThanOrEqual(4.5);
+          expect(contrastRatio(ink ?? "", surface ?? "")).toBeGreaterThanOrEqual(4.5);
+          expect(contrastRatio(inkSoft ?? "", surface ?? "")).toBeGreaterThanOrEqual(4.5);
+          expect(contrastRatio(inkSoft ?? "", surface2 ?? "")).toBeGreaterThanOrEqual(4.5);
+          expect(contrastRatio(accentInk ?? "", accent ?? "")).toBeGreaterThanOrEqual(4.5);
+          expect(contrastRatio(clothInk ?? "", cloth ?? "")).toBeGreaterThanOrEqual(4.5);
+          expect(contrastRatio(ornament ?? "", surface ?? "")).toBeGreaterThanOrEqual(4.5);
+          expect(contrastRatio(ornament ?? "", bg ?? "")).toBeGreaterThanOrEqual(4.5);
+          expect(contrastRatio(gold ?? "", surface ?? "")).toBeGreaterThanOrEqual(4.5);
+          expect(contrastRatio(gold ?? "", bg ?? "")).toBeGreaterThanOrEqual(4.5);
+        });
+      }
+    }
   }
 });
 
-describe("WCAG AA contrast across all 14 paints (Light & Dark)", () => {
-  const css = readFileSync(new URL("./styles/globals.css", import.meta.url), "utf8");
+describe("WCAG AA contrast across Custodes legacy [data-host] selector parity", () => {
+  for (const host of shieldHostOptions) {
+    for (const dark of [false, true]) {
+      const mode = dark ? "dark" : "light";
+      const baseSelector = dark ? 'html.dark[data-paint="custodes"]' : 'html[data-paint="custodes"]';
+      const hostSelector = dark
+        ? `html.dark[data-paint="custodes"][data-host="${host.id}"]`
+        : `html[data-paint="custodes"][data-host="${host.id}"]`;
+
+      test(`custodes [data-host="${host.id}"] (${mode}) merges identically and passes WCAG AA`, () => {
+        const merged = {
+          ...collectTokens(parsedRules, baseSelector),
+          ...collectTokens(parsedRules, hostSelector),
+        };
+        const cloth = resolveHexToken(merged, "--desk-cloth");
+        const clothInk = resolveHexToken(merged, "--desk-cloth-ink");
+        const ornament = resolveHexToken(merged, "--desk-ornament");
+        const surface = resolveHexToken(merged, "--desk-surface");
+        expect(cloth).toBeDefined();
+        expect(clothInk).toBeDefined();
+        expect(ornament).toBeDefined();
+        expect(surface).toBeDefined();
+        expect(contrastRatio(clothInk ?? "", cloth ?? "")).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(ornament ?? "", surface ?? "")).toBeGreaterThanOrEqual(4.5);
+      });
+    }
+  }
+});
+
+describe("WCAG AA contrast across all 16 paints (Light & Dark)", () => {
   const allPaints = [
     ...standardPaints.map((p) => p.id),
     ...factionPaints.map((p) => p.id),
@@ -92,13 +259,13 @@ describe("WCAG AA contrast across all 14 paints (Light & Dark)", () => {
             : `html[data-paint="${paintId}"]`;
 
       test(`${paintId} (${dark ? "dark" : "light"}) passes WCAG AA >= 4.5:1`, () => {
-        const tokens = extractBlock(css, selector);
-        const bg = tokens["--desk-bg"];
-        const surface = tokens["--desk-surface"];
-        const ink = tokens["--desk-ink"];
-        const inkSoft = tokens["--desk-ink-soft"];
-        const accent = tokens["--desk-accent"];
-        const accentInk = tokens["--desk-accent-ink"];
+        const tokens = collectTokens(parsedRules, selector);
+        const bg = resolveHexToken(tokens, "--desk-bg");
+        const surface = resolveHexToken(tokens, "--desk-surface");
+        const ink = resolveHexToken(tokens, "--desk-ink");
+        const inkSoft = resolveHexToken(tokens, "--desk-ink-soft");
+        const accent = resolveHexToken(tokens, "--desk-accent");
+        const accentInk = resolveHexToken(tokens, "--desk-accent-ink");
 
         expect(bg).toBeDefined();
         expect(surface).toBeDefined();
@@ -111,8 +278,9 @@ describe("WCAG AA contrast across all 14 paints (Light & Dark)", () => {
         expect(contrastRatio(ink ?? "", surface ?? "")).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(inkSoft ?? "", surface ?? "")).toBeGreaterThanOrEqual(4.5);
         expect(contrastRatio(accentInk ?? "", accent ?? "")).toBeGreaterThanOrEqual(4.5);
-        if (tokens["--desk-warn"]) {
-          expect(contrastRatio(tokens["--desk-warn"], surface ?? "")).toBeGreaterThanOrEqual(4.5);
+        const warn = resolveHexToken(tokens, "--desk-warn");
+        if (warn) {
+          expect(contrastRatio(warn, surface ?? "")).toBeGreaterThanOrEqual(4.5);
         }
       });
     }

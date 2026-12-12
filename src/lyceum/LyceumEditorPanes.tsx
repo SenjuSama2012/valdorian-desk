@@ -381,13 +381,13 @@ export function LyceumEditorPanes({
                           aria-label="Draft title"
                           placeholder="Untitled Draft"
                           className={`min-w-0 flex-1 bg-transparent text-lg font-semibold outline-none ${
-                            custodes ? "custodes-masthead" : ""
+                            custodes ? "faction-masthead" : ""
                           }`}
                         />
                       ) : (
                         <h1
                           className={`truncate text-lg font-semibold ${
-                            custodes ? "custodes-masthead" : ""
+                            custodes ? "faction-masthead" : ""
                           }`}
                         >
                           {buf.title}

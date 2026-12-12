@@ -42,7 +42,7 @@ import {
   type ReaderNote,
 } from "../desk";
 import { buildSyntopicalRoundtablePrompt } from "./adlerCoach";
-import { FactionCorners, isCustodesSkin } from "../faction/FactionSeam";
+import { FactionCorners, hasFactionSkin } from "../faction/FactionSeam";
 import { formatAudioTime, useAudiobookPlayer } from "../focus/audiobookPlayer";
 import { useLook } from "../look";
 import {
@@ -129,7 +129,7 @@ export function AthenaeumHall({
 }: AthenaeumHallProps) {
   const desk = useDesk();
   const { paint } = useLook();
-  const custodes = isCustodesSkin(paint);
+  const custodes = hasFactionSkin(paint);
   const navigate = useNavigate();
   const { pushToast } = useDeskToast();
   const openAgentDrawer = useOpenAgentDrawer();

@@ -1,7 +1,9 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { BookOpen, Cpu, Search, Sparkles, X } from "lucide-react";
+import { FactionCorners, hasFactionSkin } from "@/faction/FactionSeam";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
+import { useLook } from "@/look";
 import { normalizeVersionTag, RELEASE_HIGHLIGHTS } from "@/settings/releaseHighlights";
 import {
   FIELD_MANUAL_ENTRIES,
@@ -110,6 +112,8 @@ export function FieldManualModal({
   currentVersion,
   onClose,
 }: FieldManualModalProps) {
+  const { paint } = useLook();
+  const hasSkin = hasFactionSkin(paint);
   const titleId = useId();
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const tabRefs = useRef<Map<FieldManualSectionId, HTMLButtonElement | null>>(new Map());
@@ -232,15 +236,27 @@ export function FieldManualModal({
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
-        className="flex h-[85vh] max-h-[85vh] w-full max-w-5xl flex-col overflow-hidden rounded-[var(--desk-radius)] border border-border bg-card text-foreground shadow-2xl"
+        className={`relative flex h-[85vh] max-h-[85vh] w-full max-w-5xl flex-col overflow-hidden rounded-[var(--desk-radius)] border border-border bg-card text-foreground shadow-2xl ${
+          hasSkin ? "faction-framed" : ""
+        }`}
       >
+        <FactionCorners paint={paint} />
         {/* Header */}
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
           <div className="flex items-center gap-2.5">
-            <BookOpen size={17} className="shrink-0 text-primary" aria-hidden="true" />
+            <BookOpen
+              size={17}
+              className={hasSkin ? "shrink-0 text-[var(--desk-ornament)]" : "shrink-0 text-primary"}
+              aria-hidden="true"
+            />
             <div>
               <div className="flex flex-wrap items-center gap-2">
-                <h2 id={titleId} className="text-sm font-semibold tracking-tight text-foreground">
+                <h2
+                  id={titleId}
+                  className={`text-sm font-semibold tracking-tight text-foreground ${
+                    hasSkin ? "faction-masthead" : ""
+                  }`}
+                >
                   Desk Field Manual
                 </h2>
                 <span className="rounded-full border border-border bg-muted px-2 py-0.5 font-mono text-[10px] font-medium text-muted-foreground">
@@ -329,7 +345,9 @@ export function FieldManualModal({
                     onKeyDown={(event) => handleTabKeyDown(event, index)}
                     className={`flex items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
                       isSelected
-                        ? "bg-accent font-semibold text-accent-foreground"
+                        ? hasSkin
+                          ? "border border-[var(--desk-cloth-border)] bg-[var(--desk-cloth)] font-semibold text-[var(--desk-cloth-ink)]"
+                          : "bg-accent font-semibold text-accent-foreground"
                         : "text-muted-foreground hover:bg-accent/50 hover:text-foreground"
                     }`}
                   >

@@ -3,6 +3,7 @@ import { AMBIENT_SOUNDS, useAmbientSound } from "@/focus/ambientAudio";
 import { AudioDevicePicker } from "@/focus/AudioDevicePicker";
 import { formatAudioTime } from "@/focus/audiobookPlayer";
 import { useFastMediaPolling, useMediaStatus } from "@/focus/mediaStatus";
+import { SystemVolumeSlider } from "@/focus/SystemVolumeSlider";
 import type { SharedWidgetProps } from "./HermesWidget";
 import { WidgetPopover } from "./WidgetPopover";
 
@@ -204,39 +205,14 @@ export function MediaWidget({
 
             {/* PipeWire System Master Volume (Linux) */}
             {mediaCtx.systemVolume.supported ? (
-              <div className="flex items-center gap-2 border-t border-border/60 pt-1.5">
-                <button
-                  type="button"
-                  aria-label={
-                    mediaCtx.systemVolume.muted ? "Unmute system audio" : "Mute system audio"
-                  }
-                  onClick={() => void mediaCtx.toggleSystemMute()}
-                  className="rounded border border-border bg-card p-1 hover:bg-accent"
-                >
-                  {mediaCtx.systemVolume.muted ? (
-                    <VolumeX size={11} aria-hidden="true" />
-                  ) : (
-                    <Volume2 size={11} aria-hidden="true" />
-                  )}
-                </button>
-                <span className="text-[10px] text-muted-foreground">Sys</span>
-                <input
-                  type="range"
-                  min={0}
-                  max={100}
-                  aria-label="System master volume"
-                  value={Math.round(mediaCtx.systemVolume.volume * 100)}
-                  onChange={(event) =>
-                    void mediaCtx.setSystemVolume(Number(event.target.value) / 100)
-                  }
-                  className="h-1.5 flex-1 cursor-pointer accent-primary"
-                />
-                <span className="w-7 text-right text-[10px] text-muted-foreground">
-                  {mediaCtx.systemVolume.muted
-                    ? "0%"
-                    : `${Math.round(mediaCtx.systemVolume.volume * 100)}%`}
-                </span>
-              </div>
+              <SystemVolumeSlider
+                volume={mediaCtx.systemVolume.volume}
+                muted={mediaCtx.systemVolume.muted}
+                onCommitVolume={mediaCtx.setSystemVolume}
+                onToggleMute={mediaCtx.toggleSystemMute}
+                label="Sys"
+                compact
+              />
             ) : null}
 
             <AudioDevicePicker compact />

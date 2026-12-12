@@ -20,7 +20,7 @@ import {
   useStoreRefresh,
 } from "./conclave/deskScope";
 import { useDesk, type BoardRecord, type DraftRecord, type MountedVault } from "./desk";
-import { isCustodesSkin } from "./faction/FactionSeam";
+import { hasFactionSkin } from "./faction/FactionSeam";
 import { useLook, wornName } from "./look";
 import type { CodeMirrorEditorHandle } from "./lyceum/CodeMirrorEditor";
 import {
@@ -69,7 +69,7 @@ import { useResearchBrowser } from "./lyceum/useResearchBrowser";
 export function Writer() {
   const desk = useDesk();
   const { paint } = useLook();
-  const custodes = isCustodesSkin(paint);
+  const custodes = hasFactionSkin(paint);
   const { pushToast } = useDeskToast();
   const openAgentDrawer = useOpenAgentDrawer();
   const navigate = useNavigate();

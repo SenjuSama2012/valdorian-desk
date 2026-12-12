@@ -32,7 +32,7 @@ import {
   useHasBlockingModal,
 } from "@/hooks/use-global-shortcuts";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { FactionCorners, FactionSeal, isCustodesSkin } from "./faction/FactionSeam";
+import { FactionCorners, FactionSeal, hasFactionSkin } from "./faction/FactionSeam";
 import { useLook } from "./look";
 import { useOpenAgentDrawer, usePublishScope, useStoreRefresh } from "./conclave/deskScope";
 import {
@@ -763,6 +763,8 @@ export function Calendar() {
               type="button"
               draggable
               className={`flex h-full w-full min-w-0 flex-col items-start justify-start overflow-hidden rounded border border-primary/40 bg-primary/15 px-1.5 py-1 text-left text-[11px] leading-tight text-foreground shadow-xs transition-colors hover:border-primary/70 hover:bg-primary/20 ${
+                hasFactionSkin(paint) ? "border-l-[3px] border-l-[var(--desk-cloth)]" : ""
+              } ${
                 card.completed_at ? "opacity-55 line-through" : ""
               }`}
               onClick={(event) => {
@@ -818,7 +820,9 @@ export function Calendar() {
             type="button"
             className={`flex h-full w-full min-w-0 flex-col items-start justify-start overflow-hidden rounded border px-1.5 py-1 text-left text-[11px] leading-tight shadow-xs transition-colors ${
               entry.kind === "task"
-                ? "border-primary/30 bg-accent/95 text-accent-foreground hover:bg-accent"
+                ? `border-primary/30 bg-accent/95 text-accent-foreground hover:bg-accent ${
+                    hasFactionSkin(paint) ? "border-l-[3px] border-l-[var(--desk-ornament)]" : ""
+                  }`
                 : "border-border bg-muted/95 text-foreground hover:bg-muted"
             }`}
             onClick={(e) => {
@@ -1483,8 +1487,16 @@ export function Calendar() {
                               style={{ top: `${nowTopPx}px` }}
                               aria-hidden="true"
                             >
-                              <span className="-ml-1 h-2 w-2 rounded-full bg-destructive" />
-                              <span className="h-[1.5px] flex-1 bg-destructive" />
+                              <span
+                                className={`-ml-1 h-2 w-2 rounded-full ${
+                                  hasFactionSkin(paint) ? "bg-[var(--desk-cloth)]" : "bg-destructive"
+                                }`}
+                              />
+                              <span
+                                className={`h-[1.5px] flex-1 ${
+                                  hasFactionSkin(paint) ? "bg-[var(--desk-cloth)]" : "bg-destructive"
+                                }`}
+                              />
                             </div>
                           ) : null}
                         </div>
@@ -1501,7 +1513,7 @@ export function Calendar() {
         {inspectorOpen ? (
           <aside
             aria-label={`Day details for ${formatStoredDate(selected, dateStyle)}`}
-            className={`relative flex w-[360px] shrink-0 flex-col overflow-hidden border-l border-border bg-card ${isCustodesSkin(paint) ? "custodes-framed" : ""}`}
+            className={`relative flex w-[360px] shrink-0 flex-col overflow-hidden border-l border-border bg-card ${hasFactionSkin(paint) ? "faction-framed" : ""}`}
           >
             <FactionCorners paint={paint} />
             <header className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">

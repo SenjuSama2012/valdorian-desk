@@ -42,7 +42,7 @@ export function LyceumToolbar({
   return (
     <div
       className={`relative flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card/85 px-3 py-2 text-xs ${
-        custodes ? "custodes-framed" : ""
+        custodes ? "faction-framed" : ""
       }`}
     >
       <div className="flex flex-wrap items-center gap-1.5">
@@ -55,7 +55,7 @@ export function LyceumToolbar({
         >
           <PanelLeft size={13} aria-hidden="true" />
         </button>
-        <span className={`font-semibold ${custodes ? "custodes-masthead text-sm" : ""}`}>
+        <span className={`font-semibold ${custodes ? "faction-masthead text-sm" : ""}`}>
           {lyceumLabel}
         </span>
         <div

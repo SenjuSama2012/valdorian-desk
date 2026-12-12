@@ -49,12 +49,14 @@ import {
 } from "./desk";
 import { Eagle, FactionEmblem, Spear } from "./emblems";
 import {
-  CustodesCrest,
   FactionCorners,
+  FactionCrest,
   FactionDivider,
   FactionSeal,
-  isCustodesSkin,
+  FactionWatermark,
+  hasFactionSkin,
 } from "./faction/FactionSeam";
+import { getFactionManifest } from "./faction/registry";
 import {
   AMBIENT_SOUNDS,
   customLoopLayerId,
@@ -62,6 +64,7 @@ import {
 } from "./focus/ambientAudio";
 import { formatAudioTime } from "./focus/audiobookPlayer";
 import { AudioDevicePicker } from "./focus/AudioDevicePicker";
+import { SystemVolumeSlider } from "./focus/SystemVolumeSlider";
 import { CHIME_OPTIONS, isChimeId, playCompletionChime } from "./focus/chimes";
 import { useFastMediaPolling, useMediaStatus } from "./focus/mediaStatus";
 import {
@@ -90,7 +93,7 @@ import {
   writeFocusEstimates,
   type SittingEstimate,
 } from "./desk/tierCHelpers";
-import { isQuietPaint, shieldHostOptions, useLook, wornName } from "./look";
+import { isQuietPaint, useLook, wornName } from "./look";
 
 const GOAL_PRESETS = [60, 120, 180, 240] as const;
 const RING_RADIUS = 56;
@@ -102,7 +105,7 @@ function safeError(err: unknown): string {
 
 export function FocusRoom() {
   const desk = useDesk();
-  const { paint, host } = useLook();
+  const { paint, subFaction } = useLook();
   const navigate = useNavigate();
   const { pushToast } = useDeskToast();
   const openAgentDrawer = useOpenAgentDrawer();
@@ -343,9 +346,12 @@ export function FocusRoom() {
     [activeTaskId, lines],
   );
 
-  const custodes = isCustodesSkin(paint);
+  const manifest = getFactionManifest(paint);
+  const hasSkin = hasFactionSkin(paint);
   const quiet = isQuietPaint(paint);
-  const activeHostOption = shieldHostOptions.find((opt) => opt.id === host) ?? shieldHostOptions[0];
+  const activeSubFaction = manifest
+    ? (manifest.subFactions.find((opt) => opt.id === subFaction) ?? manifest.subFactions[0])
+    : null;
   const focusLabel = wornName("Focus", "focus", paint);
   const boardsLabel = wornName("Boards", "boards", paint);
 
@@ -843,12 +849,13 @@ export function FocusRoom() {
     <main className="mx-auto flex w-full max-w-[1600px] flex-col gap-5 p-4 sm:p-6">
       {/* Dual-Register Masthead */}
       <header
-        className={`relative flex flex-wrap items-center justify-between gap-3 rounded-[var(--desk-radius)] border border-border bg-card px-4 py-3.5 ${custodes ? "custodes-framed" : "shadow-xs"}`}
+        className={`relative overflow-hidden flex flex-wrap items-center justify-between gap-3 rounded-[var(--desk-radius)] border border-border bg-card px-4 py-3.5 ${hasSkin ? "faction-framed" : "shadow-xs"}`}
       >
         <FactionCorners paint={paint} />
-        <div className="flex min-w-0 items-center gap-3">
-          {paint === "custodes" ? (
-            <CustodesCrest className="h-8 w-8 shrink-0 text-[var(--desk-gold)]" />
+        <FactionWatermark paint={paint} roomId="focus" />
+        <div className="relative z-10 flex min-w-0 items-center gap-3">
+          {hasSkin ? (
+            <FactionCrest paint={paint} className="h-8 w-8 shrink-0 text-[var(--desk-ornament)]" />
           ) : !quiet ? (
             <FactionEmblem paint={paint} className="h-6 w-6 shrink-0 text-[var(--mark)]" />
           ) : (
@@ -857,13 +864,13 @@ export function FocusRoom() {
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h1
-                className={`truncate text-lg font-semibold tracking-tight ${custodes ? "custodes-masthead text-xl" : ""}`}
+                className={`truncate text-lg font-semibold tracking-tight ${hasSkin ? "faction-masthead text-xl" : ""}`}
               >
                 {quiet ? "Focus · Daily Launchpad" : focusLabel}
               </h1>
-              {paint === "custodes" ? (
+              {activeSubFaction ? (
                 <span className="inline-flex items-center rounded border border-[var(--desk-cloth-border)] bg-[var(--desk-cloth)] px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--desk-cloth-ink)]">
-                  {activeHostOption.label}
+                  {activeSubFaction.label}
                 </span>
               ) : null}
             </div>
@@ -969,16 +976,16 @@ export function FocusRoom() {
         </div>
       ) : hasLoaded ? (
         <>
-          {custodes ? <FactionDivider paint={paint} /> : null}
+          {hasSkin ? <FactionDivider paint={paint} /> : null}
 
-          <FocusTimeline custodes={custodes} />
+          <FocusTimeline faction={hasSkin} />
 
           <div className="grid grid-cols-1 items-start gap-5 lg:grid-cols-12 xl:grid-cols-12">
             {/* Column 1: Daily Vigil Sheet + Scratchpad Notes */}
             <div className="flex flex-col gap-5 lg:col-span-6 xl:col-span-4">
               {/* Daily Focus To-Do Sheet */}
               <section
-                className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
+                className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${hasSkin ? "faction-framed" : "shadow-xs"}`}
                 aria-label="Daily Focus To-Do Sheet"
               >
                 <FactionCorners paint={paint} />
@@ -992,8 +999,8 @@ export function FocusRoom() {
                     ) : (
                       <FactionEmblem paint={paint} className="emblem text-[var(--mark)]" />
                     )}
-                    <h2 className={`text-base font-semibold ${custodes ? "custodes-masthead" : ""}`}>
-                      {custodes ? "Daily Vigil Sheet" : "Today's Focus Sheet"}
+                    <h2 className={`text-base font-semibold ${hasSkin ? "faction-masthead" : ""}`}>
+                      {hasSkin ? "Daily Vigil Sheet" : "Today's Focus Sheet"}
                     </h2>
                     <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
                       {openLinesCount} open
@@ -1367,14 +1374,14 @@ export function FocusRoom() {
 
               {/* Sitting Notes / Distraction Parking Lot */}
               <section
-                className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
+                className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${hasSkin ? "faction-framed" : "shadow-xs"}`}
                 aria-label="Sitting notes and distraction parking lot"
               >
                 <FactionCorners paint={paint} />
                 <div className="mb-2 flex items-center justify-between gap-2">
                   <label
                     htmlFor="focus-sitting"
-                    className={`text-sm font-semibold ${custodes ? "custodes-masthead" : ""}`}
+                    className={`text-sm font-semibold ${hasSkin ? "faction-masthead" : ""}`}
                   >
                     Sitting Notes &amp; Parking Lot
                   </label>
@@ -1475,7 +1482,7 @@ export function FocusRoom() {
             <div className="flex flex-col gap-5 lg:col-span-6 xl:col-span-4">
               {/* Vigil Timer Studio */}
               <section
-                className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
+                className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${hasSkin ? "faction-framed" : "shadow-xs"}`}
                 aria-label="Vigil Timer Studio"
               >
                 <FactionCorners paint={paint} />
@@ -1483,11 +1490,11 @@ export function FocusRoom() {
                   <div className="flex items-center gap-2">
                     <Timer
                       size={16}
-                      className={custodes ? "text-[var(--desk-gold)]" : "text-primary"}
+                      className={hasSkin ? "text-[var(--desk-ornament)]" : "text-primary"}
                       aria-hidden="true"
                     />
-                    <h2 className={`text-base font-semibold ${custodes ? "custodes-masthead" : ""}`}>
-                      {custodes ? "Vigil Timer" : "Focus Timer"}
+                    <h2 className={`text-base font-semibold ${hasSkin ? "faction-masthead" : ""}`}>
+                      {hasSkin ? "Vigil Timer" : "Focus Timer"}
                     </h2>
                   </div>
                   <button
@@ -1621,8 +1628,8 @@ export function FocusRoom() {
                         strokeDasharray={RING_CIRCUMFERENCE}
                         strokeDashoffset={ringDashOffset}
                         className={
-                          custodes
-                            ? "text-[var(--desk-gold)] transition-[stroke-dashoffset] duration-500"
+                          hasSkin
+                            ? "text-[var(--desk-ornament)] transition-[stroke-dashoffset] duration-500"
                             : "text-primary transition-[stroke-dashoffset] duration-500"
                         }
                       />
@@ -1775,7 +1782,7 @@ export function FocusRoom() {
                   <div className="mb-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
                     <div
                       className={`h-full rounded-full transition-all ${
-                        custodes ? "bg-[var(--desk-gold)]" : "bg-primary"
+                        hasSkin ? "bg-[var(--desk-ornament)]" : "bg-primary"
                       }`}
                       style={{ width: `${goalPct}%` }}
                     />
@@ -1808,7 +1815,7 @@ export function FocusRoom() {
 
               {/* Today's Pulled Board Cards Queue & Pinned Card */}
               <section
-                className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
+                className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${hasSkin ? "faction-framed" : "shadow-xs"}`}
                 aria-label="Today's Board Queue and Pinned Card"
               >
                 <FactionCorners paint={paint} />
@@ -1816,10 +1823,10 @@ export function FocusRoom() {
                   <div className="flex items-center gap-2">
                     <Pin
                       size={15}
-                      className={custodes ? "text-[var(--desk-gold)]" : "text-primary"}
+                      className={hasSkin ? "text-[var(--desk-ornament)]" : "text-primary"}
                       aria-hidden="true"
                     />
-                    <h2 className={`text-sm font-semibold ${custodes ? "custodes-masthead" : ""}`}>
+                    <h2 className={`text-sm font-semibold ${hasSkin ? "faction-masthead" : ""}`}>
                       Today&apos;s {boardsLabel} Queue
                     </h2>
                   </div>
@@ -2147,7 +2154,7 @@ export function FocusRoom() {
             <div className="flex flex-col gap-5 lg:col-span-12 xl:col-span-4">
               {/* Audio Deck Card (System Media + Ambient Soundscapes) */}
               <section
-                className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
+                className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${hasSkin ? "faction-framed" : "shadow-xs"}`}
                 aria-label="Audio Deck"
               >
                 <FactionCorners paint={paint} />
@@ -2155,10 +2162,10 @@ export function FocusRoom() {
                   <div className="flex items-center gap-2">
                     <Headphones
                       size={16}
-                      className={custodes ? "text-[var(--desk-gold)]" : "text-primary"}
+                      className={hasSkin ? "text-[var(--desk-ornament)]" : "text-primary"}
                       aria-hidden="true"
                     />
-                    <h2 className={`text-sm font-semibold ${custodes ? "custodes-masthead" : ""}`}>
+                    <h2 className={`text-sm font-semibold ${hasSkin ? "faction-masthead" : ""}`}>
                       Audio Deck
                     </h2>
                   </div>
@@ -2270,7 +2277,11 @@ export function FocusRoom() {
                         <div className="space-y-1">
                           <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
                             <div
-                              className="h-full bg-primary transition-all"
+                              className={`h-full transition-all ${
+                                hasSkin
+                                  ? "bg-[linear-gradient(90deg,var(--desk-ornament),var(--desk-accent))]"
+                                  : "bg-primary"
+                              }`}
                               style={{ width: `${mediaProgressPct}%` }}
                             />
                           </div>
@@ -2285,40 +2296,13 @@ export function FocusRoom() {
 
                   {/* PipeWire System Master Volume (Linux) */}
                   {mediaCtx.systemVolume.supported ? (
-                    <div className="mt-2 flex items-center gap-2 border-t border-border/60 pt-2">
-                      <button
-                        type="button"
-                        aria-label={
-                          mediaCtx.systemVolume.muted
-                            ? "Unmute system audio"
-                            : "Mute system audio"
-                        }
-                        onClick={() => void mediaCtx.toggleSystemMute()}
-                        className="rounded border border-border bg-card p-1 hover:bg-accent"
-                      >
-                        {mediaCtx.systemVolume.muted ? (
-                          <VolumeX size={12} aria-hidden="true" />
-                        ) : (
-                          <Volume2 size={12} aria-hidden="true" />
-                        )}
-                      </button>
-                      <span className="text-[10px] text-muted-foreground">System</span>
-                      <input
-                        type="range"
-                        min={0}
-                        max={100}
-                        aria-label="System master volume"
-                        value={Math.round(mediaCtx.systemVolume.volume * 100)}
-                        onChange={(event) =>
-                          void mediaCtx.setSystemVolume(Number(event.target.value) / 100)
-                        }
-                        className="h-1.5 flex-1 cursor-pointer accent-primary"
+                    <div className="mt-2">
+                      <SystemVolumeSlider
+                        volume={mediaCtx.systemVolume.volume}
+                        muted={mediaCtx.systemVolume.muted}
+                        onCommitVolume={mediaCtx.setSystemVolume}
+                        onToggleMute={mediaCtx.toggleSystemMute}
                       />
-                      <span className="w-8 text-right text-[10px] text-muted-foreground">
-                        {mediaCtx.systemVolume.muted
-                          ? "0%"
-                          : `${Math.round(mediaCtx.systemVolume.volume * 100)}%`}
-                      </span>
                     </div>
                   ) : null}
 
@@ -2326,7 +2310,7 @@ export function FocusRoom() {
                 </div>
 
                 {/* Multi-Layer Ambient Mixer */}
-                <div className="space-y-2.5 text-xs">
+                <div className="rounded border border-border/70 bg-background/60 p-2.5 space-y-2.5 text-xs">
                   <div className="flex items-center justify-between gap-2">
                     <div className="flex items-center gap-1.5">
                       <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -2358,7 +2342,9 @@ export function FocusRoom() {
                           key={sound.id}
                           className={`rounded border p-1.5 transition-colors ${
                             active
-                              ? "border-primary bg-primary/10"
+                              ? hasSkin
+                                ? "border-[var(--desk-ornament)] bg-[var(--desk-accent-soft)]"
+                                : "border-primary bg-primary/10"
                               : "border-border bg-background"
                           }`}
                         >
@@ -2370,7 +2356,11 @@ export function FocusRoom() {
                           >
                             <span className="truncate">{sound.label}</span>
                             {active ? (
-                              <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary" />
+                              <span
+                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${
+                                  hasSkin ? "bg-[var(--desk-ornament)]" : "bg-primary"
+                                }`}
+                              />
                             ) : null}
                           </button>
                           {active ? (
@@ -2439,7 +2429,9 @@ export function FocusRoom() {
                               key={loop.filename}
                               className={`flex items-center gap-2 rounded border px-2 py-1 ${
                                 active
-                                  ? "border-primary bg-primary/10"
+                                  ? hasSkin
+                                    ? "border-[var(--desk-ornament)] bg-[var(--desk-accent-soft)]"
+                                    : "border-primary bg-primary/10"
                                   : "border-border bg-background"
                               }`}
                             >

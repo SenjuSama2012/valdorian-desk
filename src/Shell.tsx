@@ -58,10 +58,10 @@ import { HomelabHealthProvider } from "./conclave/homelabHealth";
 import { TurnRegistryProvider, useTurnAlerts } from "./conclave/turnRegistry";
 import { FactionEmblem } from "./emblems";
 import {
-  CustodesCrest,
-  CustodesMastheadWing,
+  FactionCrest,
+  FactionMastheadOrnament,
   FactionRoomIcon,
-  isCustodesSkin,
+  hasFactionSkin,
 } from "./faction/FactionSeam";
 import { LookProvider, useLook, wornName } from "./look";
 import { deskRooms, roomByPath } from "./rooms";
@@ -387,10 +387,10 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
         <SidebarHeader>
           <div className="rail-head">
             <div className="flex flex-1 items-center gap-2 px-2 py-1 text-sm font-medium group-data-[collapsible=icon]:hidden">
-              {isCustodesSkin(paint) ? (
-                <div className="flex w-full flex-col items-center gap-1 border-b border-[var(--desk-gold-soft)] pb-2.5 pt-1 text-center">
-                  <CustodesCrest className="h-9 w-20 text-[var(--desk-gold)] drop-shadow-sm" />
-                  <span className="custodes-masthead text-xs tracking-[0.16em] text-[var(--desk-gold)]">
+              {hasFactionSkin(paint) ? (
+                <div className="flex w-full flex-col items-center gap-1 border-b border-[var(--desk-ornament-soft)] pb-2.5 pt-1 text-center">
+                  <FactionCrest paint={paint} className="h-9 w-20 text-[var(--desk-ornament)] drop-shadow-sm" />
+                  <span className="faction-masthead text-xs tracking-[0.16em] text-[var(--desk-ornament)]">
                     Valdorian Desk
                   </span>
                 </div>
@@ -425,7 +425,7 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
                               roomId={room.id}
                               paint={paint}
                               fallback={Icon}
-                              className={isCustodesSkin(paint) ? "text-[var(--desk-gold)]" : undefined}
+                              className={hasFactionSkin(paint) ? "text-[var(--desk-ornament)]" : undefined}
                             />
                           ) : null}
                           <span>{name}</span>
@@ -487,11 +487,11 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
         <div className="shell-body">
           <div className="shell-main">
             <header className="shell-head justify-between">
-              {isCustodesSkin(paint) ? (
+              {hasFactionSkin(paint) ? (
                 <div className="flex flex-1 items-center justify-center gap-3">
-                  <CustodesMastheadWing side="left" className="hidden h-5 w-28 text-[var(--desk-gold)] sm:block" />
+                  <FactionMastheadOrnament paint={paint} side="left" className="hidden h-5 w-28 text-[var(--desk-ornament)] sm:block" />
                   <span className="shell-room">{title}</span>
-                  <CustodesMastheadWing side="right" className="hidden h-5 w-28 text-[var(--desk-gold)] sm:block" />
+                  <FactionMastheadOrnament paint={paint} side="right" className="hidden h-5 w-28 text-[var(--desk-ornament)] sm:block" />
                 </div>
               ) : (
                 <div className="flex items-center gap-2">

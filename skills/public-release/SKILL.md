@@ -91,7 +91,13 @@ git push origin vX.Y.Z
 ## 3. Public Repo Readiness & Release Hygiene
 
 - **Root `SECURITY.md`:** Add a `SECURITY.md` directing security researchers to GitHub Private Vulnerability Reporting (never public issues).
-- **CI/CD Hardening:** Enforce top-level `permissions: {}`, per-job minimal permissions (`contents: read`; `contents: write` only on tag-triggered release jobs), full 40-char Action SHA pins, `persist-credentials: false` on read-only checkouts, `env:` for PR metadata, and zero `pull_request_target` checkouts of untrusted PR head code.
+- **CI/CD Hardening & Multi-OS Resilience:**
+  - Enforce top-level `permissions: {}`, per-job minimal permissions (`contents: read`; `contents: write` only on tag-triggered release jobs), full 40-char Action SHA pins, `persist-credentials: false` on read-only checkouts, `env:` for PR metadata, and zero `pull_request_target` checkouts of untrusted PR head code.
+  - **Forgejo vs. GitHub artifact actions:** Forgejo Actions runners must pin `actions/upload-artifact@v3` / `actions/download-artifact@v3` by commit SHA (`v4` targets the GitHub-only artifact backend).
+  - **Clean artifact directories & checksums:** Write API response scratch files (e.g., `release.json`) to `$RUNNER_TEMP`, never inside `dist/`, and enumerate explicit artifact globs/filenames for `SHA256SUMS.txt` instead of `sha256sum *`.
+  - **Standalone publish / finalizer jobs:** Standalone GitHub release `publish` jobs must run `actions/checkout` (or set explicit `GH_REPO` on checkout-less finalizer jobs) before `gh release create`.
+  - **Pinned packaging tools & copy-list audits:** Pin and SHA-256 verify CI-fetched packaging tools (e.g., `appimagetool`) — never `curl` moving `continuous` tags; audit packager copy-lists whenever new runtime files/assets are added.
+  - **Multi-OS matrix resilience & YAML lint:** Lint workflow YAML (`actionlint` or YAML syntax check) before merge; use `strategy.fail-fast: false` on multi-OS matrices and handle cancelled non-critical OS legs gracefully in finalizer jobs (`if: ${{ !cancelled() }}` with explicit `needs.<job>.result` checks); on Ubuntu 24.04 Linux desktop runners, install `libayatana-appindicator3-dev` instead of `libappindicator3-dev` to avoid apt conflicts (see `skills/desktop-os-nuances/SKILL.md` when installed).
 - **Branch Protection & External PRs:**
   - Require CI + `pre-push-leak-check.mjs` checks to pass before merging to `main`.
   - In **Settings -> Actions -> General**, enable **"Require approval for first-time contributors"** so untrusted PRs never execute CI automatically.
@@ -116,5 +122,5 @@ git push origin vX.Y.Z
 
 1. **Rotate First, Rewrite Second:** Assume any secret pushed to a public or shared remote is compromised within minutes. Revoke and rotate the key/token/password immediately before touching git history.
 2. **Audit Access Logs:** Inspect provider/server logs for unauthorized usage during the exposure window.
-3. **Purge or Re-Seed:** For a fresh public repo, delete and re-seed from a clean orphan/archive commit; for an established repo, scrub with `git filter-repo`, force-push, and notify collaborators to re-clone.
+3. **Purge or Re-Seed (Never `git filter-branch`):** Ban `git filter-branch`. For a fresh public repo, delete and re-seed from a clean `git archive` snapshot; for an established repo, scrub with `git filter-repo`, then run `git show-ref` and verify zero `refs/original/*` refs and zero empty scrub commits remain before force-pushing and notifying collaborators to re-clone.
 4. **Add a Regression Guard:** Add the leaked pattern or filename class to `scripts/pre-push-leak-check.mjs` (or `<git-common-dir>/leak-denylist.txt`) so it can never recur.

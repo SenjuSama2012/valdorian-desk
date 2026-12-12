@@ -157,6 +157,7 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
   const audioDevicesRef = useRef(audioDevices);
   audioDevicesRef.current = audioDevices;
   const mediaSeqRef = useRef(0);
+  const volumeSeqRef = useRef(0);
   const pollInFlightRef = useRef(false);
   const pollingDisabledRef = useRef(!desk.isDesktop);
   const fastCountRef = useRef(0);
@@ -206,55 +207,101 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
     }
   }, [desk]);
 
+  const runWithSinkFallback = useCallback(
+    async (
+      requestedTarget: string,
+      op: (target: string) => Promise<SystemVolumeSnapshot>,
+      options: {
+        latchUnsupported?: boolean;
+        errorPrefix?: string;
+        apply: (snap: SystemVolumeSnapshot) => void;
+      },
+    ): Promise<void> => {
+      const seq = ++volumeSeqRef.current;
+      const isCurrent = () => seq === volumeSeqRef.current;
+      try {
+        const snap = await op(requestedTarget);
+        if (!isCurrent()) {
+          return;
+        }
+        if (snap.supported) {
+          options.apply(snap);
+          return;
+        }
+        // If a saved numeric sink ID went stale, retry @DEFAULT_AUDIO_SINK@ before latching unsupported.
+        if (requestedTarget !== DEFAULT_AUDIO_SINK_TARGET) {
+          const fallbackSnap = await op(DEFAULT_AUDIO_SINK_TARGET);
+          if (!isCurrent()) {
+            return;
+          }
+          if (!fallbackSnap.supported && options.latchUnsupported) {
+            volumeSupportedRef.current = false;
+          }
+          options.apply(fallbackSnap);
+          void refreshAudioDevices();
+          return;
+        }
+        if (options.latchUnsupported) {
+          volumeSupportedRef.current = false;
+        }
+        options.apply(snap);
+      } catch (err: unknown) {
+        if (!isCurrent()) {
+          return;
+        }
+        if (requestedTarget !== DEFAULT_AUDIO_SINK_TARGET) {
+          try {
+            const fallbackSnap = await op(DEFAULT_AUDIO_SINK_TARGET);
+            if (!isCurrent()) {
+              return;
+            }
+            if (!fallbackSnap.supported && options.latchUnsupported) {
+              volumeSupportedRef.current = false;
+            }
+            options.apply(fallbackSnap);
+            void refreshAudioDevices();
+            return;
+          } catch (fallbackErr: unknown) {
+            if (isCurrent() && options.errorPrefix) {
+              pushToast(
+                `${options.errorPrefix}: ${sanitizeDiagnosticsText(errorMessage(fallbackErr))}`,
+                "error",
+              );
+            }
+            return;
+          }
+        }
+        if (options.errorPrefix) {
+          pushToast(
+            `${options.errorPrefix}: ${sanitizeDiagnosticsText(errorMessage(err))}`,
+            "error",
+          );
+        }
+      }
+    },
+    [pushToast, refreshAudioDevices],
+  );
+
   const refreshSystemVolume = useCallback(
     async (targetOverride?: string) => {
       if (!desk.isDesktop || !volumeSupportedRef.current) {
         return;
       }
       const requestedTarget = targetOverride ?? targetSinkRef.current;
-      const updateSnap = (snap: SystemVolumeSnapshot) => {
-        setSystemVolumeState((prev) =>
-          prev.supported === snap.supported &&
-          Math.abs(prev.volume - snap.volume) < 0.005 &&
-          prev.muted === snap.muted
-            ? prev
-            : snap,
-        );
-      };
-      try {
-        const snap = await desk.mediaVolumeGet(requestedTarget);
-        if (snap.supported) {
-          updateSnap(snap);
-          return;
-        }
-        // If a saved numeric sink ID went stale, retry @DEFAULT_AUDIO_SINK@ before latching unsupported.
-        if (requestedTarget !== DEFAULT_AUDIO_SINK_TARGET) {
-          const fallbackSnap = await desk.mediaVolumeGet(DEFAULT_AUDIO_SINK_TARGET);
-          if (!fallbackSnap.supported) {
-            volumeSupportedRef.current = false;
-          }
-          updateSnap(fallbackSnap);
-          void refreshAudioDevices();
-          return;
-        }
-        volumeSupportedRef.current = false;
-        updateSnap(snap);
-      } catch {
-        if (requestedTarget !== DEFAULT_AUDIO_SINK_TARGET) {
-          try {
-            const fallbackSnap = await desk.mediaVolumeGet(DEFAULT_AUDIO_SINK_TARGET);
-            if (!fallbackSnap.supported) {
-              volumeSupportedRef.current = false;
-            }
-            updateSnap(fallbackSnap);
-            void refreshAudioDevices();
-          } catch {
-            // Ignore transient volume poll errors
-          }
-        }
-      }
+      await runWithSinkFallback(requestedTarget, (target) => desk.mediaVolumeGet(target), {
+        latchUnsupported: true,
+        apply: (snap) => {
+          setSystemVolumeState((prev) =>
+            prev.supported === snap.supported &&
+            Math.abs(prev.volume - snap.volume) < 0.005 &&
+            prev.muted === snap.muted
+              ? prev
+              : snap,
+          );
+        },
+      });
     },
-    [desk, refreshAudioDevices],
+    [desk, runWithSinkFallback],
   );
 
   const setSystemVolume = useCallback(
@@ -265,31 +312,12 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
       const clamped = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 0;
       const target = targetSinkRef.current;
       setSystemVolumeState((prev) => ({ ...prev, volume: clamped }));
-      try {
-        const snap = await desk.mediaVolumeSet(clamped, target);
-        if (!snap.supported && target !== DEFAULT_AUDIO_SINK_TARGET) {
-          const fallbackSnap = await desk.mediaVolumeSet(clamped, DEFAULT_AUDIO_SINK_TARGET);
-          setSystemVolumeState(fallbackSnap);
-          void refreshAudioDevices();
-          return;
-        }
-        setSystemVolumeState(snap);
-      } catch (err: unknown) {
-        if (target !== DEFAULT_AUDIO_SINK_TARGET) {
-          try {
-            const fallbackSnap = await desk.mediaVolumeSet(clamped, DEFAULT_AUDIO_SINK_TARGET);
-            setSystemVolumeState(fallbackSnap);
-            void refreshAudioDevices();
-            return;
-          } catch (fallbackErr: unknown) {
-            pushToast(`Volume update failed: ${sanitizeDiagnosticsText(errorMessage(fallbackErr))}`, "error");
-            return;
-          }
-        }
-        pushToast(`Volume update failed: ${sanitizeDiagnosticsText(errorMessage(err))}`, "error");
-      }
+      await runWithSinkFallback(target, (sinkTarget) => desk.mediaVolumeSet(clamped, sinkTarget), {
+        errorPrefix: "Volume update failed",
+        apply: setSystemVolumeState,
+      });
     },
-    [desk, pushToast, refreshAudioDevices],
+    [desk, runWithSinkFallback],
   );
 
   const toggleSystemMute = useCallback(async () => {
@@ -297,30 +325,11 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
       return;
     }
     const target = targetSinkRef.current;
-    try {
-      const snap = await desk.mediaVolumeToggleMute(target);
-      if (!snap.supported && target !== DEFAULT_AUDIO_SINK_TARGET) {
-        const fallbackSnap = await desk.mediaVolumeToggleMute(DEFAULT_AUDIO_SINK_TARGET);
-        setSystemVolumeState(fallbackSnap);
-        void refreshAudioDevices();
-        return;
-      }
-      setSystemVolumeState(snap);
-    } catch (err: unknown) {
-      if (target !== DEFAULT_AUDIO_SINK_TARGET) {
-        try {
-          const fallbackSnap = await desk.mediaVolumeToggleMute(DEFAULT_AUDIO_SINK_TARGET);
-          setSystemVolumeState(fallbackSnap);
-          void refreshAudioDevices();
-          return;
-        } catch (fallbackErr: unknown) {
-          pushToast(`Mute toggle failed: ${sanitizeDiagnosticsText(errorMessage(fallbackErr))}`, "error");
-          return;
-        }
-      }
-      pushToast(`Mute toggle failed: ${sanitizeDiagnosticsText(errorMessage(err))}`, "error");
-    }
-  }, [desk, pushToast, refreshAudioDevices]);
+    await runWithSinkFallback(target, (sinkTarget) => desk.mediaVolumeToggleMute(sinkTarget), {
+      errorPrefix: "Mute toggle failed",
+      apply: setSystemVolumeState,
+    });
+  }, [desk, runWithSinkFallback]);
 
   const selectAudioSink = useCallback(
     (sinkName: string | null) => {

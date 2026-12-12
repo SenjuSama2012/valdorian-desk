@@ -74,13 +74,16 @@ import {
 } from "./desk/tierCHelpers";
 import { Eagle, FactionEmblem, Spear } from "./emblems";
 import {
-  CustodesCrest,
   FactionCorners,
+  FactionCrest,
   FactionDivider,
+  FactionEpigraph,
   FactionRoomIcon,
   FactionSeal,
-  isCustodesSkin,
+  FactionWatermark,
+  hasFactionSkin,
 } from "./faction/FactionSeam";
+import { getFactionManifest } from "./faction/registry";
 import {
   buildHomeDayMap,
   formatLocalNow,
@@ -92,7 +95,7 @@ import {
   timeOfDayGreeting,
   writeCaptureDestination,
 } from "./home/homeModel";
-import { isQuietPaint, shieldHostOptions, useLook, wornName } from "./look";
+import { isQuietPaint, useLook, wornName } from "./look";
 import { deskRooms, type DeskRoom } from "./rooms";
 
 type CaptureTarget = "focus" | "board" | "hermes";
@@ -103,7 +106,7 @@ const SCHEDULE_PREVIEW_LIMIT = 6;
 
 export function Home() {
   const desk = useDesk();
-  const { paint, host } = useLook();
+  const { paint, subFaction, showEpigraph } = useLook();
   const navigate = useNavigate();
   const { pushToast } = useDeskToast();
   const openAgentDrawer = useOpenAgentDrawer();
@@ -615,9 +618,12 @@ export function Home() {
   const gridDays = useMemo(() => monthGridDays(calendarCursor), [calendarCursor]);
   const selectedDayItems = useMemo(() => dayMap.get(selectedIso) ?? [], [dayMap, selectedIso]);
 
-  const custodes = isCustodesSkin(paint);
+  const manifest = getFactionManifest(paint);
+  const hasSkin = hasFactionSkin(paint);
   const quiet = isQuietPaint(paint);
-  const activeHostOption = shieldHostOptions.find((opt) => opt.id === host) ?? shieldHostOptions[0];
+  const activeSubFaction = manifest
+    ? (manifest.subFactions.find((opt) => opt.id === subFaction) ?? manifest.subFactions[0])
+    : null;
 
   const focusRoom = deskRooms.find((r) => r.id === "focus");
   const boardsRoom = deskRooms.find((r) => r.id === "boards");
@@ -711,7 +717,7 @@ export function Home() {
     <>
       {/* Pinned Scratchpad Tile (#94) */}
       <section
-        className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
+        className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${hasSkin ? "faction-framed" : "shadow-xs"}`}
         aria-label="Pinned scratchpad"
       >
         <FactionCorners paint={paint} />
@@ -719,10 +725,10 @@ export function Home() {
           <div className="flex items-center gap-2">
             <StickyNote
               size={15}
-              className={custodes ? "text-[var(--desk-gold)]" : "text-primary"}
+              className={hasSkin ? "text-[var(--desk-ornament)]" : "text-primary"}
               aria-hidden="true"
             />
-            <h2 className={`text-sm font-semibold ${custodes ? "custodes-masthead" : ""}`}>
+            <h2 className={`text-sm font-semibold ${hasSkin ? "faction-masthead" : ""}`}>
               Scratchpad
             </h2>
           </div>
@@ -780,7 +786,7 @@ export function Home() {
 
       {/* Hermes Pulse Card */}
       <section
-        className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
+        className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${hasSkin ? "faction-framed" : "shadow-xs"}`}
         aria-label="Hermes pulse"
       >
         <FactionCorners paint={paint} />
@@ -788,10 +794,10 @@ export function Home() {
           <div className="flex items-center gap-2">
             <Bot
               size={16}
-              className={custodes ? "text-[var(--desk-gold)]" : "text-primary"}
+              className={hasSkin ? "text-[var(--desk-ornament)]" : "text-primary"}
               aria-hidden="true"
             />
-            <h2 className={`text-sm font-semibold ${custodes ? "custodes-masthead" : ""}`}>
+            <h2 className={`text-sm font-semibold ${hasSkin ? "faction-masthead" : ""}`}>
               Hermes Pulse
             </h2>
           </div>
@@ -843,31 +849,35 @@ export function Home() {
     <main className="desk-studio-container mx-auto flex w-full max-w-6xl flex-col gap-5 p-4 sm:p-6">
       {/* Dual-Register Masthead */}
       <header
-        className={`relative flex flex-wrap items-center justify-between gap-3 rounded-[var(--desk-radius)] border border-border bg-card px-4 py-3.5 ${custodes ? "custodes-framed" : "shadow-xs"}`}
+        className={`relative overflow-hidden flex flex-wrap items-center justify-between gap-3 rounded-[var(--desk-radius)] border border-border bg-card px-4 py-3.5 ${hasSkin ? "faction-framed" : "shadow-xs"}`}
       >
         <FactionCorners paint={paint} />
-        <div className="flex min-w-0 items-center gap-3">
-          {paint === "custodes" ? (
-            <CustodesCrest className="h-8 w-8 shrink-0 text-[var(--desk-gold)]" />
+        <FactionWatermark paint={paint} roomId="home" />
+        <div className="relative z-10 flex min-w-0 items-center gap-3">
+          {hasSkin ? (
+            <FactionCrest paint={paint} className="h-8 w-8 shrink-0 text-[var(--desk-ornament)]" />
           ) : !quiet ? (
             <FactionEmblem paint={paint} className="h-6 w-6 shrink-0 text-[var(--mark)]" />
           ) : null}
           <div className="min-w-0">
             <div className="flex flex-wrap items-center gap-2">
               <h1
-                className={`truncate text-lg font-semibold tracking-tight ${custodes ? "custodes-masthead text-xl" : ""}`}
+                className={`truncate text-lg font-semibold tracking-tight ${hasSkin ? "faction-masthead text-xl" : ""}`}
               >
                 {quiet ? `${timeOfDayGreeting(now.getHours())} · ${todayLabel}` : homeLabel}
               </h1>
-              {paint === "custodes" ? (
+              {activeSubFaction ? (
                 <span className="inline-flex items-center rounded border border-[var(--desk-cloth-border)] bg-[var(--desk-cloth)] px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wider text-[var(--desk-cloth-ink)]">
-                  {activeHostOption.label}
+                  {activeSubFaction.label}
                 </span>
               ) : null}
             </div>
             <p className="truncate text-xs text-muted-foreground">
               {quiet ? summaryLine : `${todayLabel} · ${summaryLine}`}
             </p>
+            {hasSkin && showEpigraph ? (
+              <FactionEpigraph paint={paint} className="mt-1" />
+            ) : null}
           </div>
         </div>
       </header>
@@ -893,7 +903,7 @@ export function Home() {
       {/* Quick-Capture / Ask Hermes Command Bar */}
       <form
         onSubmit={(event) => void submitCapture(event)}
-        className={`relative flex flex-col gap-2.5 rounded-[var(--desk-radius)] border border-border bg-card p-3.5 ${custodes ? "custodes-framed" : "shadow-xs"}`}
+        className={`relative flex flex-col gap-2.5 rounded-[var(--desk-radius)] border border-border bg-card p-3.5 ${hasSkin ? "faction-framed" : "shadow-xs"}`}
         aria-label="Quick capture or ask Hermes"
       >
         <FactionCorners paint={paint} />
@@ -1021,7 +1031,7 @@ export function Home() {
         </div>
       ) : hasLoaded ? (
         <>
-          {custodes ? <FactionDivider paint={paint} /> : null}
+          {hasSkin ? <FactionDivider paint={paint} /> : null}
 
           {/* Smart "Next Up" Countdown Banner (#95) */}
           {nextUp ? (
@@ -1259,7 +1269,7 @@ export function Home() {
             >
               {/* Focus (Vigil) Panel */}
               <section
-                className={`plate relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
+                className={`plate relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${hasSkin ? "faction-framed" : "shadow-xs"}`}
                 aria-label={`${focusLabel} panel`}
               >
                 <FactionCorners paint={paint} />
@@ -1273,7 +1283,7 @@ export function Home() {
                     ) : (
                       <FactionEmblem paint={paint} className="emblem text-[var(--mark)]" />
                     )}
-                    <h2 className={`text-base font-semibold ${custodes ? "custodes-masthead" : ""}`}>
+                    <h2 className={`text-base font-semibold ${hasSkin ? "faction-masthead" : ""}`}>
                       {focusLabel}
                     </h2>
                     <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
@@ -1355,8 +1365,8 @@ export function Home() {
 
               {/* Priority Orders (#1-#99) & Due Reminders Panel */}
               <section
-                className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
-                aria-label={custodes ? "Priority Orders and Due Reminders" : "Priority Queue and Due Reminders"}
+                className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${hasSkin ? "faction-framed" : "shadow-xs"}`}
+                aria-label={hasSkin ? "Priority Orders and Due Reminders" : "Priority Queue and Due Reminders"}
               >
                 <FactionCorners paint={paint} />
                 <div className="mb-3 flex items-center justify-between gap-2">
@@ -1364,11 +1374,11 @@ export function Home() {
                     <Flame
                       size={16}
                       strokeWidth={1.6}
-                      className={custodes ? "text-[var(--desk-gold)]" : "text-primary"}
+                      className={hasSkin ? "text-[var(--desk-ornament)]" : "text-primary"}
                       aria-hidden="true"
                     />
-                    <h2 className={`text-base font-semibold ${custodes ? "custodes-masthead" : ""}`}>
-                      {custodes ? "Priority Orders" : "Priority Queue"}
+                    <h2 className={`text-base font-semibold ${hasSkin ? "faction-masthead" : ""}`}>
+                      {hasSkin ? "Priority Orders" : "Priority Queue"}
                     </h2>
                     {totalPriorityCount > 0 ? (
                       <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-[11px] font-medium text-muted-foreground">
@@ -1540,7 +1550,7 @@ export function Home() {
             >
               {/* Calendar (Chronarium) Mini-Grid & Day Preview */}
               <section
-                className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${custodes ? "custodes-framed" : "shadow-xs"}`}
+                className={`relative rounded-[var(--desk-radius)] border border-border bg-card p-4 ${hasSkin ? "faction-framed" : "shadow-xs"}`}
                 aria-label={`${calendarLabel} mini-grid and schedule`}
               >
                 <FactionCorners paint={paint} />
@@ -1551,10 +1561,10 @@ export function Home() {
                       paint={paint}
                       fallback={CalendarDays}
                       className={
-                        custodes ? "h-4 w-4 text-[var(--desk-gold)]" : "h-4 w-4 text-primary"
+                        hasSkin ? "h-4 w-4 text-[var(--desk-ornament)]" : "h-4 w-4 text-primary"
                       }
                     />
-                    <h2 className={`text-base font-semibold ${custodes ? "custodes-masthead" : ""}`}>
+                    <h2 className={`text-base font-semibold ${hasSkin ? "faction-masthead" : ""}`}>
                       {calendarLabel}
                     </h2>
                   </div>
@@ -1756,7 +1766,7 @@ export function Home() {
                   <li key={room.id}>
                     <Link
                       to={room.path}
-                      className={`relative flex h-full flex-col justify-between gap-2 rounded-[var(--desk-radius)] border border-border bg-card p-4 transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${custodes ? "custodes-framed" : "shadow-xs"}`}
+                      className={`relative flex h-full flex-col justify-between gap-2 rounded-[var(--desk-radius)] border border-border bg-card p-4 transition-colors hover:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${hasSkin ? "faction-framed" : "shadow-xs"}`}
                     >
                       <FactionCorners paint={paint} />
                       <div className="flex items-center gap-2">
@@ -1766,14 +1776,14 @@ export function Home() {
                             paint={paint}
                             fallback={Icon}
                             className={
-                              custodes
-                                ? "h-[18px] w-[18px] text-[var(--desk-gold)]"
+                              hasSkin
+                                ? "h-[18px] w-[18px] text-[var(--desk-ornament)]"
                                 : "h-[18px] w-[18px]"
                             }
                           />
                         ) : null}
                         <strong
-                          className={`text-sm font-semibold ${custodes ? "custodes-masthead" : ""}`}
+                          className={`text-sm font-semibold ${hasSkin ? "faction-masthead" : ""}`}
                         >
                           {wornName(room.name, room.seat, paint)}
                         </strong>

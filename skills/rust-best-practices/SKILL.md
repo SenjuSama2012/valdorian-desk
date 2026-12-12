@@ -11,7 +11,7 @@ Use this skill for any Rust edit, review, or refactor.
 
 For any Rust file, read [rust/idiomatic-rust.md](rust/idiomatic-rust.md) first. That file is the core style guide. Do not paste it into the prompt.
 
-For a specific rule, open only the matching files the change needs, directly under [rust/rules/](rust/rules/). The file name is the index: `anti-`, `api-`, `async-`, `closure-`, `coll-`, `conc-`, `const-`, `conv-`, `doc-`, `err-`, `lint-`, `macro-`, `mem-`, `name-`, `num-`, `obs-`, `opt-`, `own-`, `pat-`, `perf-`, `proj-`, `serde-`, `test-`, `trait-`, `type-`, then the slug. Do not list the directory. Do not open [rust/restricted/](rust/restricted/) as part of that lookup. The core guide's lookup means this same lookup.
+For a specific rule, open only the matching files the change needs, directly under [rust/rules/](rust/rules/). The file name is the index: `anti-`, `api-`, `async-` (including `async-runtime-context.md` for Tokio cold-boot reactor context & plain sync `#[test]` coverage), `closure-`, `coll-`, `conc-` (including `conc-raii-slot-guard.md` for RAII per-key concurrency slot guards), `const-`, `conv-`, `doc-`, `err-`, `lint-`, `macro-`, `mem-`, `name-`, `num-`, `obs-`, `opt-`, `own-`, `pat-`, `perf-`, `proj-`, `serde-`, `test-`, `trait-`, `type-`, then the slug. Do not list the directory. Do not open [rust/restricted/](rust/restricted/) as part of that lookup. The core guide's lookup means this same lookup.
 
 When the core guide and a rule file disagree, the core guide wins. The ban below wins over both.
 
