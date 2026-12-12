@@ -209,22 +209,22 @@ _Avoid_: forced software mode
 A paint. Home Medusa, Focus Gorgon, Boards Clan, Lyceum Father, Library Vault, Chat Signal, Calendar Council. Medusa is their world. The Gorgon is the primarch's emblem. Father is the Iron Father. Council is the Iron Council.
 
 **Necrons**:
-A paint. Home Tomb, Focus Stasis, Boards Dynasty, Lyceum Cryptek, Library Crypt, Chat Canoptek, Calendar Aeon. A cryptek keeps what the tomb knows. A canoptek carries it.
+A flagship faction skin, id `necrons`. Home Tomb, Focus Stasis, Boards Dynasty, Lyceum Cryptek, Library Crypt, Chat Canoptek, Calendar Aeon. Four Dynasties (`sautekh`, `szarekhan`, `nihilakh`, `mephrit`). A cryptek keeps what the tomb knows. A canoptek carries it.
 
 **Aeldari**:
-A paint. Home Craftworld, Focus Path, Boards Seer, Lyceum Bonesinger, Library Circuit, Chat Webway, Calendar Strand. The path is the life they walk. The circuit holds the dead. The strand is fate.
+A flagship faction skin, id `aeldari`. Home Craftworld, Focus Path, Boards Seer, Lyceum Bonesinger, Library Circuit, Chat Webway, Calendar Strand. Four Craftworlds (`ulthwe`, `biel-tan`, `saim-hann`, `alaitoc`).
 
 **Drukhari**:
 A paint. Home Kabal, Focus Raid, Boards Arena, Lyceum Haemonculus, Library Ossuary, Chat Splinter, Calendar Midnight. The haemonculus is their flesh-wright. Midnight is when the raid goes out.
 
 **Black Templars**:
-A paint. Home Crusade, Focus Vow, Boards Marshal, Lyceum Oath, Library Reliquary, Chat Chapter, Calendar Campaign. These are the chapter's words for the war, the promise, the officer, the oath, the relics, the brotherhood, and the campaign.
+A flagship faction skin, id `black-templars`. Home Crusade, Focus Vow, Boards Marshal, Lyceum Oath, Library Reliquary, Chat Chapter, Calendar Campaign. Four Crusades (`eternal`, `armageddon`, `helsreach`, `declates`).
 
 **World Eaters**:
 A paint. Home Pit, Focus Nails, Boards Warhost, Lyceum Brand, Library Skulls, Chat Howl, Calendar Rampage. The nails are the Butcher's Nails. The pit is their arena. The howl is the legion's cry.
 
 **Adeptus Mechanicus**:
-A paint, id mechanicus. Home Forge, Focus Rite, Boards Synod, Lyceum Schema, Library Noosphere, Chat Cant, Calendar Litany. The noosphere is their shared mind. The cant is how a priest speaks. The litany is said over a machine.
+A flagship faction skin, id `mechanicus`. Home Forge, Focus Rite, Boards Synod, Lyceum Schema, Library Noosphere, Chat Cant, Calendar Litany. Four Forge Worlds (`mars`, `ryza`, `stygies-viii`, `metalica`).
 
 **Dark Mechanicum**:
 A paint, id dark-mechanicum. Home Schism, Focus Warp, Boards Coven, Lyceum Heretek, Library Blight, Chat Scrapcode, Calendar Unmaking. Scrapcode is their corrupted signal. Unmaking is their opposite of a litany.
@@ -235,12 +235,19 @@ A flagship faction skin, id `sororitas`. Home Sanctum, Focus Oratory, Boards Pre
 **Dark Angels**:
 A flagship faction skin, id `dark-angels`. Home The Rock, Focus Watch, Boards Hexagram, Lyceum Chronicle, Library Librarius, Chat Cloister, Calendar Reckoning. Four Wings (`greenwing`, `deathwing`, `ravenwing`, `inner-circle`).
 
+**Blood Angels**:
+A flagship faction skin, id `blood-angels`. Home Arx, Focus Chalice, Boards Host, Lyceum Canto, Library Scrolls, Chat Chorus, Calendar Vesper. Four Hosts (`baal-host`, `sanguinary-guard`, `death-company`, `flesh-tearers`).
+
+**Decree Plaque**:
+The prominent centered engraved banner below the Home masthead displaying the active flagship faction's rotational quote, decree, or demand with a click-to-cycle control.
+_Avoid_: footer note
+
 **Faction Skin Manifest**:
 The declarative TypeScript descriptor (`src/faction/registry.ts`) bundling a flagship faction's room coats, four sub-factions, structural geometry, motion profile, inline SVG crest/icons/corners/dividers/watermarks, curated daily epigraphs, and Light/Dark WebP backdrop asset references.
 _Avoid_: theme config, custodes flags
 
 **Sub-Faction**:
-The per-faction variant persisted in `localStorage` (`desk-subfactions`, migrating legacy `desk-host`) and applied to `<html>` via `data-subfaction` (Shield Host for Custodes, Dynasty for Necrons, Order Militant for Sororitas, Wing for Dark Angels).
+The per-faction variant persisted in `localStorage` (`desk-subfactions`, migrating legacy `desk-host`) and applied to `<html>` via `data-subfaction` (Shield Host for Custodes, Dynasty for Necrons, Order Militant for Sororitas, Wing for Dark Angels, Forge World for Mechanicus, Crusade for Black Templars, Craftworld for Aeldari, Host of Baal for Blood Angels).
 _Avoid_: host only
 
 **Purity Seal / Faction Bookmark**:
