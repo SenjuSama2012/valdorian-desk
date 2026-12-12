@@ -135,6 +135,17 @@ export function DarkAngelsSword({ className }: EmblemProps) {
   );
 }
 
+/** Blood Angels — Winged Blood-Drop */
+export function BloodAngelsDrop({ className }: EmblemProps) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 4.5 C14.6 8.8 15.5 11.8 15.5 14 C15.5 16.2 13.9 18 12 18 C10.1 18 8.5 16.2 8.5 14 C8.5 11.8 9.4 8.8 12 4.5 Z" />
+      <path d="M2.5 9.5 L8.5 12 L4.5 14.8 L8.8 15.6" />
+      <path d="M21.5 9.5 L15.5 12 L19.5 14.8 L15.2 15.6" />
+    </svg>
+  );
+}
+
 /**
  * Monochrome `--mark`-tinted faction emblem.
  * Returns null in Quiet/Standard palettes (zero iconography in Quiet mode).
@@ -172,5 +183,7 @@ export function FactionEmblem({
       return <SororitasFleur className={className} />;
     case "dark-angels":
       return <DarkAngelsSword className={className} />;
+    case "blood-angels":
+      return <BloodAngelsDrop className={className} />;
   }
 }

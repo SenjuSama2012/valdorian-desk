@@ -114,6 +114,15 @@ const coats = {
     chat: "Cloister",
     calendar: "Reckoning",
   },
+  "blood-angels": {
+    home: "Arx",
+    focus: "Chalice",
+    boards: "Host",
+    "writing-desk": "Canto",
+    library: "Scrolls",
+    chat: "Chorus",
+    calendar: "Vesper",
+  },
 } as const satisfies Record<Painted, Record<CoatSeat, string>>;
 
 export function coatFor(paint: Painted, seat: CoatSeat): string {

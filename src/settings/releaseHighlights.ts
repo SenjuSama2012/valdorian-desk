@@ -6,6 +6,30 @@ export interface ReleaseHighlight {
   technicalNote?: string;
 }
 
+export interface NightlyHighlight {
+  readonly targetVersion: string;
+  readonly headline: string;
+  readonly summary: string;
+  readonly items: readonly string[];
+  readonly technicalNote?: string;
+}
+
+export const NIGHTLY_IN_PROGRESS: NightlyHighlight | null = {
+  targetVersion: "0.12.0",
+  headline: "Four New Flagship Faction Skins, Painterly Necrons & Library Polish",
+  summary:
+    "Brings Adeptus Mechanicus, Black Templars, Aeldari, and Blood Angels to full flagship status alongside a painterly Necrons backdrop overhaul, a centered Home Decree Plaque, a distraction-free Calibre-Web bar, and smoother EPUB reading.",
+  items: [
+    "Four New Full Flagship Faction Skins: switch to Adeptus Mechanicus, Black Templars, Aeldari, or Blood Angels in Themes for bespoke Light & Dark painterly backdrops, unique panel geometry, custom room icons, 4 sub-factions each, and 20 rotational decrees per faction.",
+    "Painterly Necrons Backdrop Overhaul: replaces the geometric Necrons backgrounds with oil-painted Tomb Hall and sunlit Necropolis artwork featuring a looming Necron Overlord sentinel.",
+    "Engraved Home Decree Plaque: elevates each flagship faction's rotational quote into a centered Decree Plaque right below the Home header with a one-click cycle button.",
+    "Distraction-Free Calibre-Web Bar & Clear URL: collapse the Calibre-Web toolbar into a slim restore strip while reading, and clear saved Calibre-Web URLs in one click from its Settings popover.",
+    "Field Manual Nightly Preview & Reader Reliability: see upcoming Nightly changes right inside What's New, with smoother EPUB reader cleanup when switching books quickly.",
+  ],
+  technicalNote:
+    "Expands declarative Faction Skin Manifests to 8 flagships (64 WCAG AA palettes / 512 contrast pairs), adds clear-all Calibre URL persistence with live allowlist revocation in LibraryAdlerStore, guards epubjs post-unmount lifecycle calls, and resolves Forgejo #104.",
+};
+
 const LAST_SEEN_VERSION_KEY = "desk-last-seen-version";
 const PREVIOUS_VERSION_KEY = "desk-previous-version";
 

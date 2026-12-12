@@ -4,6 +4,8 @@ import {
   ArrowLeft,
   ArrowRight,
   BookOpen,
+  ChevronDown,
+  ChevronUp,
   Download,
   ExternalLink,
   Globe,
@@ -25,6 +27,7 @@ import { sanitizeWebviewError, useEmbeddedWebview } from "@/components/EmbeddedW
 import { useDeskToast } from "@/components/ui/toast";
 import {
   clearCalibreSessionUrl,
+  purgeCalibreUrlsFromSessionStorage,
   readCalibreSessionUrl,
   writeCalibreSessionUrl,
 } from "@/desk/roomUiState";
@@ -139,6 +142,7 @@ export function ReadingCarrel({
 
   // Calibre-Web webview state
   const calibreDockRef = useRef<HTMLDivElement | null>(null);
+  const [calibreToolbarHidden, setCalibreToolbarHidden] = useState(false);
   const [calibreSettingsOpen, setCalibreSettingsOpen] = useState(false);
   const [cfgPrimary, setCfgPrimary] = useState(calibreConfig.primaryUrl);
   const [cfgLan, setCfgLan] = useState(calibreConfig.lanUrl);
@@ -147,6 +151,7 @@ export function ReadingCarrel({
     endpoint: string;
     url: string;
   } | null>(null);
+  const hideCalibreBar = sourceMode === "calibre" && calibreToolbarHidden;
 
   // Reader -> Study Rail handoffs
   const [prefillQuote, setPrefillQuote] = useState<{ text: string; location: string; nonce: number } | null>(null);
@@ -181,16 +186,25 @@ export function ReadingCarrel({
   }, [activeBook, adler?.audiobook, audiobook, hasBlockingModal, onAddAudioBookmark]);
 
   const closeCalibreSettings = useCallback(() => setCalibreSettingsOpen(false), []);
-  const toggleScholarly = useCallback((next?: boolean) => {
-    setScholarly((prev) => {
-      const resolved = next === undefined ? !prev : next;
-      if (resolved !== prev) {
-        setCalibreLayoutEpoch((epoch) => epoch + 1);
-      }
-      return resolved;
-    });
-  }, []);
+  const toggleScholarly = useCallback(
+    (next?: boolean) => {
+      const resolved = next === undefined ? !scholarly : next;
+      if (resolved === scholarly) return;
+      setScholarly(resolved);
+      setCalibreLayoutEpoch((epoch) => epoch + 1);
+    },
+    [scholarly],
+  );
   const closeCompactRail = useCallback(() => toggleScholarly(false), [toggleScholarly]);
+  const handleHideCalibreBar = useCallback(() => {
+    setCalibreSettingsOpen(false);
+    setCalibreToolbarHidden(true);
+    setCalibreLayoutEpoch((epoch) => epoch + 1);
+  }, []);
+  const handleShowCalibreBar = useCallback(() => {
+    setCalibreToolbarHidden(false);
+    setCalibreLayoutEpoch((epoch) => epoch + 1);
+  }, []);
 
   useDismissLayer(
     `${instanceId}-calibre-settings`,
@@ -272,246 +286,273 @@ export function ReadingCarrel({
   return (
     <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* Carrel Top Toolbar */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card/75 px-3 py-1.5 text-xs">
-        <div className="flex flex-wrap items-center gap-1.5">
-          <button
-            type="button"
-            onClick={onBackToHall}
-            className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 font-medium hover:bg-accent"
-          >
-            <ArrowLeft size={12} aria-hidden="true" />
-            Athenaeum Hall
-          </button>
+      {!hideCalibreBar ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card/85 px-3 py-1.5 text-xs">
+          <div className="flex flex-wrap items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => {
+                setCalibreToolbarHidden(false);
+                setCalibreSettingsOpen(false);
+                onBackToHall();
+              }}
+              className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 font-medium hover:bg-accent"
+            >
+              <ArrowLeft size={12} aria-hidden="true" />
+              Athenaeum Hall
+            </button>
 
-          {/* Local Book <-> Calibre-Web switcher */}
-          <div className="inline-flex rounded border border-border bg-background p-0.5">
-            <button
-              type="button"
-              onClick={() => onChangeSourceMode("local")}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
-                sourceMode === "local" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
-              }`}
+            {/* Local Book <-> Calibre-Web switcher */}
+            <div className="inline-flex rounded border border-border bg-background p-0.5">
+              <button
+                type="button"
+                onClick={() => {
+                  setCalibreToolbarHidden(false);
+                  setCalibreSettingsOpen(false);
+                  onChangeSourceMode("local");
+                }}
+                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
+                  sourceMode === "local" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <BookOpen size={11} aria-hidden="true" />
+                Local Book
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeSourceMode("calibre")}
+                className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
+                  sourceMode === "calibre" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                <Globe size={11} aria-hidden="true" />
+                Calibre-Web
+              </button>
+            </div>
+
+            {/* Active Book Dossier Pairing Selector */}
+            <select
+              aria-label="Active Book Dossier"
+              value={activeBook?.id ?? ""}
+              onChange={(e) => {
+                const nextId = Number(e.target.value);
+                if (Number.isInteger(nextId) && nextId > 0) {
+                  onSelectBook(nextId);
+                }
+              }}
+              className="max-w-52 rounded border border-border bg-background px-2 py-1 text-[11px] font-medium"
             >
-              <BookOpen size={11} aria-hidden="true" />
-              Local Book
-            </button>
-            <button
-              type="button"
-              onClick={() => onChangeSourceMode("calibre")}
-              className={`inline-flex items-center gap-1 rounded px-2 py-0.5 text-[11px] font-medium ${
-                sourceMode === "calibre" ? "bg-primary text-primary-foreground" : "text-muted-foreground hover:text-foreground"
-              }`}
-            >
-              <Globe size={11} aria-hidden="true" />
-              Calibre-Web
-            </button>
+              {books.length === 0 ? (
+                <option value="">No book dossier yet</option>
+              ) : (
+                books.map((b) => (
+                  <option key={b.id} value={b.id}>
+                    Dossier: {b.title}
+                  </option>
+                ))
+              )}
+            </select>
           </div>
 
-          {/* Active Book Dossier Pairing Selector */}
-          <select
-            aria-label="Active Book Dossier"
-            value={activeBook?.id ?? ""}
-            onChange={(e) => {
-              const nextId = Number(e.target.value);
-              if (Number.isInteger(nextId) && nextId > 0) {
-                onSelectBook(nextId);
-              }
-            }}
-            className="max-w-52 rounded border border-border bg-background px-2 py-1 text-[11px] font-medium"
-          >
-            {books.length === 0 ? (
-              <option value="">No book dossier yet</option>
-            ) : (
-              books.map((b) => (
-                <option key={b.id} value={b.id}>
-                  Dossier: {b.title}
-                </option>
-              ))
-            )}
-          </select>
-        </div>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {sourceMode === "calibre" ? (
+              <>
+                {/* Lyceum-style navigation cluster */}
+                <div className="flex items-center gap-0.5">
+                  <button
+                    type="button"
+                    title="Back"
+                    aria-label="Calibre-Web Back"
+                    disabled={!activeCalibreUrl}
+                    onClick={() => {
+                      void host.calibreBrowserNav("back").catch((err: unknown) => {
+                        pushToast(sanitizeWebviewError(errorMessage(err)), "error");
+                      });
+                    }}
+                    className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+                  >
+                    <ArrowLeft size={13} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Forward"
+                    aria-label="Calibre-Web Forward"
+                    disabled={!activeCalibreUrl}
+                    onClick={() => {
+                      void host.calibreBrowserNav("forward").catch((err: unknown) => {
+                        pushToast(sanitizeWebviewError(errorMessage(err)), "error");
+                      });
+                    }}
+                    className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+                  >
+                    <ArrowRight size={13} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    title="Reload Calibre-Web"
+                    aria-label="Reload Calibre-Web"
+                    disabled={!activeCalibreUrl}
+                    onClick={() => {
+                      void host.calibreBrowserNav("reload").catch((err: unknown) => {
+                        pushToast(sanitizeWebviewError(errorMessage(err)), "error");
+                      });
+                    }}
+                    className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+                  >
+                    <RefreshCw size={13} aria-hidden="true" />
+                  </button>
+                  <button
+                    type="button"
+                    title={`Calibre-Web Home (${activeCalibreUrl || "not configured"})`}
+                    aria-label="Calibre-Web Home"
+                    disabled={!activeCalibreUrl}
+                    onClick={() => {
+                      if (!activeCalibreUrl) return;
+                      writeCalibreSessionUrl(activeCalibreUrl, activeCalibreUrl);
+                      setNavigatedCalibre({ endpoint: activeCalibreUrl, url: activeCalibreUrl });
+                      void openCalibreNow(activeCalibreUrl, calibreMode === "window");
+                    }}
+                    className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground disabled:opacity-40"
+                  >
+                    <Home size={13} aria-hidden="true" />
+                  </button>
+                </div>
 
-        <div className="flex flex-wrap items-center gap-1.5">
-          {sourceMode === "calibre" ? (
-            <>
-              <div className="inline-flex rounded border border-border bg-background p-0.5 text-[11px]">
+                {effectiveCalibreUrl ? (
+                  <span
+                    title={effectiveCalibreUrl}
+                    className="hidden max-w-[220px] truncate rounded border border-border/80 bg-background/80 px-2 py-1 font-mono text-[10px] text-muted-foreground xl:inline-block"
+                  >
+                    {effectiveCalibreUrl}
+                  </span>
+                ) : null}
+
+                <div className="inline-flex rounded border border-border bg-background p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void onSaveCalibreConfig(calibreConfig.primaryUrl, calibreConfig.lanUrl, "primary")
+                    }
+                    className={`rounded px-2 py-0.5 ${
+                      calibreConfig.activeEndpoint === "primary"
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    Proxy
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void onSaveCalibreConfig(calibreConfig.primaryUrl, calibreConfig.lanUrl, "lan")
+                    }
+                    className={`rounded px-2 py-0.5 ${
+                      calibreConfig.activeEndpoint === "lan"
+                        ? "bg-primary text-primary-foreground"
+                        : "text-muted-foreground hover:text-foreground"
+                    }`}
+                  >
+                    LAN
+                  </button>
+                </div>
+
                 <button
                   type="button"
-                  onClick={() =>
-                    void onSaveCalibreConfig(calibreConfig.primaryUrl, calibreConfig.lanUrl, "primary")
+                  title={
+                    calibreMode === "window"
+                      ? "Re-dock Calibre-Web inside Reading Carrel"
+                      : "Pop out Calibre-Web into companion window"
                   }
-                  className={`rounded px-2 py-0.5 ${
-                    calibreConfig.activeEndpoint === "primary"
-                      ? "bg-primary text-primary-foreground"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  Proxy
-                </button>
-                <button
-                  type="button"
-                  onClick={() =>
-                    void onSaveCalibreConfig(calibreConfig.primaryUrl, calibreConfig.lanUrl, "lan")
-                  }
-                  className={`rounded px-2 py-0.5 ${
-                    calibreConfig.activeEndpoint === "lan"
-                      ? "bg-primary text-primary-foreground"
-                      : "text-muted-foreground hover:text-foreground"
-                  }`}
-                >
-                  LAN
-                </button>
-              </div>
-              <div className="inline-flex items-center gap-0.5 rounded border border-border bg-background p-0.5">
-                <button
-                  type="button"
-                  title="Back"
-                  aria-label="Calibre-Web Back"
-                  disabled={!activeCalibreUrl}
-                  onClick={() => {
-                    void host.calibreBrowserNav("back").catch((err: unknown) => {
-                      pushToast(sanitizeWebviewError(errorMessage(err)), "error");
-                    });
-                  }}
-                  className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
-                >
-                  <ArrowLeft size={11} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  title="Forward"
-                  aria-label="Calibre-Web Forward"
-                  disabled={!activeCalibreUrl}
-                  onClick={() => {
-                    void host.calibreBrowserNav("forward").catch((err: unknown) => {
-                      pushToast(sanitizeWebviewError(errorMessage(err)), "error");
-                    });
-                  }}
-                  className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
-                >
-                  <ArrowRight size={11} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  title="Reload Calibre-Web"
-                  aria-label="Reload Calibre-Web"
-                  disabled={!activeCalibreUrl}
-                  onClick={() => {
-                    void host.calibreBrowserNav("reload").catch((err: unknown) => {
-                      pushToast(sanitizeWebviewError(errorMessage(err)), "error");
-                    });
-                  }}
-                  className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
-                >
-                  <RefreshCw size={11} aria-hidden="true" />
-                </button>
-                <button
-                  type="button"
-                  title={`Calibre-Web Home (${activeCalibreUrl || "not configured"})`}
-                  aria-label="Calibre-Web Home"
                   disabled={!activeCalibreUrl}
                   onClick={() => {
                     if (!activeCalibreUrl) return;
-                    writeCalibreSessionUrl(activeCalibreUrl, activeCalibreUrl);
-                    setNavigatedCalibre({ endpoint: activeCalibreUrl, url: activeCalibreUrl });
-                    void openCalibreNow(activeCalibreUrl, calibreMode === "window");
+                    void openCalibreNow(effectiveCalibreUrl, calibreMode !== "window");
                   }}
-                  className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+                  className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent disabled:opacity-40"
                 >
-                  <Home size={11} aria-hidden="true" />
+                  {calibreMode === "window" ? (
+                    <>
+                      <ArrowDownToLine size={11} aria-hidden="true" />
+                      Re-dock
+                    </>
+                  ) : (
+                    <>
+                      <ExternalLink size={11} aria-hidden="true" />
+                      Pop Out
+                    </>
+                  )}
                 </button>
-              </div>
-              {effectiveCalibreUrl ? (
-                <span
-                  title={effectiveCalibreUrl}
-                  className="hidden max-w-[220px] truncate rounded border border-border/80 bg-background/80 px-2 py-1 font-mono text-[10px] text-muted-foreground xl:inline-block"
+                <button
+                  type="button"
+                  aria-label="Configure Calibre-Web URLs"
+                  title="Configure Calibre-Web URLs"
+                  onClick={() => {
+                    setCfgPrimary(calibreConfig.primaryUrl);
+                    setCfgLan(calibreConfig.lanUrl);
+                    setCalibreSettingsOpen((v) => !v);
+                  }}
+                  className="rounded border border-border bg-background p-1 hover:bg-accent"
                 >
-                  {effectiveCalibreUrl}
-                </span>
-              ) : null}
+                  <Settings size={12} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  title="Hide Calibre-Web toolbar"
+                  aria-label="Hide Bar"
+                  onClick={handleHideCalibreBar}
+                  className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent"
+                >
+                  <ChevronUp size={11} aria-hidden="true" />
+                  Hide Bar
+                </button>
+                <button
+                  type="button"
+                  title="Close Calibre-Web"
+                  aria-label="Close Calibre-Web"
+                  onClick={() => {
+                    setCalibreToolbarHidden(false);
+                    setCalibreSettingsOpen(false);
+                    clearCalibreSessionUrl(activeCalibreUrl);
+                    setNavigatedCalibre(null);
+                    void parkCalibreNow(true);
+                    onChangeSourceMode("local");
+                  }}
+                  className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent"
+                >
+                  <X size={11} aria-hidden="true" />
+                  Close
+                </button>
+              </>
+            ) : null}
+
+            {activeBook ? (
               <button
                 type="button"
-                title={
-                  calibreMode === "window"
-                    ? "Re-dock Calibre-Web inside Reading Carrel"
-                    : "Pop out Calibre-Web into companion window"
-                }
-                disabled={!activeCalibreUrl}
-                onClick={() => {
-                  if (!activeCalibreUrl) return;
-                  void openCalibreNow(effectiveCalibreUrl, calibreMode !== "window");
-                }}
-                className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent disabled:opacity-40"
-              >
-                {calibreMode === "window" ? (
-                  <>
-                    <ArrowDownToLine size={11} aria-hidden="true" />
-                    Re-dock
-                  </>
-                ) : (
-                  <>
-                    <ExternalLink size={11} aria-hidden="true" />
-                    Pop Out
-                  </>
-                )}
-              </button>
-              <button
-                type="button"
-                aria-label="Configure Calibre-Web URLs"
-                onClick={() => {
-                  setCfgPrimary(calibreConfig.primaryUrl);
-                  setCfgLan(calibreConfig.lanUrl);
-                  setCalibreSettingsOpen((v) => !v);
-                }}
-                className="rounded border border-border bg-background p-1 hover:bg-accent"
-              >
-                <Settings size={12} aria-hidden="true" />
-              </button>
-              <button
-                type="button"
-                title="Close Calibre-Web"
-                aria-label="Close Calibre-Web"
-                onClick={() => {
-                  clearCalibreSessionUrl(activeCalibreUrl);
-                  setNavigatedCalibre(null);
-                  void parkCalibreNow(true);
-                  onChangeSourceMode("local");
-                }}
+                onClick={onOpenExport}
                 className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent"
               >
-                <X size={11} aria-hidden="true" />
-                Close
+                <Download size={11} aria-hidden="true" />
+                Export
               </button>
-            </>
-          ) : null}
+            ) : null}
 
-          {activeBook ? (
+            {/* Basic <-> Scholarly Toggle */}
             <button
               type="button"
-              onClick={onOpenExport}
-              className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent"
+              onClick={() => toggleScholarly()}
+              className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium ${
+                scholarly ? "border-primary bg-accent text-foreground" : "border-border bg-background hover:bg-accent"
+              }`}
             >
-              <Download size={11} aria-hidden="true" />
-              Export
+              <PanelRight size={12} aria-hidden="true" />
+              {scholarly ? "Scholarly" : "Basic"}
             </button>
-          ) : null}
-
-          {/* Basic <-> Scholarly Toggle */}
-          <button
-            type="button"
-            onClick={() => toggleScholarly()}
-            className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium ${
-              scholarly ? "border-primary bg-accent text-foreground" : "border-border bg-background hover:bg-accent"
-            }`}
-          >
-            <PanelRight size={12} aria-hidden="true" />
-            {scholarly ? "Scholarly" : "Basic"}
-          </button>
+          </div>
         </div>
-      </div>
+      ) : null}
 
       {/* Calibre-Web Settings Popover (marked with data-calibre-overlay so native webview auto-hides) */}
-      {calibreSettingsOpen ? (
+      {calibreSettingsOpen && sourceMode === "calibre" && !hideCalibreBar ? (
         <form
           data-calibre-overlay="true"
           className="relative z-30 flex flex-wrap items-end gap-2 border-b border-border bg-card p-3 text-xs shadow-lg"
@@ -551,6 +592,30 @@ export function ReadingCarrel({
           </button>
           <button
             type="button"
+            onClick={() => {
+              void (async () => {
+                const ok = await onSaveCalibreConfig("", "", "primary");
+                if (ok) {
+                  setCfgPrimary("");
+                  setCfgLan("");
+                  purgeCalibreUrlsFromSessionStorage();
+                  setNavigatedCalibre(null);
+                  try {
+                    await parkCalibreNow(true);
+                  } catch {
+                    // Best-effort park after URL revocation.
+                  }
+                  setCalibreSettingsOpen(false);
+                  pushToast("Calibre-Web URLs cleared.", "info");
+                }
+              })();
+            }}
+            className="rounded border border-destructive/40 bg-background px-2.5 py-1 text-xs font-medium text-destructive hover:bg-destructive/10"
+          >
+            Clear URL
+          </button>
+          <button
+            type="button"
             aria-label="Close Calibre settings"
             onClick={() => setCalibreSettingsOpen(false)}
             className="rounded p-1 hover:bg-accent"
@@ -564,6 +629,30 @@ export function ReadingCarrel({
       <div className="relative flex min-h-0 min-w-0 flex-1 overflow-hidden">
         {/* Left / Main Reading Surface */}
         <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {hideCalibreBar ? (
+            <div className="flex h-7 shrink-0 items-center justify-between gap-2 border-b border-border bg-card/85 px-2.5 text-[11px]">
+              <button
+                type="button"
+                onClick={handleShowCalibreBar}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <ChevronDown size={12} aria-hidden="true" />
+                Show Calibre Bar
+              </button>
+              <button
+                type="button"
+                onClick={() => toggleScholarly()}
+                className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-medium ${
+                  scholarly
+                    ? "border-primary bg-accent text-foreground"
+                    : "border-border bg-background text-muted-foreground hover:bg-accent hover:text-foreground"
+                }`}
+              >
+                <PanelRight size={11} aria-hidden="true" />
+                Adler Rail
+              </button>
+            </div>
+          ) : null}
           {sourceMode === "calibre" ? (
             calibreMode === "window" ? (
               <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">

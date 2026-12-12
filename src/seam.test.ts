@@ -36,6 +36,7 @@ const otherPaints = [
   "world-eaters",
   "mechanicus",
   "dark-mechanicum",
+  "blood-angels",
 ] as const satisfies readonly FactionPaintId[];
 
 test("All Quiet/Standard palettes keep plain glossary room names", () => {

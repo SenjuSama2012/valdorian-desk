@@ -154,7 +154,7 @@ export function Themes() {
               </span>
             </div>
 
-            {showEpigraph ? <FactionEpigraph paint={paint} /> : null}
+            {showEpigraph ? <FactionEpigraph paint={paint} variant="compact" /> : null}
           </FactionFrame>
         ) : (
           <div className="flex max-w-3xl items-center gap-2.5 rounded-[var(--desk-radius)] border border-dashed border-border bg-card/60 px-3.5 py-2.5 text-xs text-muted-foreground">

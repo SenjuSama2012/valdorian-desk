@@ -193,6 +193,18 @@ export function FactionSeal({
     case "octagonal-oath":
       shapeClass = "rounded-[2px]";
       break;
+    case "brass-cog":
+      shapeClass = "rounded-[2px]";
+      break;
+    case "maltese-iron-seal":
+      shapeClass = "rounded-[1px]";
+      break;
+    case "spiritstone-cabochon":
+      shapeClass = "rounded-full";
+      break;
+    case "blood-drop-chalice":
+      shapeClass = "rounded-t-[4px] rounded-b-full";
+      break;
   }
   return (
     <span
@@ -254,6 +266,31 @@ export function FactionBookmark({
           <path d="M7 3.8 V10.6 M5 6 H9" stroke="var(--desk-cloth-ink)" strokeWidth="1.15" />
         </svg>
       )}
+      {shape === "cogitator-tape" && (
+        <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+          <path d="M3 1.5 H11 V14.5 L9 12.8 L7 14.5 L5 12.8 L3 14.5 Z" fill="var(--desk-cloth)" fillOpacity="0.85" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="miter" />
+          <rect x="5.5" y="4" width="3" height="1.6" fill="var(--desk-cloth-ink)" />
+          <rect x="5.5" y="7.2" width="3" height="1.6" fill="var(--desk-cloth-ink)" />
+        </svg>
+      )}
+      {shape === "iron-oath-banner" && (
+        <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+          <path d="M2.5 1.5 H11.5 V14.8 L7 12.2 L2.5 14.8 Z" fill="var(--desk-cloth)" fillOpacity="0.9" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="miter" />
+          <path d="M5.2 4.5 L7 6.8 L8.8 4.5 H5.2 Z M5.2 10.2 L7 7.9 L8.8 10.2 H5.2 Z M4.2 5.8 L6.2 7.3 L4.2 8.8 V5.8 Z M9.8 5.8 L7.8 7.3 L9.8 8.8 V5.8 Z" fill="var(--desk-cloth-ink)" />
+        </svg>
+      )}
+      {shape === "spiritstone-ribbon" && (
+        <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+          <path d="M7 1.2 C9.8 3.6 10.8 6.8 10.4 10.2 L7 14.8 L3.6 10.2 C3.2 6.8 4.2 3.6 7 1.2 Z" fill="var(--desk-cloth)" fillOpacity="0.85" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+          <ellipse cx="7" cy="7.2" rx="1.8" ry="3" fill="var(--desk-cloth-ink)" />
+        </svg>
+      )}
+      {shape === "crimson-stole" && (
+        <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+          <path d="M3 1.5 H11 V14.8 L7 12.4 L3 14.8 Z" fill="var(--desk-cloth)" fillOpacity="0.9" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+          <path d="M7 3.8 C8.5 6.2 9 7.6 9 8.6 C9 9.7 8.1 10.6 7 10.6 C5.9 10.6 5 9.7 5 8.6 C5 7.6 5.5 6.2 7 3.8 Z" fill="var(--desk-cloth-ink)" />
+        </svg>
+      )}
     </span>
   );
 }
@@ -284,10 +321,12 @@ export function FactionWatermark({
 export function FactionEpigraph({
   paint,
   dateKey,
+  variant = "plaque",
   className = "",
 }: {
   paint: PaintId;
   dateKey?: string;
+  variant?: "plaque" | "compact";
   className?: string;
 }) {
   const [rotation, setRotation] = useState<{ paint: PaintId; offset: number }>({
@@ -306,20 +345,68 @@ export function FactionEpigraph({
       offset: prev.paint === paint ? (prev.offset + 1) % Math.max(total, 1) : 1,
     }));
   };
+  if (variant === "compact") {
+    return (
+      <div
+        className={`group/epigraph inline-flex items-baseline gap-1.5 text-xs italic tracking-wide text-[var(--desk-ink-soft)] ${className}`}
+      >
+        <p className="m-0">&ldquo;{epigraph}&rdquo;</p>
+        <button
+          type="button"
+          onClick={handleNext}
+          aria-label="Next faction decree"
+          title="Next faction decree"
+          className="inline-flex h-4 w-4 shrink-0 translate-y-[1px] items-center justify-center rounded-sm text-[var(--desk-ornament,var(--desk-ink-soft))] opacity-55 transition-opacity hover:opacity-100 focus-visible:opacity-100"
+        >
+          <svg
+            className="h-3 w-3"
+            viewBox="0 0 16 16"
+            fill="none"
+            aria-hidden="true"
+          >
+            <path
+              d="M13.5 8a5.5 5.5 0 1 1-1.42-3.68M13.5 3v2.75H10.75"
+              stroke="currentColor"
+              strokeWidth="1.5"
+              strokeLinecap="round"
+              strokeLinejoin="round"
+            />
+          </svg>
+        </button>
+      </div>
+    );
+  }
   return (
     <div
-      className={`group/epigraph inline-flex items-baseline gap-1.5 text-xs italic tracking-wide text-[var(--desk-ink-soft)] ${className}`}
+      className={`group/epigraph mx-auto flex w-full max-w-3xl items-center justify-center gap-3 rounded-[var(--desk-radius)] border-y border-[var(--desk-ornament-soft)] bg-[var(--desk-surface)]/80 px-4 py-2 text-center text-sm text-foreground ${className}`}
+      style={{ fontFamily: "var(--desk-font-display-faction)" }}
     >
-      <p className="m-0">&ldquo;{epigraph}&rdquo;</p>
+      <svg
+        className="h-2.5 w-2.5 shrink-0 text-[var(--desk-ornament)] opacity-80"
+        viewBox="0 0 10 10"
+        fill="none"
+        aria-hidden="true"
+      >
+        <polygon points="5,0.5 9.5,5 5,9.5 0.5,5" fill="currentColor" />
+      </svg>
+      <p className="m-0 italic tracking-wide">&ldquo;{epigraph}&rdquo;</p>
+      <svg
+        className="h-2.5 w-2.5 shrink-0 text-[var(--desk-ornament)] opacity-80"
+        viewBox="0 0 10 10"
+        fill="none"
+        aria-hidden="true"
+      >
+        <polygon points="5,0.5 9.5,5 5,9.5 0.5,5" fill="currentColor" />
+      </svg>
       <button
         type="button"
         onClick={handleNext}
         aria-label="Next faction decree"
         title="Next faction decree"
-        className="inline-flex h-4 w-4 shrink-0 translate-y-[1px] items-center justify-center rounded-sm text-[var(--desk-ornament,var(--desk-ink-soft))] opacity-55 transition-opacity hover:opacity-100 focus-visible:opacity-100"
+        className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-sm text-[var(--desk-ornament,var(--desk-ink-soft))] opacity-70 transition-opacity hover:opacity-100 focus-visible:opacity-100"
       >
         <svg
-          className="h-3 w-3"
+          className="h-3.5 w-3.5"
           viewBox="0 0 16 16"
           fill="none"
           aria-hidden="true"

@@ -23,6 +23,10 @@ const FLAGSHIP_IDS = [
   "necrons",
   "sororitas",
   "dark-angels",
+  "mechanicus",
+  "black-templars",
+  "aeldari",
+  "blood-angels",
 ] as const satisfies readonly FactionPaintId[];
 
 const ALL_COAT_SEATS = [
@@ -36,8 +40,8 @@ const ALL_COAT_SEATS = [
 ] as const satisfies readonly CoatSeat[];
 
 describe("FactionSkinManifest registry & dispatch", () => {
-  test("FACTION_SKIN_MANIFESTS registers all 4 flagship factions with complete metadata and 7 room icons", () => {
-    expect(FACTION_SKIN_MANIFESTS.size).toBe(4);
+  test("FACTION_SKIN_MANIFESTS registers all 8 flagship factions with complete metadata and 7 room icons", () => {
+    expect(FACTION_SKIN_MANIFESTS.size).toBe(8);
     for (const id of FLAGSHIP_IDS) {
       const manifest = getFactionManifest(id);
       expect(manifest).not.toBeNull();
@@ -92,6 +96,18 @@ describe("FactionSkinManifest registry & dispatch", () => {
 
     expect(resolveSubFaction("dark-angels", "deathwing")).toBe("deathwing");
     expect(resolveSubFaction("dark-angels", "")).toBe("greenwing");
+
+    expect(resolveSubFaction("mechanicus", "ryza")).toBe("ryza");
+    expect(resolveSubFaction("mechanicus", "invalid")).toBe("mars");
+
+    expect(resolveSubFaction("black-templars", "helsreach")).toBe("helsreach");
+    expect(resolveSubFaction("black-templars", null)).toBe("eternal");
+
+    expect(resolveSubFaction("aeldari", "saim-hann")).toBe("saim-hann");
+    expect(resolveSubFaction("aeldari", "unknown")).toBe("ulthwe");
+
+    expect(resolveSubFaction("blood-angels", "death-company")).toBe("death-company");
+    expect(resolveSubFaction("blood-angels", "")).toBe("baal-host");
 
     expect(resolveSubFaction("neutral", "shadowkeepers")).toBeNull();
     expect(resolveSubFaction("iron-hands", "szarekhan")).toBeNull();
@@ -166,7 +182,7 @@ describe("parseStoredSubFactions & persistence hardening", () => {
 });
 
 describe("getDailyFactionEpigraph", () => {
-  test("is deterministic for a given YYYY-MM-DD and rotates across 12 consecutive days", () => {
+  test("is deterministic for a given YYYY-MM-DD and rotates across 20 consecutive days", () => {
     for (const id of FLAGSHIP_IDS) {
       const first = getDailyFactionEpigraph(id, "2026-12-12");
       const second = getDailyFactionEpigraph(id, "2026-12-12");
@@ -174,7 +190,7 @@ describe("getDailyFactionEpigraph", () => {
       expect(first).toBe(second);
 
       const seen = new Set<string>();
-      for (let day = 1; day <= 12; day += 1) {
+      for (let day = 1; day <= 20; day += 1) {
         const key = `2026-05-${String(day).padStart(2, "0")}`;
         const line = getDailyFactionEpigraph(id, key);
         expect(typeof line).toBe("string");
@@ -182,7 +198,7 @@ describe("getDailyFactionEpigraph", () => {
           seen.add(line);
         }
       }
-      expect(seen.size).toBe(12);
+      expect(seen.size).toBe(20);
     }
   });
 
@@ -202,7 +218,7 @@ describe("getDailyFactionEpigraph", () => {
       expect(getDailyFactionEpigraph(quiet, "2026-12-12")).toBeNull();
     }
     expect(getDailyFactionEpigraph("iron-hands", "2026-12-12")).toBeNull();
-    expect(getDailyFactionEpigraph("aeldari", "2026-12-12")).toBeNull();
+    expect(getDailyFactionEpigraph("drukhari", "2026-12-12")).toBeNull();
   });
 });
 
@@ -225,7 +241,15 @@ describe("FactionSeam compatibility & seal classes", () => {
     expect(custodesSeal).toContain("custodes-seal");
     expect(custodesSeal).toContain("var(--desk-cloth)");
 
-    for (const id of ["necrons", "sororitas", "dark-angels"] as const) {
+    for (const id of [
+      "necrons",
+      "sororitas",
+      "dark-angels",
+      "mechanicus",
+      "black-templars",
+      "aeldari",
+      "blood-angels",
+    ] as const) {
       const seal = factionSealClassName(id);
       expect(seal.length).toBeGreaterThan(0);
       expect(seal).toContain("faction-seal");

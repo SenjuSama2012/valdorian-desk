@@ -5,6 +5,10 @@ import { custodesManifest } from "./packs/custodes";
 import { necronsManifest } from "./packs/necrons";
 import { sororitasManifest } from "./packs/sororitas";
 import { darkAngelsManifest } from "./packs/darkAngels";
+import { mechanicusManifest } from "./packs/mechanicus";
+import { blackTemplarsManifest } from "./packs/blackTemplars";
+import { aeldariManifest } from "./packs/aeldari";
+import { bloodAngelsManifest } from "./packs/bloodAngels";
 
 export type FactionSubFaction = {
   readonly id: string;
@@ -15,9 +19,33 @@ export type FactionSubFaction = {
 
 export type FactionGeometryProfile = {
   readonly radius: string;
-  readonly bookmarkShape: "forked-pennant" | "gauss-conduit" | "lancet-ribbon" | "hooded-tabard";
-  readonly sealShape: "wax-medallion" | "hex-engram" | "reliquary-shield" | "octagonal-oath";
-  readonly motionProfile: "ceremonial" | "phase-snap" | "liturgical" | "vigilant";
+  readonly bookmarkShape:
+    | "forked-pennant"
+    | "gauss-conduit"
+    | "lancet-ribbon"
+    | "hooded-tabard"
+    | "cogitator-tape"
+    | "iron-oath-banner"
+    | "spiritstone-ribbon"
+    | "crimson-stole";
+  readonly sealShape:
+    | "wax-medallion"
+    | "hex-engram"
+    | "reliquary-shield"
+    | "octagonal-oath"
+    | "brass-cog"
+    | "maltese-iron-seal"
+    | "spiritstone-cabochon"
+    | "blood-drop-chalice";
+  readonly motionProfile:
+    | "ceremonial"
+    | "phase-snap"
+    | "liturgical"
+    | "vigilant"
+    | "stepper-detent"
+    | "crusade-snap"
+    | "webway-glide"
+    | "elegiac";
 };
 
 export type FactionSkinManifest = {
@@ -49,6 +77,10 @@ export const FACTION_SKIN_MANIFESTS: ReadonlyMap<FactionPaintId, FactionSkinMani
   ["necrons", necronsManifest],
   ["sororitas", sororitasManifest],
   ["dark-angels", darkAngelsManifest],
+  ["mechanicus", mechanicusManifest],
+  ["black-templars", blackTemplarsManifest],
+  ["aeldari", aeldariManifest],
+  ["blood-angels", bloodAngelsManifest],
 ]);
 
 export function getFactionManifest(paint: PaintId): FactionSkinManifest | null {
@@ -57,6 +89,10 @@ export function getFactionManifest(paint: PaintId): FactionSkinManifest | null {
     case "necrons":
     case "sororitas":
     case "dark-angels":
+    case "mechanicus":
+    case "black-templars":
+    case "aeldari":
+    case "blood-angels":
       return FACTION_SKIN_MANIFESTS.get(paint) ?? null;
     default:
       return null;
