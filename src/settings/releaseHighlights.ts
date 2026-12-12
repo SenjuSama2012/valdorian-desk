@@ -11,6 +11,21 @@ const PREVIOUS_VERSION_KEY = "desk-previous-version";
 
 export const RELEASE_HIGHLIGHTS: readonly ReleaseHighlight[] = [
   {
+    version: "0.10.1",
+    headline: "Grimdark Faction Polish, Rotational Decrees & Everyday Fixes",
+    summary:
+      "Turns up the grimdark atmosphere across all four flagship Warhammer 40K skins, adds clickable rotational faction decrees on Home, makes volume sliding effortless, cleans up PipeWire device names, and polishes Ctrl+K Calendar scheduling and EPUB cover detection.",
+    highlights: [
+      "Dramatic New Necrons Backdrops & Ultrawide Scrims: Necrons now feature stepped Tomb World pyramids, blazing Gauss pyres, and a looming Triarch death-mask pylon, while all four flagship skins use radial scrims that keep center cards crisp and let the outer flanks shine on wide monitors.",
+      "Clickable Rotational Faction Decrees: each flagship faction now carries 20 grimdark quotes, decrees, and demands on the Home header with a subtle cycle button to summon the next line anytime.",
+      "Effortless Volume Sliding & Friendlier PipeWire Names: dragging the system volume slider stays locked smoothly even if your pointer drifts above or below the bar, and raw PipeWire ALSA/EasyEffects names now display cleanly.",
+      "Instant Ctrl+K Calendar Refresh & Smarter Parsing: adding a Calendar event from Ctrl+K updates the Calendar immediately without switching rooms, trims trailing 'at'/'on' words cleanly, and stops bare 3-letter words like 'Sun Tzu' from hijacking search.",
+      "Automatic EPUB Cover Detection: importing an EPUB without cover metadata now falls back to the first page's cover image automatically, matching PDFs.",
+    ],
+    technicalNote:
+      "Rebuilds SystemVolumeSlider with a 24px vertical hit-zone and full-window pointermove tracking; adds valdorian:calendar-changed live sync, EPUB spine-0 DOMParser cover fallback, and closes Forgejo #97.",
+  },
+  {
     version: "0.10.0",
     headline: "Flagship Warhammer 40K Faction Skins, Custodes Polish & Everyday Ergonomics",
     summary:
