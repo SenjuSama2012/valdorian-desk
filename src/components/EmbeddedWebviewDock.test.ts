@@ -71,14 +71,18 @@ describe("createWebviewController", () => {
     expect(errors.length).toBe(2);
   });
 
-  test("closes webview if disposed while open() is in flight", async () => {
+  test("parks webview warm if disposed while open() is in flight", async () => {
     const host = createPreviewDeskClient();
     let resolveOpen: ((mode: "embedded") => void) | null = null;
+    const parkCalls: boolean[] = [];
     let closeCalls = 0;
     host.researchBrowserOpen = () =>
       new Promise((resolve) => {
         resolveOpen = resolve;
       });
+    host.researchBrowserPark = async (clearPage) => {
+      parkCalls.push(clearPage);
+    };
     host.researchBrowserClose = async () => {
       closeCalls += 1;
     };
@@ -92,14 +96,16 @@ describe("createWebviewController", () => {
       onError: () => undefined,
     });
 
-    const openPromise = ctrl.open("https://example.com");
-    ctrl.dispose(); // triggers immediate close
-    expect(closeCalls).toBe(1);
+    const openPromise = ctrl.open("https://example.test");
+    ctrl.dispose(); // triggers immediate warm park(false)
+    expect(parkCalls).toEqual([false]);
+    expect(closeCalls).toBe(0);
 
     resolveOpen?.("embedded");
     await openPromise;
-    // In-flight resolution sees !mounted and calls close again to clean up the spawned window
-    expect(closeCalls).toBe(2);
+    // In-flight resolution sees !mounted and parks warm again without destroying WebKitWebProcess
+    expect(parkCalls).toEqual([false, false]);
+    expect(closeCalls).toBe(0);
   });
 
   test("recovers cleanly after React StrictMode dispose() -> mount() cycle", async () => {
@@ -265,16 +271,20 @@ describe("createWebviewController", () => {
     expect(boundsCalls).toHaveLength(1);
   });
 
-  test("overlapping open() calls never call closeSlot() when the superseded first open resolves", async () => {
+  test("overlapping open() calls never park/close when the superseded first open resolves", async () => {
     const host = createPreviewDeskClient();
     const resolvers: Array<(mode: "embedded" | "window") => void> = [];
     let closeCalls = 0;
+    const parkCalls: boolean[] = [];
     const modes: Array<string | null> = [];
 
     host.researchBrowserOpen = () =>
       new Promise((resolve) => {
         resolvers.push(resolve);
       });
+    host.researchBrowserPark = async (clearPage) => {
+      parkCalls.push(clearPage);
+    };
     host.researchBrowserClose = async () => {
       closeCalls += 1;
     };
@@ -297,16 +307,17 @@ describe("createWebviewController", () => {
     });
 
     expect(ctrl.isOpening()).toBe(false);
-    const first = ctrl.open("https://example.com/one", false);
+    const first = ctrl.open("https://example.test/one", false);
     expect(ctrl.isOpening()).toBe(true);
-    const second = ctrl.open("https://example.com/two", false);
+    const second = ctrl.open("https://example.test/two", false);
     expect(ctrl.isOpening()).toBe(true);
     expect(resolvers.length).toBe(2);
 
-    // First (superseded) open resolves — must NOT call closeSlot()
+    // First (superseded) open resolves — must NOT call closeSlot() or parkSlot()
     resolvers[0]?.("embedded");
     await first;
     expect(closeCalls).toBe(0);
+    expect(parkCalls).toEqual([]);
     expect(ctrl.isOpening()).toBe(true);
     expect(ctrl.getMode()).toBeNull();
 
@@ -314,20 +325,22 @@ describe("createWebviewController", () => {
     resolvers[1]?.("embedded");
     await second;
     expect(closeCalls).toBe(0);
+    expect(parkCalls).toEqual([]);
     expect(ctrl.isOpening()).toBe(false);
     expect(ctrl.getMode()).toBe("embedded");
     expect(modes).toEqual(["embedded"]);
 
-    // Explicit close() while a third open() is in flight DOES call closeSlot() when it resolves
-    const third = ctrl.open("https://example.com/three", false);
+    // Explicit park(true) while a third open() is in flight parks warm when it resolves
+    const third = ctrl.open("https://example.test/three", false);
     expect(ctrl.isOpening()).toBe(true);
-    await ctrl.close();
-    expect(closeCalls).toBe(1);
+    await ctrl.park(true);
+    expect(parkCalls).toEqual([true]);
     expect(ctrl.isOpening()).toBe(false);
 
     resolvers[2]?.("embedded");
     await third;
-    expect(closeCalls).toBe(2);
+    expect(parkCalls).toEqual([true, false]);
+    expect(closeCalls).toBe(0);
     expect(ctrl.getMode()).toBeNull();
   });
 });

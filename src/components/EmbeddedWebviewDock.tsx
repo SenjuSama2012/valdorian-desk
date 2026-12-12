@@ -24,6 +24,7 @@ export type UseEmbeddedWebviewOptions = {
 export type UseEmbeddedWebviewResult = {
   mode: ResearchBrowserMode | null;
   openNow: (url: string, forceWindow?: boolean) => Promise<void>;
+  parkNow: (clearPage: boolean) => Promise<void>;
   closeNow: () => Promise<void>;
 };
 
@@ -74,6 +75,11 @@ export function createWebviewController(deps: WebviewControllerDeps) {
     deps.slot === "research"
       ? deps.host.researchBrowserClose()
       : deps.host.calibreBrowserClose();
+
+  const parkSlot = (clearPage: boolean): Promise<void> =>
+    deps.slot === "research"
+      ? deps.host.researchBrowserPark(clearPage)
+      : deps.host.calibreBrowserPark(clearPage);
 
   const setSlotBounds = (rect: DockRect): Promise<void> =>
     deps.slot === "research"
@@ -159,7 +165,7 @@ export function createWebviewController(deps: WebviewControllerDeps) {
         if (generation === myGen) {
           openingUrl = null;
         }
-        await closeSlot().catch(() => undefined);
+        await parkSlot(false).catch(() => undefined);
         return;
       }
 
@@ -183,6 +189,21 @@ export function createWebviewController(deps: WebviewControllerDeps) {
         deps.onError(sanitizeWebviewError(errorMessage(err)));
       }
     }
+  }
+
+  async function park(clearPage: boolean): Promise<void> {
+    closed = true;
+    openingUrl = null;
+    generation += 1;
+    mode = null;
+    if (clearPage) {
+      lastOpenedUrl = null;
+    }
+    lastVisible = null;
+    if (mounted) {
+      deps.onModeChange(null);
+    }
+    await parkSlot(clearPage).catch(() => undefined);
   }
 
   async function close(): Promise<void> {
@@ -210,7 +231,7 @@ export function createWebviewController(deps: WebviewControllerDeps) {
     mode = null;
     lastOpenedUrl = null;
     lastVisible = null;
-    void closeSlot().catch(() => undefined);
+    void parkSlot(false).catch(() => undefined);
   }
 
   function syncExternalUrl(rawUrl: string): void {
@@ -222,6 +243,7 @@ export function createWebviewController(deps: WebviewControllerDeps) {
 
   return {
     open,
+    park,
     close,
     mount,
     dispose,
@@ -303,19 +325,24 @@ export function useEmbeddedWebview({
     };
   }, []);
 
-  // Declarative open/close driven by `active` + `url`
+  // Declarative open/park driven by `active` + `url` + occlusion state
+  const occluded = occlusionCount > 0;
   useEffect(() => {
     const ctrl = controllerRef.current;
     if (!ctrl) {
       return;
     }
     if (!active || url.trim().length === 0) {
-      void ctrl.close();
+      void ctrl.park(false);
       return;
     }
     const safeUrl = normalizeSafeHttpUrl(url);
     if (!safeUrl) {
-      void ctrl.close();
+      void ctrl.park(false);
+      return;
+    }
+    // Defer opening while a blocking modal/drawer occludes the webview so we never paint a 1-frame flash over it.
+    if (occluded) {
       return;
     }
     // Skip duplicate open when imperative `openNow` already opened or is opening this exact URL
@@ -324,7 +351,7 @@ export function useEmbeddedWebview({
     }
     let cancelled = false;
     const rafId = window.requestAnimationFrame(() => {
-      if (cancelled) {
+      if (cancelled || occlusionCountRef.current > 0) {
         return;
       }
       const preferred = readRoomUiState().browserPreferredMode[slot];
@@ -337,7 +364,7 @@ export function useEmbeddedWebview({
       cancelled = true;
       window.cancelAnimationFrame(rafId);
     };
-  }, [active, slot, url]);
+  }, [active, occluded, slot, url]);
 
   // Reactive visibility driven strictly by DismissStackProvider occlusion count
   useEffect(() => {
@@ -380,12 +407,13 @@ export function useEmbeddedWebview({
     };
   }, [active, mode, dockRef, layoutEpoch, appZoom]);
 
-  // Subscribe to Rust research-url events when slot === "research"
+  // Subscribe to Rust research-url / calibre-url events
   useEffect(() => {
-    if (slot !== "research" || !host.isDesktop) {
+    if (!host.isDesktop) {
       return;
     }
-    return host.subscribe("research-url", (payload) => {
+    const topic = slot === "research" ? "research-url" : "calibre-url";
+    return host.subscribe(topic, (payload) => {
       const next = payload.url;
       if (typeof next === "string" && next.length > 0) {
         controllerRef.current?.syncExternalUrl(next);
@@ -413,6 +441,14 @@ export function useEmbeddedWebview({
     [slot],
   );
 
+  const parkNow = useCallback(async (clearPage: boolean) => {
+    const ctrl = controllerRef.current;
+    if (!ctrl) {
+      return;
+    }
+    await ctrl.park(clearPage);
+  }, []);
+
   const closeNow = useCallback(async () => {
     const ctrl = controllerRef.current;
     if (!ctrl) {
@@ -421,5 +457,5 @@ export function useEmbeddedWebview({
     await ctrl.close();
   }, []);
 
-  return { mode, openNow, closeNow };
+  return { mode, openNow, parkNow, closeNow };
 }

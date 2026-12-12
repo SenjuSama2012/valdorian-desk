@@ -10,6 +10,7 @@ import { Home } from "./Home";
 import { McpApprovalHost } from "./McpApprovalHost";
 import { shouldTriggerIdleLock } from "./settings/accountSecurityModel";
 import { purgeChatDraftsFromSessionStorage } from "./conclave/conversationModel";
+import { purgeCalibreUrlsFromSessionStorage } from "./desk/roomUiState";
 import { purgeVoxBellFromSessionStorage } from "./desk/voxBell";
 import { initProseMeasure } from "./desk/proseMeasure";
 import { clearSecretClipboardNow } from "./sync/clipboardGuard";
@@ -33,6 +34,7 @@ export function lockDeskNow(host: DeskHost): Promise<void> {
     void clearSecretClipboardNow();
     purgeChatDraftsFromSessionStorage();
     purgeVoxBellFromSessionStorage();
+    purgeCalibreUrlsFromSessionStorage();
     await Promise.allSettled([host.researchBrowserClose(), host.calibreBrowserClose()]);
     await host.localLockLockNow();
   })().finally(() => {

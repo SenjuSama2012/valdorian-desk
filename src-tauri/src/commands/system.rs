@@ -1,7 +1,8 @@
 use std::fs::OpenOptions;
-use std::io::Write;
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use tauri::{Emitter, Manager};
 use tauri_plugin_updater::UpdaterExt;
@@ -123,10 +124,132 @@ pub(crate) fn home(desk: tauri::State<'_, Mutex<Desk>>, app_lock: tauri::State<'
 
 
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum UpdateChannel {
+    Stable,
+    Nightly,
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct UpdateChannelFile {
+    channel: UpdateChannel,
+}
+
+const UPDATE_CHANNEL_FILENAME: &str = "update_channel.json";
+const MAX_UPDATE_CHANNEL_BYTES: usize = 1024;
+const MAX_FORGEJO_API_BYTES: usize = 256 * 1024;
+const FORGEJO_API_TIMEOUT_SECS: u64 = 15;
+
+pub(crate) fn read_update_channel(app_data_dir: &Path) -> Result<UpdateChannel, String> {
+    match std::fs::symlink_metadata(app_data_dir) {
+        Ok(meta) if !meta.file_type().is_symlink() && meta.is_dir() => {}
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(UpdateChannel::Stable),
+        _ => return Err("Refusing to read update channel from symlinked directory.".to_string()),
+    }
+    let path = app_data_dir.join(UPDATE_CHANNEL_FILENAME);
+    #[cfg(not(unix))]
+    {
+        match std::fs::symlink_metadata(&path) {
+            Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() => {}
+            Err(err) if err.kind() == ErrorKind::NotFound => return Ok(UpdateChannel::Stable),
+            _ => return Err("Refusing to read symlinked update channel.".to_string()),
+        }
+    }
+    let mut opts = OpenOptions::new();
+    opts.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        let flag = crate::mcp::trust::unix_o_nofollow_flag();
+        if flag != 0 {
+            opts.custom_flags(flag);
+        }
+    }
+    let file = match opts.open(&path) {
+        Ok(file) => file,
+        Err(err) if err.kind() == ErrorKind::NotFound => return Ok(UpdateChannel::Stable),
+        Err(_) => return Err("Refusing to read symlinked or inaccessible update channel.".to_string()),
+    };
+    let meta = file
+        .metadata()
+        .map_err(|_| "Could not inspect update channel file.".to_string())?;
+    if !meta.is_file() {
+        return Err("Refusing to read non-regular update channel file.".to_string());
+    }
+    let mut buf = Vec::new();
+    file.take((MAX_UPDATE_CHANNEL_BYTES as u64) + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| "Could not read update channel file.".to_string())?;
+    if buf.len() > MAX_UPDATE_CHANNEL_BYTES {
+        return Err("Update channel file exceeds maximum size.".to_string());
+    }
+    match serde_json::from_slice::<UpdateChannelFile>(&buf) {
+        Ok(parsed) => Ok(parsed.channel),
+        Err(_) => Ok(UpdateChannel::Stable),
+    }
+}
+
+pub(crate) fn write_update_channel(
+    app_data_dir: &Path,
+    channel: UpdateChannel,
+) -> Result<UpdateChannel, String> {
+    const GENERIC_ERR: &str = "Could not save update channel.";
+    if std::fs::symlink_metadata(app_data_dir).is_err() {
+        std::fs::create_dir_all(app_data_dir).map_err(|_| GENERIC_ERR.to_string())?;
+    }
+    let dir_meta =
+        std::fs::symlink_metadata(app_data_dir).map_err(|_| GENERIC_ERR.to_string())?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return Err(GENERIC_ERR.to_string());
+    }
+    let path = app_data_dir.join(UPDATE_CHANNEL_FILENAME);
+    if let Ok(meta) = std::fs::symlink_metadata(&path) {
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(GENERIC_ERR.to_string());
+        }
+    }
+    let payload = serde_json::to_vec(&UpdateChannelFile { channel })
+        .map_err(|_| GENERIC_ERR.to_string())?;
+    let suffix = uuid::Uuid::new_v4().simple().to_string();
+    let tmp_path = app_data_dir.join(format!(".{UPDATE_CHANNEL_FILENAME}-{suffix}.tmp"));
+    let mut opts = OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut file = opts.open(&tmp_path).map_err(|_| GENERIC_ERR.to_string())?;
+    let write_res = (|| -> Result<(), String> {
+        file.write_all(&payload).map_err(|_| GENERIC_ERR.to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                .map_err(|_| GENERIC_ERR.to_string())?;
+        }
+        file.sync_all().map_err(|_| GENERIC_ERR.to_string())?;
+        Ok(())
+    })();
+    drop(file);
+    if let Err(err) = write_res {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(err);
+    }
+    if std::fs::rename(&tmp_path, &path).is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+        return Err(GENERIC_ERR.to_string());
+    }
+    Ok(channel)
+}
+
 #[derive(Serialize)]
 pub(crate) struct UpdateOffer {
     version: String,
     notes: Option<String>,
+    channel: UpdateChannel,
+    is_downgrade: bool,
 }
 
 fn explain_update(err: &str) -> String {
@@ -216,6 +339,60 @@ fn rewrite_private_origin(
     rewritten
 }
 
+pub(crate) fn is_valid_forgejo_segment(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.len() <= 128
+        && segment != "."
+        && segment != ".."
+        && segment
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+}
+
+pub(crate) fn parse_forgejo_release_api_path(path: &str) -> Option<(String, String)> {
+    if let Some((repo_prefix, asset_name)) = path.split_once("/releases/latest/download/") {
+        let mut repo_parts = repo_prefix.trim_matches('/').split('/');
+        let owner = repo_parts.next()?;
+        let repo = repo_parts.next()?;
+        if repo_parts.next().is_some() {
+            return None;
+        }
+        if is_valid_forgejo_segment(owner)
+            && is_valid_forgejo_segment(repo)
+            && is_valid_forgejo_segment(asset_name)
+        {
+            return Some((
+                format!("/api/v1/repos/{owner}/{repo}/releases/latest"),
+                asset_name.to_string(),
+            ));
+        }
+        return None;
+    }
+
+    if let Some((repo_prefix, rest)) = path.split_once("/releases/download/") {
+        let (tag, asset_name) = rest.split_once('/')?;
+        let mut repo_parts = repo_prefix.trim_matches('/').split('/');
+        let owner = repo_parts.next()?;
+        let repo = repo_parts.next()?;
+        if repo_parts.next().is_some() {
+            return None;
+        }
+        if is_valid_forgejo_segment(owner)
+            && is_valid_forgejo_segment(repo)
+            && is_valid_forgejo_segment(tag)
+            && is_valid_forgejo_segment(asset_name)
+        {
+            return Some((
+                format!("/api/v1/repos/{owner}/{repo}/releases/tags/{tag}"),
+                asset_name.to_string(),
+            ));
+        }
+        return None;
+    }
+
+    None
+}
+
 async fn resolve_update_endpoint(
     url: &str,
 ) -> Result<(reqwest::Url, reqwest::Url, Option<String>), String> {
@@ -228,68 +405,135 @@ async fn resolve_update_endpoint(
     validate_updater_transport(&parsed)?;
     let token = read_forgejo_updater_token(&parsed);
 
-    // Forgejo's /releases/latest/download/<asset> web redirect does not accept API tokens on
-    // private instances; resolve the latest release's asset URL via /api/v1/repos/<o>/<r>/releases/latest.
-    let path = parsed.path();
-    if let Some((repo_prefix, asset_name)) = path.split_once("/releases/latest/download/") {
-        let repo_path = repo_prefix.trim_matches('/');
-        if !repo_path.is_empty() && !asset_name.is_empty() {
+    // Forgejo's /releases/latest/download/<asset> and /releases/download/<tag>/<asset> web
+    // redirects do not accept API tokens on private instances; resolve the asset URL via the
+    // Forgejo REST API only for private hosts or when an API token is configured.
+    if is_private_updater_host(&parsed) || token.is_some() {
+        let path = parsed.path();
+        let looks_like_release_download =
+            path.contains("/releases/latest/download/") || path.contains("/releases/download/");
+        if let Some((api_path, asset_name)) = parse_forgejo_release_api_path(path) {
             let mut api_url = parsed.clone();
-            api_url.set_path(&format!("/api/v1/repos/{repo_path}/releases/latest"));
+            api_url.set_path(&api_path);
             api_url.set_query(None);
             let client = reqwest::Client::builder()
                 .redirect(reqwest::redirect::Policy::none())
+                .timeout(std::time::Duration::from_secs(FORGEJO_API_TIMEOUT_SECS))
                 .build()
                 .map_err(|err| explain_update(&err.to_string()))?;
             let mut req = client.get(api_url);
             if let Some(ref tok) = token {
                 req = req.header("Authorization", format!("token {tok}"));
             }
-            let resp = req
+            let mut resp = req
                 .send()
                 .await
                 .map_err(|err| explain_update(&err.to_string()))?;
             if resp.status().is_success() {
-                if let Ok(json) = resp.json::<serde_json::Value>().await {
-                    if let Some(assets) = json.get("assets").and_then(|v| v.as_array()) {
-                        if let Some(download_url) = assets.iter().find_map(|asset| {
-                            let name = asset.get("name").and_then(|v| v.as_str())?;
-                            if name == asset_name {
-                                asset.get("browser_download_url").and_then(|v| v.as_str())
-                            } else {
-                                None
-                            }
-                        }) {
-                            if let Ok(raw_resolved) = reqwest::Url::parse(download_url) {
-                                let resolved = rewrite_private_origin(&parsed, &raw_resolved);
-                                if validate_updater_transport(&resolved).is_ok() {
-                                    let same_origin = resolved.scheme() == parsed.scheme()
-                                        && resolved.host_str() == parsed.host_str()
-                                        && resolved.port_or_known_default()
-                                            == parsed.port_or_known_default();
-                                    let resolved_token = if same_origin { token } else { None };
-                                    return Ok((parsed, resolved, resolved_token));
+                let mut body = Vec::new();
+                let mut oversized = false;
+                while let Some(chunk) = resp
+                    .chunk()
+                    .await
+                    .map_err(|err| explain_update(&err.to_string()))?
+                {
+                    if body.len().saturating_add(chunk.len()) > MAX_FORGEJO_API_BYTES {
+                        oversized = true;
+                        break;
+                    }
+                    body.extend_from_slice(&chunk);
+                }
+                if !oversized {
+                    if let Ok(json) = serde_json::from_slice::<serde_json::Value>(&body) {
+                        if let Some(assets) = json.get("assets").and_then(|v| v.as_array()) {
+                            if let Some(download_url) = assets.iter().find_map(|asset| {
+                                let name = asset.get("name").and_then(|v| v.as_str())?;
+                                if name == asset_name {
+                                    asset.get("browser_download_url").and_then(|v| v.as_str())
+                                } else {
+                                    None
+                                }
+                            }) {
+                                if let Ok(raw_resolved) = reqwest::Url::parse(download_url) {
+                                    let resolved = rewrite_private_origin(&parsed, &raw_resolved);
+                                    if validate_updater_transport(&resolved).is_ok() {
+                                        let same_origin = resolved.scheme() == parsed.scheme()
+                                            && resolved.host_str() == parsed.host_str()
+                                            && resolved.port_or_known_default()
+                                                == parsed.port_or_known_default();
+                                        let resolved_token = if same_origin { token } else { None };
+                                        return Ok((parsed, resolved, resolved_token));
+                                    }
                                 }
                             }
                         }
                     }
                 }
             }
+            if token.is_some() {
+                return Err(
+                    "Could not resolve release asset from the authenticated update server."
+                        .to_string(),
+                );
+            }
+        } else if looks_like_release_download && token.is_some() {
+            return Err("Invalid release asset path in update URL.".to_string());
         }
     }
 
     Ok((parsed.clone(), parsed, token))
 }
 
+pub(crate) fn evaluate_channel_update(
+    channel: UpdateChannel,
+    current_is_pre: bool,
+    release_is_pre: bool,
+    ordering: std::cmp::Ordering,
+) -> (bool, bool) {
+    let is_downgrade = ordering == std::cmp::Ordering::Less;
+    let should_update = match channel {
+        UpdateChannel::Stable => {
+            !release_is_pre
+                && if current_is_pre {
+                    ordering != std::cmp::Ordering::Equal
+                } else {
+                    ordering == std::cmp::Ordering::Greater
+                }
+        }
+        UpdateChannel::Nightly => {
+            release_is_pre
+                && if !current_is_pre {
+                    ordering != std::cmp::Ordering::Equal
+                } else {
+                    ordering == std::cmp::Ordering::Greater
+                }
+        }
+    };
+    (should_update, is_downgrade)
+}
+
 async fn updater_at(
     app: &tauri::AppHandle,
     url: &str,
-) -> Result<(tauri_plugin_updater::Updater, reqwest::Url), String> {
+    channel: UpdateChannel,
+) -> Result<(tauri_plugin_updater::Updater, reqwest::Url, Arc<AtomicBool>), String> {
     let (origin, parsed, token) = resolve_update_endpoint(url).await?;
+    let is_downgrade = Arc::new(AtomicBool::new(false));
+    let downgrade_flag = Arc::clone(&is_downgrade);
     let mut builder = app
         .updater_builder()
         .endpoints(vec![parsed])
-        .map_err(|err| explain_update(&err.to_string()))?;
+        .map_err(|err| explain_update(&err.to_string()))?
+        .version_comparator(move |current, release| {
+            let (should_update, downgrade) = evaluate_channel_update(
+                channel,
+                !current.pre.is_empty(),
+                !release.version.pre.is_empty(),
+                release.version.cmp(&current),
+            );
+            downgrade_flag.store(downgrade, Ordering::Relaxed);
+            should_update
+        });
     if let Some(tok) = token {
         builder = builder
             .header("Authorization", format!("token {tok}"))
@@ -298,14 +542,23 @@ async fn updater_at(
     let updater = builder
         .build()
         .map_err(|err| explain_update(&err.to_string()))?;
-    Ok((updater, origin))
+    Ok((updater, origin, is_downgrade))
+}
+
+fn current_update_channel(app: &tauri::AppHandle) -> UpdateChannel {
+    app.path()
+        .app_data_dir()
+        .ok()
+        .and_then(|dir| read_update_channel(&dir).ok())
+        .unwrap_or(UpdateChannel::Stable)
 }
 
 async fn offer_update(app: tauri::AppHandle, url: String) -> Result<Option<UpdateOffer>, String> {
     if url.trim().is_empty() {
         return Err("No update source set.".to_string());
     }
-    let (updater, _origin) = updater_at(&app, &url).await?;
+    let channel = current_update_channel(&app);
+    let (updater, _origin, is_downgrade) = updater_at(&app, &url, channel).await?;
     match updater
         .check()
         .await
@@ -315,20 +568,38 @@ async fn offer_update(app: tauri::AppHandle, url: String) -> Result<Option<Updat
         Some(update) => Ok(Some(UpdateOffer {
             version: update.version,
             notes: update.body,
+            channel,
+            is_downgrade: is_downgrade.load(Ordering::Relaxed),
         })),
     }
 }
 
-pub(crate) const FORGEJO_LATEST_URL: &str =
+pub(crate) const GITHUB_STABLE_URL: &str =
     "https://github.com/SenjuSama2012/valdorian-desk/releases/latest/download/latest.json";
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) const FORGEJO_LATEST_URL: &str = GITHUB_STABLE_URL;
+pub(crate) const GITHUB_NIGHTLY_URL: &str =
+    "https://github.com/SenjuSama2012/valdorian-desk/releases/download/nightly/nightly.json";
 const UPDATE_URL_ENV: &str = "VALDORIAN_UPDATE_URL";
 
-pub(crate) fn resolve_default_update_url(env_override: Option<&str>) -> String {
+pub(crate) fn resolve_default_update_url_for_channel(
+    env_override: Option<&str>,
+    channel: UpdateChannel,
+) -> String {
+    let fallback = match channel {
+        UpdateChannel::Stable => GITHUB_STABLE_URL,
+        UpdateChannel::Nightly => GITHUB_NIGHTLY_URL,
+    };
     env_override
         .map(str::trim)
         .filter(|value| !value.is_empty())
-        .unwrap_or(FORGEJO_LATEST_URL)
+        .unwrap_or(fallback)
         .to_string()
+}
+
+#[cfg_attr(not(test), allow(dead_code))]
+pub(crate) fn resolve_default_update_url(env_override: Option<&str>) -> String {
+    resolve_default_update_url_for_channel(env_override, UpdateChannel::Stable)
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
@@ -337,6 +608,11 @@ pub(crate) struct UpdateStatusInfo {
     default_url: String,
     appimage_path: Option<String>,
     rollback_available: bool,
+    channel: UpdateChannel,
+    stable_url: String,
+    nightly_url: String,
+    is_prerelease: bool,
+    env_url_override: bool,
 }
 
 pub(crate) fn current_appimage_path() -> Option<PathBuf> {
@@ -410,7 +686,8 @@ async fn download_update(
             total: None,
         },
     );
-    let (updater, manifest_origin) = updater_at(&app, &url).await?;
+    let channel = current_update_channel(&app);
+    let (updater, manifest_origin, _is_downgrade) = updater_at(&app, &url, channel).await?;
     let Some(mut update) = updater
         .check()
         .await
@@ -488,24 +765,81 @@ async fn download_update(
     app.restart();
 }
 
-#[tauri::command]
-pub(crate) fn update_status(
-    app: tauri::AppHandle,
-    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
-) -> Result<UpdateStatusInfo, String> {
-    app_lock.require_unlocked()?;
+fn build_update_status_info(app: &tauri::AppHandle, channel: UpdateChannel) -> UpdateStatusInfo {
     let appimage = current_appimage_path();
     let rollback_available = appimage
         .as_deref()
         .map(|path| rollback_path_for(path).exists())
         .unwrap_or(false);
     let env_override = std::env::var(UPDATE_URL_ENV).ok();
-    Ok(UpdateStatusInfo {
-        version: app.package_info().version.to_string(),
-        default_url: resolve_default_update_url(env_override.as_deref()),
+    let env_url_override = env_override
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|v| !v.is_empty());
+    let pkg_version = &app.package_info().version;
+    UpdateStatusInfo {
+        version: pkg_version.to_string(),
+        default_url: resolve_default_update_url_for_channel(env_override.as_deref(), channel),
         appimage_path: appimage.map(|path| path.display().to_string()),
         rollback_available,
-    })
+        channel,
+        stable_url: GITHUB_STABLE_URL.to_string(),
+        nightly_url: GITHUB_NIGHTLY_URL.to_string(),
+        is_prerelease: !pkg_version.pre.is_empty(),
+        env_url_override,
+    }
+}
+
+#[tauri::command]
+pub(crate) fn update_status(
+    app: tauri::AppHandle,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<UpdateStatusInfo, String> {
+    app_lock.require_unlocked()?;
+    let channel = current_update_channel(&app);
+    Ok(build_update_status_info(&app, channel))
+}
+
+#[tauri::command]
+pub(crate) fn set_update_channel(
+    app: tauri::AppHandle,
+    channel: UpdateChannel,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<UpdateStatusInfo, String> {
+    app_lock.require_unlocked()?;
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "Could not resolve app data directory.".to_string())?;
+    let saved = write_update_channel(&app_data_dir, channel)?;
+    Ok(build_update_status_info(&app, saved))
+}
+
+#[tauri::command]
+pub(crate) fn get_pending_crash_report(
+    app: tauri::AppHandle,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<Option<diagnostics::CrashReportDto>, String> {
+    app_lock.require_unlocked()?;
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "Could not resolve app data directory.".to_string())?;
+    diagnostics::read_pending_crash_report(&app_data_dir)
+}
+
+#[tauri::command]
+pub(crate) fn dismiss_crash_report(
+    app: tauri::AppHandle,
+    id: Option<String>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<(), String> {
+    app_lock.require_unlocked()?;
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "Could not resolve app data directory.".to_string())?;
+    diagnostics::dismiss_crash_report_file(&app_data_dir, id.as_deref())
 }
 
 #[tauri::command]
@@ -1107,6 +1441,187 @@ mod updater_transport_tests {
         assert_eq!(capped_status.detected_tool, None);
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn update_channel_file_roundtrip_corrupt_oversize_and_symlink_rejection() {
+        let dir = std::env::temp_dir().join(format!(
+            "valdorian-update-channel-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        // Missing defaults to Stable
+        assert_eq!(
+            super::read_update_channel(&dir).expect("default"),
+            super::UpdateChannel::Stable
+        );
+
+        // Write Nightly atomically with 0o600
+        assert_eq!(
+            super::write_update_channel(&dir, super::UpdateChannel::Nightly).expect("write nightly"),
+            super::UpdateChannel::Nightly
+        );
+        assert_eq!(
+            super::read_update_channel(&dir).expect("read nightly"),
+            super::UpdateChannel::Nightly
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join(super::UPDATE_CHANNEL_FILENAME))
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        // Corrupt JSON defaults to Stable
+        std::fs::write(dir.join(super::UPDATE_CHANNEL_FILENAME), b"{bad json").expect("corrupt");
+        assert_eq!(
+            super::read_update_channel(&dir).expect("corrupt fallback"),
+            super::UpdateChannel::Stable
+        );
+
+        // Oversize (> 1024 bytes) is rejected
+        std::fs::write(
+            dir.join(super::UPDATE_CHANNEL_FILENAME),
+            vec![b' '; super::MAX_UPDATE_CHANNEL_BYTES + 8],
+        )
+        .expect("oversize");
+        assert!(super::read_update_channel(&dir).is_err());
+
+        // Symlink is rejected fail-closed on both read and write
+        #[cfg(unix)]
+        {
+            let decoy = dir.join("decoy.json");
+            std::fs::write(&decoy, br#"{"channel":"nightly"}"#).expect("decoy");
+            let _ = std::fs::remove_file(dir.join(super::UPDATE_CHANNEL_FILENAME));
+            std::os::unix::fs::symlink(&decoy, dir.join(super::UPDATE_CHANNEL_FILENAME))
+                .expect("symlink");
+            assert!(super::read_update_channel(&dir).is_err());
+            assert!(super::write_update_channel(&dir, super::UpdateChannel::Stable).is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn forgejo_release_api_path_enforces_strict_segment_allowlist() {
+        assert_eq!(
+            super::parse_forgejo_release_api_path(
+                "/owner/valdorian-desk/releases/latest/download/latest.json"
+            ),
+            Some((
+                "/api/v1/repos/owner/valdorian-desk/releases/latest".to_string(),
+                "latest.json".to_string()
+            ))
+        );
+        assert_eq!(
+            super::parse_forgejo_release_api_path(
+                "/owner/valdorian-desk/releases/download/nightly/nightly.json"
+            ),
+            Some((
+                "/api/v1/repos/owner/valdorian-desk/releases/tags/nightly".to_string(),
+                "nightly.json".to_string()
+            ))
+        );
+        // Reject traversal, percent-encoding, whitespace, extra segments, and >128 char segments
+        assert!(super::parse_forgejo_release_api_path(
+            "/owner/repo/releases/download/../nightly.json"
+        )
+        .is_none());
+        assert!(super::parse_forgejo_release_api_path(
+            "/owner/repo/releases/download/./nightly.json"
+        )
+        .is_none());
+        assert!(super::parse_forgejo_release_api_path(
+            "/owner/repo/releases/download/tag%2fbad/nightly.json"
+        )
+        .is_none());
+        assert!(super::parse_forgejo_release_api_path(
+            "/owner/repo/releases/download/nightly/sub/nightly.json"
+        )
+        .is_none());
+        assert!(super::parse_forgejo_release_api_path(
+            "/extra/owner/repo/releases/latest/download/latest.json"
+        )
+        .is_none());
+        let long_seg = "a".repeat(129);
+        assert!(!super::is_valid_forgejo_segment(&long_seg));
+        assert!(super::is_valid_forgejo_segment(&"a".repeat(128)));
+    }
+
+    #[test]
+    fn channel_comparator_enforces_prerelease_parity_and_flags_downgrades() {
+        use std::cmp::Ordering;
+        use super::{evaluate_channel_update, UpdateChannel};
+
+        // Stable -> Stable: only strictly newer stable releases accepted
+        assert_eq!(
+            evaluate_channel_update(UpdateChannel::Stable, false, false, Ordering::Greater),
+            (true, false)
+        );
+        assert_eq!(
+            evaluate_channel_update(UpdateChannel::Stable, false, false, Ordering::Equal),
+            (false, false)
+        );
+        assert_eq!(
+            evaluate_channel_update(UpdateChannel::Stable, false, false, Ordering::Less),
+            (false, true)
+        );
+        // Stable channel rejects prerelease manifests
+        assert_eq!(
+            evaluate_channel_update(UpdateChannel::Stable, false, true, Ordering::Greater),
+            (false, false)
+        );
+        // Nightly -> Stable switch (downgrade allowed & flagged)
+        assert_eq!(
+            evaluate_channel_update(UpdateChannel::Stable, true, false, Ordering::Less),
+            (true, true)
+        );
+
+        // Nightly -> Nightly: only strictly newer prereleases accepted
+        assert_eq!(
+            evaluate_channel_update(UpdateChannel::Nightly, true, true, Ordering::Greater),
+            (true, false)
+        );
+        assert_eq!(
+            evaluate_channel_update(UpdateChannel::Nightly, true, true, Ordering::Less),
+            (false, true)
+        );
+        // Nightly channel rejects stable manifests
+        assert_eq!(
+            evaluate_channel_update(UpdateChannel::Nightly, true, false, Ordering::Greater),
+            (false, false)
+        );
+        // Stable -> Nightly switch (allowed even if older, flagged as downgrade when Less)
+        assert_eq!(
+            evaluate_channel_update(UpdateChannel::Nightly, false, true, Ordering::Greater),
+            (true, false)
+        );
+        assert_eq!(
+            evaluate_channel_update(UpdateChannel::Nightly, false, true, Ordering::Less),
+            (true, true)
+        );
+
+        // Channel default URL resolution
+        assert_eq!(
+            super::resolve_default_update_url_for_channel(None, UpdateChannel::Stable),
+            super::GITHUB_STABLE_URL
+        );
+        assert_eq!(
+            super::resolve_default_update_url_for_channel(None, UpdateChannel::Nightly),
+            super::GITHUB_NIGHTLY_URL
+        );
+        assert_eq!(
+            super::resolve_default_update_url_for_channel(
+                Some("https://updates.example.test/custom.json"),
+                UpdateChannel::Nightly
+            ),
+            "https://updates.example.test/custom.json"
+        );
     }
 }
 

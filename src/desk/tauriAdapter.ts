@@ -7,6 +7,7 @@ import type { DeskHost } from "./client";
 import {
   createInProcessBus,
   parseAgentStreamPayload,
+  parseCrashReportPayload,
   parseMcpApprovalPayload,
   parseMcpListenerErrorPayload,
   parseResearchUrlPayload,
@@ -50,6 +51,7 @@ import type {
   CardEventRecord,
   ChatLine,
   ChatThread,
+  CrashReportDto,
   DeskSettings,
   DraftRecord,
   FocusLineRecord,
@@ -94,6 +96,8 @@ const UNLOGGED_DIAGNOSTICS_COMMANDS: ReadonlySet<string> = new Set([
   "read_desk_logs",
   "clear_desk_logs",
   "desk_log_path",
+  "get_pending_crash_report",
+  "dismiss_crash_report",
 ]);
 const IPC_ERROR_WINDOW_MS = 30_000;
 const IPC_ERROR_MAP_CAP = 64;
@@ -209,6 +213,13 @@ export function createTauriDeskClient(): DeskHost {
             bus.emit("research-url", parsed);
           }
         });
+      case "calibre-url":
+        return listen<unknown>("desk://calibre-url", (event) => {
+          const parsed = parseResearchUrlPayload(event.payload);
+          if (parsed) {
+            bus.emit("calibre-url", parsed);
+          }
+        });
       case "vault-changed":
         return listen<unknown>("desk://vault-changed", (event) => {
           const parsed = parseVaultChangedPayload(event.payload);
@@ -249,6 +260,13 @@ export function createTauriDeskClient(): DeskHost {
           const parsed = parseWebviewCrashLoopPayload(event.payload);
           if (parsed) {
             bus.emit("webview-crash-loop", parsed);
+          }
+        });
+      case "crash-captured":
+        return listen<unknown>("desk://crash-captured", (event) => {
+          const parsed = parseCrashReportPayload(event.payload);
+          if (parsed) {
+            bus.emit("crash-captured", parsed);
           }
         });
     }
@@ -676,6 +694,7 @@ export function createTauriDeskClient(): DeskHost {
     clearRoomMessages: (roomId) => invoke<void>("clear_room_messages", { roomId }),
 
     updateStatus: () => invoke<UpdateStatusInfo>("update_status"),
+    setUpdateChannel: (channel) => invoke<UpdateStatusInfo>("set_update_channel", { channel }),
     checkForUpdate: (url) => invoke<UpdateOffer | null>("check_for_update", { url }),
     installUpdate: (url) => invoke<void>("install_update", { url }),
     rollbackUpdate: () => invoke<void>("rollback_update"),
@@ -775,6 +794,8 @@ export function createTauriDeskClient(): DeskHost {
     deskLogPath: () => invoke<string>("desk_log_path"),
     getLinuxCompatMode: () => invoke<boolean>("get_linux_compat_mode"),
     setLinuxCompatMode: (enabled) => invoke<boolean>("set_linux_compat_mode", { enabled }),
+    getPendingCrashReport: () => invoke<CrashReportDto | null>("get_pending_crash_report"),
+    dismissCrashReport: (id) => invoke<void>("dismiss_crash_report", { id: id ?? null }),
     setAppZoom: (factor) => invoke<number>("set_app_zoom", { factor }),
     detectDictationCompanion: () => invoke<DictationStatusDto>("detect_dictation_companion"),
 
@@ -847,6 +868,7 @@ export function createTauriDeskClient(): DeskHost {
       }),
     researchBrowserSetVisible: (visible) =>
       invoke<void>("research_browser_set_visible", { visible }),
+    researchBrowserPark: (clearPage) => invoke<void>("research_browser_park", { clearPage }),
     researchBrowserClose: () => invoke<void>("research_browser_close"),
 
     libraryAdlerLoad: () => invoke<LibraryAdlerSnapshot>("library_adler_load"),
@@ -922,6 +944,7 @@ export function createTauriDeskClient(): DeskHost {
       }),
     calibreBrowserSetVisible: (visible) =>
       invoke<void>("calibre_browser_set_visible", { visible }),
+    calibreBrowserPark: (clearPage) => invoke<void>("calibre_browser_park", { clearPage }),
     calibreBrowserClose: () => invoke<void>("calibre_browser_close"),
 
     listMasteryItems: (limit) =>

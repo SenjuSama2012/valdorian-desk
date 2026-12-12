@@ -246,3 +246,15 @@ _Avoid_: host only
 **Purity Seal / Faction Bookmark**:
 The compact heraldic seal and corner ribbon/glyph bookmark rendered on high-priority (`P1`–`P9`) or pinned cards across flagship faction skins without obscuring card titles or changing column density.
 _Avoid_: card sticker
+
+**Update Channel**:
+The machine-local release track (`stable` → `latest.json` or `nightly` → `nightly.json`) stored in `<app_data_dir>/update_channel.json` (`0600`), selectable during Onboarding and in Settings → Updates & Rollback with cross-channel downgrade support back to Stable.
+_Avoid_: branch toggle, beta flag
+
+**Warm-Pooled Webview**:
+A docked child webview (`lyceum-research` or `library-calibre`) that parks via `hide()` on room switch (and navigates `about:blank` + `hide()` on explicit Close) instead of calling `close()`, avoiding NVIDIA WebKitGTK teardown crashes while still hard-closing on AppLock and app exit.
+_Avoid_: zombie tab
+
+**Crash Breadcrumb**:
+The atomic, redacted, `<= 16 KiB` JSON summary (`<app_data_dir>/last_crash.json`, `0600`) written on Rust panic or `WebKitWebProcess` termination to drive the Crash Reporter & Session Recovery Modal.
+_Avoid_: core dump

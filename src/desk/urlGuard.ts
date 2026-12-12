@@ -1,4 +1,24 @@
+import {
+  DEFAULT_RESEARCH_SEARCH_ENGINE,
+  type ResearchSearchEngineId,
+} from "./roomUiState";
+
 const CONTROL_CHARS_RE = /[\u0000-\u001F\u007F]/;
+const MAX_RESEARCH_INPUT_CHARS = 2048;
+const DANGEROUS_OR_NON_SEARCH_SCHEME_RE =
+  /^(?:javascript|data|file|vbscript|blob|about|tauri|mailto|ftp|http|https):/i;
+
+const SEARCH_ENGINE_TEMPLATES: ReadonlyMap<ResearchSearchEngineId, string> = new Map<
+  ResearchSearchEngineId,
+  string
+>([
+  ["duckduckgo", "https://duckduckgo.com/?q="],
+  ["brave", "https://search.brave.com/search?q="],
+  ["google", "https://www.google.com/search?q="],
+  ["startpage", "https://www.startpage.com/do/search?q="],
+  ["kagi", "https://kagi.com/search?q="],
+  ["grokipedia", "https://grokipedia.com/search?q="],
+]);
 
 function hasRawAuthorityAt(raw: string): boolean {
   const schemeSep = raw.indexOf("://");
@@ -239,4 +259,53 @@ export function normalizeResearchInputUrl(raw: string): string | null {
     return validateResearchUrl(trimmed);
   }
   return validateResearchUrl(`https://${trimmed}`);
+}
+
+function looksLikeHostnameInput(trimmed: string): boolean {
+  if (/\s/.test(trimmed)) {
+    return false;
+  }
+  const slashIdx = trimmed.indexOf("/");
+  const queryIdx = trimmed.indexOf("?");
+  const hashIdx = trimmed.indexOf("#");
+  let end = trimmed.length;
+  if (slashIdx >= 0 && slashIdx < end) end = slashIdx;
+  if (queryIdx >= 0 && queryIdx < end) end = queryIdx;
+  if (hashIdx >= 0 && hashIdx < end) end = hashIdx;
+  const authority = trimmed.slice(0, end);
+  const hostOnly = authority.replace(/:\d+$/, "");
+  if (!hostOnly.includes(".") || hostOnly.startsWith(".") || hostOnly.endsWith(".")) {
+    return false;
+  }
+  const labels = hostOnly.split(".");
+  return labels.length >= 2 && labels.every((label) => /^[a-zA-Z0-9-]+$/.test(label));
+}
+
+/**
+ * Resolves a Research Browser address-bar submission as either a validated public URL
+ * or a search query encoded into the selected search engine template.
+ */
+export function resolveResearchInput(
+  raw: string,
+  engine: ResearchSearchEngineId = DEFAULT_RESEARCH_SEARCH_ENGINE,
+): string | null {
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > MAX_RESEARCH_INPUT_CHARS || CONTROL_CHARS_RE.test(trimmed)) {
+    return null;
+  }
+  if (
+    trimmed.includes("://") ||
+    DANGEROUS_OR_NON_SEARCH_SCHEME_RE.test(trimmed) ||
+    (!/\s/.test(trimmed) && !trimmed.includes("::") && EXPLICIT_SCHEME_RE.test(trimmed))
+  ) {
+    return validateResearchUrl(trimmed);
+  }
+  if (looksLikeHostnameInput(trimmed)) {
+    return validateResearchUrl(`https://${trimmed}`);
+  }
+  const template =
+    SEARCH_ENGINE_TEMPLATES.get(engine) ??
+    SEARCH_ENGINE_TEMPLATES.get(DEFAULT_RESEARCH_SEARCH_ENGINE) ??
+    "https://duckduckgo.com/?q=";
+  return validateResearchUrl(`${template}${encodeURIComponent(trimmed)}`);
 }

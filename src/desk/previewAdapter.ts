@@ -20,6 +20,7 @@ import type {
   CalendarEvent,
   ChatLine,
   ChatThread,
+  CrashReportDto,
   DraftRecord,
   FocusLineRecord,
   FocusSitting,
@@ -36,11 +37,17 @@ import type {
   RoomSummary,
   ScopedMessage,
   ScopedThread,
+  UpdateChannel,
+  UpdateStatusInfo,
   VaultSearchHit,
 } from "./types";
 
 const DIABLO_PREVIEW_ERROR = "Diablo answers in the Focus window.";
 const UPDATES_PREVIEW_ERROR = "Updates are only available in the desktop app.";
+const PREVIEW_STABLE_URL =
+  "https://github.com/SenjuSama2012/valdorian-desk/releases/latest/download/latest.json";
+const PREVIEW_NIGHTLY_URL =
+  "https://github.com/SenjuSama2012/valdorian-desk/releases/download/nightly/nightly.json";
 const NETBIRD_RANGE_ERROR =
   "Mesh VPN bind address must be inside the RFC 6598 range (Tailscale / NetBird).";
 
@@ -119,6 +126,8 @@ export function createPreviewDeskClient(): DeskHost {
   let netbirdBindIp: string | null = null;
   let diagLogs: string[] = [];
   let previewLinuxCompatMode = false;
+  let previewUpdateChannel: UpdateChannel = "stable";
+  let previewPendingCrashReport: CrashReportDto | null = null;
   let previewOnboardingCompleted = true;
   let previewCalibreConfig: CalibreConfig = {
     primaryUrl: "",
@@ -2574,12 +2583,34 @@ export function createPreviewDeskClient(): DeskHost {
       roomLines = roomLines.filter((line) => line.room_id !== roomId);
     },
 
-    async updateStatus() {
+    async updateStatus(): Promise<UpdateStatusInfo> {
       return {
         version: "0.1.0-preview",
-        default_url: "https://github.com/SenjuSama2012/valdorian-desk/releases/latest/download/latest.json",
+        default_url:
+          previewUpdateChannel === "nightly" ? PREVIEW_NIGHTLY_URL : PREVIEW_STABLE_URL,
         appimage_path: null,
         rollback_available: false,
+        channel: previewUpdateChannel,
+        stable_url: PREVIEW_STABLE_URL,
+        nightly_url: PREVIEW_NIGHTLY_URL,
+        is_prerelease: false,
+        env_url_override: false,
+      };
+    },
+
+    async setUpdateChannel(channel): Promise<UpdateStatusInfo> {
+      previewUpdateChannel = channel === "nightly" ? "nightly" : "stable";
+      return {
+        version: "0.1.0-preview",
+        default_url:
+          previewUpdateChannel === "nightly" ? PREVIEW_NIGHTLY_URL : PREVIEW_STABLE_URL,
+        appimage_path: null,
+        rollback_available: false,
+        channel: previewUpdateChannel,
+        stable_url: PREVIEW_STABLE_URL,
+        nightly_url: PREVIEW_NIGHTLY_URL,
+        is_prerelease: false,
+        env_url_override: false,
       };
     },
 
@@ -2647,6 +2678,16 @@ export function createPreviewDeskClient(): DeskHost {
     async setLinuxCompatMode(enabled) {
       previewLinuxCompatMode = enabled;
       return previewLinuxCompatMode;
+    },
+
+    async getPendingCrashReport() {
+      return previewPendingCrashReport ? { ...previewPendingCrashReport } : null;
+    },
+
+    async dismissCrashReport(id) {
+      if (!id || previewPendingCrashReport?.id === id) {
+        previewPendingCrashReport = null;
+      }
     },
 
     async setAppZoom(factor) {
@@ -2852,6 +2893,7 @@ export function createPreviewDeskClient(): DeskHost {
     async researchBrowserNav() {},
     async researchBrowserBounds() {},
     async researchBrowserSetVisible() {},
+    async researchBrowserPark() {},
     async researchBrowserClose() {},
 
     async libraryAdlerLoad() {
@@ -2968,6 +3010,7 @@ export function createPreviewDeskClient(): DeskHost {
     async calibreBrowserNav() {},
     async calibreBrowserBounds() {},
     async calibreBrowserSetVisible() {},
+    async calibreBrowserPark() {},
     async calibreBrowserClose() {},
 
     async listMasteryItems(limit) {

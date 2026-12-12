@@ -48,9 +48,13 @@ export type CalendarTurn = {
   content: string;
 };
 
+export type UpdateChannel = "stable" | "nightly";
+
 export type UpdateOffer = {
   version: string;
   notes: string | null;
+  channel: UpdateChannel;
+  is_downgrade: boolean;
 };
 
 export type UpdateStatusInfo = {
@@ -58,6 +62,26 @@ export type UpdateStatusInfo = {
   default_url: string;
   appimage_path: string | null;
   rollback_available: boolean;
+  channel: UpdateChannel;
+  stable_url: string;
+  nightly_url: string;
+  is_prerelease: boolean;
+  env_url_override: boolean;
+};
+
+export type CrashKind = "rust_panic" | "webkit_process_terminated" | "webkit_crash_loop";
+
+export type CrashReportDto = {
+  id: string;
+  kind: CrashKind;
+  occurredAt: string;
+  appVersion: string;
+  os: string;
+  slot: string | null;
+  reason: string | null;
+  detail: string;
+  isWebkitCrash: boolean;
+  promptRecovery: boolean;
 };
 
 export type DeskSettings = {
@@ -781,12 +805,14 @@ export type DeskHostEvents = {
   "onboarding-updated": void;
   "auth-updated": void;
   "research-url": { url?: string };
+  "calibre-url": { url?: string };
   "vault-changed": VaultChangedPayload;
   "mcp-approval-requested": DeskMcpProposal;
   "mcp-listener-error": string | null;
   "update-progress": UpdateProgressPayload;
   "vox-bell": VoxBellEventPayload;
   "webview-crash-loop": { slot: string };
+  "crash-captured": CrashReportDto;
 };
 
 export type DeskHostEventName = keyof DeskHostEvents;

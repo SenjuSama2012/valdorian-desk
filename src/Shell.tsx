@@ -2,6 +2,7 @@ import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } fro
 import { BookOpen, Bot, Lock, Palette, Search, Settings } from "lucide-react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { CommandPalette } from "@/components/CommandPalette";
+import { CrashReporterModal } from "@/components/CrashReporterModal";
 import { DeskStatusBar } from "@/components/DeskStatusBar";
 import { ModeToggle } from "@/components/mode-toggle";
 import { ErrorBoundary, RoomErrorBoundary } from "@/components/RoomErrorBoundary";
@@ -13,7 +14,7 @@ import {
   type FieldManualSectionId,
 } from "@/help/fieldManualData";
 import { MasteryDrillModal } from "@/mastery/MasteryDrillModal";
-import { useDesk } from "@/desk";
+import { useDesk, type CrashReportDto } from "@/desk";
 import { CommandUndoProvider } from "@/desk/commandUndo";
 import {
   APP_ZOOM_DEFAULT,
@@ -45,7 +46,7 @@ import {
   SidebarTrigger,
   useSidebar,
 } from "@/components/ui/sidebar";
-import { DeskToastProvider, useDeskToast } from "@/components/ui/toast";
+import { DeskToastProvider } from "@/components/ui/toast";
 import { McpListenerNotice } from "./McpListenerNotice";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -154,7 +155,6 @@ function AgentsHeaderButton({
 
 function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean; onLockNow?: () => void }) {
   const host = useDesk();
-  const { pushToast } = useDeskToast();
   const { state: roomUiState } = useRoomUiState();
   const appZoom = roomUiState.appZoom;
   const ultrawideStudio = roomUiState.ultrawideStudio;
@@ -174,6 +174,7 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
   const [appVersion, setAppVersion] = useState<string>(CURRENT_FIELD_MANUAL_VERSION);
   const [drawerPrompt, setDrawerPrompt] = useState<string | null>(null);
   const [drawerPreferredAgent, setDrawerPreferredAgent] = useState<string | null>(null);
+  const [pendingCrash, setPendingCrash] = useState<CrashReportDto | null>(null);
 
   // Zen Lock & Focus Quiet Mode: auto-collapse sidebar & engage Quiet Mode on Focus Timer start
   const sidebarOpenRef = useRef(sidebarOpen);
@@ -358,23 +359,27 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
     document.documentElement.dataset.deskLayout = ultrawideStudio ? "ultrawide" : "standard";
   }, [ultrawideStudio]);
 
-  // Surface calm recovery toast if a WebKitGTK webview hits a crash loop
+  // Load pending crash report on mount and subscribe to live crash-captured events
   useEffect(() => {
-    return host.subscribe("webview-crash-loop", (payload) => {
-      const slotLabel = payload.slot.trim() || "embedded browser";
-      pushToast(
-        `The ${slotLabel} webview restarted repeatedly. Open Settings → Diagnostics → Linux Compatibility Mode if this continues.`,
-        "warning",
-        {
-          persistent: true,
-          actionLabel: "Open Diagnostics",
-          onAction: () => {
-            void navigate("/settings?section=diagnostics");
-          },
-        },
-      );
+    let cancelled = false;
+    void host
+      .getPendingCrashReport()
+      .then((report) => {
+        if (!cancelled && report && report.promptRecovery) {
+          setPendingCrash(report);
+        }
+      })
+      .catch(() => undefined);
+    const unsub = host.subscribe("crash-captured", (report) => {
+      if (report.promptRecovery) {
+        setPendingCrash(report);
+      }
     });
-  }, [host, navigate, pushToast]);
+    return () => {
+      cancelled = true;
+      unsub();
+    };
+  }, [host]);
 
   return (
     <DeskScopeProvider pathname={location.pathname} onOpenAgentDrawer={openAgentDrawer}>
@@ -574,6 +579,10 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
         onClose={() => setFieldManualOpen(false)}
       />
       <MasteryDrillModal />
+      <CrashReporterModal
+        report={pendingCrash}
+        onDismiss={() => setPendingCrash(null)}
+      />
     </SidebarInset>
       </TurnRegistryProvider>
     </DeskScopeProvider>

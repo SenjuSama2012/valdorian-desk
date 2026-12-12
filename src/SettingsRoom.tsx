@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import {
   AlertCircle,
   Bot,
@@ -9,7 +9,7 @@ import {
   Tag,
 } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router";
-import { useDesk } from "./desk";
+import { useDesk, type UpdateChannel, type UpdateStatusInfo } from "./desk";
 import {
   getUnreadErrorCount,
   subscribeUnreadErrors,
@@ -31,6 +31,8 @@ import { UpdateSection } from "./settings/UpdateSection";
 
 type HealthSnapshot = {
   version: string;
+  updateChannel: UpdateChannel;
+  isPrerelease: boolean;
   appLock: "enabled" | "disabled" | "unknown";
   sync: "active" | "paused" | "disabled" | "unknown";
   mcp: "ok" | "error" | "unknown";
@@ -40,6 +42,8 @@ type HealthSnapshot = {
 
 const INITIAL_HEALTH: HealthSnapshot = {
   version: "…",
+  updateChannel: "stable",
+  isPrerelease: false,
   appLock: "unknown",
   sync: "unknown",
   mcp: "unknown",
@@ -106,6 +110,10 @@ export function SettingsRoom() {
         updRes.status === "fulfilled" && updRes.value.version.trim().length > 0
           ? updRes.value.version.trim()
           : "unknown";
+      const updateChannel: UpdateChannel =
+        updRes.status === "fulfilled" ? updRes.value.channel : "stable";
+      const isPrerelease =
+        updRes.status === "fulfilled" ? updRes.value.is_prerelease : false;
       const appLock: HealthSnapshot["appLock"] =
         authRes.status === "fulfilled"
           ? authRes.value.local_lock_enabled
@@ -138,6 +146,8 @@ export function SettingsRoom() {
           : 0;
       setHealth({
         version,
+        updateChannel,
+        isPrerelease,
         appLock,
         sync,
         mcp,
@@ -149,6 +159,15 @@ export function SettingsRoom() {
       cancelled = true;
     };
   }, [desk]);
+
+  const handleUpdateInfoChange = useCallback((next: UpdateStatusInfo) => {
+    setHealth((prev) => ({
+      ...prev,
+      version: next.version.trim().length > 0 ? next.version.trim() : prev.version,
+      updateChannel: next.channel,
+      isPrerelease: next.is_prerelease,
+    }));
+  }, []);
 
   function selectSection(next: SettingsSectionId) {
     setStoredSection(next);
@@ -178,6 +197,11 @@ export function SettingsRoom() {
         >
           <Tag size={11} aria-hidden="true" />
           <span>Version: {health.version}</span>
+          {health.updateChannel === "nightly" || health.isPrerelease ? (
+            <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-1.5 py-0 text-[9px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+              Nightly
+            </span>
+          ) : null}
         </button>
 
         <button
@@ -314,7 +338,9 @@ export function SettingsRoom() {
         <div className="min-w-0 flex-1">
           {section === "preferences" ? <PreferencesSection /> : null}
           {section === "account" ? <AccountSecuritySection /> : null}
-          {section === "updates" ? <UpdateSection /> : null}
+          {section === "updates" ? (
+            <UpdateSection onUpdateInfoChange={handleUpdateInfoChange} />
+          ) : null}
           {section === "hermes" ? <HermesHomelabSection /> : null}
           {section === "mcp" ? <McpSection /> : null}
           {section === "diagnostics" ? (

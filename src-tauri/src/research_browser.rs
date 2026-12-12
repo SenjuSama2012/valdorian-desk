@@ -5,7 +5,7 @@ use url::{Host, Url};
 
 use crate::docked_webview::{self, Bounds, DockedWebviewSpec};
 
-const CHILD_LABEL: &str = "lyceum-research";
+pub(crate) const CHILD_LABEL: &str = "lyceum-research";
 const WINDOW_LABEL: &str = "lyceum-research-win";
 const DISPLAY_NAME: &str = "research browser";
 
@@ -118,6 +118,10 @@ pub fn set_research_browser_bounds(
 
 pub fn set_research_browser_visible(app: &AppHandle, visible: bool) -> Result<(), String> {
     docked_webview::set_visible(app, CHILD_LABEL, DISPLAY_NAME, visible)
+}
+
+pub fn park_research_browser(app: &AppHandle, clear_page: bool) -> Result<(), String> {
+    docked_webview::park(app, CHILD_LABEL, WINDOW_LABEL, DISPLAY_NAME, clear_page)
 }
 
 pub fn close_research_browser(app: &AppHandle) -> Result<(), String> {

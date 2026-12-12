@@ -151,4 +151,26 @@ describe("quickCapture parser & executor", () => {
     const after = updated.find((ev) => ev.id === created.id);
     expect(after?.duration_minutes).toBeNull();
   });
+
+  test("parses two-token AM/PM times like '6 PM', '6:30 pm', and '12 am' without false-matching '6 items'", () => {
+    const tomorrowSixPm = parseQuickCapture("Dentist tomorrow 6 PM", friday);
+    expect(tomorrowSixPm.title).toBe("Dentist");
+    expect(tomorrowSixPm.date).toBe("2026-12-12");
+    expect(tomorrowSixPm.time).toBe("18:00");
+
+    const nextWedSixThirtyPm = parseQuickCapture("Dentist next wednesday at 6:30 pm", friday);
+    expect(nextWedSixThirtyPm.title).toBe("Dentist");
+    expect(nextWedSixThirtyPm.date).toBe("2026-12-16");
+    expect(nextWedSixThirtyPm.time).toBe("18:30");
+
+    const midnight = parseQuickCapture("Standup 12 am", friday);
+    expect(midnight.title).toBe("Standup");
+    expect(midnight.date).toBe("2026-12-11");
+    expect(midnight.time).toBe("00:00");
+
+    const sixItems = parseQuickCapture("Buy 6 items", friday);
+    expect(sixItems.title).toBe("Buy 6 items");
+    expect(sixItems.date).toBeNull();
+    expect(sixItems.time).toBeNull();
+  });
 });

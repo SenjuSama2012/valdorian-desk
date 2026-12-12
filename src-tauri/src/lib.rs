@@ -200,6 +200,8 @@ pub fn run() -> Result<(), tauri::Error> {
             let diag = diagnostics::DiagnosticsLog::open(&dir);
             {
                 let panic_diag = diagnostics::DiagnosticsLog::open(&dir);
+                let panic_dir = dir.clone();
+                let app_version = app.package_info().version.to_string();
                 let prev_hook = std::panic::take_hook();
                 std::panic::set_hook(Box::new(move |panic_info| {
                     let location = panic_info
@@ -213,7 +215,21 @@ pub fn run() -> Result<(), tauri::Error> {
                     } else {
                         "non-string panic payload".to_string()
                     };
-                    panic_diag.record("ERROR", "panic", &format!("Rust panic at {location}: {payload}"));
+                    let detail = format!("Rust panic at {location}: {payload}");
+                    let report = diagnostics::CrashReportDto {
+                        id: uuid::Uuid::new_v4().to_string(),
+                        kind: diagnostics::CrashKind::RustPanic,
+                        occurred_at: diagnostics::utc_stamp(),
+                        app_version: app_version.clone(),
+                        os: std::env::consts::OS.to_string(),
+                        slot: None,
+                        reason: Some(location),
+                        detail: detail.clone(),
+                        is_webkit_crash: false,
+                        prompt_recovery: true,
+                    };
+                    let _ = diagnostics::write_crash_report(&panic_dir, &report);
+                    panic_diag.record("ERROR", "panic", &detail);
                     prev_hook(panic_info);
                 }));
             }
@@ -374,10 +390,15 @@ pub fn run() -> Result<(), tauri::Error> {
 
             Ok(())
         })
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::Focused(true) = event {
+        .on_window_event(|window, event| match event {
+            tauri::WindowEvent::Focused(true) => {
                 window.state::<sync_engine::SyncEngineState>().notify_focus();
             }
+            tauri::WindowEvent::CloseRequested { .. } if window.label() == "main" => {
+                let _ = research_browser::close_research_browser(window.app_handle());
+                let _ = calibre_browser::close_calibre_browser(window.app_handle());
+            }
+            _ => {}
         })
         .invoke_handler(tauri::generate_handler![
             commands::system::look,
@@ -479,9 +500,12 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::calendar::hermes_new_session,
             commands::conclave::hermes_dry_run,
             commands::system::update_status,
+            commands::system::set_update_channel,
             commands::system::check_for_update,
             commands::system::install_update,
             commands::system::rollback_update,
+            commands::system::get_pending_crash_report,
+            commands::system::dismiss_crash_report,
             commands::boards::list_queued_diablo_cards,
             commands::conclave::open_scoped_thread,
             commands::conclave::scoped_messages,
@@ -565,6 +589,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::lyceum::research_browser_nav,
             commands::lyceum::research_browser_bounds,
             commands::lyceum::research_browser_set_visible,
+            commands::lyceum::research_browser_park,
             commands::lyceum::research_browser_close,
             commands::library::library_adler_load,
             commands::library::library_adler_save_book,
@@ -578,6 +603,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::library::calibre_browser_nav,
             commands::library::calibre_browser_bounds,
             commands::library::calibre_browser_set_visible,
+            commands::library::calibre_browser_park,
             commands::library::calibre_browser_close,
             commands::auth::auth_get_status,
             commands::auth::auth_register,

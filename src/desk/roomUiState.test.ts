@@ -4,6 +4,7 @@ import {
   APP_ZOOM_MAX,
   APP_ZOOM_MIN,
   APP_ZOOM_STEP,
+  DEFAULT_RESEARCH_SEARCH_ENGINE,
   MAX_AUDIO_SINK_NAME_CHARS,
   MAX_RECENT_CARDS,
   MAX_RECORD_ENTRIES,
@@ -16,6 +17,7 @@ import {
   setBrowserPreferredMode,
   setPdfTwoPageSpread,
   setPreferredAudioSinkName,
+  setResearchSearchEngine,
   setUltrawideStudio,
   stepAppZoom,
   toggleCollapsedKey,
@@ -93,6 +95,7 @@ describe("roomUiState prototype-pollution & schema hardening", () => {
       pdfTwoPageSpread: null,
       preferredAudioSinkName: null,
       browserPreferredMode: {},
+      researchSearchEngine: DEFAULT_RESEARCH_SEARCH_ENGINE,
     };
 
     expect(parseRoomUiState(null)).toEqual(expected);
@@ -231,5 +234,27 @@ describe("roomUiState prototype-pollution & schema hardening", () => {
     setUltrawideStudio(false);
     setPdfTwoPageSpread(null);
     setPreferredAudioSinkName(null);
+  });
+
+  test("persists researchSearchEngine and falls back safely on invalid or prototype keys", () => {
+    expect(parseRoomUiState(JSON.stringify({ researchSearchEngine: "kagi" })).researchSearchEngine).toBe(
+      "kagi",
+    );
+    expect(
+      parseRoomUiState(JSON.stringify({ researchSearchEngine: "grokipedia" })).researchSearchEngine,
+    ).toBe("grokipedia");
+    expect(
+      parseRoomUiState(JSON.stringify({ researchSearchEngine: "__proto__" })).researchSearchEngine,
+    ).toBe(DEFAULT_RESEARCH_SEARCH_ENGINE);
+    expect(
+      parseRoomUiState(JSON.stringify({ researchSearchEngine: "constructor" })).researchSearchEngine,
+    ).toBe(DEFAULT_RESEARCH_SEARCH_ENGINE);
+    expect(
+      parseRoomUiState(JSON.stringify({ researchSearchEngine: "unknown-engine" })).researchSearchEngine,
+    ).toBe(DEFAULT_RESEARCH_SEARCH_ENGINE);
+
+    expect(setResearchSearchEngine("brave").researchSearchEngine).toBe("brave");
+    expect(setResearchSearchEngine("startpage").researchSearchEngine).toBe("startpage");
+    setResearchSearchEngine(DEFAULT_RESEARCH_SEARCH_ENGINE);
   });
 });

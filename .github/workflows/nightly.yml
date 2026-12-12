@@ -1,0 +1,308 @@
+name: Multi-Platform Nightly
+
+on:
+  schedule:
+    - cron: "0 4 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: nightly-release
+  cancel-in-progress: false
+
+permissions: {}
+
+jobs:
+  prepare-nightly:
+    name: Check Changes, Stamp Version & Prepare Nightly Release
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    outputs:
+      should_build: ${{ steps.check.outputs.should_build }}
+      nightly_version: ${{ steps.meta.outputs.nightly_version }}
+      release_id: ${{ steps.upsert.outputs.release_id }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check if nightly build is needed
+        id: check
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          HEAD_SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          NIGHTLY_SHA="$(git rev-parse --verify -q 'refs/tags/nightly^{commit}' || true)"
+          echo "HEAD SHA:    $HEAD_SHA"
+          echo "nightly SHA: ${NIGHTLY_SHA:-<none>}"
+          if [[ "$EVENT_NAME" == "schedule" && -n "$NIGHTLY_SHA" && "$NIGHTLY_SHA" == "$HEAD_SHA" ]]; then
+            echo "HEAD ($HEAD_SHA) matches existing nightly tag; skipping scheduled nightly build."
+            echo "should_build=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "should_build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Verify signing secret is configured
+        if: steps.check.outputs.should_build == 'true'
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+            echo "Missing TAURI_SIGNING_PRIVATE_KEY repository secret." >&2
+            exit 1
+          fi
+
+      - name: Setup Node.js
+        if: steps.check.outputs.should_build == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Compute nightly SemVer & generate release notes
+        if: steps.check.outputs.should_build == 'true'
+        id: meta
+        env:
+          RUN_NUMBER: ${{ github.run_number }}
+        run: |
+          set -euo pipefail
+          NIGHTLY_VERSION="$(node - <<'NODE'
+          const fs = require("fs");
+          const confPath = "src-tauri/tauri.conf.json";
+          const conf = JSON.parse(fs.readFileSync(confPath, "utf8"));
+          const match = /^(\d+)\.(\d+)\.(\d+)/.exec(String(conf.version || ""));
+          if (!match) {
+            throw new Error(`Unsupported version in ${confPath}: ${conf.version}`);
+          }
+          const [, major, minor, patch] = match;
+          const stampDate = new Date().toISOString().slice(0, 10).replace(/-/g, "");
+          const runNumber = String(process.env.RUN_NUMBER || "").trim();
+          if (!/^\d+$/.test(runNumber)) {
+            throw new Error(`Invalid RUN_NUMBER: ${runNumber}`);
+          }
+          console.log(`${major}.${minor}.${Number(patch) + 1}-nightly.${stampDate}.${runNumber}`);
+          NODE
+          )"
+          echo "nightly_version=$NIGHTLY_VERSION" >> "$GITHUB_OUTPUT"
+          node scripts/release-notes.mjs HEAD > release-notes.md
+          cat release-notes.md
+
+      - name: Force-update nightly tag & upsert prerelease
+        if: steps.check.outputs.should_build == 'true'
+        id: upsert
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          HEAD_SHA: ${{ github.sha }}
+          NIGHTLY_VERSION: ${{ steps.meta.outputs.nightly_version }}
+        run: |
+          set -euo pipefail
+          if gh api "repos/${GH_REPO}/git/ref/tags/nightly" >/dev/null 2>&1; then
+            gh api -X PATCH "repos/${GH_REPO}/git/refs/tags/nightly" \
+              -f sha="$HEAD_SHA" \
+              -F force=true >/dev/null
+          else
+            gh api -X POST "repos/${GH_REPO}/git/refs" \
+              -f ref="refs/tags/nightly" \
+              -f sha="$HEAD_SHA" >/dev/null
+          fi
+
+          if gh release view nightly >/dev/null 2>&1; then
+            gh release edit nightly \
+              --title "Valdorian Desk Nightly ($NIGHTLY_VERSION)" \
+              --notes-file release-notes.md \
+              --prerelease \
+              --target "$HEAD_SHA"
+            # Remove any leftover latest.json from an interrupted run before matrix upload
+            gh release delete-asset nightly latest.json --yes 2>/dev/null || true
+          else
+            gh release create nightly \
+              --title "Valdorian Desk Nightly ($NIGHTLY_VERSION)" \
+              --notes-file release-notes.md \
+              --prerelease \
+              --draft \
+              --target "$HEAD_SHA"
+          fi
+
+          RELEASE_ID="$(gh api "repos/${GH_REPO}/releases/tags/nightly" --jq '.id' 2>/dev/null || gh api "repos/${GH_REPO}/releases" --jq '.[] | select(.tag_name == "nightly") | .id' | head -n 1)"
+          if [[ -z "$RELEASE_ID" ]]; then
+            echo "Failed to resolve GitHub release ID for nightly." >&2
+            exit 1
+          fi
+          echo "release_id=$RELEASE_ID" >> "$GITHUB_OUTPUT"
+
+  publish-tauri:
+    name: Build & Sign Nightly (${{ matrix.label }})
+    needs: prepare-nightly
+    if: needs.prepare-nightly.outputs.should_build == 'true'
+    runs-on: ${{ matrix.platform }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - label: macOS Apple Silicon (aarch64)
+            platform: macos-14
+            args: "--target aarch64-apple-darwin --bundles dmg,app"
+          - label: Windows 10/11 (x64)
+            platform: windows-latest
+            args: "--target x86_64-pc-windows-msvc --bundles msi,nsis"
+          - label: Linux (AppImage, .deb, .rpm — x64)
+            platform: ubuntu-24.04
+            args: "--target x86_64-unknown-linux-gnu --bundles appimage,deb,rpm"
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Verify signing secret is configured
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+        run: |
+          if [[ -z "${TAURI_SIGNING_PRIVATE_KEY:-}" ]]; then
+            echo "Missing TAURI_SIGNING_PRIVATE_KEY repository secret." >&2
+            exit 1
+          fi
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+
+      - name: Stamp nightly SemVer into tauri.conf.json
+        shell: bash
+        env:
+          NIGHTLY_VERSION: ${{ needs.prepare-nightly.outputs.nightly_version }}
+        run: |
+          set -euo pipefail
+          bun -e '
+            const fs = require("fs");
+            const confPath = "src-tauri/tauri.conf.json";
+            const conf = JSON.parse(fs.readFileSync(confPath, "utf8"));
+            const version = String(process.env.NIGHTLY_VERSION || "").trim();
+            if (!version) throw new Error("Missing NIGHTLY_VERSION");
+            conf.version = version;
+            fs.writeFileSync(confPath, JSON.stringify(conf, null, 2) + "\n", "utf8");
+          '
+
+      - name: Setup Rust stable
+        uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          targets: ${{ matrix.platform == 'macos-14' && 'aarch64-apple-darwin' || '' }}
+
+      - name: Cache Cargo artifacts
+        uses: swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: |
+            core -> target
+            src-tauri -> target
+
+      - name: Install Linux Tauri dependencies
+        if: matrix.platform == 'ubuntu-24.04'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            patchelf \
+            file \
+            libssl-dev
+
+      - name: Install frontend dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build, sign, and upload Tauri nightly artifacts
+        uses: tauri-apps/tauri-action@84b9d35b5fc46c1e45415bdb6144030364f7ebc5 # v0
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+          NO_STRIP: "true"
+        with:
+          releaseId: ${{ needs.prepare-nightly.outputs.release_id }}
+          tagName: nightly
+          releaseDraft: false
+          prerelease: true
+          args: ${{ matrix.args }}
+
+  finalize-nightly:
+    name: Prune Stale Assets, Publish nightly.json & SHA256SUMS.txt
+    needs: [prepare-nightly, publish-tauri]
+    if: ${{ always() && needs.prepare-nightly.result == 'success' && needs.prepare-nightly.outputs.should_build == 'true' && (needs.publish-tauri.result == 'success' || needs.publish-tauri.result == 'failure' || needs.publish-tauri.result == 'cancelled') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - name: Prune stale assets, publish nightly.json, upload SHA256SUMS.txt, and finalize prerelease
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          NIGHTLY_VERSION: ${{ needs.prepare-nightly.outputs.nightly_version }}
+          RELEASE_ID: ${{ needs.prepare-nightly.outputs.release_id }}
+        run: |
+          set -euo pipefail
+          # Verify at least one fresh artifact for this NIGHTLY_VERSION was uploaded before pruning
+          FRESH_COUNT="$(gh api "repos/${GH_REPO}/releases/${RELEASE_ID}/assets?per_page=100" --jq "[.[] | select(.name | contains(\"${NIGHTLY_VERSION}\"))] | length")"
+          if [[ "${FRESH_COUNT:-0}" -eq 0 ]]; then
+            echo "No nightly artifacts for ${NIGHTLY_VERSION} were uploaded; aborting finalization." >&2
+            exit 1
+          fi
+
+          # Prune stale versioned installers, old nightly.json, and old SHA256SUMS.txt
+          gh api "repos/${GH_REPO}/releases/${RELEASE_ID}/assets?per_page=100" --jq '.[] | "\(.id)\t\(.name)"' | while IFS=$'\t' read -r AID ANAME; do
+            if [[ "$ANAME" != "latest.json" && "$ANAME" != *"$NIGHTLY_VERSION"* ]]; then
+              echo "Pruning stale nightly asset: $ANAME (id $AID)"
+              gh api -X DELETE "repos/${GH_REPO}/releases/assets/${AID}" >/dev/null
+            fi
+          done
+
+          mkdir -p release-assets
+          gh release download nightly --dir release-assets
+          if [[ -z "$(ls -A release-assets)" ]]; then
+            echo "No release artifacts downloaded; aborting." >&2
+            exit 1
+          fi
+
+          cd release-assets
+          if [[ -f latest.json ]]; then
+            gh release view nightly --json body --jq .body > ../release-body.md || true
+            node -e '
+              const fs = require("fs");
+              const [src, dst, bodyPath] = process.argv.slice(1);
+              const j = JSON.parse(fs.readFileSync(src, "utf8"));
+              const body = fs.existsSync(bodyPath) ? fs.readFileSync(bodyPath, "utf8").trim() : "";
+              if (body && (!j.notes || !String(j.notes).trim())) {
+                j.notes = body;
+              }
+              fs.writeFileSync(dst, JSON.stringify(j, null, 2) + "\n", "utf8");
+            ' latest.json nightly.json ../release-body.md
+            gh release upload nightly nightly.json --clobber
+            # Delete latest.json from the nightly release and local dir before hashing
+            gh release delete-asset nightly latest.json --yes
+            rm -f latest.json
+          fi
+
+          rm -f SHA256SUMS.txt
+          shopt -s nullglob
+          FILES=(
+            *.AppImage *.AppImage.sig
+            *.deb *.deb.sig
+            *.rpm *.rpm.sig
+            *.dmg *.dmg.sig
+            *.tar.gz *.tar.gz.sig
+            *.msi *.msi.sig
+            *.exe *.exe.sig
+            nightly.json
+          )
+          if [[ ${#FILES[@]} -eq 0 ]]; then
+            echo "No installer or manifest artifacts matched explicit globs." >&2
+            exit 1
+          fi
+          sha256sum "${FILES[@]}" > SHA256SUMS.txt
+          gh release upload nightly SHA256SUMS.txt --clobber
+          gh release edit nightly --draft=false --prerelease

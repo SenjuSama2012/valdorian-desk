@@ -7,6 +7,7 @@ import { ConfirmDialog } from "../ConfirmDialog";
 import { ChatMessageBody } from "../conclave/ChatMessageBody";
 import {
   useDesk,
+  type UpdateChannel,
   type UpdateOffer,
   type UpdateProgressPayload,
   type UpdateStatusInfo,
@@ -85,7 +86,11 @@ type UpdateStatus =
   | { kind: "up-to-date"; message: string }
   | { kind: "error"; message: string };
 
-export function UpdateSection() {
+type UpdateSectionProps = {
+  onUpdateInfoChange?: (info: UpdateStatusInfo) => void;
+};
+
+export function UpdateSection({ onUpdateInfoChange }: UpdateSectionProps = {}) {
   const desk = useDesk();
   const [savedUrl, setSavedUrl] = useState<string | null>(readSavedUpdateUrl);
   const [info, setInfo] = useState<UpdateStatusInfo | null>(null);
@@ -94,11 +99,15 @@ export function UpdateSection() {
   const [installError, setInstallError] = useState<string | null>(null);
   const [progress, setProgress] = useState<UpdateProgressPayload | null>(null);
   const [confirmRollback, setConfirmRollback] = useState(false);
-  const [busy, setBusy] = useState<"check" | "install" | "rollback" | null>(null);
+  const [busy, setBusy] = useState<"check" | "install" | "rollback" | "channel" | null>(null);
   const [previousVersion, setPreviousVersion] = useState<string | null>(null);
   const [showEarlier, setShowEarlier] = useState(false);
   const effectiveDefault = info?.default_url.trim() || DEFAULT_UPDATE_URL;
   const url = savedUrl ?? effectiveDefault;
+  const activeChannel: UpdateChannel = info?.channel ?? "stable";
+  const showNightlyBadge = info !== null && (info.channel === "nightly" || info.is_prerelease);
+  const hasCustomUrlOverride = savedUrl !== null && savedUrl !== effectiveDefault;
+  const hasEnvUrlOverride = info?.env_url_override === true;
 
   const dismissOffer = useCallback(() => {
     if (busy !== "install") {
@@ -121,13 +130,14 @@ export function UpdateSection() {
         if (!cancelled) {
           setInfo(next);
           setPreviousVersion(trackInstalledVersion(next.version));
+          onUpdateInfoChange?.(next);
         }
       })
       .catch(() => undefined);
     return () => {
       cancelled = true;
     };
-  }, [desk]);
+  }, [desk, onUpdateInfoChange]);
 
   useEffect(() => {
     if (!offer) {
@@ -153,6 +163,26 @@ export function UpdateSection() {
       localStorage.removeItem(UPDATE_URL_KEY);
     } catch {
       // Ignore storage errors
+    }
+  }
+
+  async function switchChannel(nextChannel: UpdateChannel) {
+    if (nextChannel === activeChannel && info !== null) {
+      return;
+    }
+    setBusy("channel");
+    setStatus(null);
+    setOffer(null);
+    setInstallError(null);
+    setProgress(null);
+    try {
+      const updated = await desk.setUpdateChannel(nextChannel);
+      setInfo(updated);
+      onUpdateInfoChange?.(updated);
+    } catch (err: unknown) {
+      setStatus({ kind: "error", message: updateFailure(err) });
+    } finally {
+      setBusy(null);
     }
   }
 
@@ -235,12 +265,62 @@ export function UpdateSection() {
             v{info.version}
           </span>
         ) : null}
+        {showNightlyBadge ? (
+          <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-amber-700 dark:text-amber-300">
+            Nightly
+          </span>
+        ) : null}
       </div>
       <p className="text-xs text-muted-foreground">
-        Signed Forgejo AppImage releases automatically back up your current AppImage to{" "}
+        Signed releases automatically back up your current AppImage to{" "}
         <code className="font-mono">.AppImage.prev</code> before installing.
       </p>
-      <div className="max-w-2xl space-y-2.5 rounded-[var(--desk-radius)] border border-border bg-card p-3.5 text-xs">
+      <div className="max-w-2xl space-y-3 rounded-[var(--desk-radius)] border border-border bg-card p-3.5 text-xs">
+        <div className="space-y-1.5">
+          <span className="block text-[11px] font-medium text-muted-foreground">
+            Release channel
+          </span>
+          <div
+            role="radiogroup"
+            aria-label="Release channel"
+            className="grid grid-cols-1 gap-2 sm:grid-cols-2"
+          >
+            <button
+              type="button"
+              role="radio"
+              aria-checked={activeChannel === "stable"}
+              disabled={busy !== null}
+              onClick={() => void switchChannel("stable")}
+              className={`rounded-[var(--desk-radius)] border px-3 py-2 text-left transition-colors ${
+                activeChannel === "stable"
+                  ? "border-primary bg-primary/10 text-foreground"
+                  : "border-border bg-background/60 text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+              }`}
+            >
+              <div className="font-medium text-foreground">Stable (Recommended)</div>
+              <div className="text-[11px] text-muted-foreground">
+                Verified milestone releases.
+              </div>
+            </button>
+            <button
+              type="button"
+              role="radio"
+              aria-checked={activeChannel === "nightly"}
+              disabled={busy !== null}
+              onClick={() => void switchChannel("nightly")}
+              className={`rounded-[var(--desk-radius)] border px-3 py-2 text-left transition-colors ${
+                activeChannel === "nightly"
+                  ? "border-amber-500/60 bg-amber-500/10 text-foreground"
+                  : "border-border bg-background/60 text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+              }`}
+            >
+              <div className="font-medium text-foreground">Nightly (Early Access)</div>
+              <div className="text-[11px] text-muted-foreground">
+                Daily builds from main with early features.
+              </div>
+            </button>
+          </div>
+        </div>
         <label className="block space-y-1">
           <span className="block text-[11px] text-muted-foreground">Release manifest URL</span>
           <input
@@ -251,9 +331,20 @@ export function UpdateSection() {
             className="w-full rounded border border-border bg-background px-2.5 py-1.5 font-mono text-xs text-foreground outline-none focus:border-primary"
           />
         </label>
-        <p className="text-[11px] text-muted-foreground">
-          A saved address or <code className="font-mono">VALDORIAN_UPDATE_URL</code> overrides the public default.
-        </p>
+        {hasCustomUrlOverride || hasEnvUrlOverride ? (
+          <p
+            role="status"
+            className="rounded-[var(--desk-radius)] border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-800 dark:text-amber-200"
+          >
+            {hasCustomUrlOverride
+              ? "A custom saved URL is overriding the selected channel's default manifest. Click Reset to use the channel default."
+              : "VALDORIAN_UPDATE_URL is set in your environment and overrides the selected channel's default manifest."}
+          </p>
+        ) : (
+          <p className="text-[11px] text-muted-foreground">
+            A saved address or <code className="font-mono">VALDORIAN_UPDATE_URL</code> overrides the channel default.
+          </p>
+        )}
         {url.trim().length === 0 ? (
           <p className="text-[11px] text-muted-foreground">
             No update source set. Enter a release manifest URL to check for updates.
@@ -397,9 +488,17 @@ export function UpdateSection() {
             <div className="flex items-start justify-between gap-3">
               <div className="space-y-1">
                 <div className="flex flex-wrap items-center gap-2">
-                  <span className="rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
-                    Update available
-                  </span>
+                  {offer.is_downgrade ? (
+                    <span className="rounded-full border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-700 dark:text-amber-300">
+                      {offer.channel === "stable"
+                        ? "Switch to Stable (Downgrade)"
+                        : "Switch to Nightly (Older Build)"}
+                    </span>
+                  ) : (
+                    <span className="rounded-full border border-primary/40 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
+                      {offer.channel === "nightly" ? "Nightly update available" : "Update available"}
+                    </span>
+                  )}
                   <span className="font-mono text-xs text-muted-foreground">
                     v{info?.version ?? "current"} → v{offer.version}
                   </span>
@@ -407,6 +506,13 @@ export function UpdateSection() {
                 <h3 id="update-dialog-title" className="text-base font-semibold tracking-tight">
                   Valdorian Desk v{offer.version}
                 </h3>
+                {offer.is_downgrade ? (
+                  <p className="rounded-[var(--desk-radius)] border border-amber-500/30 bg-amber-500/10 px-2.5 py-1.5 text-xs text-amber-800 dark:text-amber-200">
+                    Switching to an older version will back up your current AppImage to{" "}
+                    <code className="font-mono">.AppImage.prev</code> before installing so you can
+                    roll back anytime.
+                  </p>
+                ) : null}
               </div>
               <Button
                 type="button"
