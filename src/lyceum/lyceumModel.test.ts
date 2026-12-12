@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
 import {
+  computeWikiReplacementEnd,
+  isInsideInlineBackticks,
+  planBracketAutoPair,
+} from "./CodeMirrorEditor";
+import {
   buildFolderTree,
   computeBacklinks,
   computeWritingStats,
@@ -12,6 +17,7 @@ import {
   readDocSnapshots,
   recombineFrontmatter,
   renderTemplate,
+  reorderMarkdownHeadingSection,
   saveDocSnapshot,
   stripForCleanMarkdown,
   type IndexDoc,
@@ -65,20 +71,109 @@ describe("Frontmatter lossless parsing", () => {
 });
 
 describe("Markdown intelligence helpers", () => {
-  test("extractHeadings skips fenced code blocks and supports levels 1..4", () => {
+  test("extractHeadings skips both ``` and ~~~ fenced code blocks and supports levels 1..4", () => {
     const md = [
       "# Top",
       "```markdown",
       "## Not A Heading",
       "```",
+      "~~~md",
+      "### Also Not A Heading",
+      "~~~",
       "## Section Two",
       "#### Deep Point",
     ].join("\n");
     expect(extractHeadings(md).map((h) => [h.level, h.text, h.line])).toEqual([
       [1, "Top", 1],
-      [2, "Section Two", 5],
-      [4, "Deep Point", 6],
+      [2, "Section Two", 8],
+      [4, "Deep Point", 9],
     ]);
+  });
+
+  test("reorderMarkdownHeadingSection moves sections up and down with nested subheadings intact", () => {
+    const md = [
+      "Intro preamble",
+      "",
+      "## Alpha",
+      "Alpha body",
+      "",
+      "## Beta",
+      "Beta body",
+      "### Beta Child",
+      "Child details",
+      "",
+      "## Gamma",
+      "Gamma body",
+    ].join("\n");
+
+    // Move Gamma (index 3) before Alpha (index 0)
+    const movedUp = reorderMarkdownHeadingSection(md, 3, 0);
+    expect(extractHeadings(movedUp).map((h) => h.text)).toEqual([
+      "Gamma",
+      "Alpha",
+      "Beta",
+      "Beta Child",
+    ]);
+    expect(movedUp.startsWith("Intro preamble\n\n## Gamma\nGamma body\n\n## Alpha")).toBe(true);
+
+    // Move Alpha (index 0) after Beta (index 1, which includes Beta Child)
+    const movedDown = reorderMarkdownHeadingSection(md, 0, 1);
+    expect(extractHeadings(movedDown).map((h) => h.text)).toEqual([
+      "Beta",
+      "Beta Child",
+      "Alpha",
+      "Gamma",
+    ]);
+    expect(movedDown).toContain("### Beta Child\nChild details\n\n## Alpha\nAlpha body");
+
+    // Moving a parent heading into its own nested child is a no-op
+    expect(reorderMarkdownHeadingSection(md, 1, 2)).toBe(md);
+
+    // Out-of-bounds or equal indices return markdown unchanged
+    expect(reorderMarkdownHeadingSection(md, -1, 1)).toBe(md);
+    expect(reorderMarkdownHeadingSection(md, 0, 99)).toBe(md);
+    expect(reorderMarkdownHeadingSection(md, 1, 1)).toBe(md);
+  });
+
+  test("reorderMarkdownHeadingSection skips fenced headings and preserves CRLF and trailing newline", () => {
+    const md = [
+      "## One",
+      "~~~",
+      "## Fake Heading",
+      "~~~",
+      "",
+      "## Two",
+      "Body two",
+      "",
+    ].join("\r\n");
+
+    const swapped = reorderMarkdownHeadingSection(md, 0, 1);
+    expect(swapped.endsWith("\r\n")).toBe(true);
+    expect(extractHeadings(swapped).map((h) => h.text)).toEqual(["Two", "One"]);
+    expect(swapped).toContain("~~~\r\n## Fake Heading\r\n~~~");
+  });
+
+  test("CodeMirror bracket auto-pair and trailing ]] consumption helpers", () => {
+    expect(isInsideInlineBackticks("hello `code` world", 15)).toBe(false);
+    expect(isInsideInlineBackticks("hello `code` world", 9)).toBe(true);
+    expect(isInsideInlineBackticks("use ``a`b`` here", 8)).toBe(true);
+    expect(isInsideInlineBackticks("use ``a`b`` here", 13)).toBe(false);
+
+    // First [ outside code inserts [] with cursor inside
+    expect(planBracketAutoPair("See ", 4, false)).toEqual({ insert: "[]", cursorOffset: 1 });
+    // Second [ inside [|] inserts [] yielding [[|]]
+    expect(planBracketAutoPair("See []", 5, false)).toEqual({ insert: "[]", cursorOffset: 1 });
+    // Third [ right after [[ does not triple-pair
+    expect(planBracketAutoPair("See [[]]", 6, false)).toBeNull();
+    // Inside fence or inline backticks skips auto-pair
+    expect(planBracketAutoPair("See ", 4, true)).toBeNull();
+    expect(planBracketAutoPair("`arr`", 4, false)).toBeNull();
+
+    // Trailing ]] consumption prevents [[Title]]]]
+    expect(computeWikiReplacementEnd("]] rest", 10)).toBe(12);
+    expect(computeWikiReplacementEnd("] rest", 10)).toBe(11);
+    expect(computeWikiReplacementEnd(" rest", 10)).toBe(10);
+    expect(computeWikiReplacementEnd("", 10)).toBe(10);
   });
 
   test("extractWikiLinks parses targets and aliases while skipping code", () => {

@@ -14,6 +14,7 @@ import {
   parseUpdateProgressPayload,
   parseVaultChangedPayload,
   parseVoxBellPayload,
+  parseWebviewCrashLoopPayload,
 } from "./eventBus";
 import { normalizeSafeHttpUrl } from "./urlGuard";
 import type {
@@ -29,8 +30,10 @@ import type {
   AmbientLoopEntry,
   ApprovalDecisionResult,
   AssigneeOption,
+  AudioDevicesSnapshot,
   CreatedAgentToken,
   DetachAudiobookResult,
+  DictationStatusDto,
   MasteryItem,
   McpTrustPolicyView,
   BoardAssignee,
@@ -239,6 +242,13 @@ export function createTauriDeskClient(): DeskHost {
           const parsed = parseVoxBellPayload(event.payload);
           if (parsed) {
             bus.emit("vox-bell", parsed);
+          }
+        });
+      case "webview-crash-loop":
+        return listen<unknown>("desk://webview-crash-loop", (event) => {
+          const parsed = parseWebviewCrashLoopPayload(event.payload);
+          if (parsed) {
+            bus.emit("webview-crash-loop", parsed);
           }
         });
     }
@@ -508,10 +518,21 @@ export function createTauriDeskClient(): DeskHost {
 
     listCalendarEvents: () => invoke<CalendarEvent[]>("list_calendar_events"),
     listDatedBoardCards: () => invoke<BoardCard[]>("list_dated_board_cards"),
-    addCalendarEvent: (day, kind, text, at) =>
-      invoke<CalendarEvent[]>("add_calendar_event", { day, kind, text, at }),
-    updateCalendarEvent: (id, text, at) =>
-      invoke<CalendarEvent[]>("update_calendar_event", { id, text, at }),
+    addCalendarEvent: (day, kind, text, at, durationMinutes) =>
+      invoke<CalendarEvent[]>("add_calendar_event", {
+        day,
+        kind,
+        text,
+        at,
+        durationMinutes: durationMinutes ?? null,
+      }),
+    updateCalendarEvent: (id, text, at, durationMinutes) =>
+      invoke<CalendarEvent[]>("update_calendar_event", {
+        id,
+        text,
+        at,
+        durationMinutes: durationMinutes ?? null,
+      }),
     deleteCalendarEvent: (id) => invoke<CalendarEvent[]>("delete_calendar_event", { id }),
     calendarAskDiablo: (turns) => invoke<string>("calendar_ask_diablo", { turns }),
     hermesNewSession: () => invoke<string>("hermes_new_session"),
@@ -689,6 +710,11 @@ export function createTauriDeskClient(): DeskHost {
       await invoke<void>("delete_focus_line", { id });
       bus.emit("focus-changed", undefined);
     },
+    reorderFocusLines: async (orderedIds) => {
+      const res = await invoke<FocusLineRecord[]>("reorder_focus_lines", { orderedIds });
+      bus.emit("focus-changed", undefined);
+      return res;
+    },
     focusSitting: () => invoke<FocusSitting>("focus_sitting"),
     saveFocusSitting: (body) => invoke<FocusSitting>("save_focus_sitting", { body }),
     setFocusPinnedCard: (cardId) => invoke<FocusSitting>("set_focus_pinned_card", { cardId }),
@@ -747,14 +773,22 @@ export function createTauriDeskClient(): DeskHost {
       invoke<string[]>("read_desk_logs", { tailLines: tailLines ?? 200 }),
     clearDeskLogs: () => invoke<void>("clear_desk_logs"),
     deskLogPath: () => invoke<string>("desk_log_path"),
+    getLinuxCompatMode: () => invoke<boolean>("get_linux_compat_mode"),
+    setLinuxCompatMode: (enabled) => invoke<boolean>("set_linux_compat_mode", { enabled }),
+    setAppZoom: (factor) => invoke<number>("set_app_zoom", { factor }),
+    detectDictationCompanion: () => invoke<DictationStatusDto>("detect_dictation_companion"),
 
     mediaStatus: (preferredBus) =>
       invoke<MediaStatusSnapshot>("media_status", { preferredBus: preferredBus ?? null }),
     mediaControl: (busName, action) =>
       invoke<MediaStatusSnapshot>("media_control", { busName, action }),
-    mediaVolumeGet: () => invoke<SystemVolumeSnapshot>("media_volume_get"),
-    mediaVolumeSet: (volume) => invoke<SystemVolumeSnapshot>("media_volume_set", { volume }),
-    mediaVolumeToggleMute: () => invoke<SystemVolumeSnapshot>("media_volume_toggle_mute"),
+    listAudioDevices: () => invoke<AudioDevicesSnapshot>("list_audio_devices"),
+    mediaVolumeGet: (targetSink) =>
+      invoke<SystemVolumeSnapshot>("media_volume_get", { targetSink: targetSink ?? null }),
+    mediaVolumeSet: (volume, targetSink) =>
+      invoke<SystemVolumeSnapshot>("media_volume_set", { volume, targetSink: targetSink ?? null }),
+    mediaVolumeToggleMute: (targetSink) =>
+      invoke<SystemVolumeSnapshot>("media_volume_toggle_mute", { targetSink: targetSink ?? null }),
     listAmbientLoops: () => invoke<AmbientLoopEntry[]>("list_ambient_loops"),
     openAmbientLoopsFolder: () => invoke<void>("open_ambient_loops_folder"),
 

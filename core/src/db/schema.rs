@@ -484,6 +484,28 @@ impl Store {
                 .map_err(|err| err.to_string())?;
         }
 
+        if version < 38 {
+            self.migrate_v38()?;
+            self.conn
+                .pragma_update(None, "user_version", 38)
+                .map_err(|err| err.to_string())?;
+        }
+
+        Ok(())
+    }
+
+    /// Phase 13: Optional event duration in minutes (1..=1440) on `calendar_events`.
+    pub(crate) fn migrate_v38(&self) -> Result<(), String> {
+        if self.table_exists("calendar_events")
+            && !self.column_exists("calendar_events", "duration_minutes")
+        {
+            self.conn
+                .execute(
+                    "ALTER TABLE calendar_events ADD COLUMN duration_minutes INTEGER",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+        }
         Ok(())
     }
 

@@ -517,6 +517,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::focus::set_focus_line_done,
             commands::focus::update_focus_line,
             commands::focus::delete_focus_line,
+            commands::focus::reorder_focus_lines,
             commands::focus::focus_sitting,
             commands::focus::save_focus_sitting,
             commands::focus::set_focus_pinned_card,
@@ -543,6 +544,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::system::desk_log_path,
             commands::focus::media_status,
             commands::focus::media_control,
+            commands::focus::list_audio_devices,
             commands::focus::media_volume_get,
             commands::focus::media_volume_set,
             commands::focus::media_volume_toggle_mute,
@@ -614,7 +616,11 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::mastery::mastery_delete_item,
             commands::library::library_undo_detach_audiobook,
             commands::library::library_audiobook_add_bookmark,
-            commands::library::library_audiobook_delete_bookmark
+            commands::library::library_audiobook_delete_bookmark,
+            commands::system::get_linux_compat_mode,
+            commands::system::set_linux_compat_mode,
+            commands::system::set_app_zoom,
+            commands::system::detect_dictation_companion
         ])
         .run(tauri::generate_context!())
 }

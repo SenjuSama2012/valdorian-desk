@@ -264,6 +264,72 @@ describe("createWebviewController", () => {
     ctrl.syncBounds();
     expect(boundsCalls).toHaveLength(1);
   });
+
+  test("overlapping open() calls never call closeSlot() when the superseded first open resolves", async () => {
+    const host = createPreviewDeskClient();
+    const resolvers: Array<(mode: "embedded" | "window") => void> = [];
+    let closeCalls = 0;
+    const modes: Array<string | null> = [];
+
+    host.researchBrowserOpen = () =>
+      new Promise((resolve) => {
+        resolvers.push(resolve);
+      });
+    host.researchBrowserClose = async () => {
+      closeCalls += 1;
+    };
+    host.researchBrowserSetVisible = async () => undefined;
+
+    const ctrl = createWebviewController({
+      host,
+      slot: "research",
+      getRect: () => ({
+        x: 0,
+        y: 0,
+        width: 480,
+        height: 600,
+        viewportWidth: 1920,
+        viewportHeight: 1080,
+      }),
+      getOcclusionCount: () => 0,
+      onModeChange: (m) => modes.push(m),
+      onError: () => undefined,
+    });
+
+    expect(ctrl.isOpening()).toBe(false);
+    const first = ctrl.open("https://example.com/one", false);
+    expect(ctrl.isOpening()).toBe(true);
+    const second = ctrl.open("https://example.com/two", false);
+    expect(ctrl.isOpening()).toBe(true);
+    expect(resolvers.length).toBe(2);
+
+    // First (superseded) open resolves — must NOT call closeSlot()
+    resolvers[0]?.("embedded");
+    await first;
+    expect(closeCalls).toBe(0);
+    expect(ctrl.isOpening()).toBe(true);
+    expect(ctrl.getMode()).toBeNull();
+
+    // Second (winning) open resolves — sets mode cleanly
+    resolvers[1]?.("embedded");
+    await second;
+    expect(closeCalls).toBe(0);
+    expect(ctrl.isOpening()).toBe(false);
+    expect(ctrl.getMode()).toBe("embedded");
+    expect(modes).toEqual(["embedded"]);
+
+    // Explicit close() while a third open() is in flight DOES call closeSlot() when it resolves
+    const third = ctrl.open("https://example.com/three", false);
+    expect(ctrl.isOpening()).toBe(true);
+    await ctrl.close();
+    expect(closeCalls).toBe(1);
+    expect(ctrl.isOpening()).toBe(false);
+
+    resolvers[2]?.("embedded");
+    await third;
+    expect(closeCalls).toBe(2);
+    expect(ctrl.getMode()).toBeNull();
+  });
 });
 
 describe("lockDeskNow", () => {

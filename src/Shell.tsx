@@ -1,14 +1,27 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { Bot, Lock, Palette, Search, Settings } from "lucide-react";
+import { BookOpen, Bot, Lock, Palette, Search, Settings } from "lucide-react";
 import { NavLink, Outlet, useLocation, useNavigate } from "react-router";
 import { CommandPalette } from "@/components/CommandPalette";
 import { DeskStatusBar } from "@/components/DeskStatusBar";
 import { ModeToggle } from "@/components/mode-toggle";
 import { ErrorBoundary, RoomErrorBoundary } from "@/components/RoomErrorBoundary";
 import { ShortcutSheetModal } from "@/components/ShortcutSheetModal";
+import { FieldManualModal } from "@/help/FieldManualModal";
+import {
+  CURRENT_FIELD_MANUAL_VERSION,
+  isFieldManualSectionId,
+  type FieldManualSectionId,
+} from "@/help/fieldManualData";
 import { MasteryDrillModal } from "@/mastery/MasteryDrillModal";
 import { useDesk } from "@/desk";
 import { CommandUndoProvider } from "@/desk/commandUndo";
+import {
+  APP_ZOOM_DEFAULT,
+  APP_ZOOM_STEP,
+  setAppZoomState,
+  stepAppZoom,
+  useRoomUiState,
+} from "@/desk/roomUiState";
 import { isSafeVoxRoute, VoxBellProvider, useVoxBell } from "@/desk/voxBell";
 import { AmbientAudioProvider } from "@/focus/ambientAudio";
 import { AudiobookPlayerProvider, useAudiobookPlayer } from "@/focus/audiobookPlayer";
@@ -32,7 +45,7 @@ import {
   SidebarTrigger,
   useSidebar,
 } from "@/components/ui/sidebar";
-import { DeskToastProvider } from "@/components/ui/toast";
+import { DeskToastProvider, useDeskToast } from "@/components/ui/toast";
 import { McpListenerNotice } from "./McpListenerNotice";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -141,6 +154,10 @@ function AgentsHeaderButton({
 
 function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean; onLockNow?: () => void }) {
   const host = useDesk();
+  const { pushToast } = useDeskToast();
+  const { state: roomUiState } = useRoomUiState();
+  const appZoom = roomUiState.appZoom;
+  const ultrawideStudio = roomUiState.ultrawideStudio;
   const location = useLocation();
   const navigate = useNavigate();
   const { paint } = useLook();
@@ -152,6 +169,9 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
   const [agentDrawerOpen, setAgentDrawerOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [shortcutSheetOpen, setShortcutSheetOpen] = useState(false);
+  const [fieldManualOpen, setFieldManualOpen] = useState(false);
+  const [fieldManualSection, setFieldManualSection] = useState<FieldManualSectionId>("quick-start");
+  const [appVersion, setAppVersion] = useState<string>(CURRENT_FIELD_MANUAL_VERSION);
   const [drawerPrompt, setDrawerPrompt] = useState<string | null>(null);
   const [drawerPreferredAgent, setDrawerPreferredAgent] = useState<string | null>(null);
 
@@ -243,6 +263,18 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
       onToggleAudiobook: audiobook.togglePlay,
       onOpenCommandPalette: () => setCommandPaletteOpen(true),
       onOpenShortcutSheet: () => setShortcutSheetOpen(true),
+      onOpenFieldManual: () => {
+        window.dispatchEvent(new CustomEvent("valdorian:open-field-manual"));
+      },
+      onZoomIn: () => {
+        stepAppZoom(APP_ZOOM_STEP);
+      },
+      onZoomOut: () => {
+        stepAppZoom(-APP_ZOOM_STEP);
+      },
+      onZoomReset: () => {
+        setAppZoomState(APP_ZOOM_DEFAULT);
+      },
     }),
     [
       navigate,
@@ -276,6 +308,73 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
     window.addEventListener("valdorian:navigate", onDeskNavigate);
     return () => window.removeEventListener("valdorian:navigate", onDeskNavigate);
   }, [navigate]);
+
+  useEffect(() => {
+    let cancelled = false;
+    void host
+      .updateStatus()
+      .then((info) => {
+        if (!cancelled && info.version.trim().length > 0) {
+          setAppVersion(info.version);
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [host]);
+
+  useEffect(() => {
+    const onOpenFieldManual = (event: Event) => {
+      if (
+        event instanceof CustomEvent &&
+        typeof event.detail === "object" &&
+        event.detail !== null
+      ) {
+        const rawSection: unknown = Reflect.get(event.detail, "section");
+        if (isFieldManualSectionId(rawSection)) {
+          setFieldManualSection(rawSection);
+        }
+      }
+      setFieldManualOpen(true);
+    };
+    window.addEventListener("valdorian:open-field-manual", onOpenFieldManual);
+    return () => window.removeEventListener("valdorian:open-field-manual", onOpenFieldManual);
+  }, []);
+
+  // Apply global app zoom (native Tauri webview zoom on desktop, CSS fontSize fallback in preview)
+  useEffect(() => {
+    if (host.isDesktop) {
+      document.documentElement.style.fontSize = "";
+      void host.setAppZoom(appZoom).catch(() => undefined);
+    } else {
+      document.documentElement.style.fontSize =
+        appZoom === 1 ? "" : `${Math.round(appZoom * 100)}%`;
+    }
+  }, [host, appZoom]);
+
+  // Apply Ultrawide Studio layout attribute on root element
+  useEffect(() => {
+    document.documentElement.dataset.deskLayout = ultrawideStudio ? "ultrawide" : "standard";
+  }, [ultrawideStudio]);
+
+  // Surface calm recovery toast if a WebKitGTK webview hits a crash loop
+  useEffect(() => {
+    return host.subscribe("webview-crash-loop", (payload) => {
+      const slotLabel = payload.slot.trim() || "embedded browser";
+      pushToast(
+        `The ${slotLabel} webview restarted repeatedly. Open Settings → Diagnostics → Linux Compatibility Mode if this continues.`,
+        "warning",
+        {
+          persistent: true,
+          actionLabel: "Open Diagnostics",
+          onAction: () => {
+            void navigate("/settings?section=diagnostics");
+          },
+        },
+      );
+    });
+  }, [host, navigate, pushToast]);
 
   return (
     <DeskScopeProvider pathname={location.pathname} onOpenAgentDrawer={openAgentDrawer}>
@@ -354,6 +453,16 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
                 </SidebarMenuButton>
               </SidebarMenuItem>
             ) : null}
+            <SidebarMenuItem>
+              <SidebarMenuButton
+                onClick={() => setFieldManualOpen(true)}
+                isActive={fieldManualOpen}
+                tooltip="Field Manual (F1)"
+              >
+                <BookOpen strokeWidth={1.5} />
+                <span>Field Manual</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
             <SidebarMenuItem>
               <SidebarMenuButton asChild isActive={location.pathname === "/themes"} tooltip="Themes">
                 <NavLink to="/themes">
@@ -456,6 +565,13 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
       <ShortcutSheetModal
         open={shortcutSheetOpen}
         onClose={() => setShortcutSheetOpen(false)}
+      />
+      <FieldManualModal
+        open={fieldManualOpen}
+        activeSection={fieldManualSection}
+        onSelectSection={setFieldManualSection}
+        currentVersion={appVersion}
+        onClose={() => setFieldManualOpen(false)}
       />
       <MasteryDrillModal />
     </SidebarInset>

@@ -1,10 +1,23 @@
 import { describe, expect, test } from "bun:test";
 import {
+  APP_ZOOM_DEFAULT,
+  APP_ZOOM_MAX,
+  APP_ZOOM_MIN,
+  APP_ZOOM_STEP,
+  MAX_AUDIO_SINK_NAME_CHARS,
   MAX_RECENT_CARDS,
   MAX_RECORD_ENTRIES,
+  clampAppZoom,
   parseRoomUiState,
   recordRecentCard,
   safeParseRecord,
+  sanitizeAudioSinkName,
+  setAppZoomState,
+  setBrowserPreferredMode,
+  setPdfTwoPageSpread,
+  setPreferredAudioSinkName,
+  setUltrawideStudio,
+  stepAppZoom,
   toggleCollapsedKey,
   type RecentCardRef,
   type RoomUiState,
@@ -75,6 +88,11 @@ describe("roomUiState prototype-pollution & schema hardening", () => {
       collapsedChatHosts: {},
       chatAgentSort: "recent",
       recentlyTouchedCards: [],
+      appZoom: APP_ZOOM_DEFAULT,
+      ultrawideStudio: false,
+      pdfTwoPageSpread: null,
+      preferredAudioSinkName: null,
+      browserPreferredMode: {},
     };
 
     expect(parseRoomUiState(null)).toEqual(expected);
@@ -127,5 +145,91 @@ describe("roomUiState prototype-pollution & schema hardening", () => {
     const before = list;
     expect(recordRecentCard(list, 0, 99, 10_000)).toEqual(before);
     expect(recordRecentCard(list, 1, -5, 10_000)).toEqual(before);
+  });
+
+  test("validates and clamps appZoom, ultrawideStudio, pdfTwoPageSpread, preferredAudioSinkName, and browserPreferredMode", () => {
+    expect(clampAppZoom(Number.NaN)).toBe(APP_ZOOM_DEFAULT);
+    expect(clampAppZoom(Number.POSITIVE_INFINITY)).toBe(APP_ZOOM_DEFAULT);
+    expect(clampAppZoom(Number.NEGATIVE_INFINITY)).toBe(APP_ZOOM_DEFAULT);
+    expect(clampAppZoom("1.2")).toBe(APP_ZOOM_DEFAULT);
+    expect(clampAppZoom(0.2)).toBe(APP_ZOOM_MIN);
+    expect(clampAppZoom(3.5)).toBe(APP_ZOOM_MAX);
+    expect(clampAppZoom(1.150000000001)).toBe(1.15);
+
+    expect(sanitizeAudioSinkName("   USB DAC Speakers  ")).toBe("USB DAC Speakers");
+    expect(sanitizeAudioSinkName("   ")).toBeNull();
+    expect(sanitizeAudioSinkName("bad\x00sink")).toBeNull();
+    expect(sanitizeAudioSinkName("bad\nsink")).toBeNull();
+    expect(sanitizeAudioSinkName("bad\x7fsink")).toBeNull();
+    expect(sanitizeAudioSinkName("a".repeat(MAX_AUDIO_SINK_NAME_CHARS + 1))).toBeNull();
+    expect(sanitizeAudioSinkName("a".repeat(MAX_AUDIO_SINK_NAME_CHARS))).toBe(
+      "a".repeat(MAX_AUDIO_SINK_NAME_CHARS),
+    );
+
+    const parsed = parseRoomUiState(
+      JSON.stringify({
+        appZoom: 1.35,
+        ultrawideStudio: true,
+        pdfTwoPageSpread: false,
+        preferredAudioSinkName: "  Studio Monitors ",
+        browserPreferredMode: JSON.parse(
+          '{"__proto__":"window","constructor":"embedded","unknown":"window","research":"window","calibre":"embedded"}',
+        ),
+      }),
+    );
+    expect(parsed.appZoom).toBe(1.35);
+    expect(parsed.ultrawideStudio).toBe(true);
+    expect(parsed.pdfTwoPageSpread).toBe(false);
+    expect(parsed.preferredAudioSinkName).toBe("Studio Monitors");
+    expect(Object.hasOwn(parsed.browserPreferredMode, "__proto__")).toBe(false);
+    expect(Object.hasOwn(parsed.browserPreferredMode, "constructor")).toBe(false);
+    expect(Object.keys(parsed.browserPreferredMode)).toEqual(["research", "calibre"]);
+    expect(parsed.browserPreferredMode.research).toBe("window");
+    expect(parsed.browserPreferredMode.calibre).toBe("embedded");
+
+    const invalid = parseRoomUiState(
+      JSON.stringify({
+        appZoom: null,
+        ultrawideStudio: "yes",
+        pdfTwoPageSpread: "true",
+        preferredAudioSinkName: "ctrl\x1bchar",
+        browserPreferredMode: { research: "external", calibre: 42 },
+      }),
+    );
+    expect(invalid.appZoom).toBe(APP_ZOOM_DEFAULT);
+    expect(invalid.ultrawideStudio).toBe(false);
+    expect(invalid.pdfTwoPageSpread).toBeNull();
+    expect(invalid.preferredAudioSinkName).toBeNull();
+    expect(invalid.browserPreferredMode).toEqual({});
+  });
+
+  test("state mutation helpers update appZoom, ultrawideStudio, pdfTwoPageSpread, audio sink, and browserPreferredMode", () => {
+    const zoomed = setAppZoomState(1.2);
+    expect(zoomed.appZoom).toBe(1.2);
+    const steppedUp = stepAppZoom(APP_ZOOM_STEP);
+    expect(steppedUp.appZoom).toBe(1.25);
+    const steppedDown = stepAppZoom(-APP_ZOOM_STEP);
+    expect(steppedDown.appZoom).toBe(1.2);
+    expect(setAppZoomState(1.0).appZoom).toBe(1.0);
+
+    expect(setUltrawideStudio(true).ultrawideStudio).toBe(true);
+    expect(setUltrawideStudio(false).ultrawideStudio).toBe(false);
+
+    expect(setPdfTwoPageSpread(true).pdfTwoPageSpread).toBe(true);
+    expect(setPdfTwoPageSpread(null).pdfTwoPageSpread).toBeNull();
+
+    expect(setPreferredAudioSinkName("Headphones").preferredAudioSinkName).toBe("Headphones");
+    expect(setPreferredAudioSinkName("bad\u0007name").preferredAudioSinkName).toBeNull();
+
+    const modeState = setBrowserPreferredMode("research", "window");
+    expect(modeState.browserPreferredMode.research).toBe("window");
+    const modeState2 = setBrowserPreferredMode("calibre", "embedded");
+    expect(modeState2.browserPreferredMode.calibre).toBe("embedded");
+
+    // Restore clean defaults for subsequent tests
+    setAppZoomState(APP_ZOOM_DEFAULT);
+    setUltrawideStudio(false);
+    setPdfTwoPageSpread(null);
+    setPreferredAudioSinkName(null);
   });
 });

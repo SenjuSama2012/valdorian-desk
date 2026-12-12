@@ -1118,7 +1118,7 @@ export function ChatRoom() {
                                 {group.approvalCount > 0 ? (
                                   <span
                                     title={`${group.approvalCount} waiting for approval`}
-                                    className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1 py-0.5 text-[9px] font-semibold text-amber-700 dark:text-amber-300"
+                                    className="inline-flex items-center gap-0.5 rounded bg-amber-500/15 px-1 py-0.5 text-[9px] font-semibold text-amber-800 dark:text-amber-300"
                                   >
                                     <ShieldAlert size={9} aria-hidden="true" />
                                     {group.approvalCount}

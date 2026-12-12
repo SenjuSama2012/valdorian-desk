@@ -3,6 +3,7 @@ export interface ReleaseHighlight {
   headline: string;
   summary: string;
   highlights: string[];
+  technicalNote?: string;
 }
 
 const LAST_SEEN_VERSION_KEY = "desk-last-seen-version";
@@ -10,86 +11,116 @@ const PREVIOUS_VERSION_KEY = "desk-previous-version";
 
 export const RELEASE_HIGHLIGHTS: readonly ReleaseHighlight[] = [
   {
-    version: "0.8.1",
-    headline: "Startup Hotfix + Hyprland Docked Browser, Opaque Sync & Daily-Driver Ergonomics",
+    version: "0.9.0",
+    headline: "Ultrawide Studio, Global Zoom, Desk Field Manual & Faster Browsing",
     summary:
-      "Fixes a startup Tokio runtime panic when Desk MCP initializes on boot, and delivers the full Phase 12 Hyprland browser, opaque sync, and ergonomics upgrade.",
+      "Makes Valdorian Desk smoother on large and high-DPI displays, adds an interactive built-in handbook, and brings everyday speed-ups across Focus, Calendar, Boards, Lyceum, Library, and Home.",
     highlights: [
-      "Startup Hotfix: enters Tauri's Tokio runtime before binding Desk MCP sockets on boot so Valdorian Desk launches cleanly when Desk MCP is enabled.",
-      "Hyprland / Linux Docked Browser Fix: self-calibrating viewport-to-container dock bounds (eliminating 0.8x fractional-scaling offset), NVIDIA-gated WEBKIT_DISABLE_DMABUF_RENDERER=1 crash mitigation, and shared auto-reload recovery across all child & companion webviews.",
-      "Sync Forward-Compatibility: opaque entity_type validation on valdorian-sync plus resilient batch partitioning and plain-language amber 'held' notices in Desk so older sync servers never stall your workspace on an app update.",
-      "Boards, Chat & Daily-Driver Power-Ups: Edit Columns modal with live visual preview, Transfer Card Between Boards, persistent Room UI State, Recently Touched Rail, Per-Column Sort, Host-grouped + sorted Chat agents, Home Next-Up & Scratchpad, Focus estimates + Play, Calendar NL Quick-Add, and Lyceum word goals.",
+      "Faster, rock-solid Docked Browser: Research Browser and Calibre-Web now stay aligned at any zoom level, remember whether you prefer docked or popped-out windows, and run at full GPU speed by default (with an optional Linux Compatibility Mode switch in Settings → Diagnostics).",
+      "Global App Zoom (80%–150%) & Ultrawide Studio Mode: scale the entire Desk comfortably with Ctrl+=, Ctrl+-, and Ctrl+0 (or the bottom status bar pill), and turn on Ultrawide Studio Mode in Settings → Preferences to use wide monitors with a 3-column Home layout and spacious rooms.",
+      "System Audio Picker & Dictation Companion: choose which speakers or headphones Desk controls in Focus and the status bar on Linux PipeWire, and check detected voice dictation tools (Superwhisper or Voxtype) in Settings → Preferences.",
+      "Built-in Desk Field Manual (F1): open a searchable, plain-language handbook for every room directly from the sidebar, with automatic 'What's New' badges and full Release History.",
+      "Calendar Timed Blocks, Mini-Month Dots & Ctrl+K Capture: give events a duration (30m to 3h) to see proportional time blocks in Week and Day views, spot busy days with dots on the mini calendar, and capture either a Board Card or Calendar Event straight from Ctrl+K (+ ...).",
+      "Daily-Driver Power-Ups: group target boards by Board Group when transferring cards, auto-pair [ and [[ wiki-links and drag-reorder Outline headings in Lyceum, read PDFs in a Two-Page Spread with a Table of Contents drawer in Library, drag-reorder Focus lines, and complete or bump priorities right on Home.",
     ],
+    technicalNote:
+      "SQLite schema v38 adds validated duration_minutes (1..=1440) to calendar_events with opaque E2EE sync support; Linux GPU DMA-BUF rendering is now enabled by default unless <app_data_dir>/disable_dmabuf is opted in; Desk MCP expands to 85 tools with reorder_focus_lines and Calendar durations.",
+  },
+  {
+    version: "0.8.1",
+    headline: "Clean Startup Fix & Daily-Driver Upgrades",
+    summary:
+      "Fixes a startup crash when Desk MCP is enabled on launch and bundles all of the Phase 12 browser, sync, and board improvements.",
+    highlights: [
+      "Reliable launch with Desk MCP enabled: Valdorian Desk now starts cleanly even when your local AI agent server is turned on at boot.",
+      "Docked Browser alignment on Linux: fixed fractional-scaling offsets so the built-in Research Browser and Calibre-Web sit squarely inside their pane and recover automatically if a web page crashes.",
+      "Smoother Sync across updates: if a newer Desk adds a new record type before you update your self-hosted sync server, Desk holds only that new type aside with a clear amber notice while everything else keeps syncing normally.",
+      "Boards, Chat & Room upgrades: visual Edit Columns & template merge modal, Transfer Card Between Boards, Recently Touched Cards rail, Per-Column Sort, Host-grouped Chat agents, Home Next-Up & Scratchpad, Focus time estimates, Calendar quick-add, and Lyceum word goals.",
+    ],
+    technicalNote:
+      "Enters Tauri's Tokio runtime before binding Desk MCP TCP sockets during synchronous setup(); adds opaque entity_type validation in valdorian-sync and fail-closed MCP trust policy loading.",
   },
   {
     version: "0.8.0",
-    headline: "Hyprland Docked Browser Fix, Opaque Sync & Daily-Driver Ergonomics",
+    headline: "Docked Browser Alignment, Resilient Sync & Board Power-Ups",
     summary:
-      "Hardens Linux/Hyprland docked browsers and sync forward-compatibility while upgrading Boards, Chat, Home, Focus, Calendar, and Lyceum.",
+      "Improves Linux docked browser stability and sync compatibility while making Boards, Chat, Home, Focus, Calendar, and Lyceum faster to navigate every day.",
     highlights: [
-      "Hyprland / Linux Docked Browser Fix: self-calibrating viewport-to-container dock bounds (eliminating 0.8x fractional-scaling offset), NVIDIA-gated WEBKIT_DISABLE_DMABUF_RENDERER=1 crash mitigation, and shared auto-reload recovery across all child & companion webviews.",
-      "Sync Forward-Compatibility: opaque entity_type validation on valdorian-sync plus resilient batch partitioning and plain-language amber 'held' notices in Desk so older sync servers never stall your workspace on an app update.",
-      "Boards & Chat Upgrades: Edit Columns & Insert Template modal with live visual preview + arrow/drag reorder, Transfer Card Between Boards (UI + Desk MCP), persistent Room UI State, Recently Touched Cards rail, Per-Column Sort, non-clobbering Card Type Switch, auto-growing description boxes, collapsible Assignee categories, and Host-grouped + sorted Chat agents.",
-      "Daily-Driver Power-Ups: Home Smart Next-Up countdown & Pinned Scratchpad (Promote to Card / Draft), Focus sitting estimates + direct Play, Calendar natural-language quick-add, Lyceum per-draft word goals & live wpm pace meter, fail-closed MCP trust, and portaled Update Offer modal.",
+      "Docked Browser alignment & recovery: embedded browser panes stay lined up cleanly on scaled Linux desktops and reload gracefully if a web tab freezes.",
+      "Resilient Sync: updates to Valdorian Desk no longer stall sync against older self-hosted sync servers — unsupported item types wait safely while the rest of your workspace stays in sync.",
+      "Boards & Chat upgrades: Edit Columns modal with live board preview and template merging, Transfer Card Between Boards, Recently Touched Cards rail, Per-Column Sort, remembered room layouts, and Chat agents neatly grouped by host.",
+      "Everyday polish: Home Next-Up countdown and Pinned Scratchpad, Focus session estimates and one-click Play, Calendar natural-language quick-add, and Lyceum per-note word goals with live writing pace.",
     ],
+    technicalNote:
+      "Viewport-to-container bounds calibration for docked WebKitGTK child webviews, batch-partitioned sync outbox handling, and portaled update offer dialog.",
   },
   {
     version: "0.7.0",
-    headline: "Desk OS Command Layer, First Principles & Adler Mastery Engine",
+    headline: "Command Palette, Cross-Room Links & Active Study Studio",
     summary:
-      "Turns Valdorian Desk into an interconnected command center and active learning studio across every room.",
+      "Connects every room in Valdorian Desk with fast keyboard navigation, cross-room links, and structured thinking and reading tools.",
     highlights: [
-      "Global Ctrl+K Command Palette with fuzzy entity jump, slash actions (> start focus, > teach back, > weekly digest), and + natural-language quick-capture.",
-      "Chord navigation (g h/f/b/c/l/r/t/s, ? cheat sheet), cross-room [[card:#id]] / [[book:id]] / [[note:path]] links with backlinks, Workspace Modes, Vox Bell inbox, Focus Quiet Mode, and unified Ctrl+Z undo.",
-      "First Principles Axiom Stripper & Decision Journal templates, 5 Philosophical Lenses + Socratic Stripping Margin Cards, and Feynman Teach-Back Scorecard in Lyceum.",
-      "Adlerian Reading Coach with Rule 11–15 Fair Criticism Guard, Quote-to-Lyceum, clickable Audiobook [mm:ss] bookmarks (Alt+B), Citation-Only Syntopical Roundtable, and 4-Rung FSRS Mastery Ladder synced across devices.",
-      "Conclave Council parallel multi-agent critique + Synthesize Verdict, cryptographic Per-Agent MCP Trust Policy & Telemetry, Focus Daily Timeline + Shutdown Ritual + Weekly Synthesis Digest, and Rust panic diagnostics logging.",
+      "Global Command Palette (Ctrl+K): jump to any card, note, book, or room, run quick actions (> start focus, > teach back, > weekly digest), or capture tasks with + natural-language phrasing.",
+      "Fast keyboard navigation & cross-room links: move anywhere with g + letter chords (? shows shortcuts), link cards, books, and notes together with [[...]] backlinks, switch Workspace Modes, and undo actions with Ctrl+Z.",
+      "Deep thinking in Lyceum: Axiom Canvas and Decision Journal templates, 5 Philosophical Lenses, and Feynman Teach-Back mode to test your understanding from memory.",
+      "Active reading & recall in Library: Adlerian Reading Coach, one-click Quote-to-Lyceum, clickable audiobook timestamps (Alt+B), multi-book Syntopical Roundtable, and spaced-repetition Mastery Drills synced across devices.",
+      "Multi-agent Conclave & controls: ask multiple Hermes agents to critique in parallel, set per-agent MCP permissions, and review daily Focus timelines and Weekly Synthesis digests.",
     ],
+    technicalNote:
+      "Adds FSRS 4-rung mastery scheduling, cryptographic SHA-256 per-agent MCP trust tiers with local SQLite telemetry, and sanitized Rust panic diagnostics.",
   },
   {
     version: "0.6.0",
-    headline: "In-App Docked Browser, Lyceum Vault Watcher & Weekend Readiness Audio/Status Bar",
+    headline: "Built-in Research Browser, Vault Watcher & Persistent Audio",
     summary:
-      "Brought the Research Browser directly inside Lyceum, added persistent audiobooks and multi-layer ambient audio, and polished every room for daily use.",
+      "Brings web research directly inside Lyceum, adds persistent audiobooks and ambient soundscapes, and upgrades the Focus timer and status bar.",
     highlights: [
-      "Native in-app Docked Browser in Lyceum (Grokipedia default, Quick-Bookmarks, Clip-to-Note, Pop Out / Re-dock) and Calibre-Web controls in Library.",
-      "Live Lyceum Vault Watcher, draggable multi-pane splits, interactive CodeMirror task checkboxes, and automatic EPUB/PDF cover extraction.",
-      "Persistent Audiobook Deck streaming local audio over desk-audio://, 6-layer Ambient Mixer with Auto-Duck and local loop support, and upgraded Desk Status Bar.",
-      "Auto-cycling Focus Pomodoro, Flow Stopwatch, Calendar Unscheduled Board Cards time-blocking tray, Model Switcher, and hardened Diagnostics viewer.",
+      "Built-in Research Browser & Calibre-Web: browse reference pages side by side with your notes in Lyceum, clip citations straight into your draft, or pop the browser into its own window.",
+      "Live Markdown Vaults: mount local Markdown or Obsidian folders with automatic live refresh, draggable split panes, clickable task checkboxes, and automatic book cover extraction.",
+      "Persistent Audiobook & Ambient Soundscape Mixer: listen to local audiobooks across any room, blend 6 ambient sound layers with Auto-Duck, and control playback from the bottom status bar.",
+      "Focus & Calendar upgrades: auto-cycling Pomodoro sessions, Flow Stopwatch, an unscheduled Board Cards tray in Calendar for quick time-blocking, and an in-app Diagnostics viewer.",
     ],
+    technicalNote:
+      "Streams local audiobooks over the main-webview-gated desk-audio:// protocol and watches mounted vaults via notify-debouncer.",
   },
   {
     version: "0.5.0",
-    headline: "Boards Command Center, Multi-Assignees & Live Hermes Kanban Mirroring",
+    headline: "Multi-Assignee Boards & Live Agent Kanban Mirroring",
     summary:
-      "Upgraded Boards into a real-time multi-agent orchestration surface with dynamic assignees and live mirroring.",
+      "Turns Boards into a shared command surface for both people and Hermes AI agents.",
     highlights: [
-      "Dynamic multi-assignee roster (up to 5 co-assignees per card), auto-populated from registered Hermes agents plus custom assignees.",
-      "Live Hermes Kanban mirroring (upsert & snapshot sync), interactive checklist toggles on card previews, 1-click Pin to Focus, and Column Focus Mode.",
-      "Smoother group dragging and atomic drag-sync priority ordering.",
+      "Up to 5 co-assignees per card: assign cards to any combination of your registered Hermes agents and custom people or roles.",
+      "Live agent Kanban mirroring: let Hermes agents keep external task lists mirrored onto a Valdorian Desk board automatically.",
+      "Faster card triage: check off checklist items right on the board preview, pin any card to Focus in one click, and focus on a single column at a time.",
     ],
+    technicalNote:
+      "Adds board_assignees and card_assignees tables, upsert_mirrored_card and sync_kanban_snapshot MCP verbs, and atomic drag-priority updates.",
   },
   {
     version: "0.4.0",
-    headline: "Daily Driver Polish, Board Templates & WebKitGTK Hardening",
+    headline: "Board Templates, Quick Composer & Linux Stability",
     summary:
-      "Streamlined board creation, top-of-column card entry, and Linux Wayland/WebKitGTK responsiveness.",
+      "Makes creating boards and capturing cards faster while smoothing out Linux Wayland rendering.",
     highlights: [
-      "Board Template modal with 8 built-in presets, top-of-column quick card composer, and pointer-based group dragging.",
-      "Wider 3-column Focus Vigil studio layout and WebKitGTK column rename-on-Enter crash fix.",
-      "Hermes profile 404 auto-reverification and native Arch/Linux release pipeline improvements.",
+      "8 built-in Board Templates: spin up Kanban, Sprint, Research, or Writing boards in one click, and save your own custom templates.",
+      "Faster card entry: add cards directly at the top of any column and reorder board groups with smooth pointer dragging.",
+      "Wider Focus studio & Linux polish: expanded 3-column Focus layout and fixed column renaming on Linux WebKitGTK.",
     ],
+    technicalNote:
+      "Includes Hermes profile 404 auto-reverification and signed Linux AppImage release pipeline improvements.",
   },
   {
     version: "0.3.0",
-    headline: "Phase 5 Chat & Agent Drawer Harness + Self-Hosted E2EE Sync",
+    headline: "Agent Drawer, Tool Approvals & Encrypted Self-Hosted Sync",
     summary:
-      "Delivered the full Hermes agent harness inside Desk alongside end-to-end encrypted sync.",
+      "Brings full Hermes AI conversations right beside your work and introduces optional end-to-end encrypted sync between your devices.",
     highlights: [
-      "Persistent Turn Records with collapsible thinking traces, tool-call timelines, inline Hermes tool approvals, live Stop, and follow-up queuing.",
-      "Pinned vs Follow Agent Drawer persistence across rooms and active-turn pill switcher.",
-      "Self-hosted E2EE Sync Server setup guide, Recovery Key vault, and Local App Lock.",
+      "Rich Agent Conversations: view collapsible thinking steps and tool calls, approve sensitive actions right inline, stop runs anytime, and queue follow-up messages.",
+      "Slide-over Agent Drawer: keep an AI helper pinned beside you as you switch rooms, or let it follow your current room automatically.",
+      "End-to-End Encrypted Sync & Local App Lock: sync your Desk across machines through your own sync server using a Recovery Key, and lock the app with a local passcode.",
     ],
+    technicalNote:
+      "Client-side XChaCha20-Poly1305 AEAD envelope encryption with Argon2id key derivation and OS keychain recovery-key storage.",
   },
 ];
 

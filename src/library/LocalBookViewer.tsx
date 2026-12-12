@@ -17,10 +17,13 @@ import {
 } from "lucide-react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import { useDesk, errorMessage, normalizeSafeHttpUrl, type ReaderBook } from "../desk";
+import { setPdfTwoPageSpread, useRoomUiState } from "../desk/roomUiState";
+import { DISMISS_PRIORITY, useDismissLayer } from "../hooks/use-global-shortcuts";
 import { isEditableKeyboardEvent } from "../home/homeModel";
 import { Markdown } from "../markdown";
 import { parseMarkdownBlocks } from "../markdown/parser";
 import { extractCoverFromBlobUrl, resizeCanvasToCoverDataUrl } from "./coverUtils";
+import { flattenPdfOutline, type PdfOutlineEntry } from "./pdfOutlineUtils";
 
 const MAX_MD_RENDER_BYTES = 5 * 1024 * 1024;
 const MAX_BACK_STACK = 20;
@@ -186,6 +189,91 @@ function parsePageLocation(loc: string): number | null {
   return Number.isInteger(n) && n >= 1 ? n : null;
 }
 
+const PDF_SPREAD_GAP_PX = 16;
+
+async function cancelAndAwaitRenderTasks(
+  leftRef: { current: RenderTask | null },
+  rightRef: { current: RenderTask | null },
+): Promise<void> {
+  const tasks: RenderTask[] = [];
+  if (leftRef.current) {
+    tasks.push(leftRef.current);
+    leftRef.current = null;
+  }
+  if (rightRef.current) {
+    tasks.push(rightRef.current);
+    rightRef.current = null;
+  }
+  for (const task of tasks) {
+    try {
+      task.cancel();
+    } catch {
+      // Ignore cancel errors on already-settled render tasks
+    }
+  }
+  if (tasks.length > 0) {
+    await Promise.allSettled(tasks.map((task) => task.promise));
+  }
+}
+
+async function renderPdfPageToCanvas(
+  doc: PDFDocumentProxy,
+  targetPage: number,
+  scale: number,
+  canvas: HTMLCanvasElement,
+  taskRef: { current: RenderTask | null },
+  isCancelled: () => boolean,
+): Promise<{ width: number; height: number; spans: PdfTextSpan[] } | null> {
+  const page = await doc.getPage(targetPage);
+  if (isCancelled()) return null;
+  const viewport = page.getViewport({ scale });
+  canvas.width = viewport.width;
+  canvas.height = viewport.height;
+  const ctx = canvas.getContext("2d");
+  if (!ctx || isCancelled()) return null;
+
+  const task = page.render({ canvas, canvasContext: ctx, viewport });
+  taskRef.current = task;
+  try {
+    await task.promise;
+  } finally {
+    if (taskRef.current === task) {
+      taskRef.current = null;
+    }
+  }
+  if (isCancelled()) return null;
+
+  // Build selectable text overlay via React text nodes (never innerHTML)
+  const content = await page.getTextContent();
+  if (isCancelled()) return null;
+  const spans: PdfTextSpan[] = [];
+  let idx = 0;
+  for (const item of content.items) {
+    if (
+      "str" in item &&
+      typeof item.str === "string" &&
+      item.str.length > 0 &&
+      "transform" in item
+    ) {
+      const tr = item.transform;
+      if (Array.isArray(tr) && tr.length >= 6) {
+        const x = typeof tr[4] === "number" ? tr[4] * viewport.scale : 0;
+        const yRaw = typeof tr[5] === "number" ? tr[5] * viewport.scale : 0;
+        const fontRaw = typeof tr[0] === "number" ? Math.abs(tr[0]) * viewport.scale : 12;
+        const fontSize = Math.max(8, Math.min(48, fontRaw));
+        const top = Math.max(
+          0,
+          Math.min(viewport.height - fontSize, viewport.height - yRaw - fontSize),
+        );
+        const left = Math.max(0, Math.min(viewport.width, x));
+        spans.push({ id: `${targetPage}-${idx}`, str: item.str, left, top, fontSize });
+        idx += 1;
+      }
+    }
+  }
+  return { width: viewport.width, height: viewport.height, spans };
+}
+
 function PdfViewer({
   bytes,
   initialLocation,
@@ -207,10 +295,16 @@ function PdfViewer({
   onCaptureTerm: (capture: ReaderSelectionCapture) => void;
   onAskAgent: (agentName: "Raphael" | "Luminous", capture: ReaderSelectionCapture) => void;
 }) {
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
+  const { state: roomUi } = useRoomUiState();
+  const effectiveSpread =
+    roomUi.pdfTwoPageSpread !== null ? roomUi.pdfTwoPageSpread : roomUi.ultrawideStudio;
+
+  const leftCanvasRef = useRef<HTMLCanvasElement | null>(null);
+  const rightCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const docRef = useRef<PDFDocumentProxy | null>(null);
-  const renderTaskRef = useRef<RenderTask | null>(null);
+  const leftRenderTaskRef = useRef<RenderTask | null>(null);
+  const rightRenderTaskRef = useRef<RenderTask | null>(null);
 
   const [docReady, setDocReady] = useState(0);
   const [page1Width, setPage1Width] = useState(0);
@@ -218,19 +312,35 @@ function PdfViewer({
   const [pageNum, setPageNum] = useState<number>(() => parsePageLocation(initialLocation) ?? 1);
   const pageNumRef = useRef(pageNum);
   pageNumRef.current = pageNum;
-  const [pageInput, setPageInput] = useState<string>(() => String(parsePageLocation(initialLocation) ?? 1));
+  const [pageInput, setPageInput] = useState<string>(() =>
+    String(parsePageLocation(initialLocation) ?? 1),
+  );
   const [pageCount, setPageCount] = useState(0);
   const [scale, setScale] = useState<number>(1.25);
-  const [canvasSize, setCanvasSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
-  const [textSpans, setTextSpans] = useState<PdfTextSpan[]>([]);
+  const [leftCanvasSize, setLeftCanvasSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [rightCanvasSize, setRightCanvasSize] = useState<{ w: number; h: number }>({ w: 0, h: 0 });
+  const [leftTextSpans, setLeftTextSpans] = useState<PdfTextSpan[]>([]);
+  const [rightTextSpans, setRightTextSpans] = useState<PdfTextSpan[]>([]);
+  const [outlineOpen, setOutlineOpen] = useState(false);
+  const [outlineEntries, setOutlineEntries] = useState<PdfOutlineEntry[]>([]);
   const [selection, setSelection] = useState<ReaderSelectionCapture | null>(null);
   const [error, setError] = useState<string | null>(null);
+
+  const closeOutline = useCallback(() => setOutlineOpen(false), []);
+  useDismissLayer("pdf-outline-drawer", DISMISS_PRIORITY.boardOverlay, outlineOpen, closeOutline);
+
+  const showRightPage = effectiveSpread && pageCount > 0 && pageNum + 1 <= pageCount;
+  const stepSize = effectiveSpread ? 2 : 1;
+  const nextDisabled =
+    pageCount > 0 && (effectiveSpread ? pageNum + 1 >= pageCount : pageNum >= pageCount);
 
   // Cache PDFDocumentProxy per bytes buffer
   useEffect(() => {
     let cancelled = false;
-    let activeTask: { destroy: () => Promise<void>; promise: Promise<PDFDocumentProxy> } | null = null;
+    let activeTask: { destroy: () => Promise<void>; promise: Promise<PDFDocumentProxy> } | null =
+      null;
     setError(null);
+    setOutlineEntries([]);
 
     async function loadDoc() {
       try {
@@ -269,8 +379,8 @@ function PdfViewer({
     void loadDoc();
     return () => {
       cancelled = true;
-      renderTaskRef.current?.cancel();
-      renderTaskRef.current = null;
+      leftRenderTaskRef.current?.cancel();
+      rightRenderTaskRef.current?.cancel();
       docRef.current = null;
       if (activeTask) {
         void activeTask.destroy();
@@ -278,7 +388,64 @@ function PdfViewer({
     };
   }, [bytes]);
 
-  // Sticky Fit Width resize observer
+  // Extract bounded, sanitized native PDF outline when document loads
+  useEffect(() => {
+    const doc = docRef.current;
+    if (!doc || docReady === 0) return;
+    let cancelled = false;
+
+    async function loadOutline() {
+      const currentDoc = docRef.current;
+      if (!currentDoc) return;
+      try {
+        const rawOutline = await currentDoc.getOutline();
+        if (cancelled) return;
+        const resolveDestPageIndex = async (dest: unknown): Promise<number | null> => {
+          let destArray: unknown = dest;
+          if (typeof dest === "string") {
+            destArray = await currentDoc.getDestination(dest);
+          }
+          if (!Array.isArray(destArray) || destArray.length === 0) {
+            return null;
+          }
+          const ref: unknown = destArray[0];
+          if (typeof ref === "number" && Number.isInteger(ref)) {
+            return ref;
+          }
+          if (
+            typeof ref === "object" &&
+            ref !== null &&
+            "num" in ref &&
+            "gen" in ref &&
+            typeof ref.num === "number" &&
+            typeof ref.gen === "number"
+          ) {
+            return await currentDoc.getPageIndex({ num: ref.num, gen: ref.gen });
+          }
+          return null;
+        };
+        const entries = await flattenPdfOutline(
+          rawOutline,
+          resolveDestPageIndex,
+          currentDoc.numPages,
+        );
+        if (!cancelled) {
+          setOutlineEntries(entries);
+        }
+      } catch {
+        if (!cancelled) {
+          setOutlineEntries([]);
+        }
+      }
+    }
+
+    void loadOutline();
+    return () => {
+      cancelled = true;
+    };
+  }, [docReady]);
+
+  // Sticky Fit Width resize observer (spread-aware)
   useEffect(() => {
     if (!fitWidth || page1Width <= 0) return;
     const container = scrollContainerRef.current;
@@ -286,7 +453,9 @@ function PdfViewer({
     const recompute = () => {
       const width = container.clientWidth;
       if (width <= 32) return;
-      const next = Math.max(0.5, Math.min(3.0, Number(((width - 32) / page1Width).toFixed(2))));
+      const spreadActive = effectiveSpread && pageCount > 1;
+      const targetWidth = spreadActive ? 2 * page1Width + PDF_SPREAD_GAP_PX : page1Width;
+      const next = Math.max(0.5, Math.min(3.0, Number(((width - 32) / targetWidth).toFixed(2))));
       setScale(next);
     };
     recompute();
@@ -294,7 +463,7 @@ function PdfViewer({
     const observer = new ResizeObserver(recompute);
     observer.observe(container);
     return () => observer.disconnect();
-  }, [fitWidth, page1Width]);
+  }, [fitWidth, page1Width, effectiveSpread, pageCount]);
 
   // Jump to requested page location
   useEffect(() => {
@@ -306,62 +475,69 @@ function PdfViewer({
     }
   }, [jumpToLocation]);
 
-  // Render active page + React-only selectable text spans
+  // Render active page (and paired right page in 2-page spread) with two awaited RenderTask refs
   useEffect(() => {
     const doc = docRef.current;
     if (!doc || docReady === 0) return;
     let cancelled = false;
+    const isCancelled = () => cancelled;
 
-    async function renderPage() {
+    async function renderPages() {
       const currentDoc = docRef.current;
       if (!currentDoc) return;
-      renderTaskRef.current?.cancel();
+      await cancelAndAwaitRenderTasks(leftRenderTaskRef, rightRenderTaskRef);
+      if (cancelled) return;
+
       try {
         const safePage = Math.max(1, Math.min(pageNum, currentDoc.numPages));
-        const page = await currentDoc.getPage(safePage);
-        if (cancelled) return;
-        const viewport = page.getViewport({ scale });
-        const canvas = canvasRef.current;
-        if (!canvas || cancelled) return;
-        canvas.width = viewport.width;
-        canvas.height = viewport.height;
-        setCanvasSize({ w: viewport.width, h: viewport.height });
-        const ctx = canvas.getContext("2d");
-        if (!ctx) return;
+        const leftCanvas = leftCanvasRef.current;
+        if (!leftCanvas || cancelled) return;
 
-        const task = page.render({ canvas, canvasContext: ctx, viewport });
-        renderTaskRef.current = task;
-        await task.promise;
+        const pairPage = effectiveSpread && safePage + 1 <= currentDoc.numPages ? safePage + 1 : null;
+        const rightCanvas = pairPage !== null ? rightCanvasRef.current : null;
+
+        const leftPromise = renderPdfPageToCanvas(
+          currentDoc,
+          safePage,
+          scale,
+          leftCanvas,
+          leftRenderTaskRef,
+          isCancelled,
+        );
+        const rightPromise =
+          pairPage !== null && rightCanvas
+            ? renderPdfPageToCanvas(
+                currentDoc,
+                pairPage,
+                scale,
+                rightCanvas,
+                rightRenderTaskRef,
+                isCancelled,
+              )
+            : Promise.resolve(null);
+
+        const [leftResult, rightResult] = await Promise.all([leftPromise, rightPromise]);
         if (cancelled) return;
 
-        if (!hasCover && safePage === 1) {
-          const thumb = resizeCanvasToCoverDataUrl(canvas);
-          if (thumb) {
-            onCoverExtracted(thumb);
-          }
-        }
-
-        // Build selectable text overlay via React text nodes (never innerHTML)
-        const content = await page.getTextContent();
-        if (cancelled) return;
-        const spans: PdfTextSpan[] = [];
-        let idx = 0;
-        for (const item of content.items) {
-          if ("str" in item && typeof item.str === "string" && item.str.length > 0 && "transform" in item) {
-            const tr = item.transform;
-            if (Array.isArray(tr) && tr.length >= 6) {
-              const x = typeof tr[4] === "number" ? tr[4] * viewport.scale : 0;
-              const yRaw = typeof tr[5] === "number" ? tr[5] * viewport.scale : 0;
-              const fontRaw = typeof tr[0] === "number" ? Math.abs(tr[0]) * viewport.scale : 12;
-              const fontSize = Math.max(8, Math.min(48, fontRaw));
-              const top = Math.max(0, Math.min(viewport.height - fontSize, viewport.height - yRaw - fontSize));
-              const left = Math.max(0, Math.min(viewport.width, x));
-              spans.push({ id: `${safePage}-${idx}`, str: item.str, left, top, fontSize });
-              idx += 1;
+        if (leftResult) {
+          setLeftCanvasSize({ w: leftResult.width, h: leftResult.height });
+          setLeftTextSpans(leftResult.spans);
+          if (!hasCover && safePage === 1) {
+            const thumb = resizeCanvasToCoverDataUrl(leftCanvas);
+            if (thumb) {
+              onCoverExtracted(thumb);
             }
           }
         }
-        setTextSpans(spans);
+
+        if (rightResult) {
+          setRightCanvasSize({ w: rightResult.width, h: rightResult.height });
+          setRightTextSpans(rightResult.spans);
+        } else {
+          setRightCanvasSize({ w: 0, h: 0 });
+          setRightTextSpans([]);
+        }
+
         const pct = currentDoc.numPages > 0 ? Math.round((safePage / currentDoc.numPages) * 100) : 0;
         onPositionChange(`page:${safePage}`, pct);
       } catch (err: unknown) {
@@ -374,30 +550,38 @@ function PdfViewer({
       }
     }
 
-    void renderPage();
+    void renderPages();
     return () => {
       cancelled = true;
-      renderTaskRef.current?.cancel();
+      leftRenderTaskRef.current?.cancel();
+      rightRenderTaskRef.current?.cancel();
     };
-  }, [docReady, pageNum, scale, onPositionChange]);
+  }, [docReady, pageNum, scale, effectiveSpread, hasCover, onCoverExtracted, onPositionChange]);
 
-  // Keyboard ArrowLeft / ArrowRight paging
+  // Keyboard ArrowLeft / ArrowRight paging (spread-aware step)
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (isEditableKeyboardEvent(event)) return;
       if (event.key === "ArrowLeft") {
-        const next = Math.max(1, pageNumRef.current - 1);
+        const next = Math.max(1, pageNumRef.current - stepSize);
         setPageNum(next);
         setPageInput(String(next));
       } else if (event.key === "ArrowRight") {
-        const next = pageCount > 0 ? Math.min(pageCount, pageNumRef.current + 1) : pageNumRef.current + 1;
+        if (
+          pageCount > 0 &&
+          (effectiveSpread ? pageNumRef.current + 1 >= pageCount : pageNumRef.current >= pageCount)
+        ) {
+          return;
+        }
+        const next =
+          pageCount > 0 ? Math.min(pageCount, pageNumRef.current + stepSize) : pageNumRef.current + stepSize;
         setPageNum(next);
         setPageInput(String(next));
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [pageCount]);
+  }, [pageCount, effectiveSpread, stepSize]);
 
   if (error) {
     return (
@@ -410,14 +594,28 @@ function PdfViewer({
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-2">
       <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-card/60 px-3 py-1.5 text-xs">
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <button
+            type="button"
+            aria-expanded={outlineOpen}
+            aria-controls="pdf-outline-drawer"
+            onClick={() => setOutlineOpen((open) => !open)}
+            className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] transition-colors ${
+              outlineOpen
+                ? "border-primary bg-accent font-medium text-foreground"
+                : "border-border bg-background hover:bg-accent"
+            }`}
+          >
+            <ListTree size={12} aria-hidden="true" />
+            Outline
+          </button>
           <button
             type="button"
             aria-label="Previous PDF page"
             className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 hover:bg-accent disabled:opacity-40"
             disabled={pageNum <= 1}
             onClick={() => {
-              const next = Math.max(1, pageNum - 1);
+              const next = Math.max(1, pageNum - stepSize);
               setPageNum(next);
               setPageInput(String(next));
             }}
@@ -443,15 +641,19 @@ function PdfViewer({
               onChange={(e) => setPageInput(e.target.value)}
               className="w-12 rounded border border-border bg-background px-1.5 py-0.5 text-center text-xs"
             />
+            {showRightPage ? (
+              <span className="text-[11px] text-muted-foreground">–{pageNum + 1}</span>
+            ) : null}
             <span className="text-muted-foreground">/ {pageCount || "—"}</span>
           </form>
           <button
             type="button"
             aria-label="Next PDF page"
             className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 hover:bg-accent disabled:opacity-40"
-            disabled={pageCount > 0 && pageNum >= pageCount}
+            disabled={nextDisabled}
             onClick={() => {
-              const next = pageCount > 0 ? Math.min(pageCount, pageNum + 1) : pageNum + 1;
+              if (nextDisabled) return;
+              const next = pageCount > 0 ? Math.min(pageCount, pageNum + stepSize) : pageNum + stepSize;
               setPageNum(next);
               setPageInput(String(next));
             }}
@@ -461,7 +663,21 @@ function PdfViewer({
           </button>
         </div>
 
-        <div className="flex items-center gap-1">
+        <div className="flex flex-wrap items-center gap-1">
+          <button
+            type="button"
+            aria-pressed={effectiveSpread}
+            aria-label={effectiveSpread ? "Switch to 1-Page view" : "Switch to 2-Page spread"}
+            onClick={() => setPdfTwoPageSpread(!effectiveSpread)}
+            className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[11px] transition-colors ${
+              effectiveSpread
+                ? "border-primary bg-accent font-medium text-foreground"
+                : "border-border bg-background hover:bg-accent"
+            }`}
+          >
+            <Columns2 size={12} aria-hidden="true" />
+            {effectiveSpread ? "2-Page" : "1-Page"}
+          </button>
           <button
             type="button"
             aria-label="Zoom out"
@@ -525,38 +741,137 @@ function PdfViewer({
         </div>
       ) : null}
 
-      <div
-        ref={scrollContainerRef}
-        className="min-h-0 flex-1 overflow-auto p-4"
-        onMouseUp={() => {
-          const text = window.getSelection()?.toString().trim() ?? "";
-          if (text.length > 0) {
-            setSelection({ text, location: `page:${pageNum}` });
-          }
-        }}
-      >
-        <div
-          className="relative mx-auto overflow-hidden rounded border border-border bg-white shadow-sm"
-          style={{ width: canvasSize.w > 0 ? `${canvasSize.w}px` : "auto", height: canvasSize.h > 0 ? `${canvasSize.h}px` : "auto" }}
-        >
-          <canvas ref={canvasRef} className="block" />
-          <div className="absolute inset-0 select-text overflow-hidden">
-            {textSpans.map((span) => (
-              <span
-                key={span.id}
+      <div className="flex min-h-0 flex-1 overflow-hidden">
+        {outlineOpen ? (
+          <aside
+            id="pdf-outline-drawer"
+            aria-label="PDF Outline"
+            className="flex w-64 shrink-0 flex-col overflow-hidden border-r border-border bg-card/80 text-xs"
+          >
+            <div className="flex items-center justify-between gap-2 border-b border-border px-3 py-2">
+              <span className="font-semibold text-foreground">Outline</span>
+              <button
+                type="button"
+                aria-label="Close PDF outline"
+                onClick={closeOutline}
+                className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
+              >
+                <X size={13} aria-hidden="true" />
+              </button>
+            </div>
+            <div className="min-h-0 flex-1 overflow-y-auto p-2">
+              {outlineEntries.length === 0 ? (
+                <p className="rounded border border-dashed border-border bg-background/50 p-3 text-center text-[11px] text-muted-foreground">
+                  No table of contents in this PDF
+                </p>
+              ) : (
+                <ul className="space-y-0.5">
+                  {outlineEntries.map((entry) => {
+                    const isActive =
+                      entry.pageNumber === pageNum ||
+                      (showRightPage && entry.pageNumber === pageNum + 1);
+                    return (
+                      <li key={entry.id}>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setPageNum(entry.pageNumber);
+                            setPageInput(String(entry.pageNumber));
+                          }}
+                          style={{ paddingLeft: `${8 + Math.min(entry.depth, 6) * 12}px` }}
+                          className={`flex w-full items-center justify-between gap-2 rounded py-1 pr-2 text-left text-[11px] transition-colors ${
+                            isActive
+                              ? "bg-accent font-medium text-accent-foreground"
+                              : "text-foreground hover:bg-accent/60"
+                          }`}
+                        >
+                          <span className="min-w-0 flex-1 truncate">{entry.title}</span>
+                          <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                            {entry.pageNumber}
+                          </span>
+                        </button>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+            </div>
+          </aside>
+        ) : null}
+
+        <div ref={scrollContainerRef} className="min-h-0 flex-1 overflow-auto p-4">
+          <div className="mx-auto flex w-fit items-start justify-center gap-4">
+            <div
+              className="relative shrink-0 overflow-hidden rounded border border-border bg-white shadow-sm"
+              style={{
+                width: leftCanvasSize.w > 0 ? `${leftCanvasSize.w}px` : "auto",
+                height: leftCanvasSize.h > 0 ? `${leftCanvasSize.h}px` : "auto",
+              }}
+              onMouseUp={(e) => {
+                e.stopPropagation();
+                const text = window.getSelection()?.toString().trim() ?? "";
+                if (text.length > 0) {
+                  setSelection({ text, location: `page:${pageNum}` });
+                }
+              }}
+            >
+              <canvas ref={leftCanvasRef} className="block" />
+              <div className="absolute inset-0 select-text overflow-hidden">
+                {leftTextSpans.map((span) => (
+                  <span
+                    key={span.id}
+                    style={{
+                      position: "absolute",
+                      left: `${span.left}px`,
+                      top: `${span.top}px`,
+                      fontSize: `${span.fontSize}px`,
+                      lineHeight: 1,
+                      color: "transparent",
+                      whiteSpace: "pre",
+                    }}
+                  >
+                    {span.str}
+                  </span>
+                ))}
+              </div>
+            </div>
+
+            {showRightPage ? (
+              <div
+                className="relative shrink-0 overflow-hidden rounded border border-border bg-white shadow-sm"
                 style={{
-                  position: "absolute",
-                  left: `${span.left}px`,
-                  top: `${span.top}px`,
-                  fontSize: `${span.fontSize}px`,
-                  lineHeight: 1,
-                  color: "transparent",
-                  whiteSpace: "pre",
+                  width: rightCanvasSize.w > 0 ? `${rightCanvasSize.w}px` : "auto",
+                  height: rightCanvasSize.h > 0 ? `${rightCanvasSize.h}px` : "auto",
+                }}
+                onMouseUp={(e) => {
+                  e.stopPropagation();
+                  const text = window.getSelection()?.toString().trim() ?? "";
+                  if (text.length > 0) {
+                    setSelection({ text, location: `page:${pageNum + 1}` });
+                  }
                 }}
               >
-                {span.str}
-              </span>
-            ))}
+                <canvas ref={rightCanvasRef} className="block" />
+                <div className="absolute inset-0 select-text overflow-hidden">
+                  {rightTextSpans.map((span) => (
+                    <span
+                      key={span.id}
+                      style={{
+                        position: "absolute",
+                        left: `${span.left}px`,
+                        top: `${span.top}px`,
+                        fontSize: `${span.fontSize}px`,
+                        lineHeight: 1,
+                        color: "transparent",
+                        whiteSpace: "pre",
+                      }}
+                    >
+                      {span.str}
+                    </span>
+                  ))}
+                </div>
+              </div>
+            ) : null}
           </div>
         </div>
       </div>

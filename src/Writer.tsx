@@ -43,6 +43,7 @@ import {
   readPinnedDocKeys,
   recombineFrontmatter,
   renderTemplate,
+  reorderMarkdownHeadingSection,
   saveDocSnapshot,
   stripForCleanMarkdown,
   writePinnedDocKeys,
@@ -713,6 +714,19 @@ export function Writer() {
             onScrollToLine={(line) => {
               if (activePane && activeBuffer) {
                 workspace.queueScrollToLine(activePane.id, activeBuffer.key, line);
+              }
+            }}
+            onReorderHeading={(fromIndex, toIndex) => {
+              if (!activeBuffer || activeBuffer.readOnly) {
+                return;
+              }
+              const nextBody = reorderMarkdownHeadingSection(
+                activeBuffer.body,
+                fromIndex,
+                toIndex,
+              );
+              if (nextBody !== activeBuffer.body) {
+                workspace.editBuffer(activeBuffer.key, { body: nextBody });
               }
             }}
             onOpenDocument={(ref) => void workspace.openDocument(ref)}

@@ -1389,3 +1389,24 @@ div[data-slot="sidebar-group-label"] {
   color: var(--ink-soft);
   font-size: 18px;
 }
+
+/* Ultrawide Studio Mode — unlocks wider studio grids only at >= 1536px so narrow or 150%-zoomed viewports never clip */
+:root {
+  --desk-studio-max-width: 1440px;
+}
+
+@media (min-width: 1536px) {
+  html[data-desk-layout="ultrawide"] {
+    --desk-studio-max-width: 2200px;
+  }
+
+  html[data-desk-layout="ultrawide"] .desk-studio-container,
+  html[data-desk-layout="ultrawide"] .desk-shell main.max-w-6xl,
+  html[data-desk-layout="ultrawide"] .desk-shell main.max-w-\[1600px\] {
+    max-width: 2200px;
+  }
+
+  html[data-desk-layout="ultrawide"] .desk-studio-3col {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+  }
+}

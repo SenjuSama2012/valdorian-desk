@@ -11,6 +11,70 @@ export type CalendarItem =
 
 export const WEEKDAYS = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"] as const;
 
+export type DurationPreset = {
+  readonly label: string;
+  readonly minutes: number | null;
+};
+
+export const DURATION_PRESETS: readonly DurationPreset[] = [
+  { label: "None", minutes: null },
+  { label: "30m", minutes: 30 },
+  { label: "1h", minutes: 60 },
+  { label: "1.5h", minutes: 90 },
+  { label: "2h", minutes: 120 },
+  { label: "3h", minutes: 180 },
+] as const;
+
+export const DEFAULT_TIMED_BLOCK_MINUTES = 30;
+export const DEFAULT_MIN_BLOCK_PX = 24;
+
+export type TimedDayBlockLayout = {
+  item: CalendarItem;
+  startMin: number;
+  durationMin: number;
+  endMin: number;
+  topPx: number;
+  heightPx: number;
+  lane: number;
+  laneCount: number;
+  leftPct: number;
+  widthPct: number;
+};
+
+export function formatDurationLabel(minutes: number | null | undefined): string | null {
+  if (typeof minutes !== "number" || !Number.isFinite(minutes)) {
+    return null;
+  }
+  const rounded = Math.round(minutes);
+  if (rounded < 1 || rounded > 1440) {
+    return null;
+  }
+  if (rounded < 60) {
+    return `${rounded}m`;
+  }
+  if (rounded % 60 === 0) {
+    return `${rounded / 60}h`;
+  }
+  if (rounded % 30 === 0) {
+    return `${rounded / 60}h`;
+  }
+  const hours = Math.floor(rounded / 60);
+  const mins = rounded % 60;
+  return `${hours}h ${mins}m`;
+}
+
+export function parseDurationSelectValue(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    return null;
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isInteger(parsed) || parsed < 1 || parsed > 1440) {
+    return null;
+  }
+  return parsed;
+}
+
 export function isoDate(date: Date): string {
   const month = String(date.getMonth() + 1).padStart(2, "0");
   const day = String(date.getDate()).padStart(2, "0");
@@ -419,4 +483,160 @@ export function buildPlanTodayPrompt(
     sanitized,
     "</untrusted_desk_context>",
   ].join("\n");
+}
+
+function itemDurationMinutes(item: CalendarItem): number {
+  if (
+    item.kind === "event" &&
+    typeof item.event.duration_minutes === "number" &&
+    Number.isFinite(item.event.duration_minutes) &&
+    item.event.duration_minutes >= 1
+  ) {
+    return Math.min(1440, Math.round(item.event.duration_minutes));
+  }
+  return DEFAULT_TIMED_BLOCK_MINUTES;
+}
+
+/**
+ * Computes proportional vertical geometry and side-by-side overlap lanes for timed
+ * Calendar events and timed Board cards within a single 24-hour day column.
+ */
+export function layoutTimedDayBlocks(
+  items: readonly CalendarItem[],
+  hourRowPx: number,
+  minBlockPx: number = DEFAULT_MIN_BLOCK_PX,
+): TimedDayBlockLayout[] {
+  const safeHourPx = Number.isFinite(hourRowPx) && hourRowPx > 0 ? hourRowPx : 56;
+  const safeMinPx = Number.isFinite(minBlockPx) && minBlockPx > 0 ? minBlockPx : DEFAULT_MIN_BLOCK_PX;
+
+  type PendingBlock = {
+    item: CalendarItem;
+    startMin: number;
+    durationMin: number;
+    endMin: number;
+    topPx: number;
+    heightPx: number;
+  };
+
+  const pending: PendingBlock[] = [];
+  for (const item of items) {
+    const time = itemTime(item);
+    const hour = hourOf(time);
+    if (hour === null) {
+      continue;
+    }
+    const startMin = hour * 60 + minuteOf(time);
+    const remainingMin = Math.max(1, 1440 - startMin);
+    const rawDuration = itemDurationMinutes(item);
+    const durationMin = Math.max(1, Math.min(rawDuration, remainingMin));
+    const endMin = startMin + durationMin;
+    const topPx = (startMin / 60) * safeHourPx;
+    const heightPx = Math.max(safeMinPx, (durationMin / 60) * safeHourPx);
+    pending.push({ item, startMin, durationMin, endMin, topPx, heightPx });
+  }
+
+  pending.sort((a, b) => {
+    if (a.startMin !== b.startMin) {
+      return a.startMin - b.startMin;
+    }
+    if (a.durationMin !== b.durationMin) {
+      return b.durationMin - a.durationMin;
+    }
+    return itemKey(a.item).localeCompare(itemKey(b.item));
+  });
+
+  const out: TimedDayBlockLayout[] = [];
+  let clusterStart = 0;
+
+  while (clusterStart < pending.length) {
+    const first = pending[clusterStart];
+    if (!first) {
+      break;
+    }
+    let clusterEnd = clusterStart + 1;
+    let clusterMaxEnd = first.endMin;
+
+    while (clusterEnd < pending.length) {
+      const next = pending[clusterEnd];
+      if (!next || next.startMin >= clusterMaxEnd) {
+        break;
+      }
+      if (next.endMin > clusterMaxEnd) {
+        clusterMaxEnd = next.endMin;
+      }
+      clusterEnd += 1;
+    }
+
+    const laneEnds: number[] = [];
+    const assigned: Array<{ block: PendingBlock; lane: number }> = [];
+
+    for (let i = clusterStart; i < clusterEnd; i += 1) {
+      const block = pending[i];
+      if (!block) {
+        continue;
+      }
+      let assignedLane = -1;
+      for (let lane = 0; lane < laneEnds.length; lane += 1) {
+        const end = laneEnds[lane];
+        if (end !== undefined && end <= block.startMin) {
+          assignedLane = lane;
+          laneEnds[lane] = block.endMin;
+          break;
+        }
+      }
+      if (assignedLane === -1) {
+        assignedLane = laneEnds.length;
+        laneEnds.push(block.endMin);
+      }
+      assigned.push({ block, lane: assignedLane });
+    }
+
+    const laneCount = Math.max(1, laneEnds.length);
+    const widthPct = 100 / laneCount;
+    for (const { block, lane } of assigned) {
+      out.push({
+        item: block.item,
+        startMin: block.startMin,
+        durationMin: block.durationMin,
+        endMin: block.endMin,
+        topPx: block.topPx,
+        heightPx: block.heightPx,
+        lane,
+        laneCount,
+        leftPct: lane * widthPct,
+        widthPct,
+      });
+    }
+
+    clusterStart = clusterEnd;
+  }
+
+  return out;
+}
+
+/**
+ * Collects every `YYYY-MM-DD` day key that has at least one Calendar event or
+ * non-archived Advanced dated Board card (for mini-month indicator dots).
+ */
+export function collectDaysWithItems(
+  events: readonly CalendarEvent[],
+  cards: readonly BoardCard[],
+): Set<string> {
+  const days = new Set<string>();
+  for (const event of events) {
+    if (event.day.length > 0) {
+      days.add(event.day);
+    }
+  }
+  for (const card of cards) {
+    if (
+      card.archived_at === null &&
+      card.card_type === "advanced" &&
+      card.card_date !== null &&
+      card.card_date.length > 0
+    ) {
+      days.add(card.card_date);
+    }
+  }
+  return days;
 }

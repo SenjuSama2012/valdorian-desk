@@ -39,6 +39,14 @@ pub(crate) fn delete_focus_line(state: tauri::State<'_, HostState>, id: i64) -> 
 }
 
 #[tauri::command]
+pub(crate) fn reorder_focus_lines(
+    state: tauri::State<'_, HostState>,
+    ordered_ids: Vec<i64>,
+) -> Result<Vec<focus_core::FocusLine>, String> {
+    state.with_store(|store| store.reorder_focus_lines(&ordered_ids))
+}
+
+#[tauri::command]
 pub(crate) fn focus_sitting(state: tauri::State<'_, HostState>) -> Result<focus_core::FocusSitting, String> {
     state.with_store(|store| store.focus_sitting())
 }
@@ -106,35 +114,73 @@ pub(crate) async fn media_control(
         .map_err(|err| err.to_string())?
 }
 
+fn wpctl_semaphore() -> &'static tokio::sync::Semaphore {
+    static SEM: std::sync::OnceLock<tokio::sync::Semaphore> = std::sync::OnceLock::new();
+    SEM.get_or_init(|| tokio::sync::Semaphore::new(2))
+}
+
+#[tauri::command]
+pub(crate) async fn list_audio_devices(
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<media::AudioDevicesSnapshot, String> {
+    app_lock.require_unlocked()?;
+    let _permit = wpctl_semaphore()
+        .acquire()
+        .await
+        .map_err(|_| "Audio control queue closed.".to_string())?;
+    tauri::async_runtime::spawn_blocking(media::list_audio_devices)
+        .await
+        .map_err(|_| "Could not list audio devices.".to_string())
+}
+
 #[tauri::command]
 pub(crate) async fn media_volume_get(
+    target_sink: Option<String>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<media::SystemVolumeSnapshot, String> {
     app_lock.require_unlocked()?;
-    tauri::async_runtime::spawn_blocking(media::system_volume_get)
+    let _permit = wpctl_semaphore()
+        .acquire()
         .await
-        .map_err(|err| err.to_string())
+        .map_err(|_| "Audio control queue closed.".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || media::system_volume_get(target_sink.as_deref()))
+        .await
+        .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
 pub(crate) async fn media_volume_set(
     volume: f64,
+    target_sink: Option<String>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<media::SystemVolumeSnapshot, String> {
     app_lock.require_unlocked()?;
-    tauri::async_runtime::spawn_blocking(move || media::system_volume_set(volume))
+    let _permit = wpctl_semaphore()
+        .acquire()
         .await
-        .map_err(|err| err.to_string())?
+        .map_err(|_| "Audio control queue closed.".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        media::system_volume_set(volume, target_sink.as_deref())
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]
 pub(crate) async fn media_volume_toggle_mute(
+    target_sink: Option<String>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<media::SystemVolumeSnapshot, String> {
     app_lock.require_unlocked()?;
-    tauri::async_runtime::spawn_blocking(media::system_volume_toggle_mute)
+    let _permit = wpctl_semaphore()
+        .acquire()
         .await
-        .map_err(|err| err.to_string())?
+        .map_err(|_| "Audio control queue closed.".to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        media::system_volume_toggle_mute(target_sink.as_deref())
+    })
+    .await
+    .map_err(|err| err.to_string())?
 }
 
 #[tauri::command]

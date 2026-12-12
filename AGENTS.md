@@ -54,10 +54,19 @@ The sync server stores sealed records. It must not keep a catalog of record type
 
 ## Standing note: Linux / Hyprland / NVIDIA WebKitGTK
 
-On Linux (especially Omarchy / Hyprland with Wayland fractional scaling and proprietary NVIDIA drivers):
-1. Keep `__NV_DISABLE_EXPLICIT_SYNC=1` (unset override) and NVIDIA-gated `WEBKIT_DISABLE_DMABUF_RENDERER=1` (unset override when `/dev/nvidiactl` or `/sys/module/nvidia` exists) at the top of `src-tauri/src/main.rs` before Tauri/GTK starts so `WebKitWebProcess` `SkiaGPUWorker` does not segfault in `libnvidia-eglcore.so` during TLS teardown.
-2. Every docked child webview (`lyceum-research`, `library-calibre`) must pass CSS viewport dimensions (`window.innerWidth`, `window.innerHeight`) alongside `getBoundingClientRect()` and calibrate bounds against `"main"`'s actual GTK container bounds in `src-tauri/src/docked_webview.rs` (never assume `LogicalPosition` matches CSS pixels under Wayland fractional scaling).
+On Linux (especially Omarchy / Hyprland with Wayland and proprietary NVIDIA drivers):
+1. Keep `__NV_DISABLE_EXPLICIT_SYNC=1` (unset override) at the top of `src-tauri/src/main.rs` before Tauri/GTK starts. Do **not** force `WEBKIT_DISABLE_DMABUF_RENDERER=1` unconditionally on NVIDIA (on 1440p/4K/5120×1440 G9 displays it forces CPU `wl_shm` frame copies and causes severe UI drag); gate it on the opt-in `<app_data_dir>/disable_dmabuf` flag (respecting any explicit user env override) and surface a crash-loop hint if `web-process-terminated` fires `>= 3` times in 30s.
+2. Every docked child webview (`lyceum-research`, `library-calibre`) must pass CSS viewport dimensions (`window.innerWidth`, `window.innerHeight`) alongside `getBoundingClientRect()` and calibrate bounds against `"main"`'s live `main_win.inner_size()` (never stale `main_wv.bounds()` `size_request()`).
 3. Attach the throttled `connect_web_process_terminated` crash-recovery + `DiagnosticsLog` handler to `main` AND every docked child webview / companion window.
+
+## Standing note: Valdorian Desk architecture invariants
+
+1. **AppLock & teardown:** Every Tauri IPC command, sidecar store (`LibraryAdlerStore`, `McpTrustStore`), background loop (`sync_engine`, `vault_watcher`, `VoxBell`), and live event stream must enforce `AppLockState::require_unlocked()?` (or re-check `!is_locked()` before emitting). Lock teardown lives in `local_lock_lock_now` (never clearing the OS keychain recovery key).
+2. **Tauri v2 capabilities & `Arc<T>` state:** Keep `src-tauri/capabilities/default.json` scoped strictly to `"webviews": ["main"]` (never `"windows": ["main"]`). Match `app.try_state::<Arc<T>>()` to the exact `Arc<T>` managed type. Gate custom protocols (`desk-audio://`) on `ctx.webview_label() == "main"` and accept both `localhost` and `<scheme>.localhost`.
+3. **SQLite synced tables:** Never place `UNIQUE` constraints on synced natural keys (breaks offline multi-peer pulls). Keep `sync_id`/`sync_hlc` nullable for backfill parity, validate all remote `SyncCodec` fields fail-closed, restore `PRAGMA foreign_keys = ON` on rebuild error paths, and use `Store::move_board_card` (not `place_board_card`) when moving columns to preserve co-assignees 2–5.
+4. **Glass single-owner seams & overlays:** Route all backend calls through `DeskHost` with full `previewAdapter.ts` parity. Portal fixed modals to `document.body` (`max-h-[85vh]`) and register overlays with the lifted `DismissStackProvider` (`{ occludesWebview: true }`). Keep `desk://agent-stream` owned solely by `TurnRegistryProvider` and extend `use-global-shortcuts.tsx` instead of competing listeners.
+5. **Hermes & Desk MCP runtime:** Always enter `tauri::async_runtime::handle().inner().enter()` before calling Tokio reactor APIs (`TcpListener::from_std`, etc.) from synchronous `setup()`/main threads and cover them with a plain sync `#[test]`. Keep `McpTrustStore` fail-closed on every non-`NotFound` error and assert static tool allowlists against `mcp/tools.rs::build_catalog()`.
+6. **Plain-language release notes:** Keep `src/settings/releaseHighlights.ts` and the Desk Field Manual written in clear, everyday plain language first (optional technical notes tucked cleanly underneath) so non-technical users understand every update immediately.
 
 ## Standing note: store verbs
 

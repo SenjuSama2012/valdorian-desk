@@ -107,6 +107,71 @@ impl Store {
         Ok(())
     }
 
+    /// Reorder Focus sheet lines to match `ordered_ids` (rejecting duplicates and > 512 items).
+    pub fn reorder_focus_lines(&self, ordered_ids: &[i64]) -> Result<Vec<FocusLine>, String> {
+        const MAX_REORDER_FOCUS_LINES: usize = 512;
+        if ordered_ids.len() > MAX_REORDER_FOCUS_LINES {
+            return Err("Cannot reorder more than 512 Focus lines at once.".to_string());
+        }
+        let mut seen = std::collections::HashSet::with_capacity(ordered_ids.len());
+        for &id in ordered_ids {
+            if !seen.insert(id) {
+                return Err(format!("Duplicate Focus line id {id} in reorder request."));
+            }
+        }
+        if ordered_ids.is_empty() {
+            return self.list_focus_lines();
+        }
+
+        let existing = self.list_focus_lines()?;
+        let existing_pos: std::collections::HashMap<i64, i64> = existing
+            .iter()
+            .map(|line| (line.id, line.position))
+            .collect();
+
+        let mut target_order: Vec<i64> = Vec::with_capacity(existing.len());
+        let mut placed = std::collections::HashSet::with_capacity(existing.len());
+        for &id in ordered_ids {
+            if existing_pos.contains_key(&id) && placed.insert(id) {
+                target_order.push(id);
+            }
+        }
+        for line in &existing {
+            if placed.insert(line.id) {
+                target_order.push(line.id);
+            }
+        }
+
+        let mut updated_ids: Vec<i64> = Vec::new();
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|err| err.to_string())?;
+        for (idx, id) in target_order.iter().enumerate() {
+            let new_pos = i64::try_from(idx).unwrap_or(i64::MAX);
+            if existing_pos.get(id).copied() == Some(new_pos) {
+                continue;
+            }
+            let changed = tx
+                .execute(
+                    "UPDATE focus_lines
+                     SET position = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                     WHERE id = ?2 AND deleted_at IS NULL",
+                    params![new_pos, id],
+                )
+                .map_err(|err| err.to_string())?;
+            if changed > 0 {
+                updated_ids.push(*id);
+            }
+        }
+        tx.commit().map_err(|err| err.to_string())?;
+
+        for id in updated_ids {
+            self.maybe_enqueue_sync_upsert("focus_line", id);
+        }
+        self.list_focus_lines()
+    }
+
     /// Return the current Focus sitting note and pinned board card (clearing gracefully if archived).
     pub fn focus_sitting(&self) -> Result<FocusSitting, String> {
         self.ensure_focus_sitting_row()?;

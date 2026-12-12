@@ -71,6 +71,71 @@ type RangeDeco = { from: number; to: number; deco: Decoration };
 const TASK_LIST_LINE_RE = /^(\s*[-*+]\s+)(\[([ xX])\])(\s+)/;
 const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})/;
 
+/**
+ * Returns true if `offsetInLine` sits inside an unclosed inline backtick code span
+ * on `lineText` (supporting single or multi-backtick spans).
+ */
+export function isInsideInlineBackticks(lineText: string, offsetInLine: number): boolean {
+  const limit = Math.max(0, Math.min(offsetInLine, lineText.length));
+  let openTickCount = 0;
+  let i = 0;
+  while (i < limit) {
+    if (lineText[i] === "\\") {
+      i += 2;
+      continue;
+    }
+    if (lineText[i] === "`") {
+      let run = 0;
+      while (i < limit && lineText[i] === "`") {
+        run += 1;
+        i += 1;
+      }
+      if (openTickCount === 0) {
+        openTickCount = run;
+      } else if (run === openTickCount) {
+        openTickCount = 0;
+      }
+      continue;
+    }
+    i += 1;
+  }
+  return openTickCount > 0;
+}
+
+/**
+ * Computes auto-paired insertion for typing `[` at `offsetInLine`.
+ * - Skips inside fenced code blocks and inline backticks.
+ * - First `[` inserts `[]` (`[|]`); second `[` inside `[|]` inserts `[]` (`[[|]]`).
+ * - Skips triple-pairing when already immediately preceded by `[[`.
+ */
+export function planBracketAutoPair(
+  lineText: string,
+  offsetInLine: number,
+  inFence: boolean,
+): { insert: string; cursorOffset: number } | null {
+  if (inFence || isInsideInlineBackticks(lineText, offsetInLine)) {
+    return null;
+  }
+  if (offsetInLine >= 2 && lineText.slice(offsetInLine - 2, offsetInLine) === "[[") {
+    return null;
+  }
+  return { insert: "[]", cursorOffset: 1 };
+}
+
+/**
+ * Consumes up to 2 immediately trailing `]` characters after `cursor`
+ * when completing a wiki-link (`[[Title]]`), preventing `[[Title]]]]`.
+ */
+export function computeWikiReplacementEnd(trailingAfterCursor: string, cursor: number): number {
+  if (trailingAfterCursor.startsWith("]]")) {
+    return cursor + 2;
+  }
+  if (trailingAfterCursor.startsWith("]")) {
+    return cursor + 1;
+  }
+  return cursor;
+}
+
 class TaskCheckboxWidget extends WidgetType {
   constructor(
     private readonly checked: boolean,
@@ -500,9 +565,11 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
           return;
         }
         const cursor = view.state.selection.main.head;
+        const trailing = view.state.sliceDoc(cursor, Math.min(view.state.doc.length, cursor + 2));
+        const replaceTo = computeWikiReplacementEnd(trailing, cursor);
         const insert = `[[${title}]]`;
         view.dispatch({
-          changes: { from: wikiAnchorPos, to: cursor, insert },
+          changes: { from: wikiAnchorPos, to: replaceTo, insert },
           selection: { anchor: wikiAnchorPos + insert.length },
         });
         closeWiki();
@@ -536,6 +603,22 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
           ...defaultKeymap,
           ...historyKeymap,
         ]),
+        EditorView.inputHandler.of((view, from, to, text) => {
+          if (view.state.readOnly || text !== "[" || from !== to) {
+            return false;
+          }
+          const line = view.state.doc.lineAt(from);
+          const inFence = computeFencedLines(view, line.number).has(line.number);
+          const plan = planBracketAutoPair(line.text, from - line.from, inFence);
+          if (!plan) {
+            return false;
+          }
+          view.dispatch({
+            changes: { from, to, insert: plan.insert },
+            selection: { anchor: from + plan.cursorOffset },
+          });
+          return true;
+        }),
         EditorView.domEventHandlers({
           paste(event, view) {
             if (view.state.readOnly) {
@@ -571,9 +654,13 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
 
             if (!update.state.readOnly) {
               const line = update.state.doc.lineAt(sel.head);
-              const beforeCursor = line.text.slice(0, sel.head - line.from);
+              const offsetInLine = sel.head - line.from;
+              const beforeCursor = line.text.slice(0, offsetInLine);
+              const inFence = computeFencedLines(update.view, line.number).has(line.number);
+              const inInlineCode = isInsideInlineBackticks(line.text, offsetInLine);
 
-              const wikiMatch = /\[\[([^[\]]*)$/.exec(beforeCursor);
+              const wikiMatch =
+                !inFence && !inInlineCode ? /\[\[([^[\]]*)$/.exec(beforeCursor) : null;
               if (wikiMatch) {
                 setWikiOpen(true);
                 setWikiQuery(wikiMatch[1] ?? "");
@@ -582,7 +669,7 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
                 setSlashOpen(false);
               } else {
                 setWikiOpen(false);
-                const slashMatch = /(?:^|\s)\/([a-z0-9]*)$/i.exec(beforeCursor);
+                const slashMatch = !inFence ? /(?:^|\s)\/([a-z0-9]*)$/i.exec(beforeCursor) : null;
                 if (slashMatch) {
                   const slashOffset = beforeCursor.lastIndexOf("/");
                   setSlashOpen(true);

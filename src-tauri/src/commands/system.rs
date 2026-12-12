@@ -1,7 +1,9 @@
+use std::fs::OpenOptions;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use serde::{Deserialize, Serialize};
-use tauri::Emitter;
+use tauri::{Emitter, Manager};
 use tauri_plugin_updater::UpdaterExt;
 use valdorian_desk::{Desk, Door, Paint, Room};
 use crate::{diagnostics, mcp, HermesState, HostState};
@@ -719,6 +721,212 @@ pub(crate) fn mcp_trust_revoke_agent_token(
     trust.revoke_agent_token(agent_id)
 }
 
+const DISABLE_DMABUF_FILENAME: &str = "disable_dmabuf";
+const DICTATION_CANDIDATES: &[&str] = &["superwhisper", "voxtype"];
+const MAX_DICTATION_PATH_DIRS: usize = 64;
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub(crate) struct DictationStatusDto {
+    pub(crate) detected_tool: Option<&'static str>,
+    pub(crate) candidates_checked: Vec<&'static str>,
+}
+
+pub(crate) fn read_linux_compat_mode(app_data_dir: &Path) -> Result<bool, String> {
+    match std::fs::symlink_metadata(app_data_dir) {
+        Ok(meta) if !meta.file_type().is_symlink() && meta.is_dir() => {}
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        _ => return Err("Could not read Linux compatibility mode.".to_string()),
+    }
+    let flag_path = app_data_dir.join(DISABLE_DMABUF_FILENAME);
+    match std::fs::symlink_metadata(&flag_path) {
+        Ok(meta) => Ok(!meta.file_type().is_symlink() && meta.is_file()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+        Err(_) => Err("Could not read Linux compatibility mode.".to_string()),
+    }
+}
+
+pub(crate) fn write_linux_compat_mode(app_data_dir: &Path, enabled: bool) -> Result<bool, String> {
+    const GENERIC_ERR: &str = "Could not update Linux compatibility mode.";
+    if std::fs::symlink_metadata(app_data_dir).is_err() {
+        std::fs::create_dir_all(app_data_dir).map_err(|_| GENERIC_ERR.to_string())?;
+    }
+    let dir_meta =
+        std::fs::symlink_metadata(app_data_dir).map_err(|_| GENERIC_ERR.to_string())?;
+    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
+        return Err(GENERIC_ERR.to_string());
+    }
+
+    let flag_path = app_data_dir.join(DISABLE_DMABUF_FILENAME);
+    if let Ok(meta) = std::fs::symlink_metadata(&flag_path) {
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(GENERIC_ERR.to_string());
+        }
+    }
+
+    if enabled {
+        let suffix = uuid::Uuid::new_v4().simple().to_string();
+        let tmp_path = app_data_dir.join(format!(".{DISABLE_DMABUF_FILENAME}-{suffix}.tmp"));
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts.open(&tmp_path).map_err(|_| GENERIC_ERR.to_string())?;
+        let write_res = (|| -> Result<(), String> {
+            file.write_all(b"1\n").map_err(|_| GENERIC_ERR.to_string())?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                file.set_permissions(std::fs::Permissions::from_mode(0o600))
+                    .map_err(|_| GENERIC_ERR.to_string())?;
+            }
+            file.sync_all().map_err(|_| GENERIC_ERR.to_string())?;
+            Ok(())
+        })();
+        drop(file);
+        if let Err(err) = write_res {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(err);
+        }
+        if std::fs::rename(&tmp_path, &flag_path).is_err() {
+            let _ = std::fs::remove_file(&tmp_path);
+            return Err(GENERIC_ERR.to_string());
+        }
+        Ok(true)
+    } else {
+        match std::fs::symlink_metadata(&flag_path) {
+            Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() => {
+                std::fs::remove_file(&flag_path).map_err(|_| GENERIC_ERR.to_string())?;
+                Ok(false)
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
+            _ => Err(GENERIC_ERR.to_string()),
+        }
+    }
+}
+
+pub(crate) fn clamp_app_zoom(factor: f64) -> Result<f64, String> {
+    if !factor.is_finite() {
+        return Err("Zoom factor must be a finite number.".to_string());
+    }
+    Ok(factor.clamp(0.80, 1.50))
+}
+
+fn is_executable_regular_file(candidate: &Path) -> bool {
+    if std::fs::symlink_metadata(candidate).is_err() {
+        return false;
+    }
+    let Ok(resolved) = std::fs::canonicalize(candidate) else {
+        return false;
+    };
+    let Ok(meta) = std::fs::metadata(&resolved) else {
+        return false;
+    };
+    if !meta.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        (meta.permissions().mode() & 0o111) != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+pub(crate) fn detect_dictation_in_path(path_env: Option<&std::ffi::OsStr>) -> DictationStatusDto {
+    let mut safe_dirs: Vec<PathBuf> = Vec::new();
+    if let Some(raw) = path_env {
+        for dir in std::env::split_paths(raw).take(MAX_DICTATION_PATH_DIRS) {
+            if dir.as_os_str().is_empty()
+                || !dir.is_absolute()
+                || dir
+                    .components()
+                    .any(|comp| matches!(comp, std::path::Component::ParentDir))
+            {
+                continue;
+            }
+            safe_dirs.push(dir);
+        }
+    }
+
+    let mut detected_tool: Option<&'static str> = None;
+    'outer: for &tool in DICTATION_CANDIDATES {
+        for dir in &safe_dirs {
+            let candidate = dir.join(tool);
+            if is_executable_regular_file(&candidate) {
+                detected_tool = Some(tool);
+                break 'outer;
+            }
+        }
+    }
+
+    DictationStatusDto {
+        detected_tool,
+        candidates_checked: DICTATION_CANDIDATES.to_vec(),
+    }
+}
+
+#[tauri::command]
+pub(crate) fn get_linux_compat_mode(
+    app: tauri::AppHandle,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<bool, String> {
+    app_lock.require_unlocked()?;
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "Could not resolve app data directory.".to_string())?;
+    read_linux_compat_mode(&app_data_dir)
+}
+
+#[tauri::command]
+pub(crate) fn set_linux_compat_mode(
+    app: tauri::AppHandle,
+    enabled: bool,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<bool, String> {
+    app_lock.require_unlocked()?;
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "Could not resolve app data directory.".to_string())?;
+    write_linux_compat_mode(&app_data_dir, enabled)
+}
+
+#[tauri::command]
+pub(crate) fn set_app_zoom(
+    app: tauri::AppHandle,
+    factor: f64,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<f64, String> {
+    app_lock.require_unlocked()?;
+    let clamped = clamp_app_zoom(factor)?;
+    let main_wv = app
+        .get_webview("main")
+        .ok_or_else(|| "Main window is unavailable.".to_string())?;
+    main_wv
+        .set_zoom(clamped)
+        .map_err(|_| "Could not update window zoom.".to_string())?;
+    Ok(clamped)
+}
+
+#[tauri::command]
+pub(crate) async fn detect_dictation_companion(
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<DictationStatusDto, String> {
+    app_lock.require_unlocked()?;
+    tauri::async_runtime::spawn_blocking(|| {
+        detect_dictation_in_path(std::env::var_os("PATH").as_deref())
+    })
+    .await
+    .map_err(|_| "Could not check dictation tools.".to_string())
+}
+
 #[cfg(test)]
 mod updater_transport_tests {
     use std::net::Ipv4Addr;
@@ -778,6 +986,127 @@ mod updater_transport_tests {
         .expect("valid url");
         let untouched = rewrite_private_origin(&mesh_manifest, &public_asset);
         assert_eq!(untouched.as_str(), public_asset.as_str());
+    }
+
+    #[test]
+    fn linux_compat_mode_atomic_write_delete_and_symlink_rejection() {
+        let dir = std::env::temp_dir().join(format!(
+            "valdorian-compat-mode-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        assert!(!super::read_linux_compat_mode(&dir).expect("read false"));
+        assert!(super::write_linux_compat_mode(&dir, true).expect("enable"));
+        assert!(super::read_linux_compat_mode(&dir).expect("read true"));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(dir.join(super::DISABLE_DMABUF_FILENAME))
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+
+        assert!(!super::write_linux_compat_mode(&dir, false).expect("disable"));
+        assert!(!super::read_linux_compat_mode(&dir).expect("read false again"));
+        // Disabling when already absent is idempotent
+        assert!(!super::write_linux_compat_mode(&dir, false).expect("disable again"));
+
+        #[cfg(unix)]
+        {
+            let target = dir.join("decoy");
+            std::fs::write(&target, b"1").expect("decoy");
+            std::os::unix::fs::symlink(&target, dir.join(super::DISABLE_DMABUF_FILENAME))
+                .expect("symlink");
+            assert!(super::write_linux_compat_mode(&dir, true).is_err());
+            assert!(super::write_linux_compat_mode(&dir, false).is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn clamp_app_zoom_rejects_non_finite_before_clamping() {
+        assert!(super::clamp_app_zoom(f64::NAN).is_err());
+        assert!(super::clamp_app_zoom(f64::INFINITY).is_err());
+        assert!(super::clamp_app_zoom(f64::NEG_INFINITY).is_err());
+        assert_eq!(super::clamp_app_zoom(0.50).expect("min"), 0.80);
+        assert_eq!(super::clamp_app_zoom(1.15).expect("mid"), 1.15);
+        assert_eq!(super::clamp_app_zoom(2.25).expect("max"), 1.50);
+    }
+
+    #[test]
+    fn detect_dictation_filters_relative_parent_non_exec_and_caps_64_dirs() {
+        let root = std::env::temp_dir().join(format!(
+            "valdorian-dictation-path-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let bin_valid = root.join("bin_valid");
+        let bin_nonexec = root.join("bin_nonexec");
+        let bin_late = root.join("bin_late");
+        std::fs::create_dir_all(&bin_valid).expect("mkdir valid");
+        std::fs::create_dir_all(&bin_nonexec).expect("mkdir nonexec");
+        std::fs::create_dir_all(&bin_late).expect("mkdir late");
+
+        // Non-executable file is ignored on Unix
+        let nonexec_file = bin_nonexec.join("superwhisper");
+        std::fs::write(&nonexec_file, b"#!/bin/sh\n").expect("write nonexec");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&nonexec_file, std::fs::Permissions::from_mode(0o644))
+                .expect("chmod 644");
+        }
+
+        // Valid executable in bin_valid
+        let exec_vox = bin_valid.join("voxtype");
+        std::fs::write(&exec_vox, b"#!/bin/sh\n").expect("write voxtype");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exec_vox, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod 755");
+        }
+
+        // Executable placed after 64 entries must not be scanned
+        let exec_late = bin_late.join("superwhisper");
+        std::fs::write(&exec_late, b"#!/bin/sh\n").expect("write late");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&exec_late, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod 755");
+        }
+
+        // Relative and ParentDir entries are skipped; non-exec is skipped; valid exec is detected
+        let parent_dir_path = root.join("sub").join("..").join("bin_late");
+        let joined = std::env::join_paths([
+            std::path::PathBuf::from(""),
+            std::path::PathBuf::from("relative/bin"),
+            parent_dir_path,
+            bin_nonexec.clone(),
+            bin_valid.clone(),
+        ])
+        .expect("join paths");
+        let status = super::detect_dictation_in_path(Some(joined.as_os_str()));
+        assert_eq!(status.candidates_checked, vec!["superwhisper", "voxtype"]);
+        #[cfg(unix)]
+        assert_eq!(status.detected_tool, Some("voxtype"));
+
+        // Cap at 64 PATH entries: entry #65 (bin_late) is ignored
+        let mut many_dirs: Vec<std::path::PathBuf> = (0..64)
+            .map(|i| root.join(format!("empty-{i}")))
+            .collect();
+        many_dirs.push(bin_late.clone());
+        let capped_path = std::env::join_paths(many_dirs).expect("join many");
+        let capped_status = super::detect_dictation_in_path(Some(capped_path.as_os_str()));
+        assert_eq!(capped_status.detected_tool, None);
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

@@ -55,18 +55,23 @@ import {
   type DateStyle,
 } from "./dates";
 import {
+  DURATION_PRESETS,
   WEEKDAYS,
   addDays,
   buildPlanTodayPrompt,
+  collectDaysWithItems,
   filterCalendarItems,
   formatCalendarMasthead,
   formatDayInspectorHeading,
+  formatDurationLabel,
   formatHourLabel,
   hourOf,
   isoDate,
   itemKey,
+  layoutTimedDayBlocks,
   monthGridDays,
   parseCardDragId,
+  parseDurationSelectValue,
   parseIsoDate,
   selectOverdueCards,
   selectUnscheduledCards,
@@ -76,6 +81,7 @@ import {
   type CalendarItem,
   type CalendarLayerFilter,
   type CalendarView,
+  type TimedDayBlockLayout,
 } from "./calendar/calendarModel";
 
 const HOUR_ROW_PX = 56;
@@ -144,6 +150,7 @@ export function Calendar() {
   const [kind, setKind] = useState<CalendarEventKind>("note");
   const [text, setText] = useState("");
   const [at, setAt] = useState("");
+  const [durationMinutes, setDurationMinutes] = useState<number | null>(null);
   const [focusQuickAddTick, setFocusQuickAddTick] = useState(0);
   const quickAddInputRef = useRef<HTMLInputElement>(null);
 
@@ -151,6 +158,7 @@ export function Calendar() {
   const [editingEventId, setEditingEventId] = useState<number | null>(null);
   const [editText, setEditText] = useState("");
   const [editAt, setEditAt] = useState("");
+  const [editDuration, setEditDuration] = useState<number | null>(null);
 
   // Diablo sync & unified confirm dialog
   const [datePrompt, setDatePrompt] = useState(() => readDiabloDatePrompt(localStorage));
@@ -226,6 +234,7 @@ export function Calendar() {
     setEditingEventId(null);
     setEditText("");
     setEditAt("");
+    setEditDuration(null);
   }, []);
 
   useDismissLayer(
@@ -340,10 +349,17 @@ export function Calendar() {
             ? at.trim()
             : null;
       const targetTitle = quickAddHasNl ? parsedQuickAdd.title : body;
-      const updated = await desk.addCalendarEvent(targetDay, kind, targetTitle, targetTime);
+      const updated = await desk.addCalendarEvent(
+        targetDay,
+        kind,
+        targetTitle,
+        targetTime,
+        durationMinutes,
+      );
       setEvents(updated);
       setText("");
       setAt("");
+      setDurationMinutes(null);
       if (targetDay !== selected) {
         selectDay(targetDay, { openInspector: true });
         pushToast(
@@ -362,6 +378,7 @@ export function Calendar() {
     setEditingEventId(event.id);
     setEditText(event.text);
     setEditAt(event.at_time ?? "");
+    setEditDuration(event.duration_minutes ?? null);
     setError(null);
   }
 
@@ -373,7 +390,7 @@ export function Calendar() {
     setError(null);
     try {
       const nextAt = editAt.trim().length > 0 ? editAt.trim() : null;
-      const updated = await desk.updateCalendarEvent(id, trimmed, nextAt);
+      const updated = await desk.updateCalendarEvent(id, trimmed, nextAt, editDuration);
       setEvents(updated);
       cancelEdit();
     } catch (err: unknown) {
@@ -572,6 +589,7 @@ export function Calendar() {
 
   const selectedDayItems = sortDayItems(filterCalendarItems(events, cards, selected, layer));
   const todayItems = sortDayItems(filterCalendarItems(events, cards, today, "all"));
+  const daysWithItems = useMemo(() => collectDaysWithItems(events, cards), [events, cards]);
   const overdueCards = selectOverdueCards(cards, today);
   const allUnscheduledCards = selectUnscheduledCards(allBoardCards, "all");
   const unscheduledCards = selectUnscheduledCards(allBoardCards, trayBoardFilter);
@@ -691,6 +709,7 @@ export function Calendar() {
     }
 
     const { event: entry } = item;
+    const durationText = formatDurationLabel(entry.duration_minutes);
     return (
       <DeskContextMenuWrapper key={itemKey(item)} actions={calendarItemContextActions(item)}>
         <button
@@ -707,8 +726,125 @@ export function Calendar() {
             </span>
           ) : null}
           <span className="min-w-0 flex-1 truncate">{entry.text}</span>
+          {durationText ? (
+            <span className="shrink-0 font-mono text-[9px] opacity-70">{durationText}</span>
+          ) : null}
         </button>
       </DeskContextMenuWrapper>
+    );
+  }
+
+  function renderTimedBlock(block: TimedDayBlockLayout, day: string) {
+    const { item } = block;
+    const dropHour = Math.max(0, Math.min(23, Math.floor(block.startMin / 60)));
+    const blockStyle = {
+      top: `${block.topPx}px`,
+      height: `${block.heightPx}px`,
+      left: `calc(${block.leftPct}% + 2px)`,
+      width: `calc(${block.widthPct}% - 4px)`,
+    };
+
+    if (item.kind === "card") {
+      const { card } = item;
+      return (
+        <div
+          key={itemKey(item)}
+          style={blockStyle}
+          className="pointer-events-auto absolute"
+          onDragOver={(event) => {
+            if (event.dataTransfer.types.includes("text/plain")) {
+              event.preventDefault();
+            }
+          }}
+          onDrop={(event) => handleCardDrop(event, day, dropHour)}
+        >
+          <DeskContextMenuWrapper actions={calendarItemContextActions(item)}>
+            <button
+              type="button"
+              draggable
+              className={`flex h-full w-full min-w-0 flex-col items-start justify-start overflow-hidden rounded border border-primary/40 bg-primary/15 px-1.5 py-1 text-left text-[11px] leading-tight text-foreground shadow-xs transition-colors hover:border-primary/70 hover:bg-primary/20 ${
+                card.completed_at ? "opacity-55 line-through" : ""
+              }`}
+              onClick={(event) => {
+                event.stopPropagation();
+                void navigate(`/boards?board=${card.board_id}&card=${card.id}`);
+              }}
+              onDragStart={(event) => {
+                event.stopPropagation();
+                event.dataTransfer.setData("text/plain", `card:${card.id}`);
+                event.dataTransfer.effectAllowed = "move";
+              }}
+            >
+              <span className="flex w-full min-w-0 items-center gap-1">
+                {card.priority !== null ? (
+                  <span
+                    className={`shrink-0 font-mono text-[10px] font-semibold ${
+                      card.priority <= 9 ? "text-[var(--desk-warn)]" : "text-primary"
+                    }`}
+                  >
+                    #{card.priority}
+                  </span>
+                ) : null}
+                {card.at_time ? (
+                  <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                    {formatStoredTime(card.at_time, military)}
+                  </span>
+                ) : null}
+                <span className="min-w-0 flex-1 truncate font-medium">{card.title}</span>
+              </span>
+            </button>
+          </DeskContextMenuWrapper>
+        </div>
+      );
+    }
+
+    const { event: entry } = item;
+    const durationText = formatDurationLabel(entry.duration_minutes);
+    const tall = block.heightPx >= 42;
+    return (
+      <div
+        key={itemKey(item)}
+        style={blockStyle}
+        className="pointer-events-auto absolute"
+        onDragOver={(event) => {
+          if (event.dataTransfer.types.includes("text/plain")) {
+            event.preventDefault();
+          }
+        }}
+        onDrop={(event) => handleCardDrop(event, day, dropHour)}
+      >
+        <DeskContextMenuWrapper actions={calendarItemContextActions(item)}>
+          <button
+            type="button"
+            className={`flex h-full w-full min-w-0 flex-col items-start justify-start overflow-hidden rounded border px-1.5 py-1 text-left text-[11px] leading-tight shadow-xs transition-colors ${
+              entry.kind === "task"
+                ? "border-primary/30 bg-accent/95 text-accent-foreground hover:bg-accent"
+                : "border-border bg-muted/95 text-foreground hover:bg-muted"
+            }`}
+            onClick={(e) => {
+              e.stopPropagation();
+              selectDay(entry.day, { openInspector: true });
+            }}
+          >
+            <span className="flex w-full min-w-0 items-center gap-1">
+              {entry.at_time ? (
+                <span className="shrink-0 font-mono text-[10px] opacity-80">
+                  {formatStoredTime(entry.at_time, military)}
+                </span>
+              ) : null}
+              {!tall ? <span className="min-w-0 flex-1 truncate font-medium">{entry.text}</span> : null}
+              {durationText ? (
+                <span className="ml-auto shrink-0 rounded bg-background/60 px-1 font-mono text-[9px] text-muted-foreground">
+                  {durationText}
+                </span>
+              ) : null}
+            </span>
+            {tall ? (
+              <span className="mt-0.5 line-clamp-3 w-full break-words font-medium">{entry.text}</span>
+            ) : null}
+          </button>
+        </DeskContextMenuWrapper>
+      </div>
     );
   }
 
@@ -1282,66 +1418,78 @@ export function Calendar() {
                       gridTemplateColumns: `56px repeat(${timelineDays.length}, minmax(0, 1fr))`,
                     }}
                   >
-                    {HOURS.map((hour) => (
-                      <div key={hour} className="contents">
+                    {/* Left Hour Gutter Column */}
+                    <div
+                      className="relative border-r border-border/60"
+                      style={{ height: `${24 * HOUR_ROW_PX}px` }}
+                    >
+                      {HOURS.map((hour) => (
                         <div
-                          className="border-b border-r border-border/60 pr-2 pt-1 text-right font-mono text-[10px] text-muted-foreground"
-                          style={{ minHeight: `${HOUR_ROW_PX}px` }}
+                          key={`gutter-${hour}`}
+                          className="border-b border-border/60 pr-2 pt-1 text-right font-mono text-[10px] text-muted-foreground"
+                          style={{ height: `${HOUR_ROW_PX}px` }}
                         >
                           {formatHourLabel(hour, military)}
                         </div>
-                        {timelineDays.map((date) => {
-                          const day = isoDate(date);
-                          const isToday = day === today;
-                          const showNowLine =
-                            isToday && Math.floor(currentMinuteOfDay / 60) === hour;
-                          const minuteOffsetPct = ((currentMinuteOfDay % 60) / 60) * 100;
-                          const slotItems = sortDayItems(
-                            filterCalendarItems(events, cards, day, layer).filter((item) =>
-                              item.kind === "event"
-                                ? hourOf(item.event.at_time) === hour
-                                : hourOf(item.card.at_time) === hour,
-                            ),
-                          );
-                          return (
+                      ))}
+                    </div>
+
+                    {/* Per-Day Columns with Proportional Timed-Block Overlay */}
+                    {timelineDays.map((date) => {
+                      const day = isoDate(date);
+                      const isToday = day === today;
+                      const nowTopPx = (currentMinuteOfDay / 60) * HOUR_ROW_PX;
+                      const dayItems = filterCalendarItems(events, cards, day, layer);
+                      const timedBlocks = layoutTimedDayBlocks(dayItems, HOUR_ROW_PX);
+                      return (
+                        <div
+                          key={`col-${day}`}
+                          className={`relative min-w-0 overflow-hidden border-r border-border/60 ${
+                            day === selected ? "bg-accent/15" : ""
+                          }`}
+                          style={{ height: `${24 * HOUR_ROW_PX}px` }}
+                        >
+                          {/* Background 24 clickable/droppable hour slots */}
+                          {HOURS.map((hour) => (
                             <div
                               key={`${day}-${hour}`}
-                              style={{ minHeight: `${HOUR_ROW_PX}px` }}
+                              style={{ height: `${HOUR_ROW_PX}px` }}
                               onDragOver={(event) => {
                                 if (event.dataTransfer.types.includes("text/plain")) {
                                   event.preventDefault();
                                 }
                               }}
                               onDrop={(event) => handleCardDrop(event, day, hour)}
-                              className={`relative flex min-w-0 flex-col gap-0.5 border-b border-r border-border/60 p-1 ${
-                                day === selected ? "bg-accent/15" : ""
-                              }`}
+                              className="relative border-b border-border/60"
                             >
-                              {/* Background click target for empty hour slot (no nested interactive elements) */}
                               <button
                                 type="button"
                                 aria-label={`Add entry on ${formatStoredDate(day, dateStyle)} at ${formatHourLabel(hour, military)}`}
                                 className="absolute inset-0 z-0 cursor-pointer hover:bg-accent/25"
                                 onClick={() => handleHourSlotClick(day, hour)}
                               />
-                              {showNowLine ? (
-                                <div
-                                  className="pointer-events-none absolute inset-x-0 z-20 flex items-center"
-                                  style={{ top: `${minuteOffsetPct}%` }}
-                                  aria-hidden="true"
-                                >
-                                  <span className="-ml-1 h-2 w-2 rounded-full bg-destructive" />
-                                  <span className="h-[1.5px] flex-1 bg-destructive" />
-                                </div>
-                              ) : null}
-                              <div className="relative z-10 flex min-w-0 flex-col gap-0.5">
-                                {slotItems.map((item) => renderPill(item))}
-                              </div>
                             </div>
-                          );
-                        })}
-                      </div>
-                    ))}
+                          ))}
+
+                          {/* Proportional Timed-Block Overlay */}
+                          <div className="pointer-events-none absolute inset-0 z-10">
+                            {timedBlocks.map((block) => renderTimedBlock(block, day))}
+                          </div>
+
+                          {/* Current-Time Hairline */}
+                          {isToday ? (
+                            <div
+                              className="pointer-events-none absolute inset-x-0 z-20 flex items-center"
+                              style={{ top: `${nowTopPx}px` }}
+                              aria-hidden="true"
+                            >
+                              <span className="-ml-1 h-2 w-2 rounded-full bg-destructive" />
+                              <span className="h-[1.5px] flex-1 bg-destructive" />
+                            </div>
+                          ) : null}
+                        </div>
+                      );
+                    })}
                   </div>
                 </div>
               </div>
@@ -1450,11 +1598,12 @@ export function Calendar() {
                   const inMiniMonth = date.getMonth() === miniMonthCursor.getMonth();
                   const isToday = day === today;
                   const isSelected = day === selected;
+                  const hasItems = daysWithItems.has(day);
                   return (
                     <button
                       key={`mini-${day}`}
                       type="button"
-                      aria-label={`Jump to ${formatStoredDate(day, dateStyle)}`}
+                      aria-label={`Jump to ${formatStoredDate(day, dateStyle)}${hasItems ? " (has scheduled items)" : ""}`}
                       aria-current={isSelected ? "date" : undefined}
                       onClick={() => {
                         selectDay(day, { openInspector: true });
@@ -1462,17 +1611,27 @@ export function Calendar() {
                           setMiniMonthCursor(new Date(date.getFullYear(), date.getMonth(), 1));
                         }
                       }}
-                      className={`h-6 rounded text-[10px] transition-colors ${
+                      className={`flex h-7 flex-col items-center justify-center rounded text-[10px] leading-none transition-colors ${
                         isSelected
                           ? "bg-primary font-semibold text-primary-foreground"
                           : isToday
-                            ? "border border-primary/60 font-semibold text-primary hover:bg-accent"
+                            ? "border border-primary/70 font-semibold text-primary hover:bg-accent"
                             : inMiniMonth
                               ? "text-foreground hover:bg-accent"
                               : "text-muted-foreground/50 hover:bg-accent/60"
                       }`}
                     >
-                      {date.getDate()}
+                      <span>{date.getDate()}</span>
+                      <span
+                        aria-hidden="true"
+                        className={`mt-0.5 h-1.5 w-1.5 rounded-full ${
+                          hasItems
+                            ? isSelected
+                              ? "bg-primary-foreground"
+                              : "bg-primary"
+                            : "bg-transparent"
+                        }`}
+                      />
                     </button>
                   );
                 })}
@@ -1536,7 +1695,7 @@ export function Calendar() {
                   ))}
                 </div>
 
-                <div className="flex items-center gap-1.5">
+                <div className="flex flex-wrap items-center gap-1.5">
                   <div className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5">
                     <Clock size={11} className="text-muted-foreground" aria-hidden="true" />
                     <input
@@ -1547,6 +1706,23 @@ export function Calendar() {
                       className="bg-transparent text-[11px] text-foreground outline-none"
                     />
                   </div>
+                  <select
+                    aria-label="Entry duration"
+                    value={durationMinutes === null ? "" : String(durationMinutes)}
+                    onChange={(event) =>
+                      setDurationMinutes(parseDurationSelectValue(event.currentTarget.value))
+                    }
+                    className="rounded border border-border bg-background px-1.5 py-0.5 text-[11px] text-foreground outline-none focus:border-primary"
+                  >
+                    {DURATION_PRESETS.map((preset) => (
+                      <option
+                        key={preset.label}
+                        value={preset.minutes === null ? "" : String(preset.minutes)}
+                      >
+                        {preset.minutes === null ? "Duration: None" : preset.label}
+                      </option>
+                    ))}
+                  </select>
                   <button
                     type="submit"
                     disabled={text.trim().length === 0}
@@ -1651,8 +1827,8 @@ export function Calendar() {
                               aria-label={`Edit text for ${entry.text}`}
                               className="w-full rounded border border-border bg-card px-2 py-1 text-xs text-foreground outline-none focus:border-primary"
                             />
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex items-center gap-1">
+                            <div className="flex flex-wrap items-center justify-between gap-2">
+                              <div className="flex flex-wrap items-center gap-1">
                                 <input
                                   type="time"
                                   value={editAt}
@@ -1660,6 +1836,31 @@ export function Calendar() {
                                   aria-label={`Edit time for ${entry.text}`}
                                   className="rounded border border-border bg-card px-1.5 py-0.5 text-[11px] text-foreground"
                                 />
+                                <select
+                                  aria-label={`Edit duration for ${entry.text}`}
+                                  value={editDuration === null ? "" : String(editDuration)}
+                                  onChange={(event) =>
+                                    setEditDuration(
+                                      parseDurationSelectValue(event.currentTarget.value),
+                                    )
+                                  }
+                                  className="rounded border border-border bg-card px-1.5 py-0.5 text-[11px] text-foreground"
+                                >
+                                  {DURATION_PRESETS.map((preset) => (
+                                    <option
+                                      key={preset.label}
+                                      value={preset.minutes === null ? "" : String(preset.minutes)}
+                                    >
+                                      {preset.minutes === null ? "Duration: None" : preset.label}
+                                    </option>
+                                  ))}
+                                  {editDuration !== null &&
+                                  !DURATION_PRESETS.some((p) => p.minutes === editDuration) ? (
+                                    <option value={String(editDuration)}>
+                                      {formatDurationLabel(editDuration) ?? `${editDuration}m`}
+                                    </option>
+                                  ) : null}
+                                </select>
                                 {editAt.length > 0 ? (
                                   <button
                                     type="button"
@@ -1705,6 +1906,11 @@ export function Calendar() {
                                 {entry.at_time ? (
                                   <span className="font-mono text-muted-foreground">
                                     {formatStoredTime(entry.at_time, military)}
+                                  </span>
+                                ) : null}
+                                {formatDurationLabel(entry.duration_minutes) ? (
+                                  <span className="rounded bg-muted px-1 py-0.5 font-mono text-[10px] text-muted-foreground">
+                                    {formatDurationLabel(entry.duration_minutes)}
                                   </span>
                                 ) : null}
                               </div>

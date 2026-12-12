@@ -167,7 +167,7 @@ fn build_catalog() -> Vec<ToolSpec> {
         ),
         spec(
             "list_calendar_events",
-            "Lists calendar notes and tasks.",
+            "Lists calendar notes and tasks (including optional HH:MM start time and duration_minutes).",
             ToolClass::Read,
             &[],
             &[],
@@ -283,7 +283,7 @@ fn build_catalog() -> Vec<ToolSpec> {
         ),
         spec(
             "move_board_card",
-            "Moves a card to a column and an optional slot.",
+            "Moves a card to a column and an optional open-card slot while preserving all co-assignees.",
             ToolClass::Write,
             &[
                 ("id", schema_int("Card id.")),
@@ -297,7 +297,7 @@ fn build_catalog() -> Vec<ToolSpec> {
         ),
         spec(
             "move_board_card_to_board",
-            "Transfers an active card to a column on another board at position 0.",
+            "Transfers an active card to a destination column on another board at position 0, shifting target cards down and preserving co-assignees and card history.",
             ToolClass::Write,
             &[
                 ("card_id", schema_int("Card id.")),
@@ -308,7 +308,7 @@ fn build_catalog() -> Vec<ToolSpec> {
         ),
         spec(
             "place_board_card",
-            "Moves a card and sets its primary assignee slug together. Null assignee clears it.",
+            "Moves a card and replaces its assignee with one primary assignee slug (null clears assignees). Use move_board_card or set_board_card_assignees to preserve multiple co-assignees.",
             ToolClass::Write,
             &[
                 ("id", schema_int("Card id.")),
@@ -389,20 +389,20 @@ fn build_catalog() -> Vec<ToolSpec> {
         ),
         spec(
             "set_board_card_assignees",
-            "Replaces a card's co-assignee list with up to 5 normalized assignee slugs.",
+            "Replaces a card's co-assignee list with up to 5 normalized assignee slugs (registered Hermes agents or custom people/roles) and mirrors the primary assignee.",
             ToolClass::Write,
             &[
                 ("id", schema_int("Card id.")),
                 (
                     "assignees",
-                    json!({"type": "array", "items": {"type": "string"}, "description": "Up to 5 assignee slugs."}),
+                    json!({"type": "array", "items": {"type": "string"}, "description": "Up to 5 normalized assignee slugs."}),
                 ),
             ],
             &["id", "assignees"],
         ),
         spec(
             "add_board_card_assignee",
-            "Idempotently adds one normalized assignee slug to a card (up to 5).",
+            "Idempotently adds one normalized assignee slug to a card's co-assignees (up to 5 total).",
             ToolClass::Write,
             &[
                 ("id", schema_int("Card id.")),
@@ -412,7 +412,7 @@ fn build_catalog() -> Vec<ToolSpec> {
         ),
         spec(
             "remove_board_card_assignee",
-            "Idempotently removes one normalized assignee slug from a card.",
+            "Idempotently removes one normalized assignee slug from a card's co-assignees.",
             ToolClass::Write,
             &[
                 ("id", schema_int("Card id.")),
@@ -422,7 +422,7 @@ fn build_catalog() -> Vec<ToolSpec> {
         ),
         spec(
             "upsert_mirrored_card",
-            "Idempotently creates or updates one externally mirrored card keyed by (board_id, external_source, external_key) with agent pulse telemetry.",
+            "Idempotently creates or updates one externally mirrored card keyed by (board_id, external_source, external_key), with optional co-assignees, priority, and agent pulse telemetry.",
             ToolClass::Write,
             &[
                 ("board_id", schema_int("Target board id.")),
@@ -443,7 +443,7 @@ fn build_catalog() -> Vec<ToolSpec> {
         ),
         spec(
             "sync_kanban_snapshot",
-            "Reconciles up to 50 externally mirrored tasks onto a board in one atomic transaction, optionally archiving missing tasks.",
+            "Reconciles up to 50 externally mirrored tasks onto a board in one atomic transaction, preserving mirrored card IDs by external_key and optionally archiving missing tasks.",
             ToolClass::Write,
             &[
                 ("board_id", schema_int("Target board id.")),
@@ -539,24 +539,32 @@ fn build_catalog() -> Vec<ToolSpec> {
         ),
         spec(
             "add_calendar_event",
-            "Adds a calendar note or task.",
+            "Adds a calendar note or task on a YYYY-MM-DD day with optional HH:MM start time and optional duration in minutes (1..=1440).",
             ToolClass::Write,
             &[
                 ("day", schema_str("YYYY-MM-DD.")),
                 ("kind", schema_str("note or task.")),
                 ("text", schema_str("Entry text.")),
-                ("at", schema_opt_str("HH:MM, or null.")),
+                ("at", schema_opt_str("Optional HH:MM start time, or null.")),
+                (
+                    "duration_minutes",
+                    schema_opt_int("Optional duration in minutes (1..=1440), or null."),
+                ),
             ],
             &["day", "kind", "text"],
         ),
         spec(
             "update_calendar_event",
-            "Updates a calendar note or task.",
+            "Updates a calendar note or task's text, optional HH:MM start time, and optional duration in minutes (1..=1440; null clears).",
             ToolClass::Write,
             &[
                 ("id", schema_int("Event id.")),
                 ("text", schema_str("Entry text.")),
-                ("at", schema_opt_str("HH:MM, or null.")),
+                ("at", schema_opt_str("Optional HH:MM start time, or null to clear.")),
+                (
+                    "duration_minutes",
+                    schema_opt_int("Optional duration in minutes (1..=1440), or null to clear."),
+                ),
             ],
             &["id", "text"],
         ),
@@ -676,7 +684,7 @@ fn build_catalog() -> Vec<ToolSpec> {
         ),
         spec(
             "list_focus_lines",
-            "Lists Focus sheet lines in order.",
+            "Lists Focus sheet lines in position order.",
             ToolClass::Read,
             &[],
             &[],
@@ -714,6 +722,20 @@ fn build_catalog() -> Vec<ToolSpec> {
                 ("done", schema_bool("True to mark done.")),
             ],
             &["id", "done"],
+        ),
+        spec(
+            "reorder_focus_lines",
+            "Reorders Focus sheet lines to match an explicit ordered list of unique line IDs (up to 512).",
+            ToolClass::Write,
+            &[(
+                "ordered_ids",
+                json!({
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "description": "Ordered unique Focus line IDs (up to 512)."
+                }),
+            )],
+            &["ordered_ids"],
         ),
         spec(
             "save_focus_sitting",
@@ -1126,35 +1148,53 @@ pub(crate) fn perform(store: &Store, name: &str, args: &Value) -> Result<WriteDo
             finish_mutation(store, name, args, "boards", "board_card", card.id, &card)
         }
         "add_calendar_event" => {
-            let event = store.add_calendar_event(
+            let event = store.add_calendar_event_with_duration(
                 req_str(args, "day")?,
                 req_str(args, "kind")?,
                 req_str(args, "text")?,
                 opt_str(args, "at")?,
+                opt_i64(args, "duration_minutes")?,
             )?;
-            finish_mutation(
+            let summary = json!({
+                "event_id": event.id,
+                "day": event.day,
+                "kind": event.kind,
+                "has_time": event.at_time.is_some(),
+                "duration_minutes": event.duration_minutes,
+            })
+            .to_string();
+            finish_multi_mutation(
                 store,
                 name,
-                args,
+                &summary,
                 "calendar",
                 "calendar_event",
-                event.id,
+                vec![event.id],
                 &event,
             )
         }
         "update_calendar_event" => {
-            let event = store.update_calendar_event(
+            let event = store.update_calendar_event_with_duration(
                 req_i64(args, "id")?,
                 req_str(args, "text")?,
                 opt_str(args, "at")?,
+                opt_i64(args, "duration_minutes")?,
             )?;
-            finish_mutation(
+            let summary = json!({
+                "event_id": event.id,
+                "day": event.day,
+                "kind": event.kind,
+                "has_time": event.at_time.is_some(),
+                "duration_minutes": event.duration_minutes,
+            })
+            .to_string();
+            finish_multi_mutation(
                 store,
                 name,
-                args,
+                &summary,
                 "calendar",
                 "calendar_event",
-                event.id,
+                vec![event.id],
                 &event,
             )
         }
@@ -1235,6 +1275,24 @@ pub(crate) fn perform(store: &Store, name: &str, args: &Value) -> Result<WriteDo
         "set_focus_line_done" => {
             let line = store.set_focus_line_done(req_i64(args, "id")?, req_bool(args, "done")?)?;
             finish_mutation(store, name, args, "focus", "focus_line", line.id, &line)
+        }
+        "reorder_focus_lines" => {
+            let ordered_ids = req_i64_list(args, "ordered_ids")?;
+            let lines = store.reorder_focus_lines(&ordered_ids)?;
+            let summary = json!({
+                "count": ordered_ids.len(),
+            })
+            .to_string();
+            let ids: Vec<i64> = lines.iter().map(|line| line.id).collect();
+            finish_multi_mutation(
+                store,
+                name,
+                &summary,
+                "focus",
+                "focus_line",
+                ids,
+                &lines,
+            )
         }
         "save_focus_sitting" => {
             let sitting = store.save_focus_sitting(req_str(args, "body")?)?;
@@ -1730,6 +1788,19 @@ fn opt_raw_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, String
     }
 }
 
+fn req_i64_list(args: &Value, key: &str) -> Result<Vec<i64>, String> {
+    match object(args)?.get(key) {
+        Some(Value::Array(items)) => items
+            .iter()
+            .map(|item| {
+                item.as_i64()
+                    .ok_or_else(|| format!("{key} entries must be integers."))
+            })
+            .collect(),
+        _ => Err(format!("{key} must be an array of integers.")),
+    }
+}
+
 fn req_str_list(args: &Value, key: &str) -> Result<Vec<String>, String> {
     match object(args)?.get(key) {
         Some(Value::Array(items)) => items
@@ -1963,6 +2034,121 @@ mod phase8_tests {
         assert!(entry
             .args_json
             .contains(&format!("\"target_column_id\":{}", col_b.id)));
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn phase13_calendar_duration_and_reorder_focus_lines_mcp_tools_log_redacted_audits() {
+        let path = std::env::temp_dir().join(format!(
+            "valdorian-mcp-phase13-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&path).expect("open store");
+
+        // Calendar add with duration + fail-closed validation
+        assert!(perform(
+            &store,
+            "add_calendar_event",
+            &json!({
+                "day": "2026-12-12",
+                "kind": "task",
+                "text": "Invalid Duration Event",
+                "at": "09:00",
+                "duration_minutes": 1441
+            }),
+        )
+        .is_err());
+
+        let added = perform(
+            &store,
+            "add_calendar_event",
+            &json!({
+                "day": "2026-12-12",
+                "kind": "task",
+                "text": "PRIVATE_CALENDAR_SECRET_NOTE",
+                "at": "09:30",
+                "duration_minutes": 90
+            }),
+        )
+        .expect("add_calendar_event");
+        assert!(added.change.is_some());
+        let created_ev: serde_json::Value =
+            serde_json::from_str(&added.text).expect("parse created event");
+        let ev_id = created_ev["id"].as_i64().expect("event id");
+        assert_eq!(created_ev["duration_minutes"].as_i64(), Some(90));
+
+        // Update duration and text
+        let updated = perform(
+            &store,
+            "update_calendar_event",
+            &json!({
+                "id": ev_id,
+                "text": "UPDATED_PRIVATE_CALENDAR_BODY",
+                "at": "10:00",
+                "duration_minutes": 120
+            }),
+        )
+        .expect("update_calendar_event");
+        assert!(updated.change.is_some());
+        let updated_ev: serde_json::Value =
+            serde_json::from_str(&updated.text).expect("parse updated event");
+        assert_eq!(updated_ev["duration_minutes"].as_i64(), Some(120));
+
+        // Focus reorder via MCP
+        let f1 = store.add_focus_line("SECRET_FOCUS_LINE_ONE").expect("f1");
+        let f2 = store.add_focus_line("SECRET_FOCUS_LINE_TWO").expect("f2");
+        let f3 = store.add_focus_line("SECRET_FOCUS_LINE_THREE").expect("f3");
+
+        assert!(perform(
+            &store,
+            "reorder_focus_lines",
+            &json!({"ordered_ids": [f1.id, f1.id]}),
+        )
+        .is_err());
+
+        let reordered = perform(
+            &store,
+            "reorder_focus_lines",
+            &json!({"ordered_ids": [f1.id, f3.id, f2.id]}),
+        )
+        .expect("reorder_focus_lines");
+        assert!(reordered.change.is_some());
+        let ordered_ids: Vec<i64> = store
+            .list_focus_lines()
+            .expect("list focus")
+            .into_iter()
+            .map(|l| l.id)
+            .collect();
+        assert_eq!(ordered_ids, vec![f1.id, f3.id, f2.id]);
+
+        // Verify metadata-only redacted audits (zero raw prose)
+        let audits = store
+            .append_mcp_audit("test_probe", "{}", "ok")
+            .expect("audits");
+        let add_audit = audits
+            .iter()
+            .find(|e| e.tool_name == "add_calendar_event")
+            .expect("add_calendar_event audit");
+        assert!(!add_audit.args_json.contains("PRIVATE_CALENDAR_SECRET_NOTE"));
+        assert!(add_audit.args_json.contains(&format!("\"event_id\":{ev_id}")));
+        assert!(add_audit.args_json.contains("\"duration_minutes\":90"));
+        assert!(add_audit.args_json.contains("\"has_time\":true"));
+
+        let upd_audit = audits
+            .iter()
+            .find(|e| e.tool_name == "update_calendar_event")
+            .expect("update_calendar_event audit");
+        assert!(!upd_audit.args_json.contains("UPDATED_PRIVATE_CALENDAR_BODY"));
+        assert!(upd_audit.args_json.contains(&format!("\"event_id\":{ev_id}")));
+        assert!(upd_audit.args_json.contains("\"duration_minutes\":120"));
+
+        let reorder_audit = audits
+            .iter()
+            .find(|e| e.tool_name == "reorder_focus_lines")
+            .expect("reorder_focus_lines audit");
+        assert!(!reorder_audit.args_json.contains("SECRET_FOCUS_LINE"));
+        assert_eq!(reorder_audit.args_json, "{\"count\":3}");
 
         let _ = std::fs::remove_file(&path);
     }

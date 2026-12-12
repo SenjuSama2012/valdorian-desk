@@ -1,4 +1,15 @@
-import { Clock, Compass, GraduationCap, History, Link2, ListTree } from "lucide-react";
+import { useRef, useState } from "react";
+import {
+  ArrowDown,
+  ArrowUp,
+  Clock,
+  Compass,
+  GraduationCap,
+  GripVertical,
+  History,
+  Link2,
+  ListTree,
+} from "lucide-react";
 import type { BoardRecord, VaultSearchHit } from "@/desk";
 import { FactionCorners } from "@/faction/FactionSeam";
 import type { PaintId } from "@/look";
@@ -28,6 +39,7 @@ export type LyceumInspectorRailProps = {
   onToggleTeachBackVeil: (veiled: boolean) => void;
   onChangeRightTab: (tab: RightTab) => void;
   onScrollToLine: (line: number) => void;
+  onReorderHeading?: (fromIndex: number, toIndex: number) => void;
   onOpenDocument: (ref: DocRef) => void;
   onLinkUnlinkedMention: (hit: BacklinkHit) => void;
   onSaveManualCheckpoint: () => void;
@@ -50,6 +62,7 @@ export function LyceumInspectorRail({
   onToggleTeachBackVeil,
   onChangeRightTab,
   onScrollToLine,
+  onReorderHeading,
   onOpenDocument,
   onLinkUnlinkedMention,
   onSaveManualCheckpoint,
@@ -57,6 +70,12 @@ export function LyceumInspectorRail({
   onCreateTemplateNote,
   onAppendToActiveNote,
 }: LyceumInspectorRailProps) {
+  const [draggingHeadingIdx, setDraggingHeadingIdx] = useState<number | null>(null);
+  const [dragOverHeadingIdx, setDragOverHeadingIdx] = useState<number | null>(null);
+  const didDragHeadingRef = useRef(false);
+  const canReorderHeadings = Boolean(
+    activeBuffer && !activeBuffer.readOnly && onReorderHeading && activeHeadings.length > 1,
+  );
   return (
     <aside
       className={`flex w-72 max-w-[88vw] shrink-0 flex-col border-l border-border bg-card ${
@@ -114,18 +133,112 @@ export function LyceumInspectorRail({
             <p className="text-muted-foreground">No headings yet (#, ##, ###).</p>
           ) : (
             <ul className="space-y-1">
-              {activeHeadings.map((h) => (
-                <li key={`${h.line}-${h.slug}`}>
-                  <button
-                    type="button"
-                    style={{ paddingLeft: `${(h.level - 1) * 10 + 4}px` }}
-                    onClick={() => onScrollToLine(h.line)}
-                    className="w-full truncate rounded py-1 pr-1 text-left text-xs hover:bg-accent/50"
+              {activeHeadings.map((h, index) => {
+                const isDragOver =
+                  dragOverHeadingIdx === index && draggingHeadingIdx !== index;
+                return (
+                  <li
+                    key={`${h.line}-${h.slug}-${index}`}
+                    draggable={canReorderHeadings}
+                    onDragStart={(event) => {
+                      if (!canReorderHeadings) return;
+                      didDragHeadingRef.current = true;
+                      setDraggingHeadingIdx(index);
+                      event.dataTransfer.effectAllowed = "move";
+                      event.dataTransfer.setData("text/plain", String(index));
+                    }}
+                    onDragOver={(event) => {
+                      if (!canReorderHeadings) return;
+                      event.preventDefault();
+                      event.dataTransfer.dropEffect = "move";
+                      if (dragOverHeadingIdx !== index) {
+                        setDragOverHeadingIdx(index);
+                      }
+                    }}
+                    onDragLeave={() => {
+                      if (dragOverHeadingIdx === index) {
+                        setDragOverHeadingIdx(null);
+                      }
+                    }}
+                    onDrop={(event) => {
+                      if (!canReorderHeadings || !onReorderHeading) return;
+                      event.preventDefault();
+                      const raw = event.dataTransfer.getData("text/plain");
+                      const parsed = Number.parseInt(raw, 10);
+                      const fromIndex =
+                        draggingHeadingIdx !== null
+                          ? draggingHeadingIdx
+                          : Number.isInteger(parsed)
+                            ? parsed
+                            : -1;
+                      if (fromIndex >= 0 && fromIndex !== index) {
+                        onReorderHeading(fromIndex, index);
+                      }
+                      setDraggingHeadingIdx(null);
+                      setDragOverHeadingIdx(null);
+                      window.setTimeout(() => {
+                        didDragHeadingRef.current = false;
+                      }, 0);
+                    }}
+                    onDragEnd={() => {
+                      setDraggingHeadingIdx(null);
+                      setDragOverHeadingIdx(null);
+                      window.setTimeout(() => {
+                        didDragHeadingRef.current = false;
+                      }, 0);
+                    }}
+                    className={`group flex items-center gap-0.5 rounded transition-colors ${
+                      isDragOver ? "ring-1 ring-primary bg-primary/10" : ""
+                    } ${draggingHeadingIdx === index ? "opacity-50" : ""}`}
                   >
-                    {h.text}
-                  </button>
-                </li>
-              ))}
+                    {canReorderHeadings ? (
+                      <GripVertical
+                        size={11}
+                        aria-hidden="true"
+                        className="ml-0.5 shrink-0 cursor-grab text-muted-foreground/60 group-hover:text-muted-foreground active:cursor-grabbing"
+                      />
+                    ) : null}
+                    <button
+                      type="button"
+                      style={{ paddingLeft: `${(h.level - 1) * 10 + 4}px` }}
+                      onClick={() => {
+                        if (didDragHeadingRef.current) {
+                          didDragHeadingRef.current = false;
+                          return;
+                        }
+                        onScrollToLine(h.line);
+                      }}
+                      className="min-w-0 flex-1 truncate rounded py-1 pr-1 text-left text-xs hover:bg-accent/50"
+                    >
+                      {h.text}
+                    </button>
+                    {canReorderHeadings && onReorderHeading ? (
+                      <div className="flex shrink-0 items-center gap-0.5 opacity-60 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
+                        <button
+                          type="button"
+                          disabled={index === 0}
+                          aria-label={`Move "${h.text}" up`}
+                          title="Move section up"
+                          onClick={() => onReorderHeading(index, index - 1)}
+                          className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-30"
+                        >
+                          <ArrowUp size={11} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          disabled={index === activeHeadings.length - 1}
+                          aria-label={`Move "${h.text}" down`}
+                          title="Move section down"
+                          onClick={() => onReorderHeading(index, index + 1)}
+                          className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-30"
+                        >
+                          <ArrowDown size={11} aria-hidden="true" />
+                        </button>
+                      </div>
+                    ) : null}
+                  </li>
+                );
+              })}
             </ul>
           )
         ) : rightTab === "backlinks" ? (

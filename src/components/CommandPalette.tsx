@@ -12,6 +12,7 @@ import {
   X,
 } from "lucide-react";
 import { useNavigate } from "react-router";
+import { isoDate } from "@/calendar/calendarModel";
 import { useDeskToast } from "@/components/ui/toast";
 import { errorMessage, useDesk } from "@/desk";
 import { useCommandUndo } from "@/desk/commandUndo";
@@ -415,16 +416,19 @@ export function CommandPalette({
       .map((entry) => entry.item);
   }, [indexedItems, isActionMode, isCaptureMode, slashActions, trimmed]);
 
-  const clampedIndex =
-    visibleItems.length > 0 ? Math.min(selectedIndex, visibleItems.length - 1) : 0;
+  const clampedIndex = isCaptureMode
+    ? Math.min(selectedIndex, 1)
+    : visibleItems.length > 0
+      ? Math.min(selectedIndex, visibleItems.length - 1)
+      : 0;
 
-  const submitQuickCapture = useCallback(async () => {
+  const submitBoardCardCapture = useCallback(async () => {
     if (!parsedCapture || !parsedCapture.title || submitting) {
       return;
     }
     setSubmitting(true);
     try {
-      const result = await executeQuickCapture(desk, parsedCapture);
+      const result = await executeQuickCapture(desk, { ...parsedCapture, kind: "card" });
       onClose();
       if (result.kind === "card") {
         registerUndo({
@@ -439,13 +443,6 @@ export function CommandPalette({
             void navigate(result.jumpRoute);
           },
         });
-      } else {
-        pushToast(`Added calendar note for ${result.date}`, "success", {
-          actionLabel: "Calendar",
-          onAction: () => {
-            void navigate(result.jumpRoute);
-          },
-        });
       }
     } catch (err: unknown) {
       pushToast(sanitizeDiagnosticsText(errorMessage(err)), "error");
@@ -453,6 +450,77 @@ export function CommandPalette({
       setSubmitting(false);
     }
   }, [desk, navigate, onClose, parsedCapture, pushToast, registerUndo, submitting]);
+
+  const submitCalendarEventCapture = useCallback(async () => {
+    if (!parsedCapture || !parsedCapture.title || submitting) {
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const day = parsedCapture.date ?? isoDate(new Date());
+      const title = parsedCapture.title;
+      const time = parsedCapture.time;
+      const events = await desk.addCalendarEvent(day, "task", title, time);
+      const created =
+        [...events]
+          .reverse()
+          .find((ev) => ev.day === day && ev.text === title && ev.at_time === time) ?? null;
+      onClose();
+      if (created) {
+        registerUndo({
+          label: `Added calendar event "${title}"`,
+          undo: async () => {
+            await desk.deleteCalendarEvent(created.id);
+          },
+        });
+      }
+      pushToast(
+        `Added calendar event "${title}" on ${day}${time ? ` at ${time}` : ""}`,
+        "success",
+        {
+          actionLabel: "Calendar",
+          onAction: () => {
+            void navigate(`/calendar?date=${day}`);
+          },
+        },
+      );
+    } catch (err: unknown) {
+      pushToast(sanitizeDiagnosticsText(errorMessage(err)), "error");
+    } finally {
+      setSubmitting(false);
+    }
+  }, [desk, navigate, onClose, parsedCapture, pushToast, registerUndo, submitting]);
+
+  const captureTargets = useMemo<
+    ReadonlyArray<{
+      id: "card" | "calendar";
+      title: string;
+      subtitle: string;
+      run: () => Promise<void>;
+    }>
+  >(() => {
+    if (!parsedCapture) {
+      return [];
+    }
+    const resolvedDay = parsedCapture.date ?? isoDate(new Date());
+    const cardTarget = {
+      id: "card" as const,
+      title: "Create Board Card",
+      subtitle: parsedCapture.title
+        ? `Save "${parsedCapture.title}" to your default board`
+        : "Save to your default board",
+      run: submitBoardCardCapture,
+    };
+    const calendarTarget = {
+      id: "calendar" as const,
+      title: "Add Calendar Event",
+      subtitle: `Schedule task on ${resolvedDay}${parsedCapture.time ? ` at ${parsedCapture.time}` : ""}`,
+      run: submitCalendarEventCapture,
+    };
+    return parsedCapture.kind === "calendar"
+      ? [calendarTarget, cardTarget]
+      : [cardTarget, calendarTarget];
+  }, [parsedCapture, submitBoardCardCapture, submitCalendarEventCapture]);
 
   if (!open) {
     return null;
@@ -510,20 +578,37 @@ export function CommandPalette({
             onKeyDown={(event) => {
               if (event.key === "ArrowDown") {
                 event.preventDefault();
-                setSelectedIndex((prev) =>
-                  visibleItems.length === 0 ? 0 : (prev + 1) % visibleItems.length,
-                );
+                if (isCaptureMode) {
+                  setSelectedIndex((prev) =>
+                    captureTargets.length === 0 ? 0 : (prev + 1) % captureTargets.length,
+                  );
+                } else {
+                  setSelectedIndex((prev) =>
+                    visibleItems.length === 0 ? 0 : (prev + 1) % visibleItems.length,
+                  );
+                }
               } else if (event.key === "ArrowUp") {
                 event.preventDefault();
-                setSelectedIndex((prev) =>
-                  visibleItems.length === 0
-                    ? 0
-                    : (prev - 1 + visibleItems.length) % visibleItems.length,
-                );
+                if (isCaptureMode) {
+                  setSelectedIndex((prev) =>
+                    captureTargets.length === 0
+                      ? 0
+                      : (prev - 1 + captureTargets.length) % captureTargets.length,
+                  );
+                } else {
+                  setSelectedIndex((prev) =>
+                    visibleItems.length === 0
+                      ? 0
+                      : (prev - 1 + visibleItems.length) % visibleItems.length,
+                  );
+                }
               } else if (event.key === "Enter") {
                 event.preventDefault();
                 if (isCaptureMode) {
-                  void submitQuickCapture();
+                  const chosen = captureTargets[clampedIndex];
+                  if (chosen) {
+                    void chosen.run();
+                  }
                 } else {
                   const active = visibleItems[clampedIndex];
                   if (active) {
@@ -548,12 +633,10 @@ export function CommandPalette({
         {isCaptureMode && parsedCapture ? (
           <div className="p-4 text-xs">
             <div className="flex items-center justify-between gap-2">
-              <span className="font-semibold text-foreground">
-                {parsedCapture.kind === "calendar"
-                  ? "Quick-Capture -> Calendar Note"
-                  : "Quick-Capture -> Board Card"}
+              <span className="font-semibold text-foreground">Quick-Capture</span>
+              <span className="text-[11px] text-muted-foreground">
+                ↑↓ choose destination · Enter to save
               </span>
-              <span className="text-[11px] text-muted-foreground">Press Enter to save</span>
             </div>
             <p className="mt-2 rounded border border-border/70 bg-muted/40 px-2.5 py-2 text-sm text-foreground">
               {parsedCapture.title || (
@@ -563,14 +646,15 @@ export function CommandPalette({
               )}
             </p>
             <div className="mt-2.5 flex flex-wrap gap-1.5">
-              <span className="rounded-full bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-primary">
-                {parsedCapture.kind === "calendar" ? "Calendar" : "Board Card"}
-              </span>
               {parsedCapture.date ? (
                 <span className="rounded-full bg-sky-500/15 px-2 py-0.5 text-[11px] text-sky-700 dark:text-sky-300">
                   Date: {parsedCapture.date}
                 </span>
-              ) : null}
+              ) : (
+                <span className="rounded-full bg-muted px-2 py-0.5 text-[11px] text-muted-foreground">
+                  Calendar default: {isoDate(new Date())}
+                </span>
+              )}
               {parsedCapture.time ? (
                 <span className="rounded-full bg-violet-500/15 px-2 py-0.5 text-[11px] text-violet-700 dark:text-violet-300">
                   Time: {parsedCapture.time}
@@ -587,16 +671,45 @@ export function CommandPalette({
                 </span>
               ) : null}
             </div>
-            <div className="mt-3 flex justify-end">
-              <button
-                type="button"
-                disabled={!parsedCapture.title || submitting}
-                onClick={() => void submitQuickCapture()}
-                className="rounded-[calc(var(--desk-radius)*0.7)] bg-primary px-3 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
-              >
-                {submitting ? "Capturing..." : "Capture"}
-              </button>
-            </div>
+            <ul
+              role="listbox"
+              aria-label="Quick-capture destinations"
+              className="mt-3 flex flex-col gap-1"
+            >
+              {captureTargets.map((target, idx) => {
+                const active = idx === clampedIndex;
+                return (
+                  <li key={target.id} role="option" aria-selected={active}>
+                    <button
+                      type="button"
+                      disabled={!parsedCapture.title || submitting}
+                      onMouseEnter={() => setSelectedIndex(idx)}
+                      onClick={() => void target.run()}
+                      className={`flex w-full items-center gap-2.5 rounded-[calc(var(--desk-radius)*0.6)] border px-2.5 py-2 text-left text-xs transition-colors disabled:opacity-40 ${
+                        active
+                          ? "border-primary/50 bg-accent text-accent-foreground"
+                          : "border-border/70 bg-background/60 text-foreground hover:bg-accent/50"
+                      }`}
+                    >
+                      {target.id === "calendar" ? (
+                        <CalendarIcon size={14} className="shrink-0 text-violet-500" aria-hidden="true" />
+                      ) : (
+                        <Kanban size={14} className="shrink-0 text-sky-500" aria-hidden="true" />
+                      )}
+                      <span className="min-w-0 flex-1">
+                        <span className="block font-medium">{target.title}</span>
+                        <span className="block truncate text-[11px] text-muted-foreground">
+                          {target.subtitle}
+                        </span>
+                      </span>
+                      <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                        {submitting && active ? "Saving…" : "Enter"}
+                      </span>
+                    </button>
+                  </li>
+                );
+              })}
+            </ul>
           </div>
         ) : (
           <div className="max-h-80 overflow-y-auto p-1.5">

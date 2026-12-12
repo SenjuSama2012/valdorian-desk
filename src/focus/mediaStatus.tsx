@@ -9,9 +9,13 @@ import {
   type ReactNode,
 } from "react";
 import { useDeskToast } from "@/components/ui/toast";
+import { setPreferredAudioSinkName, useRoomUiState } from "@/desk/roomUiState";
+import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import {
   useDesk,
   errorMessage,
+  type AudioDeviceInfo,
+  type AudioDevicesSnapshot,
   type MediaAction,
   type MediaPlayerInfo,
   type MediaStatusSnapshot,
@@ -19,6 +23,7 @@ import {
 } from "../desk";
 
 const PREFERRED_BUS_KEY = "desk-media-preferred-bus";
+export const DEFAULT_AUDIO_SINK_TARGET = "@DEFAULT_AUDIO_SINK@";
 const IDLE_POLL_MS = 15_000;
 const FAST_POLL_MS = 3_000;
 
@@ -33,6 +38,25 @@ export const EMPTY_SYSTEM_VOLUME: SystemVolumeSnapshot = {
   volume: 1,
   muted: false,
 };
+
+export const EMPTY_AUDIO_DEVICES: AudioDevicesSnapshot = {
+  supported: false,
+  devices: [],
+};
+
+export function resolveTargetAudioSink(
+  preferredSinkName: string | null,
+  devices: readonly AudioDeviceInfo[],
+): { targetSink: string; matchedDevice: AudioDeviceInfo | null } {
+  const sinks = devices.filter((device) => device.kind === "sink");
+  if (preferredSinkName) {
+    const match = sinks.find((device) => device.name === preferredSinkName);
+    if (match) {
+      return { targetSink: String(match.id), matchedDevice: match };
+    }
+  }
+  return { targetSink: DEFAULT_AUDIO_SINK_TARGET, matchedDevice: null };
+}
 
 export function mediaSnapshotsEqual(a: MediaStatusSnapshot, b: MediaStatusSnapshot): boolean {
   if (a === b) {
@@ -95,6 +119,13 @@ export type MediaStatusValue = {
   refreshSystemVolume: () => Promise<void>;
   setSystemVolume: (volume: number) => Promise<void>;
   toggleSystemMute: () => Promise<void>;
+  audioDevices: AudioDevicesSnapshot;
+  audioDevicesLoading: boolean;
+  audioDevicesError: string | null;
+  preferredAudioSinkName: string | null;
+  activeAudioSink: AudioDeviceInfo | null;
+  refreshAudioDevices: () => Promise<AudioDevicesSnapshot>;
+  selectAudioSink: (sinkName: string | null) => void;
 };
 
 type FastPollControl = {
@@ -107,44 +138,124 @@ const FastPollContext = createContext<FastPollControl | null>(null);
 export function MediaStatusProvider({ children }: { children: ReactNode }) {
   const desk = useDesk();
   const { pushToast } = useDeskToast();
+  const { state: roomUiState } = useRoomUiState();
+  const preferredAudioSinkName = roomUiState.preferredAudioSinkName;
+
   const [media, setMedia] = useState<MediaStatusSnapshot>(EMPTY_MEDIA);
   const [systemVolume, setSystemVolumeState] = useState<SystemVolumeSnapshot>(EMPTY_SYSTEM_VOLUME);
+  const [audioDevices, setAudioDevices] = useState<AudioDevicesSnapshot>(EMPTY_AUDIO_DEVICES);
+  const [audioDevicesLoading, setAudioDevicesLoading] = useState<boolean>(() => desk.isDesktop);
+  const [audioDevicesError, setAudioDevicesError] = useState<string | null>(null);
   const [mediaChecked, setMediaChecked] = useState<boolean>(() => !desk.isDesktop);
   const [preferredBus, setPreferredBusState] = useState<string | null>(() => readPreferredBus());
   const [fastPollActive, setFastPollActive] = useState(false);
 
   const preferredBusRef = useRef(preferredBus);
   preferredBusRef.current = preferredBus;
+  const preferredAudioSinkNameRef = useRef(preferredAudioSinkName);
+  preferredAudioSinkNameRef.current = preferredAudioSinkName;
+  const audioDevicesRef = useRef(audioDevices);
+  audioDevicesRef.current = audioDevices;
   const mediaSeqRef = useRef(0);
   const pollInFlightRef = useRef(false);
   const pollingDisabledRef = useRef(!desk.isDesktop);
   const fastCountRef = useRef(0);
   const volumeSupportedRef = useRef(desk.isDesktop);
 
+  const resolvedSink = useMemo(
+    () => resolveTargetAudioSink(preferredAudioSinkName, audioDevices.devices),
+    [preferredAudioSinkName, audioDevices.devices],
+  );
+  const targetSinkRef = useRef(resolvedSink.targetSink);
+  targetSinkRef.current = resolvedSink.targetSink;
+
+  const activeAudioSink = useMemo<AudioDeviceInfo | null>(() => {
+    if (resolvedSink.matchedDevice) {
+      return resolvedSink.matchedDevice;
+    }
+    return (
+      audioDevices.devices.find((device) => device.kind === "sink" && device.is_default) ??
+      audioDevices.devices.find((device) => device.kind === "sink") ??
+      null
+    );
+  }, [resolvedSink.matchedDevice, audioDevices.devices]);
+
   const applySnapshot = useCallback((snapshot: MediaStatusSnapshot) => {
     setMedia((prev) => (mediaSnapshotsEqual(prev, snapshot) ? prev : snapshot));
   }, []);
 
-  const refreshSystemVolume = useCallback(async () => {
-    if (!desk.isDesktop || !volumeSupportedRef.current) {
-      return;
+  const refreshAudioDevices = useCallback(async (): Promise<AudioDevicesSnapshot> => {
+    if (!desk.isDesktop) {
+      setAudioDevices(EMPTY_AUDIO_DEVICES);
+      setAudioDevicesLoading(false);
+      setAudioDevicesError(null);
+      return EMPTY_AUDIO_DEVICES;
     }
+    setAudioDevicesLoading(true);
+    setAudioDevicesError(null);
     try {
-      const snap = await desk.mediaVolumeGet();
-      if (!snap.supported) {
-        volumeSupportedRef.current = false;
-      }
-      setSystemVolumeState((prev) =>
-        prev.supported === snap.supported &&
-        Math.abs(prev.volume - snap.volume) < 0.005 &&
-        prev.muted === snap.muted
-          ? prev
-          : snap,
-      );
-    } catch {
-      // Ignore transient volume poll errors
+      const snap = await desk.listAudioDevices();
+      audioDevicesRef.current = snap;
+      setAudioDevices(snap);
+      return snap;
+    } catch (err: unknown) {
+      setAudioDevicesError(sanitizeDiagnosticsText(errorMessage(err)));
+      return audioDevicesRef.current;
+    } finally {
+      setAudioDevicesLoading(false);
     }
   }, [desk]);
+
+  const refreshSystemVolume = useCallback(
+    async (targetOverride?: string) => {
+      if (!desk.isDesktop || !volumeSupportedRef.current) {
+        return;
+      }
+      const requestedTarget = targetOverride ?? targetSinkRef.current;
+      const updateSnap = (snap: SystemVolumeSnapshot) => {
+        setSystemVolumeState((prev) =>
+          prev.supported === snap.supported &&
+          Math.abs(prev.volume - snap.volume) < 0.005 &&
+          prev.muted === snap.muted
+            ? prev
+            : snap,
+        );
+      };
+      try {
+        const snap = await desk.mediaVolumeGet(requestedTarget);
+        if (snap.supported) {
+          updateSnap(snap);
+          return;
+        }
+        // If a saved numeric sink ID went stale, retry @DEFAULT_AUDIO_SINK@ before latching unsupported.
+        if (requestedTarget !== DEFAULT_AUDIO_SINK_TARGET) {
+          const fallbackSnap = await desk.mediaVolumeGet(DEFAULT_AUDIO_SINK_TARGET);
+          if (!fallbackSnap.supported) {
+            volumeSupportedRef.current = false;
+          }
+          updateSnap(fallbackSnap);
+          void refreshAudioDevices();
+          return;
+        }
+        volumeSupportedRef.current = false;
+        updateSnap(snap);
+      } catch {
+        if (requestedTarget !== DEFAULT_AUDIO_SINK_TARGET) {
+          try {
+            const fallbackSnap = await desk.mediaVolumeGet(DEFAULT_AUDIO_SINK_TARGET);
+            if (!fallbackSnap.supported) {
+              volumeSupportedRef.current = false;
+            }
+            updateSnap(fallbackSnap);
+            void refreshAudioDevices();
+          } catch {
+            // Ignore transient volume poll errors
+          }
+        }
+      }
+    },
+    [desk, refreshAudioDevices],
+  );
 
   const setSystemVolume = useCallback(
     async (volume: number) => {
@@ -152,28 +263,77 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
         return;
       }
       const clamped = Number.isFinite(volume) ? Math.max(0, Math.min(1, volume)) : 0;
+      const target = targetSinkRef.current;
       setSystemVolumeState((prev) => ({ ...prev, volume: clamped }));
       try {
-        const snap = await desk.mediaVolumeSet(clamped);
+        const snap = await desk.mediaVolumeSet(clamped, target);
+        if (!snap.supported && target !== DEFAULT_AUDIO_SINK_TARGET) {
+          const fallbackSnap = await desk.mediaVolumeSet(clamped, DEFAULT_AUDIO_SINK_TARGET);
+          setSystemVolumeState(fallbackSnap);
+          void refreshAudioDevices();
+          return;
+        }
         setSystemVolumeState(snap);
       } catch (err: unknown) {
-        pushToast(`Volume update failed: ${errorMessage(err)}`, "error");
+        if (target !== DEFAULT_AUDIO_SINK_TARGET) {
+          try {
+            const fallbackSnap = await desk.mediaVolumeSet(clamped, DEFAULT_AUDIO_SINK_TARGET);
+            setSystemVolumeState(fallbackSnap);
+            void refreshAudioDevices();
+            return;
+          } catch (fallbackErr: unknown) {
+            pushToast(`Volume update failed: ${sanitizeDiagnosticsText(errorMessage(fallbackErr))}`, "error");
+            return;
+          }
+        }
+        pushToast(`Volume update failed: ${sanitizeDiagnosticsText(errorMessage(err))}`, "error");
       }
     },
-    [desk, pushToast],
+    [desk, pushToast, refreshAudioDevices],
   );
 
   const toggleSystemMute = useCallback(async () => {
     if (!desk.isDesktop || !volumeSupportedRef.current) {
       return;
     }
+    const target = targetSinkRef.current;
     try {
-      const snap = await desk.mediaVolumeToggleMute();
+      const snap = await desk.mediaVolumeToggleMute(target);
+      if (!snap.supported && target !== DEFAULT_AUDIO_SINK_TARGET) {
+        const fallbackSnap = await desk.mediaVolumeToggleMute(DEFAULT_AUDIO_SINK_TARGET);
+        setSystemVolumeState(fallbackSnap);
+        void refreshAudioDevices();
+        return;
+      }
       setSystemVolumeState(snap);
     } catch (err: unknown) {
-      pushToast(`Mute toggle failed: ${errorMessage(err)}`, "error");
+      if (target !== DEFAULT_AUDIO_SINK_TARGET) {
+        try {
+          const fallbackSnap = await desk.mediaVolumeToggleMute(DEFAULT_AUDIO_SINK_TARGET);
+          setSystemVolumeState(fallbackSnap);
+          void refreshAudioDevices();
+          return;
+        } catch (fallbackErr: unknown) {
+          pushToast(`Mute toggle failed: ${sanitizeDiagnosticsText(errorMessage(fallbackErr))}`, "error");
+          return;
+        }
+      }
+      pushToast(`Mute toggle failed: ${sanitizeDiagnosticsText(errorMessage(err))}`, "error");
     }
-  }, [desk, pushToast]);
+  }, [desk, pushToast, refreshAudioDevices]);
+
+  const selectAudioSink = useCallback(
+    (sinkName: string | null) => {
+      setPreferredAudioSinkName(sinkName);
+      const { targetSink } = resolveTargetAudioSink(sinkName, audioDevicesRef.current.devices);
+      targetSinkRef.current = targetSink;
+      if (desk.isDesktop) {
+        volumeSupportedRef.current = true;
+        void refreshSystemVolume(targetSink);
+      }
+    },
+    [desk.isDesktop, refreshSystemVolume],
+  );
 
   const refreshMedia = useCallback(
     async (busOverride?: string | null) => {
@@ -212,11 +372,19 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
   useEffect(() => {
     if (!desk.isDesktop) {
       setMediaChecked(true);
+      setAudioDevicesLoading(false);
       return;
     }
     void refreshMedia();
-    void refreshSystemVolume();
-  }, [desk, refreshMedia, refreshSystemVolume]);
+    void refreshAudioDevices().then((devSnap) => {
+      const { targetSink } = resolveTargetAudioSink(
+        preferredAudioSinkNameRef.current,
+        devSnap.devices,
+      );
+      targetSinkRef.current = targetSink;
+      void refreshSystemVolume(targetSink);
+    });
+  }, [desk, refreshAudioDevices, refreshMedia, refreshSystemVolume]);
 
   // Visibility- and focus-gated polling loop
   useEffect(() => {
@@ -342,6 +510,7 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
   );
 
   const refreshPublic = useCallback(() => refreshMedia(), [refreshMedia]);
+  const refreshSystemVolumePublic = useCallback(() => refreshSystemVolume(), [refreshSystemVolume]);
 
   const activePlayer = useMemo<MediaPlayerInfo | null>(
     () =>
@@ -360,9 +529,16 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
       control: sendMediaAction,
       refreshMedia: refreshPublic,
       systemVolume,
-      refreshSystemVolume,
+      refreshSystemVolume: refreshSystemVolumePublic,
       setSystemVolume,
       toggleSystemMute,
+      audioDevices,
+      audioDevicesLoading,
+      audioDevicesError,
+      preferredAudioSinkName,
+      activeAudioSink,
+      refreshAudioDevices,
+      selectAudioSink,
     }),
     [
       media,
@@ -373,9 +549,16 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
       sendMediaAction,
       refreshPublic,
       systemVolume,
-      refreshSystemVolume,
+      refreshSystemVolumePublic,
       setSystemVolume,
       toggleSystemMute,
+      audioDevices,
+      audioDevicesLoading,
+      audioDevicesError,
+      preferredAudioSinkName,
+      activeAudioSink,
+      refreshAudioDevices,
+      selectAudioSink,
     ],
   );
 

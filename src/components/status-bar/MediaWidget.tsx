@@ -1,5 +1,6 @@
 import { Headphones, Pause, Play, SkipBack, SkipForward, Volume2, VolumeX } from "lucide-react";
 import { AMBIENT_SOUNDS, useAmbientSound } from "@/focus/ambientAudio";
+import { AudioDevicePicker } from "@/focus/AudioDevicePicker";
 import { formatAudioTime } from "@/focus/audiobookPlayer";
 import { useFastMediaPolling, useMediaStatus } from "@/focus/mediaStatus";
 import type { SharedWidgetProps } from "./HermesWidget";
@@ -237,6 +238,8 @@ export function MediaWidget({
                 </span>
               </div>
             ) : null}
+
+            <AudioDevicePicker compact />
           </div>
 
           {/* Embedded Ambient Mini-Control */}

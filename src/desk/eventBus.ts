@@ -31,6 +31,7 @@ export function createInProcessBus() {
     "mcp-listener-error": new Set(),
     "update-progress": new Set(),
     "vox-bell": new Set(),
+    "webview-crash-loop": new Set(),
   };
 
   function subscribe<K extends DeskHostEventName>(
@@ -160,6 +161,17 @@ export function parseVoxBellPayload(raw: unknown): VoxBellEventPayload | null {
     ...(jumpRoute ? { jumpRoute } : {}),
     createdAt: raw.createdAt,
   };
+}
+
+export function parseWebviewCrashLoopPayload(raw: unknown): { slot: string } | null {
+  if (!isRecord(raw) || typeof raw.slot !== "string") {
+    return null;
+  }
+  const slot = raw.slot.trim();
+  if (slot.length === 0) {
+    return null;
+  }
+  return { slot };
 }
 
 function isStreamKind(value: unknown): value is AgentStreamPayload["kind"] {
