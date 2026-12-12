@@ -3,6 +3,16 @@ import { useCallback, useSyncExternalStore } from "react";
 export const ROOM_UI_STATE_STORAGE_KEY = "valdorian:room-ui-state:v1";
 export const MAX_RECORD_ENTRIES = 256;
 export const MAX_RECENT_CARDS = 8;
+export const APP_ZOOM_MIN = 0.8;
+export const APP_ZOOM_MAX = 1.5;
+export const APP_ZOOM_STEP = 0.05;
+export const APP_ZOOM_DEFAULT = 1.0;
+export const MAX_AUDIO_SINK_NAME_CHARS = 256;
+
+export type BrowserSlotKey = "research" | "calibre";
+export type BrowserPreferredMode = "embedded" | "window";
+
+const ALLOWED_BROWSER_SLOTS: readonly BrowserSlotKey[] = ["research", "calibre"];
 
 export type ColumnSortMode =
   | "manual"
@@ -26,6 +36,11 @@ export interface RoomUiState {
   collapsedChatHosts: Record<string, boolean>;
   chatAgentSort: AgentSortMode;
   recentlyTouchedCards: RecentCardRef[];
+  appZoom: number;
+  ultrawideStudio: boolean;
+  pdfTwoPageSpread: boolean | null;
+  preferredAudioSinkName: string | null;
+  browserPreferredMode: Partial<Record<BrowserSlotKey, BrowserPreferredMode>>;
 }
 
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
@@ -71,6 +86,55 @@ function isPositiveSafeInt(value: unknown): value is number {
 
 function isFiniteNonNegNumber(value: unknown): value is number {
   return typeof value === "number" && Number.isFinite(value) && value >= 0;
+}
+
+export function clampAppZoom(value: unknown): number {
+  if (typeof value !== "number" || !Number.isFinite(value)) {
+    return APP_ZOOM_DEFAULT;
+  }
+  const clamped = Math.min(APP_ZOOM_MAX, Math.max(APP_ZOOM_MIN, value));
+  return Math.round(clamped * 100) / 100;
+}
+
+export function sanitizeAudioSinkName(value: unknown): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const trimmed = value.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_AUDIO_SINK_NAME_CHARS) {
+    return null;
+  }
+  for (let i = 0; i < trimmed.length; i += 1) {
+    const code = trimmed.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f) {
+      return null;
+    }
+  }
+  return trimmed;
+}
+
+function parseBrowserPreferredMode(
+  raw: unknown,
+): Partial<Record<BrowserSlotKey, BrowserPreferredMode>> {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return {};
+  }
+  const out: Partial<Record<BrowserSlotKey, BrowserPreferredMode>> = {};
+  for (const slot of ALLOWED_BROWSER_SLOTS) {
+    if (!hasOwn(raw, slot)) {
+      continue;
+    }
+    const value: unknown = Reflect.get(raw, slot);
+    if (value === "embedded" || value === "window") {
+      Object.defineProperty(out, slot, {
+        value,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+  }
+  return out;
 }
 
 /**
@@ -138,6 +202,11 @@ export function createDefaultRoomUiState(): RoomUiState {
     collapsedChatHosts: {},
     chatAgentSort: "recent",
     recentlyTouchedCards: [],
+    appZoom: APP_ZOOM_DEFAULT,
+    ultrawideStudio: false,
+    pdfTwoPageSpread: null,
+    preferredAudioSinkName: null,
+    browserPreferredMode: {},
   };
 }
 
@@ -185,6 +254,8 @@ export function sanitizeRoomUiState(raw: unknown): RoomUiState {
     hasOwn(raw, key) ? Reflect.get(raw, key) : undefined;
 
   const rawChatSort = getOwn("chatAgentSort");
+  const rawUltrawide = getOwn("ultrawideStudio");
+  const rawPdfSpread = getOwn("pdfTwoPageSpread");
   return {
     collapsedBoardGroups: safeParseRecord(getOwn("collapsedBoardGroups"), isBoolean),
     columnSortById: safeParseRecord(getOwn("columnSortById"), isColumnSortMode),
@@ -192,6 +263,11 @@ export function sanitizeRoomUiState(raw: unknown): RoomUiState {
     collapsedChatHosts: safeParseRecord(getOwn("collapsedChatHosts"), isBoolean),
     chatAgentSort: isAgentSortMode(rawChatSort) ? rawChatSort : "recent",
     recentlyTouchedCards: parseRecentCards(getOwn("recentlyTouchedCards")),
+    appZoom: clampAppZoom(getOwn("appZoom")),
+    ultrawideStudio: typeof rawUltrawide === "boolean" ? rawUltrawide : false,
+    pdfTwoPageSpread: typeof rawPdfSpread === "boolean" ? rawPdfSpread : null,
+    preferredAudioSinkName: sanitizeAudioSinkName(getOwn("preferredAudioSinkName")),
+    browserPreferredMode: parseBrowserPreferredMode(getOwn("browserPreferredMode")),
   };
 }
 
@@ -298,6 +374,9 @@ function ensureStorageListener(): void {
 }
 
 export function readRoomUiState(): RoomUiState {
+  if (typeof globalThis.localStorage === "undefined") {
+    return cachedState;
+  }
   const raw = readRawStorage();
   if (cachedRaw !== undefined && raw === cachedRaw) {
     return cachedState;
@@ -324,6 +403,69 @@ export function subscribeRoomUiState(listener: () => void): () => void {
   return () => {
     listeners.delete(listener);
   };
+}
+
+export function setAppZoomState(factor: number): RoomUiState {
+  return updateRoomUiState((prev) => ({
+    ...prev,
+    appZoom: clampAppZoom(factor),
+  }));
+}
+
+export function stepAppZoom(delta: number): RoomUiState {
+  if (!Number.isFinite(delta)) {
+    return readRoomUiState();
+  }
+  return updateRoomUiState((prev) => ({
+    ...prev,
+    appZoom: clampAppZoom(prev.appZoom + delta),
+  }));
+}
+
+export function setUltrawideStudio(enabled: boolean): RoomUiState {
+  return updateRoomUiState((prev) => ({
+    ...prev,
+    ultrawideStudio: Boolean(enabled),
+  }));
+}
+
+export function setPdfTwoPageSpread(enabled: boolean | null): RoomUiState {
+  return updateRoomUiState((prev) => ({
+    ...prev,
+    pdfTwoPageSpread: typeof enabled === "boolean" ? enabled : null,
+  }));
+}
+
+export function setPreferredAudioSinkName(name: string | null): RoomUiState {
+  return updateRoomUiState((prev) => ({
+    ...prev,
+    preferredAudioSinkName: sanitizeAudioSinkName(name),
+  }));
+}
+
+export function setBrowserPreferredMode(
+  slot: BrowserSlotKey,
+  mode: BrowserPreferredMode,
+): RoomUiState {
+  if (slot !== "research" && slot !== "calibre") {
+    return readRoomUiState();
+  }
+  if (mode !== "embedded" && mode !== "window") {
+    return readRoomUiState();
+  }
+  return updateRoomUiState((prev) => {
+    const nextMap = parseBrowserPreferredMode(prev.browserPreferredMode);
+    Object.defineProperty(nextMap, slot, {
+      value: mode,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    return {
+      ...prev,
+      browserPreferredMode: nextMap,
+    };
+  });
 }
 
 export function useRoomUiState() {

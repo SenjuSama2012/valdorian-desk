@@ -116,3 +116,77 @@ test("Deterministic Esc stack always dismisses highest priority layer first", ()
   top?.dismiss();
   expect(closed).toEqual(["modal"]);
 });
+
+test("Global zoom shortcuts run ahead of hasBlockingModal and editable guards, and F1 respects hasBlockingModal", () => {
+  expect(
+    resolveGlobalShortcut({
+      key: "=",
+      metaKey: false,
+      ctrlKey: true,
+      altKey: false,
+      shiftKey: false,
+      editable: true,
+      hasBlockingModal: true,
+    }),
+  ).toEqual({ kind: "zoom-in" });
+
+  expect(
+    resolveGlobalShortcut({
+      key: "+",
+      metaKey: false,
+      ctrlKey: true,
+      altKey: false,
+      shiftKey: true,
+      editable: true,
+      hasBlockingModal: true,
+    }),
+  ).toEqual({ kind: "zoom-in" });
+
+  expect(
+    resolveGlobalShortcut({
+      key: "-",
+      metaKey: false,
+      ctrlKey: true,
+      altKey: false,
+      shiftKey: false,
+      editable: true,
+      hasBlockingModal: true,
+    }),
+  ).toEqual({ kind: "zoom-out" });
+
+  expect(
+    resolveGlobalShortcut({
+      key: "0",
+      metaKey: true,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      editable: true,
+      hasBlockingModal: true,
+    }),
+  ).toEqual({ kind: "zoom-reset" });
+
+  expect(
+    resolveGlobalShortcut({
+      key: "F1",
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      editable: true,
+      hasBlockingModal: false,
+    }),
+  ).toEqual({ kind: "open-field-manual" });
+
+  expect(
+    resolveGlobalShortcut({
+      key: "F1",
+      metaKey: false,
+      ctrlKey: false,
+      altKey: false,
+      shiftKey: false,
+      editable: false,
+      hasBlockingModal: true,
+    }),
+  ).toBeNull();
+});

@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 
+import { parseWebviewCrashLoopPayload } from "./eventBus";
 import { createDeskHost } from "./index";
 import { createPreviewDeskClient } from "./previewAdapter";
 
@@ -275,5 +276,74 @@ describe("createPreviewDeskClient", () => {
     expect(settled.some((line) => line.role === "system")).toBe(false);
     const saved = await client.scopedThread(thread.id);
     expect(saved.hermes_session_id).toBeNull();
+  });
+
+  test("Phase 13 preview parity: compat mode, zoom, audio devices, dictation, focus reorder, calendar duration, and crash-loop payload", async () => {
+    const client = createPreviewDeskClient();
+
+    expect(await client.getLinuxCompatMode()).toBe(false);
+    expect(await client.setLinuxCompatMode(true)).toBe(true);
+    expect(await client.getLinuxCompatMode()).toBe(true);
+    expect(await client.setLinuxCompatMode(false)).toBe(false);
+
+    expect(await client.setAppZoom(0.5)).toBe(0.8);
+    expect(await client.setAppZoom(1.25)).toBe(1.25);
+    expect(await client.setAppZoom(2.5)).toBe(1.5);
+    await expect(client.setAppZoom(Number.NaN)).rejects.toThrow();
+
+    expect(await client.listAudioDevices()).toEqual({ supported: false, devices: [] });
+    expect(await client.mediaVolumeGet("@DEFAULT_AUDIO_SINK@")).toEqual({
+      supported: false,
+      volume: 0,
+      muted: false,
+    });
+    expect(await client.mediaVolumeSet(0.5, "42")).toEqual({
+      supported: false,
+      volume: 0,
+      muted: false,
+    });
+    expect(await client.mediaVolumeToggleMute("42")).toEqual({
+      supported: false,
+      volume: 0,
+      muted: false,
+    });
+
+    expect(await client.detectDictationCompanion()).toEqual({
+      detected_tool: null,
+      candidates_checked: ["superwhisper", "voxtype"],
+    });
+
+    let focusEvents = 0;
+    const unsub = client.subscribe("focus-changed", () => {
+      focusEvents += 1;
+    });
+    const l1 = await client.addFocusLine("First");
+    const l2 = await client.addFocusLine("Second");
+    const l3 = await client.addFocusLine("Third");
+    const beforeReorderEvents = focusEvents;
+    const reordered = await client.reorderFocusLines([l1.id, l3.id, l2.id]);
+    expect(reordered.map((line) => line.id)).toEqual([l1.id, l3.id, l2.id]);
+    expect(focusEvents).toBe(beforeReorderEvents + 1);
+    await expect(client.reorderFocusLines([l1.id, l1.id])).rejects.toThrow();
+    unsub();
+
+    const addedEvents = await client.addCalendarEvent("2026-12-12", "task", "Deep work", "09:00", 90);
+    expect(addedEvents[0]?.duration_minutes).toBe(90);
+    const updatedEvents = await client.updateCalendarEvent(
+      addedEvents[0]?.id ?? 1,
+      "Deep work extended",
+      "09:00",
+      120,
+    );
+    expect(updatedEvents[0]?.duration_minutes).toBe(120);
+    await expect(
+      client.addCalendarEvent("2026-12-12", "task", "Too long", "09:00", 1441),
+    ).rejects.toThrow();
+
+    expect(parseWebviewCrashLoopPayload({ slot: "lyceum-research" })).toEqual({
+      slot: "lyceum-research",
+    });
+    expect(parseWebviewCrashLoopPayload({ slot: "   " })).toBeNull();
+    expect(parseWebviewCrashLoopPayload(null)).toBeNull();
   });
 });

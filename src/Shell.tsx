@@ -9,6 +9,13 @@ import { ShortcutSheetModal } from "@/components/ShortcutSheetModal";
 import { MasteryDrillModal } from "@/mastery/MasteryDrillModal";
 import { useDesk } from "@/desk";
 import { CommandUndoProvider } from "@/desk/commandUndo";
+import {
+  APP_ZOOM_DEFAULT,
+  APP_ZOOM_STEP,
+  setAppZoomState,
+  stepAppZoom,
+  useRoomUiState,
+} from "@/desk/roomUiState";
 import { isSafeVoxRoute, VoxBellProvider, useVoxBell } from "@/desk/voxBell";
 import { AmbientAudioProvider } from "@/focus/ambientAudio";
 import { AudiobookPlayerProvider, useAudiobookPlayer } from "@/focus/audiobookPlayer";
@@ -32,7 +39,7 @@ import {
   SidebarTrigger,
   useSidebar,
 } from "@/components/ui/sidebar";
-import { DeskToastProvider } from "@/components/ui/toast";
+import { DeskToastProvider, useDeskToast } from "@/components/ui/toast";
 import { McpListenerNotice } from "./McpListenerNotice";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -141,6 +148,10 @@ function AgentsHeaderButton({
 
 function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean; onLockNow?: () => void }) {
   const host = useDesk();
+  const { pushToast } = useDeskToast();
+  const { state: roomUiState } = useRoomUiState();
+  const appZoom = roomUiState.appZoom;
+  const ultrawideStudio = roomUiState.ultrawideStudio;
   const location = useLocation();
   const navigate = useNavigate();
   const { paint } = useLook();
@@ -243,6 +254,18 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
       onToggleAudiobook: audiobook.togglePlay,
       onOpenCommandPalette: () => setCommandPaletteOpen(true),
       onOpenShortcutSheet: () => setShortcutSheetOpen(true),
+      onOpenFieldManual: () => {
+        window.dispatchEvent(new CustomEvent("valdorian:open-field-manual"));
+      },
+      onZoomIn: () => {
+        stepAppZoom(APP_ZOOM_STEP);
+      },
+      onZoomOut: () => {
+        stepAppZoom(-APP_ZOOM_STEP);
+      },
+      onZoomReset: () => {
+        setAppZoomState(APP_ZOOM_DEFAULT);
+      },
     }),
     [
       navigate,
@@ -276,6 +299,40 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
     window.addEventListener("valdorian:navigate", onDeskNavigate);
     return () => window.removeEventListener("valdorian:navigate", onDeskNavigate);
   }, [navigate]);
+
+  // Apply global app zoom (native Tauri webview zoom on desktop, CSS fontSize fallback in preview)
+  useEffect(() => {
+    if (host.isDesktop) {
+      document.documentElement.style.fontSize = "";
+      void host.setAppZoom(appZoom).catch(() => undefined);
+    } else {
+      document.documentElement.style.fontSize =
+        appZoom === 1 ? "" : `${Math.round(appZoom * 100)}%`;
+    }
+  }, [host, appZoom]);
+
+  // Apply Ultrawide Studio layout attribute on root element
+  useEffect(() => {
+    document.documentElement.dataset.deskLayout = ultrawideStudio ? "ultrawide" : "standard";
+  }, [ultrawideStudio]);
+
+  // Surface calm recovery toast if a WebKitGTK webview hits a crash loop
+  useEffect(() => {
+    return host.subscribe("webview-crash-loop", (payload) => {
+      const slotLabel = payload.slot.trim() || "embedded browser";
+      pushToast(
+        `The ${slotLabel} webview restarted repeatedly. Open Settings → Diagnostics → Linux Compatibility Mode if this continues.`,
+        "warning",
+        {
+          persistent: true,
+          actionLabel: "Open Diagnostics",
+          onAction: () => {
+            void navigate("/settings?section=diagnostics");
+          },
+        },
+      );
+    });
+  }, [host, navigate, pushToast]);
 
   return (
     <DeskScopeProvider pathname={location.pathname} onOpenAgentDrawer={openAgentDrawer}>

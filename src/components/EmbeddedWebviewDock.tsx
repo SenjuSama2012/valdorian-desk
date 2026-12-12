@@ -1,6 +1,11 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
 import { useDeskToast } from "@/components/ui/toast";
 import { errorMessage, useDesk, type DeskHost, type ResearchBrowserMode } from "@/desk";
+import {
+  readRoomUiState,
+  setBrowserPreferredMode,
+  useRoomUiState,
+} from "@/desk/roomUiState";
 import { normalizeSafeHttpUrl } from "@/desk/urlGuard";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { useWebviewOcclusionCount } from "@/hooks/use-global-shortcuts";
@@ -58,7 +63,9 @@ export type WebviewControllerDeps = {
  */
 export function createWebviewController(deps: WebviewControllerDeps) {
   let mounted = true;
+  let closed = false;
   let generation = 0;
+  let openingUrl: string | null = null;
   let mode: ResearchBrowserMode | null = null;
   let lastOpenedUrl: string | null = null;
   let lastVisible: boolean | null = null;
@@ -119,6 +126,8 @@ export function createWebviewController(deps: WebviewControllerDeps) {
       return;
     }
     const myGen = ++generation;
+    closed = false;
+    openingUrl = safeUrl;
     lastOpenedUrl = safeUrl;
     const rect = deps.getRect();
 
@@ -146,11 +155,20 @@ export function createWebviewController(deps: WebviewControllerDeps) {
               rect.viewportHeight,
             );
 
-      if (!mounted || generation !== myGen) {
+      if (!mounted || closed) {
+        if (generation === myGen) {
+          openingUrl = null;
+        }
         await closeSlot().catch(() => undefined);
         return;
       }
 
+      if (generation !== myGen) {
+        // Superseded by a newer open() call — do NOT close the active slot.
+        return;
+      }
+
+      openingUrl = null;
       mode = nextMode;
       deps.onModeChange(nextMode);
       if (nextMode === "embedded") {
@@ -158,13 +176,18 @@ export function createWebviewController(deps: WebviewControllerDeps) {
         reconcileVisibility(true);
       }
     } catch (err: unknown) {
-      if (mounted && generation === myGen) {
+      if (generation === myGen) {
+        openingUrl = null;
+      }
+      if (mounted && !closed && generation === myGen) {
         deps.onError(sanitizeWebviewError(errorMessage(err)));
       }
     }
   }
 
   async function close(): Promise<void> {
+    closed = true;
+    openingUrl = null;
     generation += 1;
     mode = null;
     lastOpenedUrl = null;
@@ -181,6 +204,8 @@ export function createWebviewController(deps: WebviewControllerDeps) {
 
   function dispose(): void {
     mounted = false;
+    closed = true;
+    openingUrl = null;
     generation += 1;
     mode = null;
     lastOpenedUrl = null;
@@ -205,6 +230,7 @@ export function createWebviewController(deps: WebviewControllerDeps) {
     reconcileVisibility,
     getLastOpenedUrl: () => lastOpenedUrl,
     getMode: () => mode,
+    isOpening: () => openingUrl !== null,
   };
 }
 
@@ -218,6 +244,8 @@ export function useEmbeddedWebview({
 }: UseEmbeddedWebviewOptions): UseEmbeddedWebviewResult {
   const host = useDesk();
   const { pushToast } = useDeskToast();
+  const { state: roomUiState } = useRoomUiState();
+  const appZoom = roomUiState.appZoom;
   const occlusionCount = useWebviewOcclusionCount();
   const [mode, setMode] = useState<ResearchBrowserMode | null>(null);
 
@@ -290,8 +318,8 @@ export function useEmbeddedWebview({
       void ctrl.close();
       return;
     }
-    // Skip duplicate open when imperative `openNow` already opened this exact URL
-    if (ctrl.getLastOpenedUrl() === safeUrl && ctrl.getMode() !== null) {
+    // Skip duplicate open when imperative `openNow` already opened or is opening this exact URL
+    if (ctrl.getLastOpenedUrl() === safeUrl && (ctrl.getMode() !== null || ctrl.isOpening())) {
       return;
     }
     let cancelled = false;
@@ -299,14 +327,17 @@ export function useEmbeddedWebview({
       if (cancelled) {
         return;
       }
-      const keepWindow = ctrl.getMode() === "window";
+      const preferred = readRoomUiState().browserPreferredMode[slot];
+      const keepWindow =
+        ctrl.getMode() === "window" ||
+        (ctrl.getMode() === null && preferred === "window");
       void ctrl.open(safeUrl, keepWindow);
     });
     return () => {
       cancelled = true;
       window.cancelAnimationFrame(rafId);
     };
-  }, [active, url]);
+  }, [active, slot, url]);
 
   // Reactive visibility driven strictly by DismissStackProvider occlusion count
   useEffect(() => {
@@ -347,7 +378,7 @@ export function useEmbeddedWebview({
       window.removeEventListener("resize", sync);
       window.removeEventListener("scroll", rafSync, true);
     };
-  }, [active, mode, dockRef, layoutEpoch]);
+  }, [active, mode, dockRef, layoutEpoch, appZoom]);
 
   // Subscribe to Rust research-url events when slot === "research"
   useEffect(() => {
@@ -363,13 +394,24 @@ export function useEmbeddedWebview({
     });
   }, [slot, host]);
 
-  const openNow = useCallback(async (nextUrl: string, forceWindow = false) => {
-    const ctrl = controllerRef.current;
-    if (!ctrl) {
-      return;
-    }
-    await ctrl.open(nextUrl, forceWindow);
-  }, []);
+  const openNow = useCallback(
+    async (nextUrl: string, forceWindow?: boolean) => {
+      const ctrl = controllerRef.current;
+      if (!ctrl) {
+        return;
+      }
+      const preferred = readRoomUiState().browserPreferredMode[slot];
+      const resolvedForceWindow =
+        forceWindow !== undefined
+          ? forceWindow
+          : ctrl.getMode() === "window" || (ctrl.getMode() === null && preferred === "window");
+      if (forceWindow !== undefined) {
+        setBrowserPreferredMode(slot, forceWindow ? "window" : "embedded");
+      }
+      await ctrl.open(nextUrl, resolvedForceWindow);
+    },
+    [slot],
+  );
 
   const closeNow = useCallback(async () => {
     const ctrl = controllerRef.current;

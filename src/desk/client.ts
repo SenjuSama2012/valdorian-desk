@@ -11,8 +11,10 @@ import type {
   AmbientLoopEntry,
   ApprovalDecisionResult,
   AssigneeOption,
+  AudioDevicesSnapshot,
   CreatedAgentToken,
   DetachAudiobookResult,
+  DictationStatusDto,
   MasteryItem,
   MasteryItemInput,
   MasteryRating,
@@ -185,8 +187,14 @@ export interface DeskClient {
     kind: CalendarEvent["kind"],
     text: string,
     at: string | null,
+    durationMinutes?: number | null,
   ): Promise<CalendarEvent[]>;
-  updateCalendarEvent(id: number, text: string, at: string | null): Promise<CalendarEvent[]>;
+  updateCalendarEvent(
+    id: number,
+    text: string,
+    at: string | null,
+    durationMinutes?: number | null,
+  ): Promise<CalendarEvent[]>;
   deleteCalendarEvent(id: number): Promise<CalendarEvent[]>;
   calendarAskDiablo(turns: CalendarTurn[]): Promise<string>;
   hermesNewSession(): Promise<string>;
@@ -203,6 +211,7 @@ export interface DeskClient {
   setFocusLineDone(id: number, done: boolean): Promise<FocusLineRecord>;
   updateFocusLine(id: number, text: string): Promise<FocusLineRecord>;
   deleteFocusLine(id: number): Promise<void>;
+  reorderFocusLines(orderedIds: number[]): Promise<FocusLineRecord[]>;
   focusSitting(): Promise<FocusSitting>;
   saveFocusSitting(body: string): Promise<FocusSitting>;
   setFocusPinnedCard(cardId: number | null): Promise<FocusSitting>;
@@ -379,13 +388,18 @@ export interface DeskClient {
   readDeskLogs(tailLines?: number): Promise<string[]>;
   clearDeskLogs(): Promise<void>;
   deskLogPath(): Promise<string>;
+  getLinuxCompatMode(): Promise<boolean>;
+  setLinuxCompatMode(enabled: boolean): Promise<boolean>;
+  setAppZoom(factor: number): Promise<number>;
+  detectDictationCompanion(): Promise<DictationStatusDto>;
 
   // System media (MPRIS2 & PipeWire on Linux) & local ambient loops
   mediaStatus(preferredBus?: string | null): Promise<MediaStatusSnapshot>;
   mediaControl(busName: string, action: MediaAction): Promise<MediaStatusSnapshot>;
-  mediaVolumeGet(): Promise<SystemVolumeSnapshot>;
-  mediaVolumeSet(volume: number): Promise<SystemVolumeSnapshot>;
-  mediaVolumeToggleMute(): Promise<SystemVolumeSnapshot>;
+  listAudioDevices(): Promise<AudioDevicesSnapshot>;
+  mediaVolumeGet(targetSink?: string | null): Promise<SystemVolumeSnapshot>;
+  mediaVolumeSet(volume: number, targetSink?: string | null): Promise<SystemVolumeSnapshot>;
+  mediaVolumeToggleMute(targetSink?: string | null): Promise<SystemVolumeSnapshot>;
   listAmbientLoops(): Promise<AmbientLoopEntry[]>;
   openAmbientLoopsFolder(): Promise<void>;
 

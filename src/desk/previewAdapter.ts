@@ -118,6 +118,7 @@ export function createPreviewDeskClient(): DeskHost {
   let mcpPort = 14210;
   let netbirdBindIp: string | null = null;
   let diagLogs: string[] = [];
+  let previewLinuxCompatMode = false;
   let previewOnboardingCompleted = true;
   let previewCalibreConfig: CalibreConfig = {
     primaryUrl: "",
@@ -1275,14 +1276,47 @@ export function createPreviewDeskClient(): DeskHost {
         .map((card) => ({ ...card }));
     },
 
-    async addCalendarEvent(day, kind, text, at) {
-      events = [...events, { id: nextEventId, day, kind, text, at_time: at }];
+    async addCalendarEvent(day, kind, text, at, durationMinutes) {
+      let cleanDuration: number | null = null;
+      if (durationMinutes !== undefined && durationMinutes !== null) {
+        if (!Number.isInteger(durationMinutes) || durationMinutes < 1 || durationMinutes > 1440) {
+          throw new Error("Calendar event duration must be between 1 and 1440 minutes.");
+        }
+        cleanDuration = durationMinutes;
+      }
+      events = [
+        ...events,
+        { id: nextEventId, day, kind, text, at_time: at, duration_minutes: cleanDuration },
+      ];
       nextEventId += 1;
       return listEventsSync();
     },
 
-    async updateCalendarEvent(id, text, at) {
-      events = events.map((event) => (event.id === id ? { ...event, text, at_time: at } : event));
+    async updateCalendarEvent(id, text, at, durationMinutes) {
+      let cleanDuration: number | null | undefined = undefined;
+      if (durationMinutes !== undefined) {
+        if (durationMinutes === null) {
+          cleanDuration = null;
+        } else if (
+          !Number.isInteger(durationMinutes) ||
+          durationMinutes < 1 ||
+          durationMinutes > 1440
+        ) {
+          throw new Error("Calendar event duration must be between 1 and 1440 minutes.");
+        } else {
+          cleanDuration = durationMinutes;
+        }
+      }
+      events = events.map((event) =>
+        event.id === id
+          ? {
+              ...event,
+              text,
+              at_time: at,
+              ...(cleanDuration !== undefined ? { duration_minutes: cleanDuration } : {}),
+            }
+          : event,
+      );
       return listEventsSync();
     },
 
@@ -1696,6 +1730,53 @@ export function createPreviewDeskClient(): DeskHost {
       focusLines = focusLines.filter((line) => line.id !== id);
       bus.emit("focus-changed", undefined);
       emitStoreChanged("focus", "delete", [id]);
+    },
+
+    async reorderFocusLines(orderedIds) {
+      if (orderedIds.length > 512) {
+        throw new Error("Cannot reorder more than 512 Focus lines at once.");
+      }
+      const seen = new Set<number>();
+      for (const id of orderedIds) {
+        if (seen.has(id)) {
+          throw new Error(`Duplicate Focus line id ${id} in reorder request.`);
+        }
+        seen.add(id);
+      }
+      if (orderedIds.length === 0) {
+        return this.listFocusLines();
+      }
+      const existing = [...focusLines].sort((a, b) => a.position - b.position || b.id - a.id);
+      const byId = new Map(existing.map((line) => [line.id, line]));
+      const ordered: FocusLineRecord[] = [];
+      const placed = new Set<number>();
+      for (const id of orderedIds) {
+        const line = byId.get(id);
+        if (line && !placed.has(id)) {
+          placed.add(id);
+          ordered.push(line);
+        }
+      }
+      for (const line of existing) {
+        if (!placed.has(line.id)) {
+          placed.add(line.id);
+          ordered.push(line);
+        }
+      }
+      const stamp = nowStamp();
+      const changedIds: number[] = [];
+      focusLines = ordered.map((line, index) => {
+        if (line.position === index) {
+          return line;
+        }
+        changedIds.push(line.id);
+        return { ...line, position: index, updated_at: stamp };
+      });
+      bus.emit("focus-changed", undefined);
+      if (changedIds.length > 0) {
+        emitStoreChanged("focus", "reorder", changedIds);
+      }
+      return this.listFocusLines();
     },
 
     async focusSitting() {
@@ -2561,6 +2642,29 @@ export function createPreviewDeskClient(): DeskHost {
       return "(browser preview — in-memory log)";
     },
 
+    async getLinuxCompatMode() {
+      return previewLinuxCompatMode;
+    },
+
+    async setLinuxCompatMode(enabled) {
+      previewLinuxCompatMode = enabled;
+      return previewLinuxCompatMode;
+    },
+
+    async setAppZoom(factor) {
+      if (!Number.isFinite(factor)) {
+        throw new Error("Zoom factor must be a finite number.");
+      }
+      return Math.min(1.5, Math.max(0.8, factor));
+    },
+
+    async detectDictationCompanion() {
+      return {
+        detected_tool: null,
+        candidates_checked: ["superwhisper", "voxtype"],
+      };
+    },
+
     async mediaStatus() {
       return { supported: false, active_bus: null, players: [] };
     },
@@ -2569,15 +2673,19 @@ export function createPreviewDeskClient(): DeskHost {
       throw new Error("System media control requires the desktop app.");
     },
 
-    async mediaVolumeGet() {
+    async listAudioDevices() {
+      return { supported: false, devices: [] };
+    },
+
+    async mediaVolumeGet(_targetSink) {
       return { supported: false, volume: 0, muted: false };
     },
 
-    async mediaVolumeSet() {
+    async mediaVolumeSet(_volume, _targetSink) {
       return { supported: false, volume: 0, muted: false };
     },
 
-    async mediaVolumeToggleMute() {
+    async mediaVolumeToggleMute(_targetSink) {
       return { supported: false, volume: 0, muted: false };
     },
 

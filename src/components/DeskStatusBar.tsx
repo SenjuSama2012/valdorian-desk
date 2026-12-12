@@ -1,5 +1,14 @@
 import { useCallback, useEffect, useRef, useState, type DragEvent } from "react";
-import { Maximize2, Minimize2 } from "lucide-react";
+import { Maximize2, Minimize2, Minus, Plus } from "lucide-react";
+import {
+  APP_ZOOM_DEFAULT,
+  APP_ZOOM_MAX,
+  APP_ZOOM_MIN,
+  APP_ZOOM_STEP,
+  setAppZoomState,
+  stepAppZoom,
+  useRoomUiState,
+} from "@/desk/roomUiState";
 import { FactionEmblem } from "@/emblems";
 import { useLook } from "@/look";
 import { VoxBell } from "./VoxBell";
@@ -43,6 +52,9 @@ type DragIndicator = {
 
 export function DeskStatusBar() {
   const { paint } = useLook();
+  const { state: roomUiState } = useRoomUiState();
+  const appZoom = roomUiState.appZoom;
+  const zoomPercent = Math.round(appZoom * 100);
   const [order, setOrder] = useState<StatusWidgetId[]>(() => loadWidgetOrder());
   const [openWidget, setOpenWidget] = useState<OpenPopoverId>(null);
   const [draggingId, setDraggingId] = useState<StatusWidgetId | null>(null);
@@ -191,6 +203,43 @@ export function DeskStatusBar() {
           onClose={closePopover}
         />
         <DiagnosticsErrorDot />
+        <div
+          className="hidden items-center rounded-[calc(var(--desk-radius)*0.55)] border border-border/60 bg-background/60 sm:inline-flex"
+          role="group"
+          aria-label="Interface zoom"
+        >
+          <button
+            type="button"
+            aria-label="Zoom out (Ctrl+-)"
+            title="Zoom out (Ctrl+-)"
+            disabled={appZoom <= APP_ZOOM_MIN}
+            onClick={() => stepAppZoom(-APP_ZOOM_STEP)}
+            className="inline-flex h-5 w-5 items-center justify-center rounded-l text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
+          >
+            <Minus size={10} aria-hidden="true" />
+          </button>
+          <button
+            type="button"
+            aria-label={`Interface zoom ${zoomPercent}%. Click to reset to 100% (Ctrl+0)`}
+            title="Reset zoom to 100% (Ctrl+0)"
+            onClick={() => setAppZoomState(APP_ZOOM_DEFAULT)}
+            className={`inline-flex h-5 items-center px-1.5 font-mono text-[10px] tabular-nums transition-colors hover:bg-accent hover:text-foreground ${
+              appZoom === APP_ZOOM_DEFAULT ? "text-muted-foreground" : "font-semibold text-primary"
+            }`}
+          >
+            {zoomPercent}%
+          </button>
+          <button
+            type="button"
+            aria-label="Zoom in (Ctrl+=)"
+            title="Zoom in (Ctrl+=)"
+            disabled={appZoom >= APP_ZOOM_MAX}
+            onClick={() => stepAppZoom(APP_ZOOM_STEP)}
+            className="inline-flex h-5 w-5 items-center justify-center rounded-r text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
+          >
+            <Plus size={10} aria-hidden="true" />
+          </button>
+        </div>
         {!compact ? (
           <span className="hidden shrink-0 text-[11px] opacity-75 lg:inline">
             Ctrl+1–7 rooms · Ctrl+J agents · Alt+T timer

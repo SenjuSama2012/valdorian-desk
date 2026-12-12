@@ -73,13 +73,12 @@ export function useResearchBrowser({
         void desk.openExternalUrl(safeUrl);
         return;
       }
-      const useWindow = opts?.forceWindow !== undefined ? opts.forceWindow : mode === "window";
       setUrl(safeUrl);
       setInputUrl(safeUrl);
       setOpen(true);
-      await openNow(safeUrl, useWindow);
+      await openNow(safeUrl, opts?.forceWindow);
     },
-    [desk, mode, onToast, openNow],
+    [desk, onToast, openNow],
   );
 
   const close = useCallback(() => {

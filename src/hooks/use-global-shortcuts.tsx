@@ -131,6 +131,10 @@ export type GlobalShortcutIntent =
   | { kind: "toggle-audiobook" }
   | { kind: "open-command-palette" }
   | { kind: "open-shortcut-sheet" }
+  | { kind: "open-field-manual" }
+  | { kind: "zoom-in" }
+  | { kind: "zoom-out" }
+  | { kind: "zoom-reset" }
   | { kind: "dismiss" }
   | null;
 
@@ -146,10 +150,25 @@ export function resolveGlobalShortcut(input: {
   if (input.key === "Escape") {
     return { kind: "dismiss" };
   }
+  const mod = input.metaKey || input.ctrlKey;
+  // Global zoom shortcuts run ahead of hasBlockingModal and editable guards.
+  if (mod && !input.altKey) {
+    if (input.key === "=" || input.key === "+") {
+      return { kind: "zoom-in" };
+    }
+    if (!input.shiftKey && input.key === "-") {
+      return { kind: "zoom-out" };
+    }
+    if (!input.shiftKey && input.key === "0") {
+      return { kind: "zoom-reset" };
+    }
+  }
   if (input.hasBlockingModal) {
     return null;
   }
-  const mod = input.metaKey || input.ctrlKey;
+  if (!mod && !input.altKey && !input.shiftKey && input.key === "F1") {
+    return { kind: "open-field-manual" };
+  }
   if (mod && !input.altKey && !input.shiftKey && input.key.toLowerCase() === "k") {
     return { kind: "open-command-palette" };
   }
@@ -293,6 +312,10 @@ export function useGlobalShortcuts(handlers: {
   onToggleAudiobook?: () => void;
   onOpenCommandPalette?: () => void;
   onOpenShortcutSheet?: () => void;
+  onOpenFieldManual?: () => void;
+  onZoomIn?: () => void;
+  onZoomOut?: () => void;
+  onZoomReset?: () => void;
 }) {
   const dismissCtx = useContext(DismissStackContext);
   const handlersRef = useRef(handlers);
@@ -367,6 +390,18 @@ export function useGlobalShortcuts(handlers: {
         handlersRef.current.onOpenCommandPalette?.();
       } else if (intent.kind === "open-shortcut-sheet") {
         handlersRef.current.onOpenShortcutSheet?.();
+      } else if (intent.kind === "open-field-manual") {
+        if (handlersRef.current.onOpenFieldManual) {
+          handlersRef.current.onOpenFieldManual();
+        } else {
+          window.dispatchEvent(new CustomEvent("valdorian:open-field-manual"));
+        }
+      } else if (intent.kind === "zoom-in") {
+        handlersRef.current.onZoomIn?.();
+      } else if (intent.kind === "zoom-out") {
+        handlersRef.current.onZoomOut?.();
+      } else if (intent.kind === "zoom-reset") {
+        handlersRef.current.onZoomReset?.();
       }
     }
     window.addEventListener("keydown", onKeyDown);

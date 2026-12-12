@@ -58,6 +58,7 @@ import {
   useAmbientSound,
 } from "./focus/ambientAudio";
 import { formatAudioTime } from "./focus/audiobookPlayer";
+import { AudioDevicePicker } from "./focus/AudioDevicePicker";
 import { CHIME_OPTIONS, isChimeId, playCompletionChime } from "./focus/chimes";
 import { useFastMediaPolling, useMediaStatus } from "./focus/mediaStatus";
 import {
@@ -2027,6 +2028,8 @@ export function FocusRoom() {
                       </span>
                     </div>
                   ) : null}
+
+                  <AudioDevicePicker />
                 </div>
 
                 {/* Multi-Layer Ambient Mixer */}

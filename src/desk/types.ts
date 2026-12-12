@@ -128,6 +128,7 @@ export type CalendarEvent = {
   kind: "note" | "task";
   text: string;
   at_time: string | null;
+  duration_minutes?: number | null;
 };
 
 export type DraftRecord = {
@@ -400,6 +401,23 @@ export type SystemVolumeSnapshot = {
   supported: boolean;
   volume: number;
   muted: boolean;
+};
+
+export type AudioDeviceInfo = {
+  id: number;
+  name: string;
+  kind: "sink" | "source";
+  is_default: boolean;
+};
+
+export type AudioDevicesSnapshot = {
+  supported: boolean;
+  devices: AudioDeviceInfo[];
+};
+
+export type DictationStatusDto = {
+  detected_tool: string | null;
+  candidates_checked: string[];
 };
 
 export type AmbientLoopEntry = {
@@ -768,6 +786,7 @@ export type DeskHostEvents = {
   "mcp-listener-error": string | null;
   "update-progress": UpdateProgressPayload;
   "vox-bell": VoxBellEventPayload;
+  "webview-crash-loop": { slot: string };
 };
 
 export type DeskHostEventName = keyof DeskHostEvents;

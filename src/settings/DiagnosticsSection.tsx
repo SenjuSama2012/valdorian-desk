@@ -95,6 +95,11 @@ export function DiagnosticsSection({ healthSummary }: DiagnosticsSectionProps = 
   const [verboseTiming, setVerboseTiming] = useState(() => readVerboseTimingEnabled());
   const [confirmClear, setConfirmClear] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
+  const [linuxCompatEnabled, setLinuxCompatEnabled] = useState(false);
+  const [linuxCompatLoading, setLinuxCompatLoading] = useState(true);
+  const [linuxCompatSaving, setLinuxCompatSaving] = useState(false);
+  const [linuxCompatError, setLinuxCompatError] = useState<string | null>(null);
+  const [linuxCompatRestartHint, setLinuxCompatRestartHint] = useState(false);
 
   // Issue Report Builder state
   const [builderOpen, setBuilderOpen] = useState(false);
@@ -137,7 +142,7 @@ export function DiagnosticsSection({ healthSummary }: DiagnosticsSectionProps = 
     [desk, tailSize],
   );
 
-  // Clear unread error badge on mount and load initial logs + version
+  // Clear unread error badge on mount and load initial logs + version + Linux compat mode
   useEffect(() => {
     clearUnreadErrors();
     let cancelled = false;
@@ -149,6 +154,27 @@ export function DiagnosticsSection({ healthSummary }: DiagnosticsSectionProps = 
         }
       })
       .catch(() => undefined);
+    setLinuxCompatLoading(true);
+    setLinuxCompatError(null);
+    void desk
+      .getLinuxCompatMode()
+      .then((enabled) => {
+        if (!cancelled) {
+          setLinuxCompatEnabled(enabled);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setLinuxCompatError(
+            sanitizeDiagnosticsText(err instanceof Error ? err.message : String(err)),
+          );
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setLinuxCompatLoading(false);
+        }
+      });
     return () => {
       cancelled = true;
     };
@@ -282,6 +308,29 @@ export function DiagnosticsSection({ healthSummary }: DiagnosticsSectionProps = 
     pushToast(msg, "success");
   }
 
+  async function toggleLinuxCompatMode() {
+    const next = !linuxCompatEnabled;
+    setLinuxCompatSaving(true);
+    setLinuxCompatError(null);
+    try {
+      const updated = await desk.setLinuxCompatMode(next);
+      setLinuxCompatEnabled(updated);
+      setLinuxCompatRestartHint(true);
+      pushToast(
+        updated
+          ? "Linux Compatibility Mode enabled. Restart Valdorian Desk to apply."
+          : "Linux Compatibility Mode disabled. Restart Valdorian Desk to restore full GPU rendering.",
+        "info",
+      );
+    } catch (err: unknown) {
+      const msg = sanitizeDiagnosticsText(err instanceof Error ? err.message : String(err));
+      setLinuxCompatError(msg);
+      pushToast(msg, "error");
+    } finally {
+      setLinuxCompatSaving(false);
+    }
+  }
+
   async function clear() {
     setConfirmClear(false);
     try {
@@ -308,6 +357,51 @@ export function DiagnosticsSection({ healthSummary }: DiagnosticsSectionProps = 
             {logPath ? sanitizeDiagnosticsText(logPath) : "loading…"}
           </code>
         </p>
+      </div>
+
+      {/* Linux Compatibility Mode (WebKit DMA-BUF opt-in toggle) */}
+      <div className="w-full max-w-5xl rounded-[var(--desk-radius)] border border-border bg-card p-3.5 text-xs">
+        <div className="flex flex-wrap items-start justify-between gap-3">
+          <div className="min-w-0 flex-1 space-y-1">
+            <h3 className="font-medium text-foreground">
+              Linux Compatibility Mode (Disable WebKit DMA-BUF)
+            </h3>
+            <p className="text-muted-foreground">
+              Leave off for smooth GPU acceleration on high-resolution Linux displays. Turn on only
+              if embedded browsers or the window flicker or restart on NVIDIA/Wayland drivers.{" "}
+              <span className="font-medium text-foreground">Restart required to take effect.</span>
+            </p>
+          </div>
+          <Button
+            type="button"
+            size="sm"
+            variant={linuxCompatEnabled ? "default" : "outline"}
+            aria-pressed={linuxCompatEnabled}
+            disabled={linuxCompatLoading || linuxCompatSaving}
+            onClick={() => void toggleLinuxCompatMode()}
+          >
+            {linuxCompatLoading
+              ? "Loading…"
+              : linuxCompatSaving
+                ? "Saving…"
+                : linuxCompatEnabled
+                  ? "Enabled (DMA-BUF Off)"
+                  : "Off (GPU Default)"}
+          </Button>
+        </div>
+        {linuxCompatError ? (
+          <div
+            role="alert"
+            className="mt-2.5 rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-destructive"
+          >
+            {linuxCompatError}
+          </div>
+        ) : null}
+        {linuxCompatRestartHint && !linuxCompatError ? (
+          <p role="status" className="mt-2 text-[11px] font-medium text-amber-800 dark:text-amber-300">
+            Setting saved. Quit and relaunch Valdorian Desk for this change to take effect.
+          </p>
+        ) : null}
       </div>
 
       {/* Primary Filter & Action Row */}
