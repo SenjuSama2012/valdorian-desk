@@ -122,6 +122,32 @@ export function isFieldManualSectionId(value: unknown): value is FieldManualSect
 export const FIELD_MANUAL_ENTRIES: readonly FieldManualEntry[] = [
   // Quick Start
   {
+    id: "qs-update-channels-and-recovery",
+    section: "quick-start",
+    title: "Stable vs. Nightly Update Channels & Crash Recovery",
+    summary:
+      "Choose whether to stay on calm Stable releases or test Nightly builds early, and get guided 1-click recovery if a crash ever occurs.",
+    steps: [
+      "Open Settings → Updates & Rollback to switch between Stable (Recommended) and Nightly (Early Access) anytime.",
+      "If a Nightly build ever feels rough, switch back to Stable and click Check for Updates to safely roll back to the latest Stable release.",
+      "If Desk or an embedded browser ever crashes, the Crash Reporter modal lets you copy a scrubbed issue report, jump straight to Diagnostics, or enable Linux Compatibility Mode in one click.",
+    ],
+    sinceVersion: "0.11.0",
+  },
+  {
+    id: "qs-warm-browser-and-search-bar",
+    section: "quick-start",
+    title: "Warm In-App Browsers & Research Search Engine Bar",
+    summary:
+      "Search the web straight from the Lyceum Research Browser and switch rooms without losing your page or Calibre-Web session.",
+    steps: [
+      "In Lyceum's Research Browser, pick your preferred search engine (DuckDuckGo, Brave, Google, Startpage, Kagi, or Grokipedia) beside the address bar and type any search query or URL.",
+      "Switch freely between rooms—your Research Browser and Calibre-Web stay warm in the background until you click Close, Lock Desk, or quit.",
+      "In Library's Calibre-Web view, use Back, Forward, Home, and Reload right from the top bar while keeping the Adler Study Rail open.",
+    ],
+    sinceVersion: "0.11.0",
+  },
+  {
     id: "qs-flagship-faction-skins",
     section: "quick-start",
     title: "Flagship Faction Skins, Sub-Factions & Daily Epigraphs",

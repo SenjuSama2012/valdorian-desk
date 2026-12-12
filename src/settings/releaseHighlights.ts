@@ -11,6 +11,21 @@ const PREVIOUS_VERSION_KEY = "desk-previous-version";
 
 export const RELEASE_HIGHLIGHTS: readonly ReleaseHighlight[] = [
   {
+    version: "0.11.0",
+    headline: "Stable & Nightly Channels, Crash-Free Warm Browser Pool & Crash Reporter",
+    summary:
+      "Lets you choose between Stable milestones and Nightly early-access builds, keeps embedded browsers warm across room switches without crashing on Linux/NVIDIA, adds a Search Engine bar to Research Browser, and introduces a friendly Crash Reporter & Session Recovery modal.",
+    highlights: [
+      "Stable vs. Nightly Update Channels: pick Stable (Recommended) or Nightly (Early Access) during Onboarding or anytime in Settings → Updates & Rollback—and switch back to Stable safely whenever you want (with automatic .AppImage.prev backup).",
+      "Crash-Free Warm In-App Browsers: switching rooms now keeps your Research Browser and Calibre-Web sessions warm in the background instead of tearing them down—preventing NVIDIA WebKit crashes and preserving your scroll position and login. Clicking Close clears the page cleanly, and Lock Desk or quitting still closes everything.",
+      "Research Browser Search Engine Bar & Calibre-Web Parity: type normal search queries straight into the Research Browser URL bar using DuckDuckGo, Brave, Google, Startpage, Kagi, or Grokipedia; Calibre-Web now has Back, Forward, Home, a URL readout, and smooth resizing when toggling the Adler Study Rail.",
+      "Crash Reporter & Session Recovery Modal: if Desk or an embedded browser ever hits a crash or crash loop, a calm recovery dialog explains what happened in plain language with 1-click Copy Redacted Issue Report, Open Diagnostics, and (on Linux WebKit crashes) 1-click Linux Compatibility Mode.",
+      "Smarter Ctrl+K Time Parsing: phrases with a space before AM/PM like 'Dentist next wednesday at 6 PM' now schedule cleanly at 18:00.",
+    ],
+    technicalNote:
+      "Stores machine-local update_channel.json (0600, O_NOFOLLOW) with prerelease-parity version_comparator and hardened Forgejo/GitHub nightly.yml workflows; adds docked_webview::park, atomic <=16 KiB last_crash.json breadcrumbs with IP/path redaction, and portaled CrashReporterModal.",
+  },
+  {
     version: "0.10.1",
     headline: "Grimdark Faction Polish, Rotational Decrees & Everyday Fixes",
     summary:
