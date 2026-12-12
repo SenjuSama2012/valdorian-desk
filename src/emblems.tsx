@@ -112,6 +112,29 @@ export function DarkMechanicumCog({ className }: EmblemProps) {
   );
 }
 
+/** Adeptus Sororitas — Fleur-de-Lis */
+export function SororitasFleur({ className }: EmblemProps) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 2.5 C14.5 6.5 14.5 11.5 12 16 C9.5 11.5 9.5 6.5 12 2.5 Z" />
+      <path d="M11.5 15.5 C7.5 13 4.5 10.5 5.5 8 C6.5 6.2 9 8.2 10.8 12.5" />
+      <path d="M12.5 15.5 C16.5 13 19.5 10.5 18.5 8 C17.5 6.2 15 8.2 13.2 12.5" />
+      <path d="M7.5 16 H16.5 M12 16 V21.5" />
+    </svg>
+  );
+}
+
+/** Dark Angels — Winged Sword */
+export function DarkAngelsSword({ className }: EmblemProps) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 2.5 V21.5 M8.5 7 H15.5" />
+      <path d="M3 9 L9 12 L5 14.5 L9.5 15.5" />
+      <path d="M21 9 L15 12 L19 14.5 L14.5 15.5" />
+    </svg>
+  );
+}
+
 /**
  * Monochrome `--mark`-tinted faction emblem.
  * Returns null in Quiet/Standard palettes (zero iconography in Quiet mode).
@@ -145,5 +168,9 @@ export function FactionEmblem({
       return <MechanicusCog className={className} />;
     case "dark-mechanicum":
       return <DarkMechanicumCog className={className} />;
+    case "sororitas":
+      return <SororitasFleur className={className} />;
+    case "dark-angels":
+      return <DarkAngelsSword className={className} />;
   }
 }
