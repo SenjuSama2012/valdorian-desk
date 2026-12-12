@@ -53,7 +53,7 @@ import { useCommandUndo } from "../desk/commandUndo";
 import { formatEntityLink } from "../desk/entityLinks";
 import { BoardPane } from "../BoardPane";
 import { ConfirmDialog } from "../ConfirmDialog";
-import { FactionCorners, isCustodesSkin } from "../faction/FactionSeam";
+import { FactionBookmark, FactionCorners, FactionWatermark, hasFactionSkin } from "../faction/FactionSeam";
 import { useLook } from "../look";
 import { useOpenAgentDrawer, usePublishScope } from "../conclave/deskScope";
 import {
@@ -2049,10 +2049,11 @@ export function BoardsRoom() {
             Opening board…
           </div>
         ) : boardId === null ? (
-          <div className="flex h-64 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
-            <Columns3 size={24} className="opacity-40" aria-hidden="true" />
-            <p className="font-medium text-foreground">No boards yet</p>
-            <p className="max-w-xs">
+          <div className="relative flex h-64 flex-col items-center justify-center gap-2 overflow-hidden p-6 text-center text-xs text-muted-foreground">
+            <FactionWatermark paint={paint} roomId="boards" />
+            <Columns3 size={24} className="relative z-10 opacity-40" aria-hidden="true" />
+            <p className="relative z-10 font-medium text-foreground">No boards yet</p>
+            <p className="relative z-10 max-w-xs">
               Create a board in the Boards list to start organizing columns and cards.
             </p>
           </div>
@@ -2341,7 +2342,7 @@ export function BoardsRoom() {
                           className={[
                             "relative flex w-[296px] shrink-0 flex-col rounded-[var(--desk-radius)] border border-border bg-card/70 p-2.5 transition-all",
                             isAll ? "max-h-full" : "",
-                            isCustodesSkin(paint) ? "custodes-framed" : "",
+                            hasFactionSkin(paint) ? "faction-framed" : "",
                             dropColumnId === column.id ? "ring-2 ring-primary/40" : "",
                             isDimmed ? "opacity-45 hover:opacity-85" : "",
                           ].join(" ")}
@@ -2672,7 +2673,7 @@ export function BoardsRoom() {
                                     tabIndex={0}
                                     draggable
                                     className={[
-                                      "group cursor-pointer rounded-[calc(var(--desk-radius)*0.75)] border bg-background p-2.5 text-xs shadow-xs transition-colors",
+                                      "group relative cursor-pointer rounded-[calc(var(--desk-radius)*0.75)] border bg-background p-2.5 text-xs shadow-xs transition-colors",
                                       card.id === panelId || card.id === cursorId
                                         ? "border-primary ring-1 ring-primary/30"
                                         : "border-border hover:border-primary/50",
@@ -2828,6 +2829,7 @@ export function BoardsRoom() {
                                         ) : null}
                                       </div>
                                     ) : null}
+                                    <FactionBookmark paint={paint} priority={card.priority} />
                                   </li>
                                   </DeskContextMenuWrapper>
                                 );
@@ -2914,7 +2916,7 @@ export function BoardsRoom() {
             role="dialog"
             aria-modal="true"
             aria-labelledby="card-inspector-heading"
-            className={`absolute inset-y-0 right-0 z-30 flex w-full max-w-[420px] flex-col border-l border-border bg-card shadow-xl ${isCustodesSkin(paint) ? "custodes-framed" : ""}`}
+            className={`absolute inset-y-0 right-0 z-30 flex w-full max-w-[420px] flex-col border-l border-border bg-card shadow-xl ${hasFactionSkin(paint) ? "faction-framed" : ""}`}
           >
             <FactionCorners paint={paint} />
             <header className="flex items-center justify-between gap-2 border-b border-border px-4 py-3">

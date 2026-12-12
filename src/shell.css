@@ -362,7 +362,7 @@ div[data-slot="sidebar-group-label"] {
 }
 
 .board-pane section.is-drop > .board-pane-group > .board-pane-parent {
-  outline: 2px solid #3a4fd1;
+  outline: 2px solid var(--primary);
 }
 
 .board-pane-rename {
@@ -416,7 +416,7 @@ div[data-slot="sidebar-group-label"] {
 }
 
 .board-menu button.is-danger {
-  color: #e2664b;
+  color: var(--destructive);
 }
 
 .board-pane-delete {
@@ -439,7 +439,7 @@ div[data-slot="sidebar-group-label"] {
 
 .board-pane-error {
   margin: 4px 8px;
-  color: #e2664b;
+  color: var(--destructive);
   font-size: var(--type-ui);
 }
 
@@ -462,8 +462,8 @@ div[data-slot="sidebar-group-label"] {
 }
 
 .shell-settings-choices button[aria-pressed="true"] {
-  border-color: #3a4fd1;
-  color: #3a4fd1;
+  border-color: var(--primary);
+  color: var(--primary);
 }
 
 .music-bar {

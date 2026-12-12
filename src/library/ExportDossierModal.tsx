@@ -11,7 +11,7 @@ import {
   type ReaderHighlight,
   type ReaderNote,
 } from "../desk";
-import { FactionCorners, isCustodesSkin } from "../faction/FactionSeam";
+import { FactionCorners, hasFactionSkin } from "../faction/FactionSeam";
 import { useLook } from "../look";
 import {
   compileBookDossierJson,
@@ -39,7 +39,7 @@ export function ExportDossierModal({
 }: ExportDossierModalProps) {
   const desk = useDesk();
   const { paint } = useLook();
-  const custodes = isCustodesSkin(paint);
+  const hasSkin = hasFactionSkin(paint);
   const navigate = useNavigate();
   const { pushToast } = useDeskToast();
 
@@ -127,7 +127,7 @@ export function ExportDossierModal({
     >
       <div
         className={`relative w-full max-w-lg rounded-lg border border-border bg-card p-5 shadow-2xl ${
-          custodes ? "custodes-framed" : ""
+          hasSkin ? "faction-framed" : ""
         }`}
       >
         <FactionCorners paint={paint} />

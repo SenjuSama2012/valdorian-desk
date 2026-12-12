@@ -19,7 +19,14 @@ function formatShortTime(iso: string): string {
   return `${String(d.getHours()).padStart(2, "0")}:${String(d.getMinutes()).padStart(2, "0")}`;
 }
 
-export function FocusTimeline({ custodes = false }: { custodes?: boolean }) {
+export function FocusTimeline({
+  faction = false,
+  custodes = false,
+}: {
+  faction?: boolean;
+  custodes?: boolean;
+}) {
+  const hasSkin = faction || custodes;
   const [entries, setEntries] = useState<FocusSittingEntry[]>(() => readSittingHistory());
 
   useEffect(() => {
@@ -66,13 +73,13 @@ export function FocusTimeline({ custodes = false }: { custodes?: boolean }) {
     <section
       aria-label="Daily Focus Timeline"
       className={`rounded-[var(--desk-radius)] border border-border bg-card p-4 space-y-3 ${
-        custodes ? "custodes-framed" : "shadow-xs"
+        hasSkin ? "faction-framed" : "shadow-xs"
       }`}
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
-          <Clock size={14} className="text-primary" aria-hidden="true" />
-          <h2 className={`text-sm font-semibold ${custodes ? "custodes-masthead" : ""}`}>
+          <Clock size={14} className={hasSkin ? "text-[var(--desk-ornament)]" : "text-primary"} aria-hidden="true" />
+          <h2 className={`text-sm font-semibold ${hasSkin ? "faction-masthead" : ""}`}>
             Daily Focus Timeline
           </h2>
           <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">

@@ -53,7 +53,7 @@ import {
   formatQuoteToLyceumBlock,
   type AdlerCoachActionId,
 } from "./adlerCoach";
-import { FactionCorners, isCustodesSkin } from "../faction/FactionSeam";
+import { FactionCorners, hasFactionSkin } from "../faction/FactionSeam";
 import { useLook } from "../look";
 import {
   ADLER_LEVEL_OPTIONS,
@@ -126,7 +126,7 @@ export function AdlerStudyRail({
 }: AdlerStudyRailProps) {
   const desk = useDesk();
   const { paint } = useLook();
-  const custodes = isCustodesSkin(paint);
+  const custodes = hasFactionSkin(paint);
   const { pushToast } = useDeskToast();
   const labels = genreLabels(adler.genre);
 

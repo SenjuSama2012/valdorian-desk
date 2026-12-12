@@ -377,10 +377,10 @@ export function PriorityEntry({
     setOpen(false);
   }
 
-  const custodesSeal = factionSealClassName(paint);
+  const factionSeal = factionSealClassName(paint);
   const pillClasses =
-    priority !== null && custodesSeal.length > 0
-      ? `${custodesSeal} rounded-full font-semibold`
+    priority !== null && factionSeal.length > 0
+      ? `${factionSeal} rounded-full font-semibold`
       : priority !== null && priority <= 9
         ? "border-[var(--desk-warn)]/45 bg-[var(--desk-warn)]/12 text-[var(--desk-warn)] font-semibold"
         : priority !== null

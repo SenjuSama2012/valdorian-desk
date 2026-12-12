@@ -40,7 +40,7 @@ import {
   type ScopedMessage,
   type ScopedThread,
 } from "./desk";
-import { CustodesCrest, FactionCorners, isCustodesSkin } from "./faction/FactionSeam";
+import { FactionCorners, FactionCrest, hasFactionSkin } from "./faction/FactionSeam";
 import { emitLyceumEditorAction, LYCEUM_DEFAULT_AGENT_KEY } from "./lyceum/lyceumModel";
 import { useLook } from "./look";
 
@@ -72,7 +72,7 @@ export function AgentDrawer({
 }) {
   const desk = useDesk();
   const { paint } = useLook();
-  const custodes = isCustodesSkin(paint);
+  const hasSkin = hasFactionSkin(paint);
   const inLyceum = pathname.startsWith("/lyceum");
   const inLibrary = pathname.startsWith("/library");
   const navigate = useNavigate();
@@ -466,7 +466,7 @@ export function AgentDrawer({
         }
       }}
       className={`relative flex w-[410px] max-w-[92vw] shrink-0 flex-col border-l border-border bg-card text-card-foreground shadow-xl ${
-        custodes ? "custodes-framed" : ""
+        hasSkin ? "faction-framed" : ""
       }`}
       aria-label="Agent Drawer"
     >
@@ -476,18 +476,18 @@ export function AgentDrawer({
       <header className="flex flex-col gap-2 border-b border-border px-4 py-3">
         <div className="flex items-start justify-between gap-2">
           <div className="flex min-w-0 items-center gap-2">
-            {custodes ? (
-              <CustodesCrest className="h-5 w-10 shrink-0 text-[var(--desk-gold)]" />
+            {hasSkin ? (
+              <FactionCrest paint={paint} className="h-5 w-10 shrink-0 text-[var(--desk-ornament)]" />
             ) : (
               <Bot size={16} strokeWidth={1.6} className="shrink-0 text-primary" aria-hidden="true" />
             )}
             <div className="min-w-0">
               <h2
                 className={`truncate text-xs font-semibold text-foreground ${
-                  custodes ? "custodes-masthead" : ""
+                  hasSkin ? "faction-masthead" : ""
                 }`}
               >
-                {custodes ? "Vox-Link" : "Agent Drawer"}
+                {hasSkin ? "Vox-Link" : "Agent Drawer"}
               </h2>
               <p className="truncate text-[11px] text-muted-foreground">
                 {contextBadge} · {effectiveScope.scopeType}
@@ -674,7 +674,7 @@ export function AgentDrawer({
                   onClick={() => selectAgent(item.id)}
                   className={
                     active
-                      ? custodes
+                      ? hasSkin
                         ? "rounded-[var(--desk-radius)] border border-[var(--desk-cloth-border)] bg-[var(--desk-cloth)] px-2 py-0.5 text-[11px] font-semibold text-[var(--desk-cloth-ink)] shadow-xs"
                         : "rounded-[var(--desk-radius)] border border-primary bg-primary px-2 py-0.5 text-[11px] font-medium text-primary-foreground shadow-xs"
                       : "rounded-[var(--desk-radius)] border border-border bg-card px-2 py-0.5 text-[11px] font-medium text-muted-foreground hover:bg-accent hover:text-foreground"
@@ -724,7 +724,7 @@ export function AgentDrawer({
         target={turnTarget}
         agentId={agentId}
         density="drawer"
-        custodes={custodes}
+        custodes={hasSkin}
         ariaLabel="Drawer transcript"
         defaultSpeaker={agent?.name ?? "Agent"}
         draftRequest={draftRequest}

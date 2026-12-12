@@ -10,6 +10,7 @@ import {
   useRoomUiState,
 } from "@/desk/roomUiState";
 import { FactionEmblem } from "@/emblems";
+import { hasFactionSkin } from "@/faction/FactionSeam";
 import { useLook } from "@/look";
 import { VoxBell } from "./VoxBell";
 import { AudiobookWidget } from "./status-bar/AudiobookWidget";
@@ -204,7 +205,9 @@ export function DeskStatusBar() {
         />
         <DiagnosticsErrorDot />
         <div
-          className="hidden items-center rounded-[calc(var(--desk-radius)*0.55)] border border-border/60 bg-background/60 sm:inline-flex"
+          className={`hidden items-center rounded-[calc(var(--desk-radius)*0.55)] border bg-background/60 sm:inline-flex ${
+            hasFactionSkin(paint) ? "border-[var(--desk-ornament-soft)]" : "border-border/60"
+          }`}
           role="group"
           aria-label="Interface zoom"
         >
@@ -241,7 +244,11 @@ export function DeskStatusBar() {
           </button>
         </div>
         {!compact ? (
-          <span className="hidden shrink-0 text-[11px] opacity-75 lg:inline">
+          <span
+            className={`hidden shrink-0 text-[11px] lg:inline ${
+              hasFactionSkin(paint) ? "opacity-90" : "opacity-75"
+            }`}
+          >
             Ctrl+1–7 rooms · Ctrl+J agents · Alt+T timer
           </span>
         ) : null}
