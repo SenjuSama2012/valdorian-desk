@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import {
+  NIGHTLY_IN_PROGRESS,
   findPreviousCatalogHighlight,
   findReleaseHighlight,
   formatReleaseHighlightMarkdown,
@@ -44,5 +45,11 @@ describe("releaseHighlights", () => {
     expect(trackInstalledVersion("0.6.0", storage)).toBeNull();
     expect(trackInstalledVersion("0.7.0", storage)).toBe("0.6.0");
     expect(trackInstalledVersion("0.7.0", storage)).toBe("0.6.0");
+  });
+
+  test("exports populated NIGHTLY_IN_PROGRESS highlights for v0.12.0", () => {
+    expect(NIGHTLY_IN_PROGRESS).not.toBeNull();
+    expect(NIGHTLY_IN_PROGRESS?.targetVersion).toBe("0.12.0");
+    expect(NIGHTLY_IN_PROGRESS?.items.length).toBeGreaterThan(0);
   });
 });

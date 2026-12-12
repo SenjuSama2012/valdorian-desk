@@ -165,4 +165,52 @@ describe("Phase 11 DeskHost parity & TurnRegistry council keys", () => {
     const restored = await desk.libraryUndoDetachAudiobook(detached.undoToken);
     expect(restored.audiobook?.sourcePath).toBe("/tmp/book.m4b");
   });
+
+  test("previewAdapter mirrors update channel is_prerelease and Calibre clear-all validation", async () => {
+    const desk = createPreviewDeskClient();
+    const stableStatus = await desk.updateStatus();
+    expect(stableStatus.channel).toBe("stable");
+    expect(stableStatus.is_prerelease).toBe(false);
+
+    const nightlyStatus = await desk.setUpdateChannel("nightly");
+    expect(nightlyStatus.channel).toBe("nightly");
+    expect(nightlyStatus.is_prerelease).toBe(true);
+    expect((await desk.updateStatus()).is_prerelease).toBe(true);
+
+    const backToStable = await desk.setUpdateChannel("stable");
+    expect(backToStable.is_prerelease).toBe(false);
+
+    // Valid save trims URLs
+    const saved = await desk.libraryCalibreSaveConfig(
+      "  https://books.example.com  ",
+      " http://192.0.2.10:8083 ",
+      "primary",
+    );
+    expect(saved).toEqual({
+      primaryUrl: "https://books.example.com",
+      lanUrl: "http://192.0.2.10:8083",
+      activeEndpoint: "primary",
+    });
+
+    // Rejects half-empty active endpoints
+    await expect(
+      desk.libraryCalibreSaveConfig("https://books.example.com", "  ", "lan"),
+    ).rejects.toThrow();
+    await expect(
+      desk.libraryCalibreSaveConfig("", "http://192.0.2.10:8083", "primary"),
+    ).rejects.toThrow();
+
+    // Rejects unsafe URLs
+    await expect(
+      desk.libraryCalibreSaveConfig("javascript:alert(1)", "", "primary"),
+    ).rejects.toThrow();
+
+    // Allows clearing both URLs
+    const cleared = await desk.libraryCalibreSaveConfig("", "  ", "primary");
+    expect(cleared).toEqual({
+      primaryUrl: "",
+      lanUrl: "",
+      activeEndpoint: "primary",
+    });
+  });
 });

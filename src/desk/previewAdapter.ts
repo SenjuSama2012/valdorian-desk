@@ -2593,7 +2593,7 @@ export function createPreviewDeskClient(): DeskHost {
         channel: previewUpdateChannel,
         stable_url: PREVIEW_STABLE_URL,
         nightly_url: PREVIEW_NIGHTLY_URL,
-        is_prerelease: false,
+        is_prerelease: previewUpdateChannel === "nightly",
         env_url_override: false,
       };
     },
@@ -2609,7 +2609,7 @@ export function createPreviewDeskClient(): DeskHost {
         channel: previewUpdateChannel,
         stable_url: PREVIEW_STABLE_URL,
         nightly_url: PREVIEW_NIGHTLY_URL,
-        is_prerelease: false,
+        is_prerelease: previewUpdateChannel === "nightly",
         env_url_override: false,
       };
     },
@@ -2991,7 +2991,29 @@ export function createPreviewDeskClient(): DeskHost {
       throw new Error("Audiobook playback requires the desktop app.");
     },
     async libraryCalibreSaveConfig(primaryUrl, lanUrl, activeEndpoint) {
-      previewCalibreConfig = { primaryUrl, lanUrl, activeEndpoint };
+      if (activeEndpoint !== "primary" && activeEndpoint !== "lan") {
+        throw new Error("Calibre active endpoint must be 'primary' or 'lan'.");
+      }
+      const cleanPrimary = primaryUrl.trim();
+      const cleanLan = lanUrl.trim();
+      if (cleanPrimary && !normalizeSafeHttpUrl(cleanPrimary)) {
+        throw new Error("Only http:// and https:// URLs without embedded credentials are allowed.");
+      }
+      if (cleanLan && !normalizeSafeHttpUrl(cleanLan)) {
+        throw new Error("Only http:// and https:// URLs without embedded credentials are allowed.");
+      }
+      const clearingAll = !cleanPrimary && !cleanLan;
+      if (!clearingAll) {
+        const activeUrl = activeEndpoint === "primary" ? cleanPrimary : cleanLan;
+        if (!activeUrl) {
+          throw new Error("The selected active Calibre-Web endpoint URL cannot be empty.");
+        }
+      }
+      previewCalibreConfig = {
+        primaryUrl: cleanPrimary,
+        lanUrl: cleanLan,
+        activeEndpoint,
+      };
       return { ...previewCalibreConfig };
     },
     async libraryExportDossierFile() {

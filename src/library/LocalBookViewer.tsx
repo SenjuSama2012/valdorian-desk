@@ -1053,12 +1053,19 @@ function EpubViewer({
 
         const arrayBuf = new Uint8Array(bytes).buffer;
         const book = ePub(arrayBuf);
+        let destroyed = false;
         cleanup = () => {
+          if (destroyed) return;
+          destroyed = true;
           renditionRef.current = null;
           lastSizeRef.current = null;
           spineResolveRef.current = null;
           clearIframeSelectionRef.current = null;
-          book.destroy();
+          try {
+            book.destroy();
+          } catch {
+            // Ignore epubjs teardown errors on mid-display unmount
+          }
         };
         if (cancelled) {
           cleanup();
@@ -1111,12 +1118,12 @@ function EpubViewer({
         });
 
         rendition.on("keydown", (event: unknown) => {
-          if (typeof event !== "object" || event === null || !("key" in event)) return;
+          if (destroyed || typeof event !== "object" || event === null || !("key" in event)) return;
           const key = event.key;
           if (key === "ArrowLeft") {
-            void rendition.prev();
+            void rendition.prev().catch(() => undefined);
           } else if (key === "ArrowRight") {
-            void rendition.next();
+            void rendition.next().catch(() => undefined);
           }
         });
 
@@ -1151,16 +1158,61 @@ function EpubViewer({
         };
 
         renditionRef.current = {
-          prev: () => rendition.prev(),
-          next: () => rendition.next(),
-          display: (target?: string) => rendition.display(target),
-          spread: (mode: string) => rendition.spread(mode),
-          resize: (width: number, height: number) => rendition.resize(width, height),
-          themes: rendition.themes,
+          prev: () => (destroyed ? Promise.resolve() : rendition.prev().catch(() => undefined)),
+          next: () => (destroyed ? Promise.resolve() : rendition.next().catch(() => undefined)),
+          display: (target?: string) =>
+            destroyed ? Promise.resolve() : rendition.display(target).catch(() => undefined),
+          spread: (mode: string) => {
+            if (destroyed) return;
+            try {
+              rendition.spread(mode);
+            } catch {
+              // Ignore post-unmount spread errors
+            }
+          },
+          resize: (width: number, height: number) => {
+            if (destroyed) return;
+            try {
+              rendition.resize(width, height);
+            } catch {
+              // Ignore post-unmount resize errors
+            }
+          },
+          themes: {
+            fontSize: (size: string) => {
+              if (destroyed) return;
+              try {
+                rendition.themes.fontSize(size);
+              } catch {
+                // Ignore post-unmount theme errors
+              }
+            },
+            font: (family: string) => {
+              if (destroyed) return;
+              try {
+                rendition.themes.font(family);
+              } catch {
+                // Ignore post-unmount theme errors
+              }
+            },
+            override: (name: string, value: string) => {
+              if (destroyed) return;
+              try {
+                rendition.themes.override(name, value);
+              } catch {
+                // Ignore post-unmount theme errors
+              }
+            },
+          },
         };
 
-        await rendition.display(initialLocation.startsWith("epubcfi(") ? initialLocation : undefined);
-        if (cancelled) {
+        await rendition
+          .display(initialLocation.startsWith("epubcfi(") ? initialLocation : undefined)
+          .catch((err: unknown) => {
+            if (destroyed || cancelled) return;
+            throw err;
+          });
+        if (cancelled || destroyed) {
           cleanup?.();
           cleanup = null;
           return;

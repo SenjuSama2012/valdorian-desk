@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { BookOpen, Cpu, Search, Sparkles, X } from "lucide-react";
+import { useDesk } from "@/desk";
 import { FactionCorners, hasFactionSkin } from "@/faction/FactionSeam";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import { useLook } from "@/look";
-import { normalizeVersionTag, RELEASE_HIGHLIGHTS } from "@/settings/releaseHighlights";
+import {
+  NIGHTLY_IN_PROGRESS,
+  normalizeVersionTag,
+  RELEASE_HIGHLIGHTS,
+} from "@/settings/releaseHighlights";
 import {
   FIELD_MANUAL_ENTRIES,
   FIELD_MANUAL_SECTIONS,
@@ -112,6 +117,7 @@ export function FieldManualModal({
   currentVersion,
   onClose,
 }: FieldManualModalProps) {
+  const desk = useDesk();
   const { paint } = useLook();
   const hasSkin = hasFactionSkin(paint);
   const titleId = useId();
@@ -120,6 +126,27 @@ export function FieldManualModal({
   const previousFocusRef = useRef<HTMLElement | null>(null);
   const contentScrollRef = useRef<HTMLDivElement | null>(null);
   const [query, setQuery] = useState("");
+  const [isNightly, setIsNightly] = useState(false);
+  const [previewNightly, setPreviewNightly] = useState(false);
+
+  useEffect(() => {
+    if (!open) return;
+    let cancelled = false;
+    void desk
+      .updateStatus()
+      .then((status) => {
+        if (cancelled) return;
+        setIsNightly(Boolean(status && (status.channel === "nightly" || status.is_prerelease)));
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setIsNightly(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [desk, open]);
 
   const activeVersion = useMemo(
     () => resolveActiveManualVersion(currentVersion),
@@ -478,15 +505,28 @@ export function FieldManualModal({
             ) : (
               <div className="space-y-4">
                 <div className="border-b border-border/70 pb-3">
-                  <div className="flex flex-wrap items-center gap-2">
-                    <h3 className="text-base font-semibold text-foreground">
-                      {activeSectionMeta?.label ?? "Field Manual"}
-                    </h3>
-                    {activeSection === "whats-new" ? (
-                      <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-800 dark:text-emerald-300">
-                        <Sparkles size={10} aria-hidden="true" />
-                        NEW · v{activeVersion}
-                      </span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
+                      <h3 className="text-base font-semibold text-foreground">
+                        {activeSectionMeta?.label ?? "Field Manual"}
+                      </h3>
+                      {activeSection === "whats-new" ? (
+                        <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 font-mono text-[10px] font-semibold text-emerald-800 dark:text-emerald-300">
+                          <Sparkles size={10} aria-hidden="true" />
+                          NEW · v{activeVersion}
+                        </span>
+                      ) : null}
+                    </div>
+                    {activeSection === "whats-new" &&
+                    NIGHTLY_IN_PROGRESS !== null &&
+                    !isNightly ? (
+                      <button
+                        type="button"
+                        onClick={() => setPreviewNightly((prev) => !prev)}
+                        className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1 text-[11px] font-medium text-amber-800 hover:bg-amber-500/20 dark:text-amber-300"
+                      >
+                        {previewNightly ? "Hide Nightly changes" : "Preview Nightly changes"}
+                      </button>
                     ) : null}
                   </div>
                   {activeSectionMeta ? (
@@ -495,6 +535,45 @@ export function FieldManualModal({
                     </p>
                   ) : null}
                 </div>
+
+                {activeSection === "whats-new" &&
+                NIGHTLY_IN_PROGRESS !== null &&
+                (isNightly || previewNightly) ? (
+                  <article className="space-y-2.5 rounded-[var(--desk-radius)] border border-amber-500/40 bg-amber-500/5 p-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/45 bg-amber-500/15 px-2 py-0.5 text-[10px] font-semibold text-amber-800 dark:text-amber-300">
+                          <Sparkles size={10} aria-hidden="true" />
+                          Nightly Channel (In Progress)
+                        </span>
+                        <span className="rounded-full border border-border/70 bg-muted/50 px-2 py-0.5 font-mono text-[10px] text-muted-foreground">
+                          v{NIGHTLY_IN_PROGRESS.targetVersion}
+                        </span>
+                      </div>
+                    </div>
+                    <h4 className="text-sm font-semibold text-foreground">
+                      {NIGHTLY_IN_PROGRESS.headline}
+                    </h4>
+                    <p className="text-xs leading-relaxed text-muted-foreground">
+                      {NIGHTLY_IN_PROGRESS.summary}
+                    </p>
+                    <ul className="list-disc space-y-1 pl-4 text-xs leading-relaxed text-foreground/90">
+                      {NIGHTLY_IN_PROGRESS.items.map((item) => (
+                        <li key={item}>{item}</li>
+                      ))}
+                    </ul>
+                    {NIGHTLY_IN_PROGRESS.technicalNote ? (
+                      <details className="rounded border border-border/60 bg-card/60 px-2.5 py-1.5 text-[11px] text-muted-foreground">
+                        <summary className="cursor-pointer select-none font-medium text-foreground/80 hover:text-foreground">
+                          Technical details
+                        </summary>
+                        <p className="mt-1.5 leading-relaxed">
+                          {NIGHTLY_IN_PROGRESS.technicalNote}
+                        </p>
+                      </details>
+                    ) : null}
+                  </article>
+                ) : null}
 
                 {sectionEntries.length === 0 ? (
                   <div className="rounded-[var(--desk-radius)] border border-dashed border-border bg-muted/20 p-6 text-center text-xs text-muted-foreground">

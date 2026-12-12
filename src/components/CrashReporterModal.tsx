@@ -1,4 +1,4 @@
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { AlertTriangle, Check, Copy, ExternalLink, ShieldAlert, X } from "lucide-react";
 import { useNavigate } from "react-router";
@@ -45,11 +45,21 @@ export function CrashReporterModal({ report, onDismiss }: CrashReporterModalProp
 
   const [copying, setCopying] = useState(false);
   const [copied, setCopied] = useState(false);
+  const copiedTimerRef = useRef<number | null>(null);
   const [enablingCompat, setEnablingCompat] = useState(false);
   const [compatEnabledNotice, setCompatEnabledNotice] = useState(false);
   const [compatError, setCompatError] = useState<string | null>(null);
 
   const open = report !== null;
+
+  useEffect(() => {
+    return () => {
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+        copiedTimerRef.current = null;
+      }
+    };
+  }, []);
 
   const handleDismiss = useCallback(() => {
     const id = report?.id;
@@ -83,7 +93,7 @@ export function CrashReporterModal({ report, onDismiss }: CrashReporterModalProp
     setCopying(true);
     try {
       const [lines, logPath] = await Promise.all([
-        desk.readDeskLogs(80).catch(() => [] as string[]),
+        desk.readDeskLogs(80).catch((): string[] => []),
         desk.deskLogPath().catch(() => "(unavailable)"),
       ]);
       const markdown = formatIssueReportMarkdown({
@@ -108,7 +118,13 @@ export function CrashReporterModal({ report, onDismiss }: CrashReporterModalProp
       await navigator.clipboard.writeText(markdown);
       setCopied(true);
       pushToast("Redacted issue report copied to clipboard.", "success");
-      window.setTimeout(() => setCopied(false), 2500);
+      if (copiedTimerRef.current !== null) {
+        window.clearTimeout(copiedTimerRef.current);
+      }
+      copiedTimerRef.current = window.setTimeout(() => {
+        copiedTimerRef.current = null;
+        setCopied(false);
+      }, 2500);
     } catch {
       pushToast("Could not copy redacted issue report to clipboard.", "error");
     } finally {

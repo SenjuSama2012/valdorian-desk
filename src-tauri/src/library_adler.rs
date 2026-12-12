@@ -838,13 +838,18 @@ impl LibraryAdlerStore {
         if !clean_lan.is_empty() {
             validate_calibre_url(&clean_lan)?;
         }
-        let active_url = if active_endpoint == "primary" {
-            &clean_primary
-        } else {
-            &clean_lan
-        };
-        if active_url.is_empty() {
-            return Err("The selected active Calibre-Web endpoint URL cannot be empty.".to_string());
+        let clearing_all = clean_primary.is_empty() && clean_lan.is_empty();
+        if !clearing_all {
+            let active_url = if active_endpoint == "primary" {
+                &clean_primary
+            } else {
+                &clean_lan
+            };
+            if active_url.is_empty() {
+                return Err(
+                    "The selected active Calibre-Web endpoint URL cannot be empty.".to_string(),
+                );
+            }
         }
         let next_cfg = CalibreConfig {
             primary_url: clean_primary,
@@ -1339,6 +1344,68 @@ mod tests {
         let detached3 = store.detach_audiobook(11).expect("detach 3");
         store.clear_detach_undo();
         assert!(store.undo_detach_audiobook(&detached3.undo_token, |_| Ok(())).is_err());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn save_calibre_config_allows_clear_all_and_rejects_half_empty() {
+        let dir = temp_dir("calibre-clear-all");
+        let store = LibraryAdlerStore::open(&dir, None);
+
+        // Save valid primary + LAN config
+        let saved = store
+            .save_calibre_config(
+                "https://books.example.com".to_string(),
+                "http://192.0.2.10:8083".to_string(),
+                "primary".to_string(),
+            )
+            .expect("save valid calibre config");
+        assert_eq!(saved.primary_url, "https://books.example.com");
+        assert_eq!(saved.lan_url, "http://192.0.2.10:8083");
+        assert_eq!(store.calibre_config(), saved);
+
+        // Reject half-empty: active_endpoint == "lan" with empty lan_url and non-empty primary_url
+        assert!(
+            store
+                .save_calibre_config(
+                    "https://books.example.com".to_string(),
+                    "   ".to_string(),
+                    "lan".to_string(),
+                )
+                .is_err()
+        );
+
+        // Reject half-empty: active_endpoint == "primary" with empty primary_url and non-empty lan_url
+        assert!(
+            store
+                .save_calibre_config(
+                    "".to_string(),
+                    "http://192.0.2.10:8083".to_string(),
+                    "primary".to_string(),
+                )
+                .is_err()
+        );
+
+        // Previous valid live config remains intact after rejected saves
+        assert_eq!(store.calibre_config().primary_url, "https://books.example.com");
+
+        // Allow clear-all when both URLs are empty, and verify calibre_live is cleared immediately
+        let cleared = store
+            .save_calibre_config("".to_string(), "  ".to_string(), "primary".to_string())
+            .expect("clear all calibre urls");
+        assert!(cleared.primary_url.is_empty());
+        assert!(cleared.lan_url.is_empty());
+        assert_eq!(cleared.active_endpoint, "primary");
+
+        let live_after_clear = store.calibre_config();
+        assert!(live_after_clear.primary_url.is_empty());
+        assert!(live_after_clear.lan_url.is_empty());
+
+        // Reopen from disk to verify persistence of cleared config
+        let reopened = LibraryAdlerStore::open(&dir, None);
+        assert!(reopened.calibre_config().primary_url.is_empty());
+        assert!(reopened.calibre_config().lan_url.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }
