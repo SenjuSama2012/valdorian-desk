@@ -252,7 +252,7 @@ jobs:
 
           # Prune stale versioned installers, old nightly.json, and old SHA256SUMS.txt
           gh api "repos/${GH_REPO}/releases/${RELEASE_ID}/assets?per_page=100" --jq '.[] | "\(.id)\t\(.name)"' | while IFS=$'\t' read -r AID ANAME; do
-            if [[ "$ANAME" != "latest.json" && "$ANAME" != *"$NIGHTLY_VERSION"* ]]; then
+            if [[ "$ANAME" != "latest.json" && "$ANAME" != *"$NIGHTLY_VERSION"* && "$ANAME" != *.app.tar.gz && "$ANAME" != *.app.tar.gz.sig ]]; then
               echo "Pruning stale nightly asset: $ANAME (id $AID)"
               gh api -X DELETE "repos/${GH_REPO}/releases/assets/${AID}" >/dev/null
             fi
@@ -275,6 +275,13 @@ jobs:
               const body = fs.existsSync(bodyPath) ? fs.readFileSync(bodyPath, "utf8").trim() : "";
               if (body && (!j.notes || !String(j.notes).trim())) {
                 j.notes = body;
+              }
+              if (j.platforms && typeof j.platforms === "object") {
+                for (const entry of Object.values(j.platforms)) {
+                  if (entry && typeof entry.url === "string") {
+                    entry.url = entry.url.replace("/releases/latest/download/", "/releases/download/nightly/");
+                  }
+                }
               }
               fs.writeFileSync(dst, JSON.stringify(j, null, 2) + "\n", "utf8");
             ' latest.json nightly.json ../release-body.md
