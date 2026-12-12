@@ -283,6 +283,29 @@ export function Calendar() {
     );
   }, [dateParam, selectDay, setSearchParams]);
 
+  // Refresh immediately when CommandPalette or another room mutates calendar events
+  useEffect(() => {
+    function onCalendarChanged(event: Event) {
+      void loadAll().catch((err: unknown) => setError(errorMessage(err)));
+      if (event instanceof CustomEvent) {
+        const detail: unknown = event.detail;
+        if (
+          typeof detail === "object" &&
+          detail !== null &&
+          "date" in detail &&
+          typeof detail.date === "string"
+        ) {
+          const parsed = parseIsoDate(detail.date);
+          if (parsed !== null) {
+            selectDay(isoDate(parsed), { openInspector: true });
+          }
+        }
+      }
+    }
+    window.addEventListener("valdorian:calendar-changed", onCalendarChanged);
+    return () => window.removeEventListener("valdorian:calendar-changed", onCalendarChanged);
+  }, [loadAll, selectDay]);
+
   function switchView(nextView: CalendarView) {
     setView(nextView);
     const parsed = parseIsoDate(selected);

@@ -30,7 +30,7 @@ import {
   type WorkspaceModePreset,
 } from "@/desk/workspaceModes";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
-import { FactionCorners } from "@/faction/FactionSeam";
+import { FactionCorners, FactionSeal, hasFactionSkin } from "@/faction/FactionSeam";
 import { isProceduralAmbientId, useAmbientSound } from "@/focus/ambientAudio";
 import { useFocusTimerControls } from "@/focus/focusTimer";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
@@ -445,6 +445,9 @@ export function CommandPalette({
         const title = parsed.title;
         const time = parsed.time;
         const events = await desk.addCalendarEvent(day, "note", title, time);
+        window.dispatchEvent(
+          new CustomEvent("valdorian:calendar-changed", { detail: { date: day } }),
+        );
         const created =
           [...events]
             .reverse()
@@ -455,6 +458,7 @@ export function CommandPalette({
             label: `Added calendar event "${title}"`,
             undo: async () => {
               await desk.deleteCalendarEvent(created.id);
+              window.dispatchEvent(new CustomEvent("valdorian:calendar-changed"));
             },
           });
         }
@@ -707,9 +711,13 @@ export function CommandPalette({
                 </span>
               ) : null}
               {parsedCapture.priority ? (
-                <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-700 dark:text-amber-300">
-                  Priority: P{parsedCapture.priority}
-                </span>
+                hasFactionSkin(paint) ? (
+                  <FactionSeal paint={paint} label={`Priority: P${parsedCapture.priority}`} />
+                ) : (
+                  <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-[11px] text-amber-700 dark:text-amber-300">
+                    Priority: P{parsedCapture.priority}
+                  </span>
+                )
               ) : null}
               {parsedCapture.assignee ? (
                 <span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-[11px] text-emerald-700 dark:text-emerald-300">
@@ -800,7 +808,7 @@ export function CommandPalette({
           </div>
         )}
 
-        <div className="flex items-center justify-between border-t border-border/70 bg-muted/30 px-3.5 py-1.5 text-[10px] text-muted-foreground">
+        <div className="flex items-center justify-between border-t border-border/70 bg-muted/30 px-5 py-1.5 text-[10px] text-muted-foreground">
           <span>↑↓ navigate · Enter open · Esc close</span>
           <span>
             natural date/time schedules · <code>+</code> capture · <code>&gt;</code> actions ·{" "}

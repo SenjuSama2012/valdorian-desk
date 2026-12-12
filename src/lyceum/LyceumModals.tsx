@@ -25,7 +25,7 @@ export type QuickSwitcherItem = {
 
 export type LyceumModalsProps = {
   desk: DeskHost;
-  custodes: boolean;
+  factionSkin: boolean;
   drafts: readonly DraftRecord[];
   vaults: readonly MountedVault[];
   vaultFiles: Readonly<Record<string, VaultFileEntry[]>>;
@@ -51,7 +51,7 @@ export type LyceumModalsProps = {
 
 export function LyceumModals({
   desk,
-  custodes,
+  factionSkin,
   drafts,
   vaults,
   vaultFiles,
@@ -147,7 +147,7 @@ export function LyceumModals({
         >
           <div
             className={`w-full max-w-lg overflow-hidden rounded-[var(--desk-radius)] border border-border bg-card shadow-xl ${
-              custodes ? "faction-framed" : ""
+              factionSkin ? "faction-framed" : ""
             }`}
           >
             <div className="flex items-center gap-2 border-b border-border px-3 py-2">
@@ -217,11 +217,11 @@ export function LyceumModals({
           <form
             onSubmit={(event) => void handleSubmitMount(event)}
             className={`w-full max-w-md space-y-3 rounded-[var(--desk-radius)] border border-border bg-card p-4 text-xs shadow-xl ${
-              custodes ? "faction-framed" : ""
+              factionSkin ? "faction-framed" : ""
             }`}
           >
             <div className="flex items-center justify-between">
-              <h2 className={`text-sm font-semibold ${custodes ? "faction-masthead" : ""}`}>
+              <h2 className={`text-sm font-semibold ${factionSkin ? "faction-masthead" : ""}`}>
                 Mount Local Obsidian Vault
               </h2>
               <button

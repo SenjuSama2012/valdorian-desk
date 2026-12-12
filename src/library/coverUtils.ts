@@ -147,11 +147,81 @@ export async function extractCoverFromBlobUrl(blobUrl: string): Promise<string |
   }
 }
 
+const MAX_SPINE_XHTML_CHARS = 512_000;
+const MAX_EPUB_ARCHIVE_PATH_CHARS = 1024;
+const XLINK_NS = "http://www.w3.org/1999/xlink";
+
+export function extractFirstImageRefFromXhtml(xhtml: string): string | null {
+  if (xhtml.length === 0 || xhtml.length > MAX_SPINE_XHTML_CHARS) {
+    return null;
+  }
+  if (typeof DOMParser === "undefined") {
+    return null;
+  }
+  const parser = new DOMParser();
+  let doc = parser.parseFromString(xhtml, "application/xhtml+xml");
+  if (doc.querySelector("parsererror")) {
+    doc = parser.parseFromString(xhtml, "text/html");
+  }
+
+  const img = doc.querySelector("img[src]");
+  const imgSrc = img?.getAttribute("src")?.trim();
+  if (imgSrc) {
+    return imgSrc;
+  }
+
+  const svgImages = doc.querySelectorAll("image");
+  for (const el of svgImages) {
+    const href =
+      el.getAttribute("href")?.trim() ||
+      el.getAttributeNS(XLINK_NS, "href")?.trim() ||
+      el.getAttribute("xlink:href")?.trim() ||
+      "";
+    if (href.length > 0) {
+      return href;
+    }
+  }
+
+  return null;
+}
+
+export function resolveEpubArchivePath(baseArchivePath: string, relativeRef: string): string | null {
+  const trimmedRef = relativeRef.trim();
+  if (
+    trimmedRef.length === 0 ||
+    trimmedRef.length > MAX_EPUB_ARCHIVE_PATH_CHARS ||
+    trimmedRef.startsWith("//") ||
+    /^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmedRef)
+  ) {
+    return null;
+  }
+  const withoutFragment = trimmedRef.split("#")[0]?.split("?")[0]?.trim() ?? "";
+  if (withoutFragment.length === 0) {
+    return null;
+  }
+  const normalizedBase = baseArchivePath.startsWith("/")
+    ? baseArchivePath
+    : `/${baseArchivePath}`;
+  try {
+    const resolved = new URL(withoutFragment, `https://epub.local${normalizedBase}`);
+    if (resolved.origin !== "https://epub.local") {
+      return null;
+    }
+    const pathname = resolved.pathname;
+    return pathname.startsWith("/") && pathname.length > 1 ? pathname : null;
+  } catch {
+    return null;
+  }
+}
+
 async function extractEpubCoverDataUrl(
   bytes: Uint8Array,
   timeoutMs: number,
 ): Promise<string | null> {
-  let book: { coverUrl: () => Promise<string | null>; destroy: () => void } | null = null;
+  let book: {
+    coverUrl: () => Promise<string | null>;
+    destroy: () => void;
+  } | null = null;
   let destroyed = false;
   let timedOut = false;
 
@@ -189,11 +259,49 @@ async function extractEpubCoverDataUrl(
         teardown();
         return null;
       }
+
       const coverUrl = await opened.coverUrl();
-      if (timedOut || typeof coverUrl !== "string" || !coverUrl.startsWith("blob:")) {
+      if (timedOut) return null;
+      if (typeof coverUrl === "string" && coverUrl.startsWith("blob:")) {
+        const direct = await extractCoverFromBlobUrl(coverUrl);
+        if (direct) {
+          return direct;
+        }
+      }
+
+      // Fallback: inspect spine item 0 (e.g. cover.xhtml / titlepage.xhtml) for the first <img> or <svg><image>
+      await opened.ready;
+      if (timedOut) return null;
+      const firstSection = opened.spine.get(0);
+      if (!firstSection) return null;
+      const rawSectionPath =
+        firstSection.canonical || firstSection.url || opened.path.resolve(firstSection.href);
+      if (!rawSectionPath) return null;
+      const sectionArchivePath = rawSectionPath.startsWith("/")
+        ? rawSectionPath
+        : `/${rawSectionPath}`;
+      const xhtml = await opened.archive.getText(sectionArchivePath);
+      if (timedOut || typeof xhtml !== "string" || xhtml.length === 0) {
         return null;
       }
-      return await extractCoverFromBlobUrl(coverUrl);
+      const imageRef = extractFirstImageRefFromXhtml(xhtml);
+      if (!imageRef) return null;
+      const imageArchivePath = resolveEpubArchivePath(sectionArchivePath, imageRef);
+      if (!imageArchivePath) return null;
+      const rawBlob = await opened.archive.getBlob(imageArchivePath);
+      if (
+        timedOut ||
+        !(rawBlob instanceof Blob) ||
+        rawBlob.size <= 0 ||
+        rawBlob.size > MAX_COVER_UPLOAD_BYTES
+      ) {
+        return null;
+      }
+      const coverBytes = new Uint8Array(await rawBlob.arrayBuffer());
+      if (timedOut) return null;
+      const safeBlob = createSafeCoverBlob(coverBytes);
+      if (!safeBlob) return null;
+      return await resizeImageSourceToCoverDataUrl(safeBlob);
     } catch {
       return null;
     }

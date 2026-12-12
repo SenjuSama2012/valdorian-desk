@@ -93,12 +93,27 @@ describe("formatAudioDeviceLabel & clampSystemVolume", () => {
     expect(formatAudioDeviceLabel("Focusrite Digital Stereo (IEC958)")).toBe("Focusrite");
     expect(formatAudioDeviceLabel("RME Babyface Pro Audio")).toBe("RME Babyface");
     expect(formatAudioDeviceLabel("HDMI / DisplayPort Multichannel")).toBe("HDMI / DisplayPort");
-    expect(formatAudioDeviceLabel("Easy Effects Sink")).toBe("EasyEffects");
+    expect(formatAudioDeviceLabel("Easy Effects Sink")).toBe("EasyEffects Sink");
     expect(formatAudioDeviceLabel("Analog Stereo")).toBe("Analog Stereo");
     expect(formatAudioDeviceLabel("Digital Stereo (IEC958)")).toBe("Digital Stereo (IEC958)");
     expect(formatAudioDeviceLabel("Pro Audio")).toBe("Pro Audio");
     expect(formatAudioDeviceLabel("Multichannel")).toBe("Multichannel");
     expect(formatAudioDeviceLabel("   ")).toBe("");
+  });
+
+  test("formats real Arch/PipeWire ALSA node IDs, EasyEffects, and NVIDIA HDMI monitor sinks", () => {
+    expect(
+      formatAudioDeviceLabel("alsa_output.usb-Solid_State_Logic_SSL_2__Mk_II-00.HiFi__Line1__sink"),
+    ).toBe("Solid State Logic SSL 2+ Mk II — Line 1");
+    expect(
+      formatAudioDeviceLabel("alsa_output.usb-Solid_State_Logic_SSL_2__Mk_II-00.HiFi__Line2__sink"),
+    ).toBe("Solid State Logic SSL 2+ Mk II — Line 2");
+    expect(formatAudioDeviceLabel("* easyeffects_sink")).toBe("EasyEffects Sink");
+    expect(
+      formatAudioDeviceLabel(
+        "GA102 High Definition Audio Controller Digital Stereo (HDMI) [LS49AG95]",
+      ),
+    ).toBe("NVIDIA HDMI (LS49AG95)");
   });
 
   test("clamps non-finite and out-of-range volumes to [0, 1]", () => {

@@ -42,7 +42,7 @@ import {
   type ReaderNote,
 } from "../desk";
 import { buildSyntopicalRoundtablePrompt } from "./adlerCoach";
-import { FactionCorners, hasFactionSkin } from "../faction/FactionSeam";
+import { FactionCorners, FactionWatermark, hasFactionSkin } from "../faction/FactionSeam";
 import { formatAudioTime, useAudiobookPlayer } from "../focus/audiobookPlayer";
 import { useLook } from "../look";
 import {
@@ -552,7 +552,12 @@ export function AthenaeumHall({
           </aside>
           <div className="min-h-0 flex-1 overflow-y-auto p-4 text-xs">
             {!activeTopicGroup ? (
-              <p className="text-muted-foreground">Select a topic to view author passages side-by-side.</p>
+              <div className="relative flex min-h-40 items-center justify-center overflow-hidden">
+                <FactionWatermark paint={paint} roomId="library" />
+                <p className="relative z-10 text-muted-foreground">
+                  Select a topic to view author passages side-by-side.
+                </p>
+              </div>
             ) : (
               <div className="space-y-3">
                 <div className="flex flex-wrap items-center justify-between gap-2">
@@ -862,8 +867,11 @@ export function AthenaeumHall({
               </div>
 
               {filteredBooks.length === 0 ? (
-                <div className="rounded-lg border border-dashed border-border p-8 text-center text-xs text-muted-foreground">
-                  No books match this filter yet. Import a local EPUB/PDF/Markdown book, add a reference, or open Calibre-Web.
+                <div className="relative overflow-hidden rounded-lg border border-dashed border-border p-8 text-center text-xs text-muted-foreground">
+                  <FactionWatermark paint={paint} roomId="library" />
+                  <span className="relative z-10">
+                    No books match this filter yet. Import a local EPUB/PDF/Markdown book, add a reference, or open Calibre-Web.
+                  </span>
                 </div>
               ) : (
                 <div className="grid gap-2 sm:grid-cols-2 xl:grid-cols-3">
@@ -931,8 +939,11 @@ export function AthenaeumHall({
           <aside className="relative flex w-full shrink-0 flex-col border-t border-border bg-card/75 lg:w-96 lg:border-t-0 lg:border-l">
             <FactionCorners paint={paint} />
             {!selectedBook || !selectedAdler ? (
-              <div className="flex flex-1 items-center justify-center p-6 text-center text-xs text-muted-foreground">
-                Select a book to inspect its Adler Dossier, quotes, and notes.
+              <div className="relative flex flex-1 items-center justify-center overflow-hidden p-6 text-center text-xs text-muted-foreground">
+                <FactionWatermark paint={paint} roomId="library" />
+                <span className="relative z-10">
+                  Select a book to inspect its Adler Dossier, quotes, and notes.
+                </span>
               </div>
             ) : (
               <div className="flex min-h-0 flex-1 flex-col overflow-y-auto p-4 text-xs">

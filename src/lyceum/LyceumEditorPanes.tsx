@@ -33,6 +33,8 @@ import {
   setLyceumWordGoalEntry,
   writeLyceumWordGoals,
 } from "@/desk/tierCHelpers";
+import { FactionWatermark } from "@/faction/FactionSeam";
+import { useLook } from "@/look";
 import { Markdown, setFenceLanguage } from "@/markdown";
 import type { CodeMirrorEditorHandle } from "./CodeMirrorEditor";
 import { LazyCodeMirrorEditor } from "./LazyCodeMirrorEditor";
@@ -135,6 +137,7 @@ export function LyceumEditorPanes({
   consumePendingScroll,
   onEditorHandleReady,
 }: LyceumEditorPanesProps) {
+  const { paint } = useLook();
   const [propsOpenByPane, setPropsOpenByPane] = useState<Readonly<Record<string, boolean>>>({});
   const [pushPickerOpen, setPushPickerOpen] = useState(false);
   const [wordGoals, setWordGoals] = useState<Record<string, number>>(() => readLyceumWordGoals());
@@ -347,10 +350,11 @@ export function LyceumEditorPanes({
               </div>
 
               {!buf ? (
-                <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
-                  <BookOpen size={24} className="opacity-40" aria-hidden="true" />
-                  <p>The page is blank.</p>
-                  <div className="flex items-center gap-2">
+                <div className="relative flex flex-1 flex-col items-center justify-center gap-2 overflow-hidden p-6 text-center text-xs text-muted-foreground">
+                  <FactionWatermark paint={paint} roomId="writing-desk" />
+                  <BookOpen size={24} className="relative z-10 opacity-40" aria-hidden="true" />
+                  <p className="relative z-10">The page is blank.</p>
+                  <div className="relative z-10 flex items-center gap-2">
                     <button
                       type="button"
                       onClick={onCreateNewNote}
