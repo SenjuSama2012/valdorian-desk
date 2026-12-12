@@ -10,7 +10,7 @@ use url::Url;
 use crate::docked_webview::{self, Bounds, DockedWebviewSpec};
 use crate::library_adler::{validate_calibre_url, CalibreConfig, LibraryAdlerStore};
 
-const CHILD_LABEL: &str = "library-calibre";
+pub(crate) const CHILD_LABEL: &str = "library-calibre";
 const WINDOW_LABEL: &str = "library-calibre-window";
 const DISPLAY_NAME: &str = "Calibre-Web";
 
@@ -129,6 +129,10 @@ pub fn set_calibre_browser_bounds(
 
 pub fn set_calibre_browser_visible(app: &AppHandle, visible: bool) -> Result<(), String> {
     docked_webview::set_visible(app, CHILD_LABEL, DISPLAY_NAME, visible)
+}
+
+pub fn park_calibre_browser(app: &AppHandle, clear_page: bool) -> Result<(), String> {
+    docked_webview::park(app, CHILD_LABEL, WINDOW_LABEL, DISPLAY_NAME, clear_page)
 }
 
 pub fn close_calibre_browser(app: &AppHandle) -> Result<(), String> {

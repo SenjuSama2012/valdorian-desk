@@ -388,6 +388,22 @@ pub(crate) fn calibre_browser_set_visible(app: tauri::AppHandle, visible: bool, 
 }
 
 #[tauri::command]
+pub(crate) fn calibre_browser_park(
+    app: tauri::AppHandle,
+    clear_page: bool,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<(), String> {
+    if !clear_page
+        && app_lock.is_locked()
+        && app.get_webview(calibre_browser::CHILD_LABEL).is_none()
+    {
+        return Ok(());
+    }
+    app_lock.require_unlocked()?;
+    calibre_browser::park_calibre_browser(&app, clear_page)
+}
+
+#[tauri::command]
 pub(crate) fn calibre_browser_close(app: tauri::AppHandle) -> Result<(), String> {
     calibre_browser::close_calibre_browser(&app)
 }

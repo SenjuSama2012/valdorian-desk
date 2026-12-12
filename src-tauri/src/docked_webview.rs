@@ -54,6 +54,28 @@ pub(crate) fn strip_userinfo(url: &Url) -> String {
     cleaned.as_str().to_string()
 }
 
+pub(crate) fn is_allowed_park_url(target: &Url) -> bool {
+    target.as_str() == "about:blank"
+}
+
+pub(crate) fn should_navigate_existing(current: Option<&Url>, target: &Url) -> bool {
+    !current.is_some_and(|u| u.as_str() == target.as_str())
+}
+
+fn emit_url_if_unlocked(app: &AppHandle, url_event: &str, url: &Url) {
+    if app
+        .try_state::<Arc<crate::auth::AppLockState>>()
+        .is_some_and(|l| !l.is_locked())
+    {
+        let _ = app.emit(
+            url_event,
+            WebviewUrlPayload {
+                url: strip_userinfo(url),
+            },
+        );
+    }
+}
+
 pub(crate) fn valid_bounds(bounds: Bounds) -> bool {
     bounds.x.is_finite()
         && bounds.y.is_finite()
@@ -219,11 +241,35 @@ fn register_gtk_web_process_recovery(
         } else {
             (false, false)
         };
-        if should_emit
-            && diag_handle
-                .try_state::<Arc<crate::auth::AppLockState>>()
-                .is_some_and(|l| !l.is_locked())
-        {
+        let is_unlocked = diag_handle
+            .try_state::<Arc<crate::auth::AppLockState>>()
+            .is_some_and(|l| !l.is_locked());
+        let prompt_recovery = (label == "main") || should_emit;
+        if prompt_recovery {
+            let report = crate::diagnostics::CrashReportDto {
+                id: uuid::Uuid::new_v4().to_string(),
+                kind: if should_emit {
+                    crate::diagnostics::CrashKind::WebkitCrashLoop
+                } else {
+                    crate::diagnostics::CrashKind::WebkitProcessTerminated
+                },
+                occurred_at: crate::diagnostics::utc_stamp(),
+                app_version: diag_handle.package_info().version.to_string(),
+                os: std::env::consts::OS.to_string(),
+                slot: Some(label.to_string()),
+                reason: Some(format!("{reason:?}")),
+                detail: format!("{label} WebKitWebProcess terminated ({reason:?})"),
+                is_webkit_crash: true,
+                prompt_recovery: true,
+            };
+            if let Ok(app_dir) = diag_handle.path().app_data_dir() {
+                let _ = crate::diagnostics::write_crash_report(&app_dir, &report);
+            }
+            if is_unlocked {
+                let _ = diag_handle.emit_to("main", "desk://crash-captured", &report);
+            }
+        }
+        if should_emit && is_unlocked {
             let _ = diag_handle.emit_to(
                 "main",
                 "desk://webview-crash-loop",
@@ -299,16 +345,11 @@ pub(crate) fn open(
     viewport: Option<(f64, f64)>,
     force_window: bool,
 ) -> Result<String, String> {
-    let _ = app.emit(
-        spec.url_event,
-        WebviewUrlPayload {
-            url: strip_userinfo(&parsed),
-        },
-    );
+    emit_url_if_unlocked(app, spec.url_event, &parsed);
 
     if force_window {
         if let Some(existing_child) = app.get_webview(spec.child_label) {
-            let _ = existing_child.close();
+            let _ = existing_child.hide();
         }
     } else {
         if let Some(existing) = app.get_webview(spec.child_label) {
@@ -318,9 +359,12 @@ pub(crate) fn open(
                 let _ = existing.show();
                 raise_and_redraw_gtk_webview(&existing);
             }
-            existing
-                .navigate(parsed)
-                .map_err(|_| format!("Could not navigate {}.", spec.display_name))?;
+            let current_url = existing.url().ok();
+            if should_navigate_existing(current_url.as_ref(), &parsed) {
+                existing
+                    .navigate(parsed)
+                    .map_err(|_| format!("Could not navigate {}.", spec.display_name))?;
+            }
             if let Some(stale_win) = app.get_webview_window(spec.window_label) {
                 let _ = stale_win.close();
             }
@@ -340,14 +384,12 @@ pub(crate) fn open(
                 let builder =
                     WebviewBuilder::new(spec.child_label, WebviewUrl::External(parsed.clone()))
                         .on_navigation(move |target| {
+                            if is_allowed_park_url(target) {
+                                return true;
+                            }
                             let ok = validate(&nav_handle, target);
                             if ok {
-                                let _ = nav_handle.emit(
-                                    url_event,
-                                    WebviewUrlPayload {
-                                        url: strip_userinfo(target),
-                                    },
-                                );
+                                emit_url_if_unlocked(&nav_handle, url_event, target);
                             }
                             ok
                         })
@@ -396,14 +438,12 @@ pub(crate) fn open(
         .title(spec.window_title)
         .inner_size(spec.window_size.0, spec.window_size.1)
         .on_navigation(move |target| {
+            if is_allowed_park_url(target) {
+                return true;
+            }
             let ok = validate(&nav_handle, target);
             if ok {
-                let _ = nav_handle.emit(
-                    url_event,
-                    WebviewUrlPayload {
-                        url: strip_userinfo(target),
-                    },
-                );
+                emit_url_if_unlocked(&nav_handle, url_event, target);
             }
             ok
         })
@@ -559,6 +599,33 @@ pub(crate) fn set_visible(
             .hide()
             .map_err(|_| format!("Could not hide {display_name}."))
     }
+}
+
+pub fn park(
+    app: &AppHandle,
+    child_label: &str,
+    window_label: &str,
+    display_name: &str,
+    clear_page: bool,
+) -> Result<(), String> {
+    if clear_page {
+        if let Some(win) = app.get_webview_window(window_label) {
+            let _ = win.close();
+        }
+        if let Some(webview) = app.get_webview(child_label) {
+            if let Ok(blank) = Url::parse("about:blank") {
+                let _ = webview.navigate(blank);
+            }
+            webview
+                .hide()
+                .map_err(|_| format!("Could not park {display_name}."))?;
+        }
+    } else if let Some(webview) = app.get_webview(child_label) {
+        webview
+            .hide()
+            .map_err(|_| format!("Could not park {display_name}."))?;
+    }
+    Ok(())
 }
 
 pub(crate) fn close(app: &AppHandle, child_label: &str, window_label: &str) -> Result<(), String> {
@@ -729,5 +796,26 @@ mod tests {
         assert!(!tracker.record_termination(t_later).1);
         assert!(!tracker.record_termination(t_later + Duration::from_secs(4)).1);
         assert!(tracker.record_termination(t_later + Duration::from_secs(8)).1);
+    }
+
+    #[test]
+    fn warm_pool_allows_exact_about_blank_only_and_skips_same_url_navigation() {
+        let blank = Url::parse("about:blank").expect("about:blank");
+        let srcdoc = Url::parse("about:srcdoc").expect("about:srcdoc");
+        let blank_hash = Url::parse("about:blank#x").expect("about:blank#x");
+        let blank_query = Url::parse("about:blank?a=1").expect("about:blank?a=1");
+        let page_a = Url::parse("https://docs.example.test/guide").expect("page a");
+        let page_b = Url::parse("https://docs.example.test/api").expect("page b");
+
+        assert!(super::is_allowed_park_url(&blank));
+        assert!(!super::is_allowed_park_url(&srcdoc));
+        assert!(!super::is_allowed_park_url(&blank_hash));
+        assert!(!super::is_allowed_park_url(&blank_query));
+        assert!(!super::is_allowed_park_url(&page_a));
+
+        assert!(!super::should_navigate_existing(Some(&page_a), &page_a));
+        assert!(super::should_navigate_existing(Some(&page_a), &page_b));
+        assert!(super::should_navigate_existing(Some(&blank), &page_a));
+        assert!(super::should_navigate_existing(None, &page_a));
     }
 }

@@ -274,6 +274,22 @@ pub(crate) fn research_browser_set_visible(app: tauri::AppHandle, visible: bool,
 }
 
 #[tauri::command]
+pub(crate) fn research_browser_park(
+    app: tauri::AppHandle,
+    clear_page: bool,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<(), String> {
+    if !clear_page
+        && app_lock.is_locked()
+        && app.get_webview(research_browser::CHILD_LABEL).is_none()
+    {
+        return Ok(());
+    }
+    app_lock.require_unlocked()?;
+    research_browser::park_research_browser(&app, clear_page)
+}
+
+#[tauri::command]
 pub(crate) fn research_browser_close(app: tauri::AppHandle) -> Result<(), String> {
     research_browser::close_research_browser(&app)
 }
