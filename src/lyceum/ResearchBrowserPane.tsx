@@ -14,7 +14,13 @@ import {
   X,
 } from "lucide-react";
 import type { BrowserNavAction, ResearchBrowserMode } from "@/desk";
-import { normalizeResearchInputUrl } from "@/desk/urlGuard";
+import {
+  isResearchSearchEngineId,
+  RESEARCH_SEARCH_ENGINES,
+  setResearchSearchEngine,
+  useRoomUiState,
+} from "@/desk/roomUiState";
+import { normalizeResearchInputUrl, resolveResearchInput } from "@/desk/urlGuard";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import {
   DEFAULT_RESEARCH_HOMEPAGE,
@@ -61,6 +67,8 @@ export function ResearchBrowserPane({
   onNotifyError,
   onNotifyInfo,
 }: ResearchBrowserPaneProps) {
+  const { state: roomUiState } = useRoomUiState();
+  const searchEngine = roomUiState.researchSearchEngine;
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [homeDraft, setHomeDraft] = useState(prefs.homepage);
   const [bmLabelDraft, setBmLabelDraft] = useState("");
@@ -85,7 +93,7 @@ export function ResearchBrowserPane({
 
   const handleSubmitUrl = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const safe = normalizeResearchInputUrl(inputUrl);
+    const safe = resolveResearchInput(inputUrl, searchEngine);
     if (!safe) {
       const msg = "Only public http:// or https:// URLs (no localhost or credentials) are allowed.";
       setInlineError(msg);
@@ -187,13 +195,30 @@ export function ResearchBrowserPane({
           </button>
         </div>
 
-        <form onSubmit={handleSubmitUrl} className="flex min-w-[140px] flex-1 items-center gap-1">
+        <form onSubmit={handleSubmitUrl} className="flex min-w-[160px] flex-1 items-center gap-1">
+          <select
+            aria-label="Search engine"
+            value={searchEngine}
+            onChange={(e) => {
+              const next = e.target.value;
+              if (isResearchSearchEngineId(next)) {
+                setResearchSearchEngine(next);
+              }
+            }}
+            className="max-w-[96px] shrink-0 rounded border border-border bg-background px-1.5 py-1 text-[11px] text-foreground focus:border-primary focus:outline-none"
+          >
+            {RESEARCH_SEARCH_ENGINES.map((engine) => (
+              <option key={engine.id} value={engine.id}>
+                {engine.label}
+              </option>
+            ))}
+          </select>
           <input
             type="text"
             value={inputUrl}
             onChange={(e) => onInputChange(e.target.value)}
             aria-label="Research Browser URL"
-            placeholder="https://grokipedia.com"
+            placeholder="Search or enter URL…"
             className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground focus:border-primary focus:outline-none"
           />
           <button

@@ -12,7 +12,32 @@ export const MAX_AUDIO_SINK_NAME_CHARS = 256;
 export type BrowserSlotKey = "research" | "calibre";
 export type BrowserPreferredMode = "embedded" | "window";
 
+export type ResearchSearchEngineId =
+  | "duckduckgo"
+  | "brave"
+  | "google"
+  | "startpage"
+  | "kagi"
+  | "grokipedia";
+
+export const DEFAULT_RESEARCH_SEARCH_ENGINE: ResearchSearchEngineId = "duckduckgo";
+
+export const RESEARCH_SEARCH_ENGINES: readonly {
+  id: ResearchSearchEngineId;
+  label: string;
+}[] = [
+  { id: "duckduckgo", label: "DuckDuckGo" },
+  { id: "brave", label: "Brave" },
+  { id: "google", label: "Google" },
+  { id: "startpage", label: "Startpage" },
+  { id: "kagi", label: "Kagi" },
+  { id: "grokipedia", label: "Grokipedia" },
+];
+
 const ALLOWED_BROWSER_SLOTS: readonly BrowserSlotKey[] = ["research", "calibre"];
+const RESEARCH_SEARCH_ENGINE_SET: ReadonlySet<string> = new Set<ResearchSearchEngineId>(
+  RESEARCH_SEARCH_ENGINES.map((entry) => entry.id),
+);
 
 export type ColumnSortMode =
   | "manual"
@@ -41,6 +66,7 @@ export interface RoomUiState {
   pdfTwoPageSpread: boolean | null;
   preferredAudioSinkName: string | null;
   browserPreferredMode: Partial<Record<BrowserSlotKey, BrowserPreferredMode>>;
+  researchSearchEngine: ResearchSearchEngineId;
 }
 
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
@@ -78,6 +104,10 @@ function isColumnSortMode(value: unknown): value is ColumnSortMode {
 
 function isAgentSortMode(value: unknown): value is AgentSortMode {
   return typeof value === "string" && AGENT_SORT_MODES.has(value);
+}
+
+export function isResearchSearchEngineId(value: unknown): value is ResearchSearchEngineId {
+  return typeof value === "string" && RESEARCH_SEARCH_ENGINE_SET.has(value);
 }
 
 function isPositiveSafeInt(value: unknown): value is number {
@@ -207,6 +237,7 @@ export function createDefaultRoomUiState(): RoomUiState {
     pdfTwoPageSpread: null,
     preferredAudioSinkName: null,
     browserPreferredMode: {},
+    researchSearchEngine: DEFAULT_RESEARCH_SEARCH_ENGINE,
   };
 }
 
@@ -256,6 +287,7 @@ export function sanitizeRoomUiState(raw: unknown): RoomUiState {
   const rawChatSort = getOwn("chatAgentSort");
   const rawUltrawide = getOwn("ultrawideStudio");
   const rawPdfSpread = getOwn("pdfTwoPageSpread");
+  const rawSearchEngine = getOwn("researchSearchEngine");
   return {
     collapsedBoardGroups: safeParseRecord(getOwn("collapsedBoardGroups"), isBoolean),
     columnSortById: safeParseRecord(getOwn("columnSortById"), isColumnSortMode),
@@ -268,6 +300,9 @@ export function sanitizeRoomUiState(raw: unknown): RoomUiState {
     pdfTwoPageSpread: typeof rawPdfSpread === "boolean" ? rawPdfSpread : null,
     preferredAudioSinkName: sanitizeAudioSinkName(getOwn("preferredAudioSinkName")),
     browserPreferredMode: parseBrowserPreferredMode(getOwn("browserPreferredMode")),
+    researchSearchEngine: isResearchSearchEngineId(rawSearchEngine)
+      ? rawSearchEngine
+      : DEFAULT_RESEARCH_SEARCH_ENGINE,
   };
 }
 
@@ -466,6 +501,72 @@ export function setBrowserPreferredMode(
       browserPreferredMode: nextMap,
     };
   });
+}
+
+export function setResearchSearchEngine(engine: ResearchSearchEngineId): RoomUiState {
+  if (!isResearchSearchEngineId(engine)) {
+    return readRoomUiState();
+  }
+  return updateRoomUiState((prev) => ({
+    ...prev,
+    researchSearchEngine: engine,
+  }));
+}
+
+export const CALIBRE_SESSION_URL_PREFIX = "valdorian:calibre-url:v1:";
+
+export function readCalibreSessionUrl(endpointKey: string): string | null {
+  if (!endpointKey || typeof globalThis.sessionStorage === "undefined") {
+    return null;
+  }
+  try {
+    const val = globalThis.sessionStorage.getItem(`${CALIBRE_SESSION_URL_PREFIX}${endpointKey}`);
+    return val && val.trim().length > 0 ? val.trim() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function writeCalibreSessionUrl(endpointKey: string, url: string): void {
+  if (!endpointKey || !url || typeof globalThis.sessionStorage === "undefined") {
+    return;
+  }
+  try {
+    globalThis.sessionStorage.setItem(`${CALIBRE_SESSION_URL_PREFIX}${endpointKey}`, url);
+  } catch {
+    // Ignore sessionStorage quota or availability errors.
+  }
+}
+
+export function clearCalibreSessionUrl(endpointKey: string): void {
+  if (!endpointKey || typeof globalThis.sessionStorage === "undefined") {
+    return;
+  }
+  try {
+    globalThis.sessionStorage.removeItem(`${CALIBRE_SESSION_URL_PREFIX}${endpointKey}`);
+  } catch {
+    // Ignore sessionStorage availability errors.
+  }
+}
+
+export function purgeCalibreUrlsFromSessionStorage(): void {
+  if (typeof globalThis.sessionStorage === "undefined") {
+    return;
+  }
+  try {
+    const toRemove: string[] = [];
+    for (let i = 0; i < globalThis.sessionStorage.length; i += 1) {
+      const key = globalThis.sessionStorage.key(i);
+      if (key && key.startsWith(CALIBRE_SESSION_URL_PREFIX)) {
+        toRemove.push(key);
+      }
+    }
+    for (const key of toRemove) {
+      globalThis.sessionStorage.removeItem(key);
+    }
+  } catch {
+    // Ignore sessionStorage availability errors.
+  }
 }
 
 export function useRoomUiState() {

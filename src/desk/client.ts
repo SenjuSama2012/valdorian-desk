@@ -37,6 +37,7 @@ import type {
   CardEventRecord,
   ChatLine,
   ChatThread,
+  CrashReportDto,
   DeskSettings,
   DraftRecord,
   FocusLineRecord,
@@ -61,6 +62,7 @@ import type {
   ScopeType,
   ScopedMessage,
   ScopedThread,
+  UpdateChannel,
   UpdateOffer,
   UpdateStatusInfo,
   VaultFileEntry,
@@ -365,6 +367,7 @@ export interface DeskClient {
 
   // Updater
   updateStatus(): Promise<UpdateStatusInfo>;
+  setUpdateChannel(channel: UpdateChannel): Promise<UpdateStatusInfo>;
   checkForUpdate(url: string): Promise<UpdateOffer | null>;
   installUpdate(url: string): Promise<void>;
   rollbackUpdate(): Promise<void>;
@@ -390,6 +393,8 @@ export interface DeskClient {
   deskLogPath(): Promise<string>;
   getLinuxCompatMode(): Promise<boolean>;
   setLinuxCompatMode(enabled: boolean): Promise<boolean>;
+  getPendingCrashReport(): Promise<CrashReportDto | null>;
+  dismissCrashReport(id?: string): Promise<void>;
   setAppZoom(factor: number): Promise<number>;
   detectDictationCompanion(): Promise<DictationStatusDto>;
 
@@ -442,6 +447,7 @@ export interface DeskClient {
     viewportHeight?: number,
   ): Promise<void>;
   researchBrowserSetVisible(visible: boolean): Promise<void>;
+  researchBrowserPark(clearPage: boolean): Promise<void>;
   researchBrowserClose(): Promise<void>;
 
   // Library (Athenaeum) Adler sidecar, export & Calibre-Web webview
@@ -496,6 +502,7 @@ export interface DeskClient {
     viewportHeight?: number,
   ): Promise<void>;
   calibreBrowserSetVisible(visible: boolean): Promise<void>;
+  calibreBrowserPark(clearPage: boolean): Promise<void>;
   calibreBrowserClose(): Promise<void>;
 
   // Phase 11: Mastery Engine, MCP Trust Policy, Telemetry & Ephemeral Council Turns

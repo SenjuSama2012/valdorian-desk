@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test";
-import { isSafeHttpUrl, normalizeSafeHttpUrl, validateHermesGatewayUrl } from "./urlGuard";
+import {
+  isSafeHttpUrl,
+  normalizeSafeHttpUrl,
+  resolveResearchInput,
+  validateHermesGatewayUrl,
+} from "./urlGuard";
 
 describe("urlGuard", () => {
   test("normalizeSafeHttpUrl and isSafeHttpUrl allow clean http(s) URLs", () => {
@@ -49,5 +54,68 @@ describe("urlGuard", () => {
     expect(validateHermesGatewayUrl("http://[fd00::1]:8642/v1")).toBeNull();
     expect(validateHermesGatewayUrl("http://[::]:8642/v1")).toBeNull();
     expect(validateHermesGatewayUrl("http://hermes.local.:8642/v1")).toBeNull();
+  });
+
+  test("resolveResearchInput supports all 6 search engines, domains, benign colon queries, and blocks dangerous schemes/IPs", () => {
+    // Explicit public URLs
+    expect(resolveResearchInput("https://docs.example.test/guide", "duckduckgo")).toBe(
+      "https://docs.example.test/guide",
+    );
+    expect(resolveResearchInput("docs.example.test/guide", "duckduckgo")).toBe(
+      "https://docs.example.test/guide",
+    );
+
+    // All 6 search engines
+    expect(resolveResearchInput("stoic philosophy", "duckduckgo")).toBe(
+      "https://duckduckgo.com/?q=stoic%20philosophy",
+    );
+    expect(resolveResearchInput("stoic philosophy", "brave")).toBe(
+      "https://search.brave.com/search?q=stoic%20philosophy",
+    );
+    expect(resolveResearchInput("stoic philosophy", "google")).toBe(
+      "https://www.google.com/search?q=stoic%20philosophy",
+    );
+    expect(resolveResearchInput("stoic philosophy", "startpage")).toBe(
+      "https://www.startpage.com/do/search?q=stoic%20philosophy",
+    );
+    expect(resolveResearchInput("stoic philosophy", "kagi")).toBe(
+      "https://kagi.com/search?q=stoic%20philosophy",
+    );
+    expect(resolveResearchInput("stoic philosophy", "grokipedia")).toBe(
+      "https://grokipedia.com/search?q=stoic%20philosophy",
+    );
+
+    // Benign colon search queries fall through to search encoding
+    expect(resolveResearchInput("site:example.test stoicism", "duckduckgo")).toBe(
+      "https://duckduckgo.com/?q=site%3Aexample.test%20stoicism",
+    );
+    expect(resolveResearchInput("filetype:pdf stoicism", "brave")).toBe(
+      "https://search.brave.com/search?q=filetype%3Apdf%20stoicism",
+    );
+    expect(resolveResearchInput("std::vec", "duckduckgo")).toBe(
+      "https://duckduckgo.com/?q=std%3A%3Avec",
+    );
+
+    // Dangerous / non-search schemes blocked (even with spaces or uppercase)
+    expect(resolveResearchInput("javascript:alert(1)", "duckduckgo")).toBeNull();
+    expect(resolveResearchInput("JAVASCRIPT: alert(1)", "duckduckgo")).toBeNull();
+    expect(resolveResearchInput("file:///etc/hosts", "duckduckgo")).toBeNull();
+    expect(resolveResearchInput("data:text/html,<h1>x</h1>", "duckduckgo")).toBeNull();
+    expect(resolveResearchInput("vbscript:msgbox(1)", "duckduckgo")).toBeNull();
+    expect(resolveResearchInput("about:blank", "duckduckgo")).toBeNull();
+    expect(resolveResearchInput("tauri://localhost", "duckduckgo")).toBeNull();
+    expect(resolveResearchInput("ftp://files.example.test/a", "duckduckgo")).toBeNull();
+
+    // Blocked loopback / link-local / metadata / credentials
+    expect(resolveResearchInput("http://localhost:8080", "duckduckgo")).toBeNull();
+    expect(resolveResearchInput("127.0.0.1", "duckduckgo")).toBeNull();
+    expect(resolveResearchInput("169.254.169.254", "duckduckgo")).toBeNull();
+    expect(resolveResearchInput("http://0.0.0.0:3000", "duckduckgo")).toBeNull();
+    expect(resolveResearchInput("https://user:pass@docs.example.test", "duckduckgo")).toBeNull();
+
+    // Empty, control chars, >2048 chars rejected
+    expect(resolveResearchInput("   ", "duckduckgo")).toBeNull();
+    expect(resolveResearchInput("stoic\u0000query", "duckduckgo")).toBeNull();
+    expect(resolveResearchInput("a".repeat(2049), "duckduckgo")).toBeNull();
   });
 });

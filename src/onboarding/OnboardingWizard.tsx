@@ -19,6 +19,7 @@ import {
   type AuthStatusDto,
   type OnboardingStateDto,
   type SyncStatusDto,
+  type UpdateChannel,
 } from "@/desk";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import {
@@ -88,6 +89,7 @@ export function OnboardingWizard({
 
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [selectedChannel, setSelectedChannel] = useState<UpdateChannel>("stable");
 
   useEffect(() => {
     headingRef.current?.focus();
@@ -228,6 +230,7 @@ export function OnboardingWizard({
     setBusy(true);
     setError(null);
     try {
+      await desk.setUpdateChannel(selectedChannel).catch(() => undefined);
       await desk.onboardingComplete();
       onCompleted();
       navigate("/");
@@ -621,6 +624,48 @@ export function OnboardingWizard({
                   You can adjust Sync, Local App Lock, Hermes gateways, or Desk MCP anytime under{" "}
                   <strong>Settings</strong>.
                 </p>
+              </div>
+              <div className="mx-auto max-w-md space-y-2 rounded-xl border border-border bg-muted/20 p-3.5 text-left">
+                <div className="flex items-center justify-between">
+                  <span className="text-xs font-medium text-foreground">Release Channel</span>
+                  <span className="text-[11px] text-muted-foreground">Optional · changeable anytime</span>
+                </div>
+                <div
+                  role="radiogroup"
+                  aria-label="Release channel"
+                  className="grid grid-cols-2 gap-2"
+                >
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={selectedChannel === "stable"}
+                    disabled={busy}
+                    onClick={() => setSelectedChannel("stable")}
+                    className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
+                      selectedChannel === "stable"
+                        ? "border-primary bg-primary/10 text-foreground"
+                        : "border-border bg-background/60 text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+                    }`}
+                  >
+                    <div className="font-medium text-foreground">Stable</div>
+                    <div className="text-[11px] text-muted-foreground">Recommended releases</div>
+                  </button>
+                  <button
+                    type="button"
+                    role="radio"
+                    aria-checked={selectedChannel === "nightly"}
+                    disabled={busy}
+                    onClick={() => setSelectedChannel("nightly")}
+                    className={`rounded-lg border px-3 py-2 text-left text-xs transition-colors ${
+                      selectedChannel === "nightly"
+                        ? "border-amber-500/60 bg-amber-500/10 text-foreground"
+                        : "border-border bg-background/60 text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+                    }`}
+                  >
+                    <div className="font-medium text-foreground">Nightly</div>
+                    <div className="text-[11px] text-muted-foreground">Daily early builds</div>
+                  </button>
+                </div>
               </div>
               <div className="flex justify-center gap-3">
                 <Button type="button" variant="ghost" onClick={() => goToStep(3)} disabled={busy}>

@@ -2,6 +2,8 @@ import { readStoreNote } from "../conclave/storeChanged";
 import { readProposal } from "../mcpApprovalQueue";
 import type {
   AgentStreamPayload,
+  CrashKind,
+  CrashReportDto,
   DeskHostEventName,
   DeskHostEvents,
   UpdateProgressPayload,
@@ -26,12 +28,14 @@ export function createInProcessBus() {
     "onboarding-updated": new Set(),
     "auth-updated": new Set(),
     "research-url": new Set(),
+    "calibre-url": new Set(),
     "vault-changed": new Set(),
     "mcp-approval-requested": new Set(),
     "mcp-listener-error": new Set(),
     "update-progress": new Set(),
     "vox-bell": new Set(),
     "webview-crash-loop": new Set(),
+    "crash-captured": new Set(),
   };
 
   function subscribe<K extends DeskHostEventName>(
@@ -172,6 +176,59 @@ export function parseWebviewCrashLoopPayload(raw: unknown): { slot: string } | n
     return null;
   }
   return { slot };
+}
+
+function isCrashKind(value: unknown): value is CrashKind {
+  return (
+    value === "rust_panic" ||
+    value === "webkit_process_terminated" ||
+    value === "webkit_crash_loop"
+  );
+}
+
+export function parseCrashReportPayload(raw: unknown): CrashReportDto | null {
+  if (!isRecord(raw)) {
+    return null;
+  }
+  if (
+    typeof raw.id !== "string" ||
+    raw.id.trim().length === 0 ||
+    !isCrashKind(raw.kind) ||
+    typeof raw.occurredAt !== "string" ||
+    typeof raw.appVersion !== "string" ||
+    typeof raw.os !== "string" ||
+    typeof raw.detail !== "string" ||
+    typeof raw.isWebkitCrash !== "boolean" ||
+    typeof raw.promptRecovery !== "boolean"
+  ) {
+    return null;
+  }
+  const slot =
+    typeof raw.slot === "string" ? raw.slot : raw.slot === null || raw.slot === undefined ? null : undefined;
+  if (slot === undefined) {
+    return null;
+  }
+  const reason =
+    typeof raw.reason === "string"
+      ? raw.reason
+      : raw.reason === null || raw.reason === undefined
+        ? null
+        : undefined;
+  if (reason === undefined) {
+    return null;
+  }
+  return {
+    id: raw.id,
+    kind: raw.kind,
+    occurredAt: raw.occurredAt,
+    appVersion: raw.appVersion,
+    os: raw.os,
+    slot,
+    reason,
+    detail: raw.detail,
+    isWebkitCrash: raw.isWebkitCrash,
+    promptRecovery: raw.promptRecovery,
+  };
 }
 
 function isStreamKind(value: unknown): value is AgentStreamPayload["kind"] {

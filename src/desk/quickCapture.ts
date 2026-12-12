@@ -80,7 +80,7 @@ function isValidIsoDate(raw: string): boolean {
 }
 
 function parseTimeToken(token: string): string | null {
-  const ampm = /^(\d{1,2})(?::(\d{2}))?(am|pm)$/i.exec(token);
+  const ampm = /^(\d{1,2})(?::(\d{2}))?\s*(am|pm)$/i.exec(token);
   if (ampm) {
     const rawHour = Number(ampm[1]);
     const minute = ampm[2] ? Number(ampm[2]) : 0;
@@ -207,6 +207,15 @@ function parseQuickCaptureDetailed(
     }
 
     if (time === null) {
+      const nextToken = i + 1 < tokens.length ? (tokens[i + 1] ?? "") : "";
+      if (/^(?:am|pm)$/i.test(nextToken)) {
+        const twoTokenTime = parseTimeToken(`${token} ${nextToken}`);
+        if (twoTokenTime !== null) {
+          time = twoTokenTime;
+          i += 1;
+          continue;
+        }
+      }
       const parsedTime = parseTimeToken(token);
       if (parsedTime !== null) {
         time = parsedTime;

@@ -2,11 +2,13 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import {
   ArrowDownToLine,
   ArrowLeft,
+  ArrowRight,
   BookOpen,
   Download,
   ExternalLink,
   Globe,
   Headphones,
+  Home,
   Moon,
   PanelRight,
   Pause,
@@ -21,6 +23,11 @@ import {
 } from "lucide-react";
 import { sanitizeWebviewError, useEmbeddedWebview } from "@/components/EmbeddedWebviewDock";
 import { useDeskToast } from "@/components/ui/toast";
+import {
+  clearCalibreSessionUrl,
+  readCalibreSessionUrl,
+  writeCalibreSessionUrl,
+} from "@/desk/roomUiState";
 import {
   AUDIOBOOK_SPEEDS,
   formatAudioTime,
@@ -135,6 +142,11 @@ export function ReadingCarrel({
   const [calibreSettingsOpen, setCalibreSettingsOpen] = useState(false);
   const [cfgPrimary, setCfgPrimary] = useState(calibreConfig.primaryUrl);
   const [cfgLan, setCfgLan] = useState(calibreConfig.lanUrl);
+  const [calibreLayoutEpoch, setCalibreLayoutEpoch] = useState(0);
+  const [navigatedCalibre, setNavigatedCalibre] = useState<{
+    endpoint: string;
+    url: string;
+  } | null>(null);
 
   // Reader -> Study Rail handoffs
   const [prefillQuote, setPrefillQuote] = useState<{ text: string; location: string; nonce: number } | null>(null);
@@ -169,7 +181,16 @@ export function ReadingCarrel({
   }, [activeBook, adler?.audiobook, audiobook, hasBlockingModal, onAddAudioBookmark]);
 
   const closeCalibreSettings = useCallback(() => setCalibreSettingsOpen(false), []);
-  const closeCompactRail = useCallback(() => setScholarly(false), []);
+  const toggleScholarly = useCallback((next?: boolean) => {
+    setScholarly((prev) => {
+      const resolved = next === undefined ? !prev : next;
+      if (resolved !== prev) {
+        setCalibreLayoutEpoch((epoch) => epoch + 1);
+      }
+      return resolved;
+    });
+  }, []);
+  const closeCompactRail = useCallback(() => toggleScholarly(false), [toggleScholarly]);
 
   useDismissLayer(
     `${instanceId}-calibre-settings`,
@@ -191,22 +212,50 @@ export function ReadingCarrel({
       ? calibreConfig.lanUrl.trim()
       : calibreConfig.primaryUrl.trim() || calibreConfig.lanUrl.trim();
 
-  const { mode: calibreMode, openNow: openCalibreNow } = useEmbeddedWebview({
+  const effectiveCalibreUrl =
+    (navigatedCalibre && navigatedCalibre.endpoint === activeCalibreUrl
+      ? navigatedCalibre.url
+      : readCalibreSessionUrl(activeCalibreUrl)) || activeCalibreUrl;
+
+  const handleCalibreUrlChange = useCallback(
+    (nextUrl: string) => {
+      if (!activeCalibreUrl) {
+        return;
+      }
+      writeCalibreSessionUrl(activeCalibreUrl, nextUrl);
+      setNavigatedCalibre({ endpoint: activeCalibreUrl, url: nextUrl });
+    },
+    [activeCalibreUrl],
+  );
+
+  const {
+    mode: calibreMode,
+    openNow: openCalibreNow,
+    parkNow: parkCalibreNow,
+  } = useEmbeddedWebview({
     slot: "calibre",
-    url: activeCalibreUrl,
+    url: effectiveCalibreUrl,
     active: sourceMode === "calibre" && activeCalibreUrl.length > 0,
     dockRef: calibreDockRef,
+    layoutEpoch: calibreLayoutEpoch,
+    onUrlChange: handleCalibreUrlChange,
   });
 
-  const handleCaptureQuote = useCallback((capture: ReaderSelectionCapture) => {
-    setScholarly(true);
-    setPrefillQuote({ ...capture, nonce: Date.now() });
-  }, []);
+  const handleCaptureQuote = useCallback(
+    (capture: ReaderSelectionCapture) => {
+      toggleScholarly(true);
+      setPrefillQuote({ ...capture, nonce: Date.now() });
+    },
+    [toggleScholarly],
+  );
 
-  const handleCaptureTerm = useCallback((capture: ReaderSelectionCapture) => {
-    setScholarly(true);
-    setPrefillTerm({ ...capture, nonce: Date.now() });
-  }, []);
+  const handleCaptureTerm = useCallback(
+    (capture: ReaderSelectionCapture) => {
+      toggleScholarly(true);
+      setPrefillTerm({ ...capture, nonce: Date.now() });
+    },
+    [toggleScholarly],
+  );
 
   const handleAskFromSelection = useCallback(
     (agentName: "Raphael" | "Luminous", capture: ReaderSelectionCapture) => {
@@ -313,21 +362,73 @@ export function ReadingCarrel({
                   LAN
                 </button>
               </div>
-              <button
-                type="button"
-                title="Reload Calibre-Web"
-                aria-label="Reload Calibre-Web"
-                disabled={!activeCalibreUrl}
-                onClick={() => {
-                  void host.calibreBrowserNav("reload").catch((err: unknown) => {
-                    pushToast(sanitizeWebviewError(errorMessage(err)), "error");
-                  });
-                }}
-                className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent disabled:opacity-40"
-              >
-                <RefreshCw size={11} aria-hidden="true" />
-                Reload
-              </button>
+              <div className="inline-flex items-center gap-0.5 rounded border border-border bg-background p-0.5">
+                <button
+                  type="button"
+                  title="Back"
+                  aria-label="Calibre-Web Back"
+                  disabled={!activeCalibreUrl}
+                  onClick={() => {
+                    void host.calibreBrowserNav("back").catch((err: unknown) => {
+                      pushToast(sanitizeWebviewError(errorMessage(err)), "error");
+                    });
+                  }}
+                  className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+                >
+                  <ArrowLeft size={11} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  title="Forward"
+                  aria-label="Calibre-Web Forward"
+                  disabled={!activeCalibreUrl}
+                  onClick={() => {
+                    void host.calibreBrowserNav("forward").catch((err: unknown) => {
+                      pushToast(sanitizeWebviewError(errorMessage(err)), "error");
+                    });
+                  }}
+                  className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+                >
+                  <ArrowRight size={11} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  title="Reload Calibre-Web"
+                  aria-label="Reload Calibre-Web"
+                  disabled={!activeCalibreUrl}
+                  onClick={() => {
+                    void host.calibreBrowserNav("reload").catch((err: unknown) => {
+                      pushToast(sanitizeWebviewError(errorMessage(err)), "error");
+                    });
+                  }}
+                  className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+                >
+                  <RefreshCw size={11} aria-hidden="true" />
+                </button>
+                <button
+                  type="button"
+                  title={`Calibre-Web Home (${activeCalibreUrl || "not configured"})`}
+                  aria-label="Calibre-Web Home"
+                  disabled={!activeCalibreUrl}
+                  onClick={() => {
+                    if (!activeCalibreUrl) return;
+                    writeCalibreSessionUrl(activeCalibreUrl, activeCalibreUrl);
+                    setNavigatedCalibre({ endpoint: activeCalibreUrl, url: activeCalibreUrl });
+                    void openCalibreNow(activeCalibreUrl, calibreMode === "window");
+                  }}
+                  className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+                >
+                  <Home size={11} aria-hidden="true" />
+                </button>
+              </div>
+              {effectiveCalibreUrl ? (
+                <span
+                  title={effectiveCalibreUrl}
+                  className="hidden max-w-[220px] truncate rounded border border-border/80 bg-background/80 px-2 py-1 font-mono text-[10px] text-muted-foreground xl:inline-block"
+                >
+                  {effectiveCalibreUrl}
+                </span>
+              ) : null}
               <button
                 type="button"
                 title={
@@ -338,7 +439,7 @@ export function ReadingCarrel({
                 disabled={!activeCalibreUrl}
                 onClick={() => {
                   if (!activeCalibreUrl) return;
-                  void openCalibreNow(activeCalibreUrl, calibreMode !== "window");
+                  void openCalibreNow(effectiveCalibreUrl, calibreMode !== "window");
                 }}
                 className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent disabled:opacity-40"
               >
@@ -370,7 +471,12 @@ export function ReadingCarrel({
                 type="button"
                 title="Close Calibre-Web"
                 aria-label="Close Calibre-Web"
-                onClick={() => onChangeSourceMode("local")}
+                onClick={() => {
+                  clearCalibreSessionUrl(activeCalibreUrl);
+                  setNavigatedCalibre(null);
+                  void parkCalibreNow(true);
+                  onChangeSourceMode("local");
+                }}
                 className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent"
               >
                 <X size={11} aria-hidden="true" />
@@ -393,7 +499,7 @@ export function ReadingCarrel({
           {/* Basic <-> Scholarly Toggle */}
           <button
             type="button"
-            onClick={() => setScholarly((v) => !v)}
+            onClick={() => toggleScholarly()}
             className={`inline-flex items-center gap-1 rounded border px-2 py-1 text-[11px] font-medium ${
               scholarly ? "border-primary bg-accent text-foreground" : "border-border bg-background hover:bg-accent"
             }`}
@@ -465,11 +571,29 @@ export function ReadingCarrel({
                 <p className="font-medium text-foreground">
                   Calibre-Web is open in a companion Valdorian Desk window.
                 </p>
-                <p className="font-mono text-[11px]">{activeCalibreUrl}</p>
+                <p className="font-mono text-[11px]">{effectiveCalibreUrl}</p>
                 <p>Use the Adler Study Rail on the right to capture quotes and notes as you read.</p>
               </div>
             ) : (
-              <div ref={calibreDockRef} className="min-h-0 flex-1 bg-background/50" />
+              <div
+                ref={calibreDockRef}
+                className="relative flex min-h-0 flex-1 flex-col items-center justify-center bg-background/50 p-6 text-center text-xs text-muted-foreground"
+              >
+                {activeCalibreUrl ? (
+                  calibreMode === null ? (
+                    <div className="space-y-1.5">
+                      <Globe size={22} className="mx-auto opacity-45" aria-hidden="true" />
+                      <p className="font-medium text-foreground">Loading Calibre-Web…</p>
+                      <p className="max-w-md truncate font-mono text-[11px]">{effectiveCalibreUrl}</p>
+                    </div>
+                  ) : null
+                ) : (
+                  <div className="space-y-2">
+                    <Globe size={22} className="mx-auto opacity-45" aria-hidden="true" />
+                    <p>Configure your Calibre-Web URL using the gear button above.</p>
+                  </div>
+                )}
+              </div>
             )
           ) : activeBook ? (
             <LocalBookViewer
@@ -522,7 +646,7 @@ export function ReadingCarrel({
               onDeleteNote={onDeleteNote}
               onJumpLocation={(loc) => setJumpTarget({ location: loc, nonce: Date.now() })}
               onAskAgent={onAskAgent}
-              onCloseCompact={isCompact ? () => setScholarly(false) : undefined}
+              onCloseCompact={isCompact ? () => toggleScholarly(false) : undefined}
             />
           </aside>
         ) : null}

@@ -50,7 +50,7 @@ export function useResearchBrowser({
     setInputUrl(next);
   }, []);
 
-  const { mode, openNow, closeNow } = useEmbeddedWebview({
+  const { mode, openNow, parkNow } = useEmbeddedWebview({
     slot: "research",
     url,
     active: open,
@@ -83,8 +83,8 @@ export function useResearchBrowser({
 
   const close = useCallback(() => {
     setOpen(false);
-    void closeNow();
-  }, [closeNow]);
+    void parkNow(true);
+  }, [parkNow]);
 
   const toggle = useCallback(() => {
     if (open) {
