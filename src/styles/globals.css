@@ -3088,14 +3088,13 @@ html[data-faction-skin="true"][data-paint="custodes"] [data-slot="sidebar"]:not(
 
 html[data-faction-skin="true"][data-paint="necrons"] .desk-shell {
   background-image:
-    linear-gradient(90deg, color-mix(in srgb, var(--desk-accent) 4%, transparent) 1px, transparent 1px),
-    linear-gradient(0deg, color-mix(in srgb, var(--desk-accent) 4%, transparent) 1px, transparent 1px),
+    radial-gradient(ellipse 66% 26% at 50% 0%, color-mix(in srgb, var(--desk-accent) 16%, transparent), transparent 70%),
     var(--desk-gradient),
     var(--desk-backdrop-scrim),
     var(--desk-backdrop);
-  background-size: 32px 32px, 32px 32px, cover, cover, cover;
-  background-position: top left, top left, center, center, center;
-  background-repeat: repeat, repeat, no-repeat, no-repeat, no-repeat;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
 }
 
 html[data-faction-skin="true"][data-paint="necrons"] .shell-room {
@@ -3325,9 +3324,9 @@ html[data-faction-skin="true"][data-paint="sororitas"] .desk-shell {
     var(--desk-gradient),
     var(--desk-backdrop-scrim),
     var(--desk-backdrop);
-  background-size: auto, auto, cover, cover, cover;
-  background-position: center, center, center, center, center;
-  background-repeat: repeat, repeat, no-repeat, no-repeat, no-repeat;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
 }
 
 html[data-faction-skin="true"][data-paint="sororitas"] .shell-room {
@@ -3504,9 +3503,9 @@ html[data-faction-skin="true"][data-paint="dark-angels"] .desk-shell {
     var(--desk-gradient),
     var(--desk-backdrop-scrim),
     var(--desk-backdrop);
-  background-size: auto, cover, cover, cover;
-  background-position: top left, center, center, center;
-  background-repeat: repeat, no-repeat, no-repeat, no-repeat;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
 }
 
 html[data-faction-skin="true"][data-paint="dark-angels"] .shell-room {
@@ -3691,9 +3690,9 @@ html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell {
     var(--desk-gradient),
     var(--desk-backdrop-scrim),
     var(--desk-backdrop);
-  background-size: auto, cover, cover, cover;
-  background-position: top left, center, center, center;
-  background-repeat: repeat, no-repeat, no-repeat, no-repeat;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
 }
 
 html[data-faction-skin="true"][data-paint="mechanicus"] .shell-room {
@@ -3855,9 +3854,9 @@ html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell {
     var(--desk-gradient),
     var(--desk-backdrop-scrim),
     var(--desk-backdrop);
-  background-size: auto, cover, cover, cover;
-  background-position: top left, center, center, center;
-  background-repeat: repeat, no-repeat, no-repeat, no-repeat;
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
 }
 
 html[data-faction-skin="true"][data-paint="black-templars"] .shell-room {
