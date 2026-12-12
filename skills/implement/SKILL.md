@@ -21,7 +21,7 @@ A change touches Rust when it includes a `.rs` file or `Cargo.toml`, TypeScript 
 
 Enforce config-first defaults and redaction hygiene (zero hardcoded private IPs, personal domains, concrete OS home paths, or raw secret/error leaks in source, tests, or logs). When adding or updating dependencies in lockfiles/manifests, verify package names against the official registry (slopsquatting guard), run the stack's dependency audit (`cargo audit`, `bun audit`/`npm audit`, `pip-audit`, or `govulncheck`) alongside tests, and record the audit command and result in the commit message or PR Evidence.
 
-Run typechecking regularly, single test files regularly, and the full test suite once at the end.
+Run typechecking regularly, single test files regularly, and the full test suite once at the end. Invoke local pinned toolchain binaries (e.g., `./node_modules/typescript/bin/tsc`, `./node_modules/.bin/...`) instead of floating `bunx`/`npx`, ensure `check`/`typecheck` scripts compile source files directly, and pair hand-authored `.d.ts` declarations with runtime shape tests.
 
 **Stay focused on the feature (anti-churn):** If you spot an unrelated or pre-existing bug outside the current ticket's scope, do **not** derail into fixing it — file a `review-followup` issue on Forgejo or GitHub using the 7-section agent-ready template in `skills/code-review/SKILL.md` (Step 6) and keep shipping the feature.
 

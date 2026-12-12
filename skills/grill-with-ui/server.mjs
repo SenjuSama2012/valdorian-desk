@@ -19,7 +19,7 @@ import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import os from "node:os";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
@@ -90,6 +90,10 @@ function sessionRootsForList() {
 
 const argv = process.argv.slice(2);
 const cmd = argv[0];
+
+function hasFlag(name) {
+  return argv.includes("--" + name);
+}
 
 function flag(name) {
   const key = "--" + name;
@@ -922,12 +926,78 @@ function cmdUrl() {
   process.stdout.write(info.url + "\n");
 }
 
+function formatClipboardFailure(res) {
+  if (res.error) {
+    if (res.error.code === "ETIMEDOUT") return "timed out";
+    return "spawn error: " + (res.error.code || "unknown");
+  }
+  if (res.signal) return "killed by signal " + res.signal;
+  return "exit status " + String(res.status);
+}
+
+function copySecretToClipboard(secret) {
+  const opts = {
+    shell: false,
+    input: secret,
+    stdio: ["pipe", "ignore", "ignore"],
+    timeout: 5000,
+  };
+
+  if (Object.hasOwn(process.env, "GRILL_CLIPBOARD_CMD")) {
+    const custom = process.env.GRILL_CLIPBOARD_CMD;
+    if (typeof custom !== "string" || custom.length === 0 || /\s/.test(custom)) {
+      return { ok: false, reason: "invalid GRILL_CLIPBOARD_CMD" };
+    }
+    const res = spawnSync(custom, [], opts);
+    if (!res.error && res.status === 0) return { ok: true };
+    return { ok: false, reason: formatClipboardFailure(res) };
+  }
+
+  let candidates;
+  if (process.platform === "darwin") {
+    candidates = [["pbcopy", []]];
+  } else if (process.platform === "win32") {
+    candidates = [["clip", []]];
+  } else {
+    candidates = [];
+    const hasWayland = Boolean(process.env.WAYLAND_DISPLAY && process.env.WAYLAND_DISPLAY.trim());
+    if (hasWayland) candidates.push(["wl-copy", []]);
+    candidates.push(["xclip", ["-selection", "clipboard"]]);
+    candidates.push(["xsel", ["--clipboard", "--input"]]);
+    if (!hasWayland) candidates.push(["wl-copy", []]);
+  }
+
+  let firstNonEnoentReason = null;
+  for (const [bin, args] of candidates) {
+    const res = spawnSync(bin, args, opts);
+    if (!res.error && res.status === 0) return { ok: true };
+    if (!(res.error && res.error.code === "ENOENT") && firstNonEnoentReason === null) {
+      firstNonEnoentReason = formatClipboardFailure(res);
+    }
+  }
+  return { ok: false, reason: firstNonEnoentReason || "no clipboard tool found" };
+}
+
 function cmdToken() {
   const dir = flag("session");
   if (!dir) die("token needs --session");
   const files = sessionFiles(dir);
   if (!fs.existsSync(files.state)) die("no session at " + files.root);
-  process.stdout.write(ensureSessionSecret(files) + "\n");
+  const secret = ensureSessionSecret(files);
+  if (!hasFlag("copy")) {
+    process.stdout.write(secret + "\n");
+    return;
+  }
+  const result = copySecretToClipboard(secret);
+  if (result.ok) {
+    process.stdout.write("Session key copied to your clipboard — paste it into the Card UI in your browser.\n");
+    return;
+  }
+  die(
+    "Could not copy session key to clipboard (" + result.reason + "). Run without --copy to print it:\n" +
+    "  node skills/grill-with-ui/server.mjs token --session " + dir,
+    1
+  );
 }
 
 if (cmd === "new") cmdNew();
@@ -952,5 +1022,5 @@ else {
   node skills/grill-with-ui/server.mjs pending --session DIR
   node skills/grill-with-ui/server.mjs list
   node skills/grill-with-ui/server.mjs url --session DIR
-  node skills/grill-with-ui/server.mjs token --session DIR`);
+  node skills/grill-with-ui/server.mjs token --session DIR [--copy]`);
 }

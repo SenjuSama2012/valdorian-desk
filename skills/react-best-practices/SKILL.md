@@ -11,7 +11,7 @@ Use this skill for any React edit, review, or refactor.
 
 For any React file, read [react/idiomatic-react.md](react/idiomatic-react.md) first. That file is the core guide. Do not paste it into the prompt.
 
-For a specific rule, open only the matching files the change needs, directly under [react/rules/](react/rules/). The file name is the index: `effect-` effects, `state-` state, `key-` keys, `context-` context, `ref-` refs, `event-` events. Do not list the directory. Do not open [react/restricted/](react/restricted/) as part of that lookup. The core guide's lookup means this same lookup.
+For a specific rule, open only the matching files the change needs, directly under [react/rules/](react/rules/). The file name is the index: `effect-` effects (including `effect-strictmode-rearm.md` for `useRef` controller StrictMode re-arming and `effect-callback-ref-toctou.md` for callback-ref listeners + post-`await` TOCTOU guards), `state-` state, `key-` keys, `context-` context, `ref-` refs, `event-` events. Do not list the directory. Do not open [react/restricted/](react/restricted/) as part of that lookup. The core guide's lookup means this same lookup.
 
 A React file is still TypeScript. The TypeScript skill owns the type checker.
 
