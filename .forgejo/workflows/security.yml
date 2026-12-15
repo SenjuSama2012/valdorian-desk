@@ -54,12 +54,13 @@ jobs:
           mkdir -p dist
           cargo test --manifest-path src-tauri/Cargo.toml --lib -- --skip dry_run_local_capabilities
 
-      - name: Check Rust supply chain (cargo-deny if installed)
+      - name: Check Rust supply chain (cargo-deny)
         run: |
           if command -v cargo-deny >/dev/null 2>&1; then
             cargo deny --manifest-path core/Cargo.toml --config deny.toml check
             cargo deny --manifest-path sync-server/Cargo.toml --config deny.toml check
             cargo deny --manifest-path src-tauri/Cargo.toml --config deny.toml check
           else
-            echo "cargo-deny not installed on local runner; supply-chain check enforced on GitHub Actions."
+            echo "cargo-deny is missing. This check is a failure, not a skip."
+            exit 1
           fi
