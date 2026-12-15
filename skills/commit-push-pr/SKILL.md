@@ -101,4 +101,6 @@ Stop and report the exact missing item if any of these fail — never invent cre
      ```
    Then report the PR URL to the user.
 
+7. **After the pull request merges, run `skills/retro/SKILL.md`.** Do not run it before the merge. If every answer is nothing, stop. If an answer is reusable, file the `lesson` issue the way that skill says. If the tracker cannot be reached, leave the three answers under `## Deferred Follow-Ups`. Then tell the user, in plain language, what merged, whether a lesson was filed, and that the next piece in the cycle can start. Do not start that next piece from the retro.
+
 Do not draft step 4 before the PR exists. Do not push before commits exist on the branch. If any step fails, stop and report the exact failing step rather than opening duplicate PRs.
