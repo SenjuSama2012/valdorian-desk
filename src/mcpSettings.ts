@@ -131,7 +131,11 @@ export type ConfigureRemoteGatewayResult =
 export async function configureRemoteHermesGateway(params: {
   desk: Pick<
     DeskClient,
-    "saveGatewayApiKey" | "probeHermesGateway" | "listAgents" | "addAgent" | "updateAgent"
+    | "saveGatewayApiKey"
+    | "probeHermesGateway"
+    | "listAgents"
+    | "addAgent"
+    | "updateGatewayAgentsEnvPath"
   >;
   storage: Pick<Storage, "getItem" | "setItem">;
   label: string;
@@ -213,19 +217,15 @@ export async function configureRemoteHermesGateway(params: {
   const model = probe.models[0] ?? "hermes-agent";
   let agent: AgentSummary | null = existingAgent ?? null;
 
-  if (existingAgent) {
-    if (params.agentMode === "update-existing") {
-      agent = await params.desk.updateAgent(
-        existingAgent.id,
-        existingAgent.name,
-        existingAgent.role,
-        existingAgent.endpoint ?? probeEndpoint,
-        existingAgent.model ?? model,
-        existingAgent.profile ?? "default",
-        envPath ?? existingAgent.env_path,
-      );
+  const cleanEnvPath = envPath?.trim() ?? "";
+  if (cleanEnvPath.length > 0) {
+    await params.desk.updateGatewayAgentsEnvPath(canonicalOrigin, cleanEnvPath);
+    if (existingAgent) {
+      agent = { ...existingAgent, env_path: cleanEnvPath };
     }
-  } else if (params.agentMode === "add-default") {
+  }
+
+  if (!existingAgent && params.agentMode === "add-default") {
     agent = await params.desk.addAgent(
       cleanLabel,
       "Hermes Agent",

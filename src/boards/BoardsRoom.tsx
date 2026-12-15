@@ -3607,6 +3607,7 @@ export function BoardsRoom() {
           title={`Queue “${queuePromptCard.title}” for Diablo?`}
           body="You saved a date on this Advanced card. Queue it so Diablo can pick it up when you sync?"
           confirmLabel="Queue for Diablo"
+          destructive={false}
           onCancel={() => setQueuePromptCard(null)}
           onConfirm={() => {
             const id = queuePromptCard.id;
@@ -3617,6 +3618,7 @@ export function BoardsRoom() {
       ) : null}
       {ask ? (
         <ConfirmDialog
+          destructive={ask.kind !== "complete"}
           title={
             ask.kind === "complete"
               ? `Send “${ask.card.title}” to Completed?`

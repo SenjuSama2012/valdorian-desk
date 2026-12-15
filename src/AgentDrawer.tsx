@@ -556,6 +556,7 @@ export function AgentDrawer({
           </button>
           {agent ? (
             <ModelSwitcher
+              key={`${agent.id}:${agent.endpoint ?? ""}`}
               agent={agent}
               busy={busy}
               compact

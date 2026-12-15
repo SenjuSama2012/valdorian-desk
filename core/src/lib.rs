@@ -3,7 +3,7 @@ mod db;
 pub use db::{
     clamp_remote_hlc, compute_fsrs_review, derive_conflict_sync_id, diablo_calendar_body,
     diablo_calendar_message, is_valid_idle_timeout, is_valid_source_url, next_hlc,
-    parse_rfc3339_utc, validate_calendar_duration, validate_mastery_fields,
+    normalize_agent_identity, parse_rfc3339_utc, validate_calendar_duration, validate_mastery_fields,
     validate_mastery_source_ref, validate_rfc3339_ts,
     AgentMessage, AgentSummary, AgentTelemetryRow, ApplyOutcome, AssigneeOption, Board,
     BoardAssignee, BoardAssigneePayload, BoardCard, BoardColumn, BoardGroup, BoardTemplate,

@@ -11,6 +11,7 @@ import {
   type DateStyle,
 } from "../dates";
 import { useDesk, errorMessage, type DictationStatusDto } from "../desk";
+import type { TraySettings } from "../desk/types";
 import {
   APP_ZOOM_DEFAULT,
   APP_ZOOM_MAX,
@@ -67,6 +68,10 @@ export function PreferencesSection() {
   const [dictationLoading, setDictationLoading] = useState(true);
   const [dictationError, setDictationError] = useState<string | null>(null);
   const [dictationStatus, setDictationStatus] = useState<DictationStatusDto | null>(null);
+  const [traySettings, setTraySettings] = useState<TraySettings | null>(null);
+  const [trayLoading, setTrayLoading] = useState(true);
+  const [traySaving, setTraySaving] = useState(false);
+  const [trayError, setTrayError] = useState<string | null>(null);
 
   const refreshDictation = useCallback(async () => {
     setDictationLoading(true);
@@ -106,6 +111,50 @@ export function PreferencesSection() {
       active = false;
     };
   }, [desk]);
+
+  useEffect(() => {
+    let active = true;
+    setTrayLoading(true);
+    setTrayError(null);
+    void desk
+      .getTraySettings()
+      .then((next) => {
+        if (active) {
+          setTraySettings(next);
+        }
+      })
+      .catch((err: unknown) => {
+        if (active) {
+          setTrayError(sanitizeDiagnosticsText(errorMessage(err)));
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setTrayLoading(false);
+        }
+      });
+    return () => {
+      active = false;
+    };
+  }, [desk]);
+
+  async function chooseCloseToTray(next: boolean) {
+    if (!traySettings?.tray_available || traySaving || traySettings.close_to_tray === next) {
+      return;
+    }
+    setTraySaving(true);
+    setTrayError(null);
+    try {
+      const updated = await desk.setTraySettings(next);
+      setTraySettings(updated);
+    } catch (err: unknown) {
+      const msg = sanitizeDiagnosticsText(errorMessage(err));
+      setTrayError(msg);
+      pushToast(msg, "error");
+    } finally {
+      setTraySaving(false);
+    }
+  }
 
   useEffect(() => {
     function onSyncCompact() {
@@ -326,6 +375,63 @@ export function PreferencesSection() {
               On
             </button>
           </div>
+        </div>
+
+        <div className="space-y-1.5 border-t border-border/50 pt-3">
+          <h3 className="text-xs font-medium text-foreground">
+            Keep running in system tray when window is closed
+          </h3>
+          <p className="text-xs text-muted-foreground">
+            Hides the window to your system tray instead of exiting so Desk MCP stays available in
+            the background. Use Tray → Quit or{" "}
+            <kbd className="rounded bg-muted px-1 text-[10px]">Ctrl+Q</kbd> to exit completely.
+          </p>
+          {trayLoading ? (
+            <p className="text-xs text-muted-foreground">Checking system tray availability…</p>
+          ) : (
+            <>
+              <div
+                className="flex flex-wrap items-center gap-1.5 pt-0.5"
+                role="radiogroup"
+                aria-label="Keep running in system tray when window is closed"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={traySettings?.close_to_tray === false}
+                  disabled={!traySettings?.tray_available || traySaving}
+                  onClick={() => void chooseCloseToTray(false)}
+                  className={`${pillClassName(traySettings?.close_to_tray === false)} disabled:cursor-not-allowed disabled:opacity-50`}
+                >
+                  Off
+                </button>
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={traySettings?.close_to_tray === true}
+                  disabled={!traySettings?.tray_available || traySaving}
+                  onClick={() => void chooseCloseToTray(true)}
+                  className={`${pillClassName(traySettings?.close_to_tray === true)} disabled:cursor-not-allowed disabled:opacity-50`}
+                >
+                  On
+                </button>
+              </div>
+              {traySettings && !traySettings.tray_available ? (
+                <p className="text-xs text-muted-foreground">
+                  No system tray daemon was detected on this desktop, so closing the window exits
+                  normally.
+                </p>
+              ) : null}
+              {trayError ? (
+                <div
+                  role="alert"
+                  className="rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-xs text-destructive"
+                >
+                  {trayError}
+                </div>
+              ) : null}
+            </>
+          )}
         </div>
       </section>
 

@@ -133,6 +133,8 @@ export function McpSection() {
   );
 
   // Phase 11: MCP Trust Policy, Per-Agent Tokens & Telemetry
+  const [showTrustPolicy, setShowTrustPolicy] = useState(false);
+  const [showTelemetry, setShowTelemetry] = useState(false);
   const [trustPolicy, setTrustPolicy] = useState<McpTrustPolicyView | null>(null);
   const [trustBusy, setTrustBusy] = useState(false);
   const [trustError, setTrustError] = useState<string | null>(null);
@@ -811,16 +813,26 @@ export function McpSection() {
         </div>
 
         {/* MCP TRUST POLICY & PER-AGENT TOKENS */}
-        <div className="space-y-4 rounded border border-border/80 bg-background/40 p-4">
-          <div className="flex flex-wrap items-start justify-between gap-2">
+        <div className="rounded border border-border/80 bg-background/40">
+          <button
+            type="button"
+            aria-expanded={showTrustPolicy}
+            onClick={() => setShowTrustPolicy((prev) => !prev)}
+            className="flex w-full flex-wrap items-start justify-between gap-2 p-4 text-left hover:bg-accent/30"
+          >
             <div className="space-y-0.5">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                {showTrustPolicy ? (
+                  <ChevronDown size={13} className="text-muted-foreground" aria-hidden="true" />
+                ) : (
+                  <ChevronRight size={13} className="text-muted-foreground" aria-hidden="true" />
+                )}
                 <Lock size={13} className="text-primary" aria-hidden="true" />
                 MCP Trust Policy &amp; Per-Agent Tokens
               </div>
-              <p className="text-[11px] text-muted-foreground">
+              <p className="pl-5 text-[11px] text-muted-foreground">
                 Enforce least-privilege tool access globally or bind individual Hermes agents to
-                dedicated copy-once SHA-256 tokens. Changes apply immediately without restarting MCP.
+                dedicated copy-once SHA-256 tokens.
               </p>
             </div>
             {trustPolicy ? (
@@ -828,7 +840,10 @@ export function McpSection() {
                 Global: {trustTierLabel(trustPolicy.globalTier)}
               </span>
             ) : null}
-          </div>
+          </button>
+
+          {showTrustPolicy ? (
+            <div className="space-y-4 border-t border-border/60 p-4">
 
           <div
             role="radiogroup"
@@ -1043,31 +1058,51 @@ export function McpSection() {
               </div>
             )}
           </div>
+            </div>
+          ) : null}
         </div>
 
         {/* HOMELAB TOKEN & SESSION TELEMETRY */}
-        <div className="space-y-3 rounded border border-border/80 bg-background/40 p-4">
-          <div className="flex flex-wrap items-center justify-between gap-2">
+        <div className="rounded border border-border/80 bg-background/40">
+          <button
+            type="button"
+            aria-expanded={showTelemetry}
+            onClick={() => setShowTelemetry((prev) => !prev)}
+            className="flex w-full flex-wrap items-center justify-between gap-2 p-4 text-left hover:bg-accent/30"
+          >
             <div className="space-y-0.5">
               <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                {showTelemetry ? (
+                  <ChevronDown size={13} className="text-muted-foreground" aria-hidden="true" />
+                ) : (
+                  <ChevronRight size={13} className="text-muted-foreground" aria-hidden="true" />
+                )}
                 <Activity size={13} className="text-primary" aria-hidden="true" />
                 Homelab Token &amp; Session Telemetry
               </div>
-              <p className="text-[11px] text-muted-foreground">
+              <p className="pl-5 text-[11px] text-muted-foreground">
                 Aggregated local SQLite turn counts, token volume, and average response latency per
                 registered Hermes agent.
               </p>
             </div>
-            <button
-              type="button"
-              disabled={telemetryLoading}
-              onClick={() => void loadTrustAndTelemetry()}
-              className="inline-flex items-center gap-1 rounded border border-border bg-card px-2.5 py-1 text-[11px] font-medium hover:border-primary hover:bg-accent disabled:opacity-50"
-            >
-              <RefreshCw size={11} aria-hidden="true" />
-              {telemetryLoading ? "Refreshing…" : "Refresh"}
-            </button>
-          </div>
+            <span className="rounded-full border border-border bg-card px-2.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+              {telemetryRows.length} {telemetryRows.length === 1 ? "agent" : "agents"}
+            </span>
+          </button>
+
+          {showTelemetry ? (
+            <div className="space-y-3 border-t border-border/60 p-4">
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={telemetryLoading}
+                  onClick={() => void loadTrustAndTelemetry()}
+                  className="inline-flex items-center gap-1 rounded border border-border bg-card px-2.5 py-1 text-[11px] font-medium hover:border-primary hover:bg-accent disabled:opacity-50"
+                >
+                  <RefreshCw size={11} aria-hidden="true" />
+                  {telemetryLoading ? "Refreshing…" : "Refresh"}
+                </button>
+              </div>
 
           {telemetryRows.length === 0 ? (
             <p className="text-[11px] text-muted-foreground">
@@ -1112,6 +1147,8 @@ export function McpSection() {
               </table>
             </div>
           )}
+            </div>
+          ) : null}
         </div>
       </div>
     </section>

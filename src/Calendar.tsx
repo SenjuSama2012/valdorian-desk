@@ -2002,6 +2002,7 @@ export function Calendar() {
                   .join("\n")
           }
           confirmLabel={confirm.kind === "delete-event" ? "Delete" : "Send to Diablo"}
+          destructive={confirm.kind === "delete-event"}
           onCancel={() => setConfirm(null)}
           onConfirm={() => {
             const pending = confirm;

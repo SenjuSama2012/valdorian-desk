@@ -7,9 +7,11 @@ import type { DeskHost } from "./client";
 import {
   createInProcessBus,
   parseAgentStreamPayload,
+  parseAuthUpdatedPayload,
   parseCrashReportPayload,
   parseMcpApprovalPayload,
   parseMcpListenerErrorPayload,
+  parseNavigatePayload,
   parseResearchUrlPayload,
   parseStoreChangedPayload,
   parseUpdateProgressPayload,
@@ -88,6 +90,7 @@ import type {
   SystemVolumeSnapshot,
   TotpConfirmDto,
   TotpSetupDto,
+  TraySettings,
   UnlockOutcomeDto,
 } from "./types";
 
@@ -189,8 +192,11 @@ export function createTauriDeskClient(): DeskHost {
   function attachTauriBridge(topic: DeskHostEventName): Promise<() => void> | null {
     switch (topic) {
       case "focus-changed":
-      case "auth-updated":
         return null;
+      case "auth-updated":
+        return listen<unknown>("desk://auth-updated", (event) => {
+          bus.emit("auth-updated", parseAuthUpdatedPayload(event.payload));
+        });
       case "store-changed":
         return listen<unknown>("desk://store-changed", (event) => {
           bus.emit("store-changed", parseStoreChangedPayload(event.payload));
@@ -269,6 +275,21 @@ export function createTauriDeskClient(): DeskHost {
             bus.emit("crash-captured", parsed);
           }
         });
+      case "minimized-to-tray":
+        return listen<unknown>("desk://minimized-to-tray", () => {
+          bus.emit("minimized-to-tray", undefined);
+        });
+      case "tray-restored":
+        return listen<unknown>("desk://tray-restored", () => {
+          bus.emit("tray-restored", undefined);
+        });
+      case "navigate":
+        return listen<unknown>("desk://navigate", (event) => {
+          const parsed = parseNavigatePayload(event.payload);
+          if (parsed) {
+            bus.emit("navigate", parsed);
+          }
+        });
     }
   }
 
@@ -291,7 +312,7 @@ export function createTauriDeskClient(): DeskHost {
     handler: (payload: DeskHostEvents[K]) => void,
   ): Promise<() => void> {
     const unsubBus = bus.subscribe(topic, handler);
-    if (topic === "focus-changed" || topic === "auth-updated") {
+    if (topic === "focus-changed") {
       return unsubBus;
     }
 
@@ -339,7 +360,7 @@ export function createTauriDeskClient(): DeskHost {
     topic: K,
     handler: (payload: DeskHostEvents[K]) => void,
   ): () => void {
-    if (topic === "focus-changed" || topic === "auth-updated") {
+    if (topic === "focus-changed") {
       return bus.subscribe(topic, handler);
     }
     let disposed = false;
@@ -598,6 +619,15 @@ export function createTauriDeskClient(): DeskHost {
         apiKey: apiKey?.trim() ? apiKey.trim() : null,
       }),
     deleteAgent: (id) => invoke<void>("delete_agent", { id }),
+    setAgentModelAndEffort: (id, model, reasoningEffort) =>
+      invoke<AgentSummary>("set_agent_model_and_effort", {
+        id,
+        model,
+        reasoningEffort,
+      }),
+    reorderAgents: (orderedIds) => invoke<AgentSummary[]>("reorder_agents", { orderedIds }),
+    updateGatewayAgentsEnvPath: (origin, envPath) =>
+      invoke<number>("update_gateway_agents_env_path", { origin, envPath }),
     saveGatewayApiKey: (label, apiKey, hostUrl) =>
       invoke<string>("save_gateway_api_key", {
         label,
@@ -798,6 +828,9 @@ export function createTauriDeskClient(): DeskHost {
     dismissCrashReport: (id) => invoke<void>("dismiss_crash_report", { id: id ?? null }),
     setAppZoom: (factor) => invoke<number>("set_app_zoom", { factor }),
     detectDictationCompanion: () => invoke<DictationStatusDto>("detect_dictation_companion"),
+    getTraySettings: () => invoke<TraySettings>("get_tray_settings"),
+    setTraySettings: (closeToTray) => invoke<TraySettings>("set_tray_settings", { closeToTray }),
+    quitApp: () => invoke<void>("quit_app"),
 
     mediaStatus: (preferredBus) =>
       invoke<MediaStatusSnapshot>("media_status", { preferredBus: preferredBus ?? null }),
@@ -1059,7 +1092,6 @@ export function createTauriDeskClient(): DeskHost {
     },
     localLockLockNow: async () => {
       await invoke<void>("local_lock_lock_now");
-      bus.emit("auth-updated", undefined);
     },
     localLockUnlock: async (passphrase) => {
       const res = await invoke<UnlockOutcomeDto>("local_lock_unlock", { passphrase });

@@ -50,7 +50,7 @@ describe("unified Hermes & MCP workflows (src/mcpSettings.ts)", () => {
           addCalls += 1;
           throw new Error("should not call");
         },
-        updateAgent: async () => {
+        updateGatewayAgentsEnvPath: async () => {
           throw new Error("should not call");
         },
       },
@@ -75,8 +75,8 @@ describe("unified Hermes & MCP workflows (src/mcpSettings.ts)", () => {
           addCalls += 1;
           throw new Error("must not add agent on failed probe");
         },
-        updateAgent: async () => {
-          throw new Error("must not update agent on failed probe");
+        updateGatewayAgentsEnvPath: async () => {
+          throw new Error("must not propagate envPath on failed probe");
         },
       },
       storage,
@@ -93,11 +93,11 @@ describe("unified Hermes & MCP workflows (src/mcpSettings.ts)", () => {
     expect(readHomelabHosts(storage).some((h) => h.hostUrl === TEST_MESH_ORIGIN)).toBe(false);
   });
 
-  test("configureRemoteHermesGateway skips duplicate addAgent when an agent on sameGatewayOrigin exists", async () => {
+  test("configureRemoteHermesGateway propagates non-empty envPath across all agents on the origin and never wipes on keyless probe", async () => {
     const storage = makeMemoryStorage();
     let addCalls = 0;
-    let updateCalls = 0;
-    const existing: AgentSummary = {
+    const propagatedCalls: Array<{ origin: string; envPath: string }> = [];
+    const existingDefault: AgentSummary = {
       id: 5,
       name: "Rimuru",
       role: "chief",
@@ -110,20 +110,30 @@ describe("unified Hermes & MCP workflows (src/mcpSettings.ts)", () => {
       prompt_tokens: 0,
       completion_tokens: 0,
       last_active: null,
+      reasoning_effort: null,
+      position: 1,
+    };
+    const existingProfile: AgentSummary = {
+      ...existingDefault,
+      id: 6,
+      name: "Frey",
+      endpoint: `${TEST_MESH_ORIGIN}/p/frey/v1`,
+      profile: "frey",
+      position: 2,
     };
 
     const res = await configureRemoteHermesGateway({
       desk: {
         saveGatewayApiKey: async () => "peers/new.env",
         probeHermesGateway: async () => makeProbe(true),
-        listAgents: async () => [existing],
+        listAgents: async () => [existingDefault, existingProfile],
         addAgent: async () => {
           addCalls += 1;
-          return existing;
+          return existingDefault;
         },
-        updateAgent: async () => {
-          updateCalls += 1;
-          return { ...existing, env_path: "peers/new.env" };
+        updateGatewayAgentsEnvPath: async (origin, envPath) => {
+          propagatedCalls.push({ origin, envPath });
+          return 2;
         },
       },
       storage,
@@ -131,11 +141,33 @@ describe("unified Hermes & MCP workflows (src/mcpSettings.ts)", () => {
       rawUrl: TEST_MESH_ORIGIN,
       apiKey: "new-key",
       agentMode: "update-existing",
-      existingAgents: [existing],
+      existingAgents: [existingDefault, existingProfile],
     });
     expect(res.ok).toBe(true);
     expect(addCalls).toBe(0);
-    expect(updateCalls).toBe(1);
+    expect(propagatedCalls).toEqual([{ origin: TEST_MESH_ORIGIN, envPath: "peers/new.env" }]);
+
+    // Keyless probe with empty existingEnvPath must NOT wipe env_path
+    const keylessCalls: Array<{ origin: string; envPath: string }> = [];
+    const keyless = await configureRemoteHermesGateway({
+      desk: {
+        saveGatewayApiKey: async () => "peers/unused.env",
+        probeHermesGateway: async () => makeProbe(true),
+        listAgents: async () => [existingDefault],
+        addAgent: async () => existingDefault,
+        updateGatewayAgentsEnvPath: async (origin, envPath) => {
+          keylessCalls.push({ origin, envPath });
+          return 1;
+        },
+      },
+      storage,
+      label: "Optiplex",
+      rawUrl: TEST_MESH_ORIGIN,
+      agentMode: "update-existing",
+      existingAgents: [existingDefault],
+    });
+    expect(keyless.ok).toBe(true);
+    expect(keylessCalls).toEqual([]);
   });
 
   test("issueRemoteMcpQuickConnect requires explicit confirmation and never falls back to 127.0.0.1", async () => {

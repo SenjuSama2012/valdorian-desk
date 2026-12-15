@@ -54,6 +54,7 @@ import type {
   ReaderBook,
   ReaderHighlight,
   ReaderNote,
+  ReasoningEffort,
   ResearchBrowserMode,
   RoomMessage,
   RoomSayResult,
@@ -80,6 +81,7 @@ import type {
   SystemVolumeSnapshot,
   TotpConfirmDto,
   TotpSetupDto,
+  TraySettings,
   UnlockOutcomeDto,
 } from "./types";
 
@@ -297,6 +299,13 @@ export interface DeskClient {
     apiKey?: string | null,
   ): Promise<AgentSummary>;
   deleteAgent(id: number): Promise<void>;
+  setAgentModelAndEffort(
+    id: number,
+    model: string | null,
+    reasoningEffort: ReasoningEffort | null,
+  ): Promise<AgentSummary>;
+  reorderAgents(orderedIds: number[]): Promise<AgentSummary[]>;
+  updateGatewayAgentsEnvPath(origin: string, envPath: string): Promise<number>;
   saveGatewayApiKey(label: string, apiKey: string, hostUrl?: string | null): Promise<string>;
   probeHermesGateway(
     endpoint: string,
@@ -397,6 +406,9 @@ export interface DeskClient {
   dismissCrashReport(id?: string): Promise<void>;
   setAppZoom(factor: number): Promise<number>;
   detectDictationCompanion(): Promise<DictationStatusDto>;
+  getTraySettings(): Promise<TraySettings>;
+  setTraySettings(closeToTray: boolean): Promise<TraySettings>;
+  quitApp(): Promise<void>;
 
   // System media (MPRIS2 & PipeWire on Linux) & local ambient loops
   mediaStatus(preferredBus?: string | null): Promise<MediaStatusSnapshot>;

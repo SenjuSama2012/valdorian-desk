@@ -1,5 +1,6 @@
 import { readStoreNote } from "../conclave/storeChanged";
 import { readProposal } from "../mcpApprovalQueue";
+import { isSafeVoxRoute } from "./voxBell";
 import type {
   AgentStreamPayload,
   CrashKind,
@@ -36,6 +37,9 @@ export function createInProcessBus() {
     "vox-bell": new Set(),
     "webview-crash-loop": new Set(),
     "crash-captured": new Set(),
+    "minimized-to-tray": new Set(),
+    "tray-restored": new Set(),
+    "navigate": new Set(),
   };
 
   function subscribe<K extends DeskHostEventName>(
@@ -64,6 +68,20 @@ export function parseStoreChangedPayload(raw: unknown): DeskHostEvents["store-ch
     return null;
   }
   return readStoreNote(raw, Date.now());
+}
+
+export function parseAuthUpdatedPayload(raw: unknown): DeskHostEvents["auth-updated"] {
+  if (isRecord(raw) && typeof raw.locked === "boolean") {
+    return { locked: raw.locked };
+  }
+  return undefined;
+}
+
+export function parseNavigatePayload(raw: unknown): { path: string } | null {
+  if (!isRecord(raw) || typeof raw.path !== "string") {
+    return null;
+  }
+  return isSafeVoxRoute(raw.path) ? { path: raw.path } : null;
 }
 
 export function parseVaultChangedPayload(

@@ -14,7 +14,8 @@
   --desk-prose-measure: 68ch;
   color: var(--ink);
   background: var(--room);
-  font: 16px/1.45 "IBM Plex Sans", "Source Sans 3", system-ui, sans-serif;
+  font-family: "IBM Plex Sans", "Source Sans 3", system-ui, sans-serif;
+  line-height: 1.45;
 }
 
 * {

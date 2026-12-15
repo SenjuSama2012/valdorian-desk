@@ -10,7 +10,7 @@ use serde_json::json;
 use tokio::sync::mpsc;
 
 use super::auth::{
-    HermesConfig, discover_local_profiles, probe_origin, resolve_api_base, resolve_model_id,
+    HermesConfig, discover_local_profiles, probe_origin, resolve_api_base,
     resolve_probe_token, validate_agent_endpoint, validate_probe_url, validate_profile_slug,
 };
 use super::sse::{
@@ -105,6 +105,53 @@ struct Capabilities {
     object: Option<String>,
     #[serde(default)]
     model: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct ChatCompletionsRequest<'a> {
+    model: &'a str,
+    messages: &'a [serde_json::Value],
+    stream: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    reasoning_effort: Option<&'a str>,
+}
+
+fn resolved_model_for_agent(agent: &AgentSummary) -> &str {
+    agent
+        .model
+        .as_deref()
+        .map(str::trim)
+        .filter(|v| !v.is_empty())
+        .unwrap_or("hermes-agent")
+}
+
+fn valid_reasoning_effort(raw: Option<&str>) -> Option<&'static str> {
+    let trimmed = raw.map(str::trim).filter(|v| !v.is_empty())?;
+    if trimmed.eq_ignore_ascii_case("low") {
+        Some("low")
+    } else if trimmed.eq_ignore_ascii_case("medium") {
+        Some("medium")
+    } else if trimmed.eq_ignore_ascii_case("high") {
+        Some("high")
+    } else if trimmed.eq_ignore_ascii_case("xhigh") {
+        Some("xhigh")
+    } else {
+        None
+    }
+}
+
+fn build_chat_completions_request<'a>(
+    model: &'a str,
+    messages: &'a [serde_json::Value],
+    stream: bool,
+    reasoning_effort: Option<&str>,
+) -> ChatCompletionsRequest<'a> {
+    ChatCompletionsRequest {
+        model,
+        messages,
+        stream,
+        reasoning_effort: valid_reasoning_effort(reasoning_effort),
+    }
 }
 
 /// Async transport seam for all Hermes gateway HTTP/SSE operations.
@@ -352,25 +399,23 @@ impl HermesClient {
             .ok_or_else(|| "Endpoint must include port 8642.".to_string())?;
         let v1_base = validate_agent_endpoint(endpoint)?;
         let token = self.config.bearer_for(agent)?;
-        let model = agent
-            .model
-            .clone()
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| "hermes-agent".to_string());
+        let model = resolved_model_for_agent(agent);
         let url = self.config.chat_url(&v1_base);
         let messages: Vec<_> = turns
             .iter()
             .map(|(role, content)| json!({ "role": role, "content": content }))
             .collect();
+        let payload = build_chat_completions_request(
+            model,
+            &messages,
+            false,
+            agent.reasoning_effort.as_deref(),
+        );
         let response = self
             .http
             .post(&url)
             .bearer_auth(&token)
-            .json(&json!({
-                "model": model,
-                "messages": messages,
-                "stream": false
-            }))
+            .json(&payload)
             .send()
             .await
             .map_err(|e| redact_and_cap_error(&e.to_string()))?;
@@ -478,17 +523,24 @@ impl HermesClient {
             resolved_profile.as_deref(),
             resolved_env.as_deref(),
         )?;
-        let model = resolve_model_id(profile, desk_agents);
+        let matched_agent = desk_agents.iter().find(|a| {
+            a.profile
+                .as_deref()
+                .is_some_and(|p| p.eq_ignore_ascii_case(profile))
+                || a.name.eq_ignore_ascii_case(profile)
+        });
+        let model = matched_agent
+            .map(resolved_model_for_agent)
+            .unwrap_or("hermes-agent");
+        let reasoning_effort = matched_agent.and_then(|a| a.reasoning_effort.as_deref());
+        let messages = [json!({"role": "user", "content": message})];
+        let payload = build_chat_completions_request(model, &messages, false, reasoning_effort);
         let url = self.config.chat_url(&api_base);
         let response = self
             .http
             .post(&url)
             .bearer_auth(&token)
-            .json(&json!({
-                "model": model,
-                "messages": [{"role": "user", "content": message}],
-                "stream": false
-            }))
+            .json(&payload)
             .send()
             .await
             .map_err(|e| redact_and_cap_error(&e.to_string()))?;
@@ -556,25 +608,23 @@ impl HermesClient {
             .ok_or_else(|| "Endpoint must include port 8642.".to_string())?;
         let v1_base = validate_agent_endpoint(endpoint)?;
         let token = self.config.bearer_for(agent)?;
-        let model = agent
-            .model
-            .clone()
-            .filter(|v| !v.is_empty())
-            .unwrap_or_else(|| "hermes-agent".to_string());
+        let model = resolved_model_for_agent(agent);
         let url = format!("{}/chat/completions", v1_base.trim_end_matches('/'));
         let messages: Vec<_> = turns
             .iter()
             .map(|(role, content)| json!({ "role": role, "content": content }))
             .collect();
+        let payload = build_chat_completions_request(
+            model,
+            &messages,
+            true,
+            agent.reasoning_effort.as_deref(),
+        );
         let mut request = self
             .stream_http
             .post(&url)
             .bearer_auth(&token)
-            .json(&json!({
-                "model": model,
-                "messages": messages,
-                "stream": true
-            }));
+            .json(&payload);
         if let Some(sid) = session_id.map(str::trim).filter(|v| !v.is_empty()) {
             request = request.header("X-Hermes-Session-Id", sid);
         }
@@ -1171,6 +1221,17 @@ pub async fn probe_profile(
         }
     };
 
+    probe_profile_at_origin(&origin, clean_slug, token.as_deref()).await
+}
+
+async fn probe_profile_at_origin(
+    origin: &str,
+    clean_slug: String,
+    token: Option<&str>,
+) -> Result<HermesProfileProbe, String> {
+    let profile_api_base = format!("{origin}/p/{clean_slug}/v1");
+    let profile_models_url = format!("{profile_api_base}/models");
+
     let client = build_async_http_client(Some(Duration::from_secs(4)))?;
     let mut request = client.get(&profile_models_url);
     if let Some(bearer) = token {
@@ -1211,6 +1272,31 @@ pub async fn probe_profile(
                 });
             }
             if status.as_u16() == 401 || status.as_u16() == 403 {
+                if let Some(bearer) = token {
+                    let root_models_url = format!("{origin}/v1/models");
+                    if let Ok(root_resp) = client
+                        .get(&root_models_url)
+                        .bearer_auth(bearer)
+                        .send()
+                        .await
+                    {
+                        let root_ok = root_resp.status().is_success();
+                        let _ = read_capped_body_async(root_resp, MAX_CONTROL_JSON_BYTES).await;
+                        if root_ok {
+                            return Ok(HermesProfileProbe {
+                                ok: false,
+                                slug: clean_slug,
+                                endpoint: profile_api_base,
+                                model: None,
+                                error_code: Some("profile_key_unset".to_string()),
+                                error: Some(
+                                    "Gateway root accepted your key, but this named profile has no matching API_SERVER_KEY stamped in its own .env yet."
+                                        .to_string(),
+                                ),
+                            });
+                        }
+                    }
+                }
                 return Ok(HermesProfileProbe {
                     ok: false,
                     slug: clean_slug,
@@ -1346,5 +1432,117 @@ mod phase7_reverify_tests {
             .await;
         assert_eq!(msg_200, "orig-404");
         assert_eq!(paths_200.lock().expect("lock").len(), 1);
+    }
+
+    async fn spawn_mock_profile_gap_gateway(
+        profile_status: &'static str,
+        root_status: &'static str,
+    ) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+        let port = listener.local_addr().expect("addr").port();
+        let paths = Arc::new(Mutex::new(Vec::new()));
+        let paths_bg = Arc::clone(&paths);
+        tokio::spawn(async move {
+            while let Ok((mut sock, _)) = listener.accept().await {
+                let mut buf = [0u8; 2048];
+                let n = sock.read(&mut buf).await.unwrap_or(0);
+                let req = String::from_utf8_lossy(&buf[..n]);
+                let first_line = req.lines().next().unwrap_or("");
+                let path = first_line.split_whitespace().nth(1).unwrap_or("").to_string();
+                let status = if path == "/v1/models" {
+                    root_status
+                } else {
+                    profile_status
+                };
+                if let Ok(mut guard) = paths_bg.lock() {
+                    guard.push(path);
+                }
+                let body = r#"{"data":[{"id":"hermes-agent"}]}"#;
+                let resp = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+                    body.len()
+                );
+                let _ = sock.write_all(resp.as_bytes()).await;
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), paths)
+    }
+
+    #[tokio::test]
+    async fn probe_profile_detects_profile_key_gap_only_when_authenticated() {
+        // Authenticated profile 401 + root 200 -> profile_key_unset
+        let (origin_gap, paths_gap) =
+            spawn_mock_profile_gap_gateway("401 Unauthorized", "200 OK").await;
+        let res_gap = probe_profile_at_origin(&origin_gap, "frey".to_string(), Some("sk-valid"))
+            .await
+            .expect("probe gap");
+        assert!(!res_gap.ok);
+        assert_eq!(res_gap.error_code.as_deref(), Some("profile_key_unset"));
+        assert_eq!(
+            res_gap.error.as_deref(),
+            Some(
+                "Gateway root accepted your key, but this named profile has no matching API_SERVER_KEY stamped in its own .env yet."
+            )
+        );
+        assert_eq!(
+            *paths_gap.lock().expect("lock"),
+            vec!["/p/frey/v1/models", "/v1/models"]
+        );
+
+        // Unauthenticated (token.is_none()) profile 401 + root 200 -> unauthorized, NO root follow-up!
+        let (origin_no_tok, paths_no_tok) =
+            spawn_mock_profile_gap_gateway("401 Unauthorized", "200 OK").await;
+        let res_no_tok = probe_profile_at_origin(&origin_no_tok, "frey".to_string(), None)
+            .await
+            .expect("probe no token");
+        assert!(!res_no_tok.ok);
+        assert_eq!(res_no_tok.error_code.as_deref(), Some("unauthorized"));
+        assert_eq!(*paths_no_tok.lock().expect("lock"), vec!["/p/frey/v1/models"]);
+
+        // Authenticated profile 403 + root 401 -> unauthorized
+        let (origin_bad_key, paths_bad_key) =
+            spawn_mock_profile_gap_gateway("403 Forbidden", "401 Unauthorized").await;
+        let res_bad_key =
+            probe_profile_at_origin(&origin_bad_key, "frey".to_string(), Some("sk-wrong"))
+                .await
+                .expect("probe bad key");
+        assert!(!res_bad_key.ok);
+        assert_eq!(res_bad_key.error_code.as_deref(), Some("unauthorized"));
+        assert_eq!(
+            *paths_bad_key.lock().expect("lock"),
+            vec!["/p/frey/v1/models", "/v1/models"]
+        );
+    }
+
+    #[test]
+    fn chat_completions_request_serializes_reasoning_effort_only_when_valid() {
+        let msgs = [json!({"role": "user", "content": "hi"})];
+        let with_effort = serde_json::to_value(build_chat_completions_request(
+            "claude-sonnet-4",
+            &msgs,
+            true,
+            Some("HIGH"),
+        ))
+        .expect("serialize with effort");
+        assert_eq!(with_effort["model"], "claude-sonnet-4");
+        assert_eq!(with_effort["reasoning_effort"], "high");
+
+        let without_effort = serde_json::to_value(build_chat_completions_request(
+            "hermes-agent",
+            &msgs,
+            false,
+            None,
+        ))
+        .expect("serialize without effort");
+        assert!(without_effort.get("reasoning_effort").is_none());
+
+        let invalid_effort = serde_json::to_value(build_chat_completions_request(
+            "hermes-agent",
+            &msgs,
+            false,
+            Some("bogus"),
+        ))
+        .expect("serialize invalid effort");
+        assert!(invalid_effort.get("reasoning_effort").is_none());
     }
 }

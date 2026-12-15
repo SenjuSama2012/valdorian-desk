@@ -15,6 +15,7 @@ mod net_guard;
 mod research_browser;
 mod sync_crypto;
 mod sync_engine;
+mod tray;
 mod turn_engine;
 mod vault_watcher;
 mod vaults;
@@ -260,6 +261,8 @@ pub fn run() -> Result<(), tauri::Error> {
             let focus_notify = sync_state.focus_notifier();
             let adler_store = Arc::new(library_adler::LibraryAdlerStore::open(&dir, Some(&diag)));
             let mcp_trust = Arc::new(mcp::McpTrustStore::open(&dir, Some(&diag)));
+            let tray_file = tray::read_tray_settings(&dir, Some(&diag));
+            let tray_state = Arc::new(tray::TrayState::new(tray_file.close_to_tray));
             let state = state
                 .with_app_lock(app_lock.clone())
                 .with_sync_notify(write_notify.clone())
@@ -282,6 +285,7 @@ pub fn run() -> Result<(), tauri::Error> {
             app.manage(vaults::VaultRegistry::open(&dir));
             app.manage(vault_watcher::VaultWatcherState::new());
             app.manage(adler_store);
+            app.manage(tray_state);
 
             // Spawn background E2EE sync loop (2s write debounce + 30s poll + window focus)
             {
@@ -367,6 +371,7 @@ pub fn run() -> Result<(), tauri::Error> {
             )?;
 
             docked_webview::attach_web_process_recovery(app.handle(), &main_webview, "main");
+            tray::setup_tray(app);
 
             if let Some(port) = hermes_port {
                 let handle = app.handle().clone();
@@ -394,9 +399,19 @@ pub fn run() -> Result<(), tauri::Error> {
             tauri::WindowEvent::Focused(true) => {
                 window.state::<sync_engine::SyncEngineState>().notify_focus();
             }
-            tauri::WindowEvent::CloseRequested { .. } if window.label() == "main" => {
+            tauri::WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
                 let _ = research_browser::close_research_browser(window.app_handle());
                 let _ = calibre_browser::close_calibre_browser(window.app_handle());
+                if let Some(tray_state) = window.app_handle().try_state::<Arc<tray::TrayState>>() {
+                    if tray_state.should_minimize_on_close() {
+                        tray_state.set_hidden_at_ms(tray::now_epoch_ms());
+                        api.prevent_close();
+                        let _ = window.hide();
+                        let _ = window
+                            .app_handle()
+                            .emit_to("main", "desk://minimized-to-tray", ());
+                    }
+                }
             }
             _ => {}
         })
@@ -635,6 +650,9 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::system::mcp_trust_revoke_agent_token,
             commands::conclave::agent_telemetry_summary,
             commands::conclave::stream_council_turn,
+            commands::conclave::set_agent_model_and_effort,
+            commands::conclave::reorder_agents,
+            commands::conclave::update_gateway_agents_env_path,
             commands::mastery::mastery_list_items,
             commands::mastery::mastery_list_due_items,
             commands::mastery::mastery_upsert_item,
@@ -646,7 +664,10 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::system::get_linux_compat_mode,
             commands::system::set_linux_compat_mode,
             commands::system::set_app_zoom,
-            commands::system::detect_dictation_companion
+            commands::system::detect_dictation_companion,
+            tray::get_tray_settings,
+            tray::set_tray_settings,
+            tray::quit_app
         ])
         .run(tauri::generate_context!())
 }

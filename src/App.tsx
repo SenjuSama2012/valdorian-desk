@@ -119,6 +119,7 @@ export default function App() {
         void clearSecretClipboardNow();
         purgeChatDraftsFromSessionStorage();
         purgeVoxBellFromSessionStorage();
+        purgeCalibreUrlsFromSessionStorage();
         setBoot({ kind: "locked", auth });
         return;
       }
@@ -151,12 +152,66 @@ export default function App() {
       void loadBootState();
     };
     const unsubOnboarding = desk.subscribe("onboarding-updated", onRefresh);
-    const unsubAuth = desk.subscribe("auth-updated", onRefresh);
+    const unsubAuth = desk.subscribe("auth-updated", (payload) => {
+      if (payload?.locked === true) {
+        void clearSecretClipboardNow();
+        purgeChatDraftsFromSessionStorage();
+        purgeVoxBellFromSessionStorage();
+        purgeCalibreUrlsFromSessionStorage();
+        setBoot((prev) => {
+          if (prev.kind === "locked") {
+            return prev;
+          }
+          const baseAuth: AuthStatusDto =
+            prev.kind === "ready" || prev.kind === "onboarding"
+              ? { ...prev.auth, is_locked: true }
+              : {
+                  signed_in: false,
+                  needs_reauth: false,
+                  server_url: "",
+                  account_id: "",
+                  username: "",
+                  is_owner: false,
+                  totp_enabled: false,
+                  device_id: "",
+                  device_name: "",
+                  using_local_http: false,
+                  keychain_available: true,
+                  local_lock_enabled: true,
+                  local_lock_timeout_secs: 0,
+                  is_locked: true,
+                };
+          return { kind: "locked", auth: baseAuth };
+        });
+      }
+      void loadBootState();
+    });
     return () => {
       unsubOnboarding();
       unsubAuth();
     };
   }, [desk, loadBootState]);
+
+  // App-wide Ctrl+Q (Linux/Windows) / Cmd+Q (macOS) quit shortcut active across all boot states
+  useEffect(() => {
+    const isMac =
+      typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
+    const onKeyDown = (event: KeyboardEvent) => {
+      if (event.altKey || event.shiftKey) {
+        return;
+      }
+      const matchesModifier = isMac
+        ? event.metaKey && !event.ctrlKey
+        : event.ctrlKey && !event.metaKey;
+      if (!matchesModifier || event.key.toLowerCase() !== "q") {
+        return;
+      }
+      event.preventDefault();
+      void desk.quitApp().catch(() => undefined);
+    };
+    window.addEventListener("keydown", onKeyDown, true);
+    return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [desk]);
 
   const handleLockNow = useCallback(async () => {
     try {
@@ -212,6 +267,7 @@ export default function App() {
     };
     document.addEventListener("visibilitychange", onVisibility);
     window.addEventListener("focus", checkIdle);
+    const unsubTrayRestored = desk.subscribe("tray-restored", checkIdle);
     const interval = window.setInterval(checkIdle, 15_000);
 
     return () => {
@@ -220,9 +276,10 @@ export default function App() {
       }
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("focus", checkIdle);
+      unsubTrayRestored();
       window.clearInterval(interval);
     };
-  }, [localLockEnabled, isLocked, idleTimeoutSecs, handleLockNow]);
+  }, [desk, localLockEnabled, isLocked, idleTimeoutSecs, handleLockNow]);
 
   if (boot.kind === "loading") {
     return (

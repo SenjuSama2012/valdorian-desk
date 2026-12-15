@@ -2427,6 +2427,8 @@ pub(crate) mod tests {
             prompt_tokens: 0,
             completion_tokens: 0,
             last_active: None,
+            reasoning_effort: None,
+            position: 1,
         };
 
         struct ChannelGateway {

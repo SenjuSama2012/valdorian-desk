@@ -19,7 +19,9 @@ import { CommandUndoProvider } from "@/desk/commandUndo";
 import {
   APP_ZOOM_DEFAULT,
   APP_ZOOM_STEP,
+  readRoomUiState,
   setAppZoomState,
+  setTrayHintDismissed,
   stepAppZoom,
   useRoomUiState,
 } from "@/desk/roomUiState";
@@ -46,7 +48,7 @@ import {
   SidebarTrigger,
   useSidebar,
 } from "@/components/ui/sidebar";
-import { DeskToastProvider } from "@/components/ui/toast";
+import { DeskToastProvider, useDeskToast } from "@/components/ui/toast";
 import { McpListenerNotice } from "./McpListenerNotice";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import {
@@ -66,6 +68,11 @@ import {
 } from "./faction/FactionSeam";
 import { LookProvider, useLook, wornName } from "./look";
 import { deskRooms, roomByPath } from "./rooms";
+import {
+  previewZoomFontSize,
+  readTextSize,
+  TEXT_SIZE_CHANGED_EVENT,
+} from "./settings/settingsModel";
 import "./shell.css";
 
 const AgentDrawer = lazy(() =>
@@ -155,6 +162,7 @@ function AgentsHeaderButton({
 
 function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean; onLockNow?: () => void }) {
   const host = useDesk();
+  const { pushToast } = useDeskToast();
   const { state: roomUiState } = useRoomUiState();
   const appZoom = roomUiState.appZoom;
   const ultrawideStudio = roomUiState.ultrawideStudio;
@@ -311,6 +319,27 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
   }, [navigate]);
 
   useEffect(() => {
+    const unsubMinimized = host.subscribe("minimized-to-tray", () => {
+      if (!readRoomUiState().trayHintDismissed) {
+        pushToast(
+          "Valdorian Desk is running in the system tray so Desk MCP stays available. Use Tray → Quit or Ctrl+Q to exit.",
+          "info",
+        );
+        setTrayHintDismissed(true);
+      }
+    });
+    const unsubNavigate = host.subscribe("navigate", ({ path }) => {
+      if (isSafeVoxRoute(path)) {
+        void navigate(path);
+      }
+    });
+    return () => {
+      unsubMinimized();
+      unsubNavigate();
+    };
+  }, [host, navigate, pushToast]);
+
+  useEffect(() => {
     let cancelled = false;
     void host
       .updateStatus()
@@ -348,10 +377,14 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
     if (host.isDesktop) {
       document.documentElement.style.fontSize = "";
       void host.setAppZoom(appZoom).catch(() => undefined);
-    } else {
-      document.documentElement.style.fontSize =
-        appZoom === 1 ? "" : `${Math.round(appZoom * 100)}%`;
+      return;
     }
+    const syncPreviewFontSize = () => {
+      document.documentElement.style.fontSize = previewZoomFontSize(appZoom, readTextSize());
+    };
+    syncPreviewFontSize();
+    window.addEventListener(TEXT_SIZE_CHANGED_EVENT, syncPreviewFontSize);
+    return () => window.removeEventListener(TEXT_SIZE_CHANGED_EVENT, syncPreviewFontSize);
   }, [host, appZoom]);
 
   // Apply Ultrawide Studio layout attribute on root element

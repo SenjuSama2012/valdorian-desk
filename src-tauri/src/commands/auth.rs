@@ -733,16 +733,21 @@ pub(crate) async fn local_lock_disable(
     build_auth_status(&host, &auth)
 }
 
-#[tauri::command]
-pub(crate) fn local_lock_lock_now(
-    app: AppHandle,
-    host: tauri::State<'_, HostState>,
-    hermes: tauri::State<'_, crate::HermesState>,
-    watcher: tauri::State<'_, crate::vault_watcher::VaultWatcherState>,
-    sync: tauri::State<'_, crate::sync_engine::SyncEngineState>,
-) -> Result<(), String> {
-    host.require_unlocked()?;
-    if host.with_store(|s| s.get_local_app_lock())?.is_none() {
+/// Canonical AppLock teardown shared by the IPC `local_lock_lock_now` command,
+/// tray "Lock Desk", and tray pre-show idle-lock enforcement.
+///
+/// - No-op returning `Ok(())` if already locked.
+/// - Never locks if Local App Lock is not configured.
+/// - Never clears the OS keychain recovery key.
+pub(crate) fn perform_lock_now(app: &AppHandle) -> Result<(), String> {
+    let host = app.state::<HostState>();
+    if host.is_locked() {
+        return Ok(());
+    }
+    if host
+        .with_store_bypass_lock(|s| s.get_local_app_lock())?
+        .is_none()
+    {
         return Err("Local App Lock is not enabled".to_string());
     }
     // Set locked = true FIRST so no concurrent *_browser_open or watcher emit can race in,
@@ -750,19 +755,39 @@ pub(crate) fn local_lock_lock_now(
     // clear transient sync display notices (without touching the recovery key),
     // close Research & Calibre webviews, and stop the vault watcher.
     host.set_locked(true);
-    sync.clear_transient_notices();
+    if let Some(sync) = app.try_state::<SyncEngineState>() {
+        sync.clear_transient_notices();
+    }
     let cancelled = host.active_runs().cancel_all_runs();
     if !cancelled.is_empty() {
-        let gateway = hermes.maybe_port().ok().flatten();
+        let gateway = app
+            .try_state::<crate::HermesState>()
+            .and_then(|hermes| hermes.maybe_port().ok().flatten());
         crate::turn_engine::spawn_best_effort_stops(gateway, cancelled);
     }
     if let Some(adler) = host.adler() {
         adler.clear_detach_undo();
     }
-    watcher.stop();
-    let _ = crate::research_browser::close_research_browser(&app);
-    let _ = crate::calibre_browser::close_calibre_browser(&app);
+    if let Some(watcher) = app.try_state::<crate::vault_watcher::VaultWatcherState>() {
+        watcher.stop();
+    }
+    let _ = crate::research_browser::close_research_browser(app);
+    let _ = crate::calibre_browser::close_calibre_browser(app);
+    let _ = app.emit_to(
+        "main",
+        "desk://auth-updated",
+        serde_json::json!({ "locked": true }),
+    );
     Ok(())
+}
+
+#[tauri::command]
+pub(crate) fn local_lock_lock_now(
+    app: AppHandle,
+    host: tauri::State<'_, HostState>,
+) -> Result<(), String> {
+    host.require_unlocked()?;
+    perform_lock_now(&app)
 }
 
 #[tauri::command]
