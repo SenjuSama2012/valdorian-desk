@@ -16,18 +16,20 @@ export interface NightlyHighlight {
 
 export const NIGHTLY_IN_PROGRESS: NightlyHighlight | null = {
   targetVersion: "0.12.0",
-  headline: "Four New Flagship Faction Skins, Painterly Necrons & Library Polish",
+  headline: "Hermes Onboarding Polish, Model & Effort Picker, System Tray & Four New Flagship Skins",
   summary:
-    "Brings Adeptus Mechanicus, Black Templars, Aeldari, and Blood Angels to full flagship status alongside a painterly Necrons backdrop overhaul, a centered Home Decree Plaque, a distraction-free Calibre-Web bar, and smoother EPUB reading.",
+    "Makes connecting Hermes gateways and agents effortless with collapsible Gateway Accordions, tolerant multi-slug imports, live Model & Reasoning Effort controls, Close to System Tray, centered theme-matched delete dialogs, and app-wide Text Size scaling—alongside four new flagship Warhammer 40K skins.",
   items: [
+    "Collapsible Hermes Gateway Accordions & Inline Editing: gateways and agents in Settings are now organized per gateway with inline editing (no more jumping to the top), ↑/↓ reordering, duplicate agent protection, and collapsed advanced MCP sections.",
+    "Smoother Gateway Key & Multi-Slug Agent Onboarding: paste full agent replies, fenced blocks, bullets, or profile URLs into one inline chip queue with zero popups, auto-clean pasted API_SERVER_KEY lines with a shared Get Key helper, and get clear 1-click stamp instructions when a named profile has no key yet.",
+    "Hermes Model & Reasoning Effort Popover: pick discovered or custom/pinned models (shared across agents) and set Reasoning Effort (Auto, Low, Medium, High, XHigh) right from Chat and the Agent Drawer.",
+    "Close to System Tray: closing the window now keeps Desk running quietly in your system tray so Desk MCP stays live (with Show, Lock Desk, Quit, and Ctrl+Q, plus a Preferences toggle).",
+    "Centered Delete Confirmation & App-Wide Text Size: delete confirmations now pop up centered in your viewport matching your active theme, and Settings → Text Size (Small / Default / Large) now scales the entire app including the sidebar.",
     "Four New Full Flagship Faction Skins: switch to Adeptus Mechanicus, Black Templars, Aeldari, or Blood Angels in Themes for bespoke Light & Dark painterly backdrops, unique panel geometry, custom room icons, 4 sub-factions each, and 20 rotational decrees per faction.",
-    "Painterly Necrons Backdrop Overhaul: replaces the geometric Necrons backgrounds with oil-painted Tomb Hall and sunlit Necropolis artwork featuring a looming Necron Overlord sentinel.",
-    "Engraved Home Decree Plaque: elevates each flagship faction's rotational quote into a centered Decree Plaque right below the Home header with a one-click cycle button.",
-    "Distraction-Free Calibre-Web Bar & Clear URL: collapse the Calibre-Web toolbar into a slim restore strip while reading, and clear saved Calibre-Web URLs in one click from its Settings popover.",
-    "Field Manual Nightly Preview & Reader Reliability: see upcoming Nightly changes right inside What's New, with smoother EPUB reader cleanup when switching books quickly.",
+    "Painterly Necrons Backdrop Overhaul & Engraved Home Decree Plaque: oil-painted Tomb Hall / Necropolis artwork, centered Decree Plaque with one-click cycle, distraction-free Calibre-Web bar, and smoother EPUB reading.",
   ],
   technicalNote:
-    "Expands declarative Faction Skin Manifests to 8 flagships (64 WCAG AA palettes / 512 contrast pairs), adds clear-all Calibre URL persistence with live allowlist revocation in LibraryAdlerStore, guards epubjs post-unmount lifecycle calls, and resolves Forgejo #104.",
+    "Adds SQLite v39 (agents.reasoning_effort, agents.position), canonical normalize_agent_identity duplicate guard, Profile Key Gap root-200/profile-401 detection, Tauri v2 tray-icon with pre-show idle_timeout_secs AppLock enforcement, portaled ConfirmDialog, root rem scaling, and 8 flagship Faction Skin Manifests (Forgejo #104, #121).",
 };
 
 const LAST_SEEN_VERSION_KEY = "desk-last-seen-version";
