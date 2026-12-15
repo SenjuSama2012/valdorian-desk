@@ -20,22 +20,14 @@
   --space-6: 24px;
   --space-8: 32px;
   --type-ui: 0.875rem;
-  --type-title: 32px;
-  --type-widget: 22px;
-  --type-body: 18px;
+  --type-title: 2rem;
+  --type-widget: 1.375rem;
+  --type-body: 1.125rem;
   --type-label: var(--type-ui);
   --leading-title: 1.2;
   --leading-widget: 1.25;
   --leading-body: 1.45;
   --leading-label: 1.4;
-}
-
-html[data-text="small"] {
-  --type-ui: 0.75rem;
-}
-
-html[data-text="large"] {
-  --type-ui: 1rem;
 }
 
 .rail-head {

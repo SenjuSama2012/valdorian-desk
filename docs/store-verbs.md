@@ -35,6 +35,10 @@ Each line is the method name, what it does in plain words, and the day it appear
 - `delete_agent` — Deletes any Desk agent by id (core-agent lock removed 2026-12-09). Landed 2026-12-07.
 - `set_agent_session` — Stores the Hermes session id on a direct chat, or clears it. Landed 2026-12-07.
 - `add_agent_tokens` — Adds prompt and completion tokens on a direct chat. Landed 2026-12-07.
+- `find_duplicate_agent` — Finds an existing agent sharing a normalized gateway origin and profile slug, optionally excluding one agent id. Landed 2026-12-15.
+- `set_agent_model_and_effort` — Updates an agent's validated model ID and reasoning effort level (`low`, `medium`, `high`, `xhigh`, or cleared). Landed 2026-12-15.
+- `reorder_agents` — Transactionally updates the display order of all agents from an exact, duplicate-free list of agent ids. Landed 2026-12-15.
+- `set_agents_env_path_by_origin` — Sets or clears `env_path` across every agent sharing a normalized gateway origin and returns the updated row count. Landed 2026-12-15.
 
 ## Rooms
 

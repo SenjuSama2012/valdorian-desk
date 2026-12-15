@@ -274,30 +274,178 @@ export function normalizeHostBase(raw: string): string {
     .replace(/\/v1$/i, "");
 }
 
-export function parseProfileSlugs(raw: string, maxCount = 24): string[] {
-  const seen = new Set<string>();
-  const result: string[] = [];
-  for (const token of raw.split(/[\s,;]+/)) {
-    const cleaned = token
-      .trim()
-      .replace(/^\/+/, "")
-      .replace(/^p\//i, "")
-      .replace(/\/v1(\/models)?$/i, "")
-      .replace(/\/+$/, "");
-    if (cleaned.length === 0) {
-      continue;
-    }
-    const key = cleaned.toLowerCase();
-    if (key === "default" || seen.has(key)) {
-      continue;
-    }
-    seen.add(key);
-    result.push(cleaned);
-    if (result.length >= maxCount) {
-      break;
+export type ParsedProfileSlugs = {
+  slugs: string[];
+  ignoredCount: number;
+};
+
+const FENCED_BLOCK_RE = /```(?:[a-zA-Z0-9_-]+[ \t]*\r?\n)?([\s\S]*?)```/g;
+const FULL_PROFILE_URL_RE = /^https?:\/\/[^/\s]+\/p\/([^/\s]+)(?:\/v1(?:\/models)?)?\/?$/i;
+const DUPLICATE_AGENT_ERR_RE = /^DUPLICATE_AGENT:(\d+):([\s\S]*)$/;
+
+export function parseProfileSlugsDetailed(raw: string, maxCount = 24): ParsedProfileSlugs {
+  const fencedParts: string[] = [];
+  for (const match of raw.matchAll(FENCED_BLOCK_RE)) {
+    const body = match[1];
+    if (body !== undefined) {
+      fencedParts.push(body);
     }
   }
-  return result;
+  const source = fencedParts.length > 0 ? fencedParts.join("\n") : raw;
+
+  const seen = new Set<string>();
+  const slugs: string[] = [];
+  let ignoredCount = 0;
+
+  for (const rawLine of source.split(/\r?\n/)) {
+    const line = rawLine
+      .trim()
+      .replace(/^(?:[-*•]\s+|\d+[.)]\s+)/, "")
+      .replace(/^(?:slugs|profiles)\s*:\s*/i, "");
+    if (line.length === 0) {
+      continue;
+    }
+
+    for (const rawToken of line.split(/[\s,;\[\]]+/)) {
+      const unwrapped = rawToken
+        .trim()
+        .replace(/^[`'"(]+/, "")
+        .replace(/[`'")]+$/, "")
+        .replace(/^slugs:/i, "");
+      if (unwrapped.length === 0) {
+        continue;
+      }
+
+      let candidate = unwrapped;
+      const urlMatch = FULL_PROFILE_URL_RE.exec(unwrapped);
+      if (urlMatch && urlMatch[1]) {
+        try {
+          candidate = decodeURIComponent(urlMatch[1]);
+        } catch {
+          candidate = urlMatch[1];
+        }
+      } else if (/^https?:\/\//i.test(unwrapped)) {
+        ignoredCount += 1;
+        continue;
+      } else {
+        candidate = unwrapped
+          .replace(/^\/+/, "")
+          .replace(/^p\//i, "")
+          .replace(/\/v1(\/models)?$/i, "")
+          .replace(/\/+$/, "");
+      }
+
+      if (candidate.length === 0) {
+        continue;
+      }
+
+      const key = candidate.toLowerCase();
+      if (key === "default" || !isValidProfileSlug(candidate)) {
+        ignoredCount += 1;
+        continue;
+      }
+      if (seen.has(key)) {
+        continue;
+      }
+      seen.add(key);
+      if (slugs.length < maxCount) {
+        slugs.push(candidate);
+      }
+    }
+  }
+
+  return { slugs, ignoredCount };
+}
+
+export function parseProfileSlugs(raw: string, maxCount = 24): string[] {
+  return parseProfileSlugsDetailed(raw, maxCount).slugs;
+}
+
+export function parseDuplicateAgentError(err: unknown): { id: number; name: string } | null {
+  const raw =
+    typeof err === "string"
+      ? err
+      : err instanceof Error
+        ? err.message
+        : String(err);
+  const match = DUPLICATE_AGENT_ERR_RE.exec(raw.trim());
+  if (!match || !match[1]) {
+    return null;
+  }
+  const id = Number(match[1]);
+  if (!Number.isSafeInteger(id) || id <= 0) {
+    return null;
+  }
+  return {
+    id,
+    name: (match[2] ?? "").trim(),
+  };
+}
+
+export function buildProfileStampHandoff(slug: string): string {
+  const clean = slug.trim();
+  if (!isValidProfileSlug(clean)) {
+    throw new Error("Invalid profile slug.");
+  }
+  return [
+    `Stamp the gateway API_SERVER_KEY into the "${clean}" Hermes profile on that host (never print or echo the key in chat):`,
+    "",
+    `1. Copy the API_SERVER_KEY line from ~/.hermes/.env into ~/.hermes/profiles/${clean}/.env (create the profile directory if needed).`,
+    `2. Restrict permissions on ~/.hermes/profiles/${clean}/.env to mode 0600 (chmod 600 ~/.hermes/profiles/${clean}/.env).`,
+    `3. Confirm once stamped (and reload the Hermes gateway if required) without printing any secret, then click Retry in Valdorian Desk.`,
+  ].join("\n");
+}
+
+export function computeSwappedAgentOrder(
+  allAgents: readonly AgentSummary[],
+  groupAgents: readonly AgentSummary[],
+  indexInGroup: number,
+  direction: "up" | "down",
+): number[] | null {
+  const targetIndexInGroup = direction === "up" ? indexInGroup - 1 : indexInGroup + 1;
+  if (
+    indexInGroup < 0 ||
+    indexInGroup >= groupAgents.length ||
+    targetIndexInGroup < 0 ||
+    targetIndexInGroup >= groupAgents.length
+  ) {
+    return null;
+  }
+  const first = groupAgents[indexInGroup];
+  const second = groupAgents[targetIndexInGroup];
+  if (!first || !second) {
+    return null;
+  }
+  const idxA = allAgents.findIndex((agent) => agent.id === first.id);
+  const idxB = allAgents.findIndex((agent) => agent.id === second.id);
+  if (idxA < 0 || idxB < 0 || idxA === idxB) {
+    return null;
+  }
+  const orderedIds = allAgents.map((agent) => agent.id);
+  const tmp = orderedIds[idxA];
+  orderedIds[idxA] = orderedIds[idxB];
+  orderedIds[idxB] = tmp;
+  return orderedIds;
+}
+
+export function reorderHomelabHosts(
+  hosts: readonly HomelabHost[],
+  index: number,
+  direction: "up" | "down",
+): HomelabHost[] {
+  const target = direction === "up" ? index - 1 : index + 1;
+  if (index < 0 || index >= hosts.length || target < 0 || target >= hosts.length) {
+    return [...hosts];
+  }
+  const next = [...hosts];
+  const current = next[index];
+  const swapWith = next[target];
+  if (!current || !swapWith) {
+    return [...hosts];
+  }
+  next[index] = swapWith;
+  next[target] = current;
+  return next;
 }
 
 export function buildAgentEndpoint(hostUrl: string, profile: string): string {

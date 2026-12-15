@@ -184,6 +184,62 @@ pub(crate) async fn stream_council_turn(
     .await
 }
 
+fn resolve_checked_agent_identity(
+    validated_endpoint: Option<&str>,
+    profile: Option<&str>,
+) -> Result<Option<(String, String)>, String> {
+    let Some(endpoint) = validated_endpoint else {
+        return Ok(None);
+    };
+    let parsed = url::Url::parse(endpoint)
+        .map_err(|_| "Endpoint must be a valid http:// or https:// URL on port 8642.".to_string())?;
+    let url_slug = parsed.path_segments().and_then(|segments| {
+        let parts: Vec<&str> = segments.filter(|s| !s.is_empty()).collect();
+        if parts.len() == 3 && parts[0] == "p" && parts[2] == "v1" {
+            Some(parts[1].to_ascii_lowercase())
+        } else {
+            None
+        }
+    });
+    if let (Some(path_slug), Some(explicit_profile)) = (
+        &url_slug,
+        profile.map(str::trim).filter(|p| !p.is_empty()),
+    ) {
+        if !explicit_profile.eq_ignore_ascii_case(path_slug) {
+            return Err(
+                "Profile conflicts with the /p/<slug>/v1 path in the endpoint URL.".to_string(),
+            );
+        }
+    }
+    Ok(focus_core::normalize_agent_identity(Some(endpoint), profile))
+}
+
+fn duplicate_agent_error(existing: &focus_core::AgentSummary) -> String {
+    let sanitized_name = existing.name.replace(['\r', '\n'], " ");
+    format!("DUPLICATE_AGENT:{}:{sanitized_name}", existing.id)
+}
+
+fn validate_gateway_env_path_in(home: &std::path::Path, env_path: &str) -> Result<String, String> {
+    let trimmed = env_path.trim();
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let Some(rest) = trimmed.strip_prefix("peers/") else {
+        return Err("Gateway env_path must be empty or a peers/<name>.env file.".to_string());
+    };
+    if rest.is_empty()
+        || !rest.ends_with(".env")
+        || rest == ".env"
+        || rest.contains('/')
+        || rest.contains('\\')
+        || rest.contains("..")
+    {
+        return Err("Gateway env_path must be a single .env file under peers/.".to_string());
+    }
+    hermes::auth::safe_env_path(home, trimmed)?;
+    Ok(trimmed.to_string())
+}
+
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn update_agent(
@@ -203,11 +259,30 @@ pub(crate) fn update_agent(
         Some(raw) => Some(hermes::validate_agent_endpoint_strict(raw)?),
         None => None,
     };
+    let identity = resolve_checked_agent_identity(validated_endpoint.as_deref(), profile.as_deref())?;
+    let has_api_key = api_key
+        .as_deref()
+        .map(str::trim)
+        .is_some_and(|key| !key.is_empty());
+    if has_api_key {
+        if let Some((ref origin, ref norm_profile)) = identity {
+            if let Some(existing) = state
+                .with_store(|store| store.find_duplicate_agent(origin, norm_profile, Some(id)))?
+            {
+                return Err(duplicate_agent_error(&existing));
+            }
+        }
+    }
     let stored_path = match api_key.as_deref().map(str::trim).filter(|key| !key.is_empty()) {
         Some(key) => Some(save_peer_env_file(&name, key, validated_endpoint.as_deref())?),
         None => env_path,
     };
     state.with_store(|store| {
+        if let Some((ref origin, ref norm_profile)) = identity {
+            if let Some(existing) = store.find_duplicate_agent(origin, norm_profile, Some(id))? {
+                return Err(duplicate_agent_error(&existing));
+            }
+        }
         store.update_agent(
             id,
             &name,
@@ -270,11 +345,24 @@ pub(crate) fn add_agent(
         Some(raw) => Some(hermes::validate_agent_endpoint_strict(raw)?),
         None => None,
     };
+    let identity = resolve_checked_agent_identity(validated_endpoint.as_deref(), profile.as_deref())?;
+    if let Some((ref origin, ref norm_profile)) = identity {
+        if let Some(existing) =
+            state.with_store(|store| store.find_duplicate_agent(origin, norm_profile, None))?
+        {
+            return Err(duplicate_agent_error(&existing));
+        }
+    }
     let stored_path = match api_key.as_deref().map(str::trim).filter(|key| !key.is_empty()) {
         Some(key) => Some(save_peer_env_file(&name, key, validated_endpoint.as_deref())?),
         None => env_path,
     };
     state.with_store(|store| {
+        if let Some((ref origin, ref norm_profile)) = identity {
+            if let Some(existing) = store.find_duplicate_agent(origin, norm_profile, None)? {
+                return Err(duplicate_agent_error(&existing));
+            }
+        }
         store.insert_agent(
             &name,
             &role,
@@ -285,6 +373,44 @@ pub(crate) fn add_agent(
             stored_path.as_deref(),
         )
     })
+}
+
+#[tauri::command]
+pub(crate) fn set_agent_model_and_effort(
+    state: tauri::State<'_, HostState>,
+    id: i64,
+    model: Option<String>,
+    reasoning_effort: Option<String>,
+) -> Result<focus_core::AgentSummary, String> {
+    state.require_unlocked()?;
+    state.with_store(|store| {
+        store.set_agent_model_and_effort(id, model.as_deref(), reasoning_effort.as_deref())
+    })
+}
+
+#[tauri::command]
+pub(crate) fn reorder_agents(
+    state: tauri::State<'_, HostState>,
+    ordered_ids: Vec<i64>,
+) -> Result<Vec<focus_core::AgentSummary>, String> {
+    state.require_unlocked()?;
+    state.with_store(|store| store.reorder_agents(&ordered_ids))
+}
+
+#[tauri::command]
+pub(crate) fn update_gateway_agents_env_path(
+    state: tauri::State<'_, HostState>,
+    origin: String,
+    env_path: String,
+) -> Result<usize, String> {
+    state.require_unlocked()?;
+    let validated_url = hermes::auth::validate_probe_url(&origin)?;
+    let parsed = url::Url::parse(&validated_url)
+        .map_err(|_| "Invalid Hermes gateway URL.".to_string())?;
+    let normalized_origin = hermes::auth::probe_origin(&parsed)?;
+    let home = hermes::hermes_home()?;
+    let clean_env_path = validate_gateway_env_path_in(&home, &env_path)?;
+    state.with_store(|store| store.set_agents_env_path_by_origin(&normalized_origin, &clean_env_path))
 }
 
 #[tauri::command]
@@ -347,6 +473,28 @@ fn sanitize_peer_slug(label: &str) -> Result<String, String> {
     Ok(clean)
 }
 
+fn normalize_api_key(raw: &str) -> String {
+    let mut s = raw.trim();
+    if let Some(prefix) = s.get(..6) {
+        if prefix.eq_ignore_ascii_case("export") {
+            let rest = &s[6..];
+            if rest.chars().next().is_some_and(char::is_whitespace) {
+                s = rest.trim();
+            }
+        }
+    }
+    if let Some(rest) = s.strip_prefix("API_SERVER_KEY=") {
+        s = rest.trim();
+    }
+    if s.len() >= 2
+        && ((s.starts_with('"') && s.ends_with('"'))
+            || (s.starts_with('\'') && s.ends_with('\'')))
+    {
+        s = s[1..s.len() - 1].trim();
+    }
+    s.to_string()
+}
+
 fn validate_api_key(api_key: &str) -> Result<&str, String> {
     let trimmed = api_key.trim();
     if trimmed.is_empty() {
@@ -378,7 +526,8 @@ fn save_peer_env_file_in(
     api_key: &str,
     host_url: Option<&str>,
 ) -> Result<String, String> {
-    let key = validate_api_key(api_key)?;
+    let normalized = normalize_api_key(api_key);
+    let key = validate_api_key(&normalized)?;
     let base_slug = sanitize_peer_slug(label)?;
     let slug = match origin_hash_suffix(host_url) {
         Some(hash) => {
@@ -784,7 +933,10 @@ pub(crate) fn set_agent_session(
 
 #[cfg(test)]
 mod tests {
-    use super::save_peer_env_file_in;
+    use super::{
+        duplicate_agent_error, normalize_api_key, resolve_checked_agent_identity,
+        save_peer_env_file_in, validate_gateway_env_path_in,
+    };
 
     #[test]
     fn save_peer_env_writes_atomic_0600_relative_path_and_blocks_bad_inputs() {
@@ -852,6 +1004,139 @@ mod tests {
         }
 
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn normalize_api_key_strips_export_prefix_and_outer_quotes_without_echoing_bad_keys() {
+        assert_eq!(normalize_api_key("  sk-plain-123  "), "sk-plain-123");
+        assert_eq!(
+            normalize_api_key("export API_SERVER_KEY=\"sk-quoted-1\""),
+            "sk-quoted-1"
+        );
+        assert_eq!(
+            normalize_api_key("EXPORT\tAPI_SERVER_KEY='  sk-single-2  '"),
+            "sk-single-2"
+        );
+        assert_eq!(
+            normalize_api_key("API_SERVER_KEY=sk-bare-3"),
+            "sk-bare-3"
+        );
+        assert_eq!(normalize_api_key("\"sk-only-quoted\""), "sk-only-quoted");
+        // Does not strip mismatched quotes
+        assert_eq!(normalize_api_key("\"sk-mismatch'"), "\"sk-mismatch'");
+
+        let dir = std::env::temp_dir().join(format!(
+            "focus-norm-key-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("temp dir");
+
+        let rel = save_peer_env_file_in(
+            &dir,
+            "NormHost",
+            "  export API_SERVER_KEY=\"sk-clean-999\"  ",
+            None,
+        )
+        .expect("normalized save");
+        let written = std::fs::read_to_string(dir.join(&rel)).expect("read");
+        assert_eq!(written, "API_SERVER_KEY=sk-clean-999\n");
+
+        // Secret must never be echoed in error
+        let err = save_peer_env_file_in(&dir, "NormHost", "secret-token with-space", None)
+            .expect_err("must reject whitespace");
+        assert!(!err.contains("secret-token"));
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn gateway_env_path_confinement_rejects_root_env_traversal_and_symlinks() {
+        let dir = std::env::temp_dir().join(format!(
+            "focus-gw-env-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_nanos())
+                .unwrap_or(0)
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("peers")).expect("peers dir");
+
+        assert_eq!(validate_gateway_env_path_in(&dir, "").expect("empty ok"), "");
+        assert_eq!(
+            validate_gateway_env_path_in(&dir, "  peers/optiplex-1234.env  ").expect("peer ok"),
+            "peers/optiplex-1234.env"
+        );
+        assert!(validate_gateway_env_path_in(&dir, ".env").is_err());
+        assert!(validate_gateway_env_path_in(&dir, "profiles/frey/.env").is_err());
+        assert!(validate_gateway_env_path_in(&dir, "peers/sub/optiplex.env").is_err());
+        assert!(validate_gateway_env_path_in(&dir, "peers/../.env").is_err());
+        assert!(validate_gateway_env_path_in(&dir, "peers/optiplex.txt").is_err());
+        assert!(validate_gateway_env_path_in(&dir, "peers/.env").is_err());
+
+        #[cfg(unix)]
+        {
+            let outside = dir.join("outside.env");
+            std::fs::write(&outside, "API_SERVER_KEY=nope").expect("outside");
+            let sym = dir.join("peers").join("sym.env");
+            std::os::unix::fs::symlink(&outside, &sym).expect("symlink");
+            assert!(validate_gateway_env_path_in(&dir, "peers/sym.env").is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn checked_agent_identity_rejects_conflicting_profile_and_sanitizes_duplicate_error() {
+        assert_eq!(
+            resolve_checked_agent_identity(
+                Some("http://192.0.2.10:8642/p/frey/v1"),
+                Some("frey"),
+            )
+            .expect("matching"),
+            Some(("http://192.0.2.10:8642".to_string(), "frey".to_string()))
+        );
+        assert_eq!(
+            resolve_checked_agent_identity(
+                Some("http://192.0.2.10:8642/p/frey/v1"),
+                None,
+            )
+            .expect("url slug only"),
+            Some(("http://192.0.2.10:8642".to_string(), "frey".to_string()))
+        );
+        assert!(resolve_checked_agent_identity(
+            Some("http://192.0.2.10:8642/p/frey/v1"),
+            Some("gabiru"),
+        )
+        .is_err());
+        assert!(resolve_checked_agent_identity(
+            Some("http://192.0.2.10:8642/p/frey/v1"),
+            Some("default"),
+        )
+        .is_err());
+
+        let existing = focus_core::AgentSummary {
+            id: 42,
+            name: "Frey\nLine2\r".to_string(),
+            role: "Scout".to_string(),
+            endpoint: Some("http://192.0.2.10:8642/p/frey/v1".to_string()),
+            port: Some(8642),
+            model: None,
+            profile: Some("frey".to_string()),
+            env_path: None,
+            last_active: None,
+            hermes_session_id: None,
+            prompt_tokens: 0,
+            completion_tokens: 0,
+            reasoning_effort: None,
+            position: 1,
+        };
+        assert_eq!(duplicate_agent_error(&existing), "DUPLICATE_AGENT:42:Frey Line2 ");
     }
 }
 

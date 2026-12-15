@@ -2,6 +2,26 @@ export type TextSize = "small" | "default" | "large";
 
 export const textSizes: readonly TextSize[] = ["small", "default", "large"];
 
+export const TEXT_SIZE_CHANGED_EVENT = "valdorian:text-size-changed";
+
+export function textSizeBasePx(size: TextSize): number {
+  switch (size) {
+    case "small":
+      return 14.5;
+    case "large":
+      return 17.5;
+    case "default":
+      return 16;
+  }
+}
+
+export function previewZoomFontSize(appZoom: number, size: TextSize): string {
+  if (appZoom === 1) {
+    return "";
+  }
+  return `${(textSizeBasePx(size) * appZoom).toFixed(2)}px`;
+}
+
 export function readTextSize(storage: Pick<Storage, "getItem"> = localStorage): TextSize {
   try {
     const stored = storage.getItem("desk-text-size");
@@ -26,6 +46,9 @@ export function applyTextSize(size: TextSize): void {
     localStorage.setItem("desk-text-size", size);
   } catch {
     // Ignore storage errors
+  }
+  if (typeof window !== "undefined" && typeof CustomEvent === "function") {
+    window.dispatchEvent(new CustomEvent(TEXT_SIZE_CHANGED_EVENT, { detail: size }));
   }
 }
 

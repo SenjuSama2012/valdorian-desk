@@ -74,6 +74,7 @@ export function McpApprovalHost() {
       title="Approve this change"
       body={body}
       confirmLabel="Approve"
+      destructive={false}
       queue={{ index: 1, total: queue.length }}
       onConfirm={() => {
         void decide("approve", head.proposalId);

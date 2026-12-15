@@ -6,11 +6,14 @@ import {
   ChevronDown,
   ChevronUp,
   Copy,
+  Eye,
+  EyeOff,
   KeyRound,
   Server,
   ShieldCheck,
   Sparkles,
 } from "lucide-react";
+import { GatewayKeyHelper } from "@/conclave/GatewayKeyHelper";
 import { SyncAuthForm } from "@/components/SyncAuthForm";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -27,7 +30,6 @@ import {
   connectLocalHermesMcpWorkflow,
   issueRemoteMcpQuickConnect,
 } from "@/mcpSettings";
-import { buildHermesApiKeyPrompt } from "@/settings/accountSecurityModel";
 import { copySecretWithAutoClear } from "@/sync/clipboardGuard";
 import { SyncRecoveryFlow } from "@/sync/SyncRecoveryFlow";
 import { SyncServerDeployCard } from "@/sync/SyncServerDeployCard";
@@ -58,8 +60,7 @@ export function OnboardingWizard({
   const [syncStatus, setSyncStatus] = useState<SyncStatusDto | null>(null);
   const [showSyncForm, setShowSyncForm] = useState(false);
   const [showDeployHelp, setShowDeployHelp] = useState(false);
-  const [showApiKeyInfo, setShowApiKeyInfo] = useState(false);
-  const [copiedApiKeyPrompt, setCopiedApiKeyPrompt] = useState(false);
+  const [showRemoteApiKey, setShowRemoteApiKey] = useState(false);
 
   // Step 3: Hermes & MCP setup
   const [hermesMode, setHermesMode] = useState<"local" | "remote" | "skip">(
@@ -213,17 +214,6 @@ export function OnboardingWizard({
     }
     setCopiedPairingPrompt(true);
     window.setTimeout(() => setCopiedPairingPrompt(false), 2500);
-  }
-
-  async function handleCopyApiKeyPrompt() {
-    setCopyError(null);
-    try {
-      await navigator.clipboard.writeText(buildHermesApiKeyPrompt());
-      setCopiedApiKeyPrompt(true);
-      window.setTimeout(() => setCopiedApiKeyPrompt(false), 2500);
-    } catch {
-      setCopyError("Could not copy prompt to clipboard.");
-    }
   }
 
   async function handleFinish() {
@@ -466,47 +456,37 @@ export function OnboardingWizard({
                         required
                       />
                     </div>
-                    <Input
-                      type="password"
-                      value={remoteApiKey}
-                      onChange={(e) => setRemoteApiKey(e.target.value)}
-                      placeholder="Hermes API_SERVER_KEY"
-                      autoComplete="off"
-                      required
-                    />
-                    <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="relative flex items-center">
+                      <Input
+                        type={showRemoteApiKey ? "text" : "password"}
+                        value={remoteApiKey}
+                        onChange={(e) => setRemoteApiKey(e.target.value)}
+                        placeholder="Hermes API_SERVER_KEY"
+                        autoComplete="off"
+                        required
+                        className="pr-9"
+                      />
                       <button
                         type="button"
-                        onClick={() => setShowApiKeyInfo((v) => !v)}
-                        className="text-xs text-primary hover:underline"
+                        aria-label={showRemoteApiKey ? "Hide API key" : "Show API key"}
+                        onClick={() => setShowRemoteApiKey((v) => !v)}
+                        className="absolute right-2 rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
                       >
-                        Where do I find API_SERVER_KEY?
+                        {showRemoteApiKey ? (
+                          <EyeOff className="h-3.5 w-3.5" aria-hidden="true" />
+                        ) : (
+                          <Eye className="h-3.5 w-3.5" aria-hidden="true" />
+                        )}
                       </button>
+                    </div>
+                    <div className="flex flex-wrap items-center justify-end gap-2">
                       <Button type="submit" size="sm" disabled={busy}>
                         {busy ? "Probing Gateway…" : "Verify & Save Gateway"}
                       </Button>
                     </div>
                   </form>
 
-                  {showApiKeyInfo ? (
-                    <div className="space-y-2 rounded border border-border bg-background p-3">
-                      <p className="text-muted-foreground">
-                        Ask your Hermes agent directly using this safe prompt (it will never print
-                        the key in chat):
-                      </p>
-                      <pre className="overflow-x-auto whitespace-pre-wrap rounded bg-muted/40 p-2 font-mono text-[11px]">
-                        {buildHermesApiKeyPrompt()}
-                      </pre>
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() => void handleCopyApiKeyPrompt()}
-                      >
-                        {copiedApiKeyPrompt ? "Copied Prompt" : "Copy Safe Prompt"}
-                      </Button>
-                    </div>
-                  ) : null}
+                  <GatewayKeyHelper label="Get Key — Where do I find API_SERVER_KEY?" />
 
                   {hermesConnected && (detectedIps.length > 0 || selectedBindIp) ? (
                     <div className="space-y-2.5 border-t border-border pt-3">

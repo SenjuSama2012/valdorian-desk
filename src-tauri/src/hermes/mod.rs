@@ -75,6 +75,8 @@ mod tests {
             prompt_tokens: 0,
             completion_tokens: 0,
             last_active: None,
+            reasoning_effort: None,
+            position: 1,
         };
         let err = client
             .send_message_async(&[foreign], "Foreign", "hello")

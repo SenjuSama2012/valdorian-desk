@@ -18,12 +18,15 @@ import {
   setPdfTwoPageSpread,
   setPreferredAudioSinkName,
   setResearchSearchEngine,
+  setTrayHintDismissed,
   setUltrawideStudio,
   stepAppZoom,
   toggleCollapsedKey,
   type RecentCardRef,
   type RoomUiState,
 } from "./roomUiState";
+import { parseAuthUpdatedPayload, parseNavigatePayload } from "./eventBus";
+import { createPreviewDeskClient } from "./previewAdapter";
 
 const isBool = (value: unknown): value is boolean => typeof value === "boolean";
 
@@ -88,8 +91,11 @@ describe("roomUiState prototype-pollution & schema hardening", () => {
       columnSortById: {},
       collapsedAssigneeGroups: {},
       collapsedChatHosts: {},
+      collapsedGateways: {},
       chatAgentSort: "recent",
       recentlyTouchedCards: [],
+      pinnedModels: [],
+      trayHintDismissed: false,
       appZoom: APP_ZOOM_DEFAULT,
       ultrawideStudio: false,
       pdfTwoPageSpread: null,
@@ -256,5 +262,61 @@ describe("roomUiState prototype-pollution & schema hardening", () => {
     expect(setResearchSearchEngine("brave").researchSearchEngine).toBe("brave");
     expect(setResearchSearchEngine("startpage").researchSearchEngine).toBe("startpage");
     setResearchSearchEngine(DEFAULT_RESEARCH_SEARCH_ENGINE);
+  });
+
+  test("sanitizes trayHintDismissed and blocks prototype pollution in collapsedGateways", () => {
+    const parsed = parseRoomUiState(
+      JSON.stringify({
+        collapsedGateways: JSON.parse(
+          '{"__proto__":true,"constructor":true,"prototype":true,"local":true,"remote":false}',
+        ),
+        trayHintDismissed: true,
+      }),
+    );
+    expect(Object.hasOwn(parsed.collapsedGateways, "__proto__")).toBe(false);
+    expect(Object.hasOwn(parsed.collapsedGateways, "constructor")).toBe(false);
+    expect(Object.hasOwn(parsed.collapsedGateways, "prototype")).toBe(false);
+    expect(parsed.collapsedGateways).toEqual({ local: true, remote: false });
+    expect(parsed.trayHintDismissed).toBe(true);
+
+    expect(parseRoomUiState(JSON.stringify({ trayHintDismissed: "yes" })).trayHintDismissed).toBe(
+      false,
+    );
+    expect(setTrayHintDismissed(true).trayHintDismissed).toBe(true);
+    expect(setTrayHintDismissed(false).trayHintDismissed).toBe(false);
+  });
+});
+
+describe("system tray previewAdapter & eventBus parsers", () => {
+  test("previewAdapter implements getTraySettings, setTraySettings, and quitApp", async () => {
+    const desk = createPreviewDeskClient();
+    expect(await desk.getTraySettings()).toEqual({
+      close_to_tray: true,
+      tray_available: false,
+    });
+    expect(await desk.setTraySettings(false)).toEqual({
+      close_to_tray: false,
+      tray_available: false,
+    });
+    expect(await desk.getTraySettings()).toEqual({
+      close_to_tray: false,
+      tray_available: false,
+    });
+    await expect(desk.quitApp()).resolves.toBeUndefined();
+  });
+
+  test("parseNavigatePayload enforces isSafeVoxRoute and parseAuthUpdatedPayload handles locked flag", () => {
+    expect(parseNavigatePayload({ path: "/settings?section=account" })).toEqual({
+      path: "/settings?section=account",
+    });
+    expect(parseNavigatePayload({ path: "//evil.example/settings" })).toBeNull();
+    expect(parseNavigatePayload({ path: "/settings?section=..%2e%2e" })).toBeNull();
+    expect(parseNavigatePayload({ path: "/unknown" })).toBeNull();
+    expect(parseNavigatePayload(null)).toBeNull();
+
+    expect(parseAuthUpdatedPayload({ locked: true })).toEqual({ locked: true });
+    expect(parseAuthUpdatedPayload({ locked: false })).toEqual({ locked: false });
+    expect(parseAuthUpdatedPayload(undefined)).toBeUndefined();
+    expect(parseAuthUpdatedPayload({ locked: "yes" })).toBeUndefined();
   });
 });

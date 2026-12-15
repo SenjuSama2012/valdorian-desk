@@ -491,6 +491,38 @@ impl Store {
                 .map_err(|err| err.to_string())?;
         }
 
+        if version < 39 {
+            self.migrate_v39()?;
+            self.conn
+                .pragma_update(None, "user_version", 39)
+                .map_err(|err| err.to_string())?;
+        }
+
+        Ok(())
+    }
+
+    /// Add `reasoning_effort` and `position` to local-only `agents` table and backfill `position = id`.
+    pub(crate) fn migrate_v39(&self) -> Result<(), String> {
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|err| err.to_string())?;
+        if self.table_exists("agents") {
+            if !self.column_exists("agents", "reasoning_effort") {
+                tx.execute("ALTER TABLE agents ADD COLUMN reasoning_effort TEXT", [])
+                    .map_err(|err| err.to_string())?;
+            }
+            if !self.column_exists("agents", "position") {
+                tx.execute(
+                    "ALTER TABLE agents ADD COLUMN position INTEGER NOT NULL DEFAULT 0",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+            }
+            tx.execute("UPDATE agents SET position = id WHERE position = 0", [])
+                .map_err(|err| err.to_string())?;
+        }
+        tx.commit().map_err(|err| err.to_string())?;
         Ok(())
     }
 

@@ -1,10 +1,15 @@
+import { buildSafeApiKeyClipboardCommand } from "./GatewayKeyHelper";
 import { describe, expect, test } from "bun:test";
+import { buildSafeApiKeyClipboardCommand } from "./GatewayKeyHelper";
 import { parseMarkdownBlocks } from "../markdown/parser";
+import { buildSafeApiKeyClipboardCommand } from "./GatewayKeyHelper";
 import {
   DEFAULT_HOMELAB_HOSTS,
   buildAgentEndpoint,
   buildHandoffBrief,
+  buildProfileStampHandoff,
   classifyProbeError,
+  computeSwappedAgentOrder,
   defaultCardTitleFromReply,
   deriveAgentStatus,
   findMentionQuery,
@@ -12,9 +17,12 @@ import {
   inferAgentCapabilities,
   inferHostLabel,
   isValidProfileSlug,
+  parseDuplicateAgentError,
   parseProfileSlugs,
+  parseProfileSlugsDetailed,
   partitionGatewayDiscoveries,
   readHomelabHosts,
+  reorderHomelabHosts,
   sameGatewayOrigin,
 } from "./homelabModel";
 
@@ -137,6 +145,8 @@ describe("homelabModel", () => {
         hermes_session_id: null,
         prompt_tokens: 0,
         completion_tokens: 0,
+        reasoning_effort: null,
+        position: 1,
       },
     ];
 
@@ -276,5 +286,106 @@ describe("homelabModel", () => {
       "shuna",
     ]);
     expect(parseProfileSlugs("   , ;  ")).toEqual([]);
+  });
+
+  test("parseProfileSlugsDetailed handles fences, bullets, numbers, JSON arrays, URLs, and ignored tokens", () => {
+    const fenced = [
+      "Copy this line and paste it into the box:",
+      "```text",
+      "diablo, `hinata`, http://192.0.2.5:8642/p/suiren/v1/models",
+      "```",
+      "Extra prose outside the fence is ignored completely.",
+    ].join("\n");
+    expect(parseProfileSlugsDetailed(fenced)).toEqual({
+      slugs: ["diablo", "hinata", "suiren"],
+      ignoredCount: 0,
+    });
+
+    const noisy = [
+      "slugs: [\"frey\", 'gabiru']",
+      "- `luomen`",
+      "1. shuna",
+      "2) default",
+      "http://192.0.2.5:8642/v1",
+      "../escape",
+      "foo@bar.com",
+    ].join("\n");
+    expect(parseProfileSlugsDetailed(noisy)).toEqual({
+      slugs: ["frey", "gabiru", "luomen", "shuna"],
+      ignoredCount: 4,
+    });
+  });
+
+  test("parseDuplicateAgentError parses colon-safe DUPLICATE_AGENT errors", () => {
+    expect(parseDuplicateAgentError("DUPLICATE_AGENT:42:Frey: Ops Lead")).toEqual({
+      id: 42,
+      name: "Frey: Ops Lead",
+    });
+    expect(parseDuplicateAgentError(new Error("DUPLICATE_AGENT:7:Diablo"))).toEqual({
+      id: 7,
+      name: "Diablo",
+    });
+    expect(parseDuplicateAgentError("Some other error")).toBeNull();
+    expect(parseDuplicateAgentError("DUPLICATE_AGENT:0:Zero")).toBeNull();
+  });
+
+  test("buildProfileStampHandoff validates slug and never interpolates invalid slugs", () => {
+    const handoff = buildProfileStampHandoff("suiren");
+    expect(handoff).toContain("~/.hermes/profiles/suiren/.env");
+    expect(handoff).toContain("0600");
+    expect(() => buildProfileStampHandoff("../bad")).toThrow();
+    expect(() => buildProfileStampHandoff("http://evil/p/x")).toThrow();
+  });
+
+  test("computeSwappedAgentOrder swaps adjacent agents within a group in global order", () => {
+    const makeAgent = (id: number, name: string, position: number) => ({
+      id,
+      name,
+      role: "agent",
+      endpoint: "http://127.0.0.1:8642/v1",
+      port: 8642,
+      model: null,
+      profile: null,
+      env_path: null,
+      last_active: null,
+      hermes_session_id: null,
+      prompt_tokens: 0,
+      completion_tokens: 0,
+      reasoning_effort: null,
+      position,
+    });
+    const a1 = makeAgent(10, "A1", 1);
+    const b1 = makeAgent(20, "B1", 2);
+    const a2 = makeAgent(30, "A2", 3);
+    const all = [a1, b1, a2];
+    const groupA = [a1, a2];
+
+    expect(computeSwappedAgentOrder(all, groupA, 0, "down")).toEqual([30, 20, 10]);
+    expect(computeSwappedAgentOrder(all, groupA, 1, "up")).toEqual([30, 20, 10]);
+    expect(computeSwappedAgentOrder(all, groupA, 0, "up")).toBeNull();
+    expect(computeSwappedAgentOrder(all, groupA, 1, "down")).toBeNull();
+  });
+
+  test("reorderHomelabHosts moves hosts up/down safely within bounds", () => {
+    const hosts = [
+      { id: "h1", label: "One", hostUrl: "http://127.0.0.1:8642", envPath: "", builtin: true },
+      { id: "h2", label: "Two", hostUrl: "http://192.0.2.2:8642", envPath: "" },
+      { id: "h3", label: "Three", hostUrl: "http://192.0.2.3:8642", envPath: "" },
+    ];
+    expect(reorderHomelabHosts(hosts, 0, "up").map((h) => h.id)).toEqual(["h1", "h2", "h3"]);
+    expect(reorderHomelabHosts(hosts, 0, "down").map((h) => h.id)).toEqual(["h2", "h1", "h3"]);
+    expect(reorderHomelabHosts(hosts, 2, "up").map((h) => h.id)).toEqual(["h1", "h3", "h2"]);
+    expect(reorderHomelabHosts(hosts, 2, "down").map((h) => h.id)).toEqual(["h1", "h2", "h3"]);
+  });
+
+  test("buildSafeApiKeyClipboardCommand emits balanced POSIX shell quoting on linux and macos", () => {
+    const linuxCmd = buildSafeApiKeyClipboardCommand("linux");
+    const macCmd = buildSafeApiKeyClipboardCommand("macos");
+    expect(linuxCmd).toContain(`tr -d '\\r\\n"'\\'`);
+    expect(macCmd).toContain(`tr -d '\\r\\n"'\\'`);
+    // Count unescaped single quotes (excluding \') — must be even
+    const countUnescaped = (cmd: string) => cmd.replace(/\\'/g, "").split("'").length - 1;
+    expect(countUnescaped(linuxCmd) % 2).toBe(0);
+    expect(countUnescaped(macCmd) % 2).toBe(0);
   });
 });

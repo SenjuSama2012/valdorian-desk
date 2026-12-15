@@ -13,6 +13,7 @@ mod sync;
 mod sync_codec;
 mod writer;
 
+pub use agents::normalize_agent_identity;
 pub use auth::{LocalAppLockRow, SyncAccountState, is_valid_idle_timeout};
 pub use calendar::validate_calendar_duration;
 pub use cards::{diablo_calendar_body, diablo_calendar_message};
@@ -519,6 +520,8 @@ pub struct AgentSummary {
     pub hermes_session_id: Option<String>,
     pub prompt_tokens: i64,
     pub completion_tokens: i64,
+    pub reasoning_effort: Option<String>,
+    pub position: i64,
 }
 
 /// MCP listener settings stored on the desk.
@@ -2662,7 +2665,7 @@ mod tests {
             .conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("user_version");
-        assert_eq!(version, 38);
+        assert!(version >= 38);
         // Idempotent re-run
         store.migrate_v38().expect("idempotent migrate_v38");
 
@@ -2891,6 +2894,175 @@ mod tests {
             !focus_deltas.is_empty(),
             "expected reorder_focus_lines to enqueue focus_line sync upserts"
         );
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn v39_agents_migration_identity_and_store_verbs() {
+        use super::normalize_agent_identity;
+        let path = std::env::temp_dir().join(format!(
+            "valdorian-v39-agents-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&path).expect("open store");
+
+        let version: i64 = store
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("user_version");
+        assert_eq!(version, 39);
+        // Idempotent re-run
+        store.migrate_v39().expect("idempotent migrate_v39");
+
+        // normalize_agent_identity tests
+        assert_eq!(normalize_agent_identity(None, None), None);
+        assert_eq!(normalize_agent_identity(Some("   "), None), None);
+        assert_eq!(normalize_agent_identity(Some("not-a-url"), None), None);
+        assert_eq!(
+            normalize_agent_identity(Some("HTTP://192.0.2.1:8642/v1"), Some("default")),
+            Some(("http://192.0.2.1:8642".to_string(), "".to_string()))
+        );
+        assert_eq!(
+            normalize_agent_identity(Some("http://192.0.2.1:8642/v1"), None),
+            Some(("http://192.0.2.1:8642".to_string(), "".to_string()))
+        );
+        assert_eq!(
+            normalize_agent_identity(Some("http://192.0.2.1:8642/p/Frey/v1"), Some("default")),
+            Some(("http://192.0.2.1:8642".to_string(), "frey".to_string()))
+        );
+        assert_eq!(
+            normalize_agent_identity(Some("http://192.0.2.1:8642/v1"), Some("  Gabiru ")),
+            Some(("http://192.0.2.1:8642".to_string(), "gabiru".to_string()))
+        );
+
+        // Insert agents and verify sequential position assignment
+        let a1 = store
+            .insert_agent(
+                "RootBox",
+                "Lead",
+                Some("http://192.0.2.10:8642/v1"),
+                Some(8642),
+                Some("model-a"),
+                Some("default"),
+                Some("peers/box.env"),
+            )
+            .expect("insert a1");
+        let a2 = store
+            .insert_agent(
+                "Frey",
+                "Scout",
+                Some("http://192.0.2.10:8642/p/frey/v1"),
+                Some(8642),
+                Some("model-b"),
+                Some("frey"),
+                Some("peers/box.env"),
+            )
+            .expect("insert a2");
+        let a3 = store
+            .insert_agent(
+                "Other",
+                "Worker",
+                Some("http://192.0.2.20:8642/v1"),
+                Some(8642),
+                None,
+                None,
+                None,
+            )
+            .expect("insert a3");
+        assert!(a1.position > 0);
+        assert_eq!(a2.position, a1.position + 1);
+        assert_eq!(a3.position, a2.position + 1);
+        assert_eq!(a1.reasoning_effort, None);
+
+        // find_duplicate_agent: "default" aliases "", URL slug matches profile, exclude_id works
+        let dup_root = store
+            .find_duplicate_agent("http://192.0.2.10:8642", "", None)
+            .expect("find dup root")
+            .expect("should match a1");
+        assert_eq!(dup_root.id, a1.id);
+        assert!(store
+            .find_duplicate_agent("http://192.0.2.10:8642", "default", Some(a1.id))
+            .expect("exclude self")
+            .is_none());
+        let dup_frey = store
+            .find_duplicate_agent("http://192.0.2.10:8642", "FREY", None)
+            .expect("find dup frey")
+            .expect("should match a2");
+        assert_eq!(dup_frey.id, a2.id);
+
+        // set_agent_model_and_effort validation and persistence
+        let updated = store
+            .set_agent_model_and_effort(a1.id, Some("  claude-sonnet-4  "), Some("HIGH"))
+            .expect("set model and effort");
+        assert_eq!(updated.model.as_deref(), Some("claude-sonnet-4"));
+        assert_eq!(updated.reasoning_effort.as_deref(), Some("high"));
+
+        // update_agent must preserve reasoning_effort and position
+        let after_update = store
+            .update_agent(
+                a1.id,
+                "RootBox Renamed",
+                "Lead",
+                Some("http://192.0.2.10:8642/v1"),
+                Some(8642),
+                Some("claude-sonnet-4"),
+                Some("default"),
+                Some("peers/box.env"),
+            )
+            .expect("update_agent");
+        assert_eq!(after_update.reasoning_effort.as_deref(), Some("high"));
+        assert_eq!(after_update.position, a1.position);
+
+        // Reject invalid reasoning_effort, overlong model, control chars in model
+        assert!(store
+            .set_agent_model_and_effort(a1.id, Some("ok"), Some("ultra"))
+            .is_err());
+        let long_model = "m".repeat(129);
+        assert!(store
+            .set_agent_model_and_effort(a1.id, Some(&long_model), None)
+            .is_err());
+        assert!(store
+            .set_agent_model_and_effort(a1.id, Some("bad\nmodel"), None)
+            .is_err());
+        let cleared = store
+            .set_agent_model_and_effort(a1.id, Some("  "), Some(""))
+            .expect("clear model and effort");
+        assert_eq!(cleared.model, None);
+        assert_eq!(cleared.reasoning_effort, None);
+
+        // reorder_agents: exact set required
+        let all_ids: Vec<i64> = store.list_agents().expect("list").into_iter().map(|a| a.id).collect();
+        assert!(store.reorder_agents(&[a1.id, a1.id]).is_err());
+        assert!(store.reorder_agents(&[a1.id]).is_err());
+        let mut with_extra = all_ids.clone();
+        with_extra.push(999_999);
+        assert!(store.reorder_agents(&with_extra).is_err());
+
+        let mut reversed = all_ids.clone();
+        reversed.reverse();
+        let reordered = store.reorder_agents(&reversed).expect("reorder");
+        let reordered_ids: Vec<i64> = reordered.iter().map(|a| a.id).collect();
+        assert_eq!(reordered_ids, reversed);
+        assert_eq!(reordered[0].position, 1);
+
+        // set_agents_env_path_by_origin updates all matching origin agents only
+        let count = store
+            .set_agents_env_path_by_origin("http://192.0.2.10:8642", "peers/new-box.env")
+            .expect("set env path");
+        assert_eq!(count, 2);
+        let listed = store.list_agents().expect("list after env update");
+        for ag in &listed {
+            if ag.id == a1.id || ag.id == a2.id {
+                assert_eq!(ag.env_path.as_deref(), Some("peers/new-box.env"));
+            } else if ag.id == a3.id {
+                assert_eq!(ag.env_path, None);
+            }
+        }
+        let cleared_count = store
+            .set_agents_env_path_by_origin("http://192.0.2.10:8642", "")
+            .expect("clear env path");
+        assert_eq!(cleared_count, 2);
 
         let _ = std::fs::remove_file(&path);
     }

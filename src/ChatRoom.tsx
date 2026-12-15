@@ -1470,6 +1470,7 @@ export function ChatRoom() {
 
               {chatMode === "chat" && selectedAgent ? (
                 <ModelSwitcher
+                  key={`${selectedAgent.id}:${selectedAgent.endpoint ?? ""}`}
                   agent={selectedAgent}
                   busy={busy}
                   onModelUpdated={(updated) => {

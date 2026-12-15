@@ -265,3 +265,15 @@ _Avoid_: zombie tab
 **Crash Breadcrumb**:
 The atomic, redacted, `<= 16 KiB` JSON summary (`<app_data_dir>/last_crash.json`, `0600`) written on Rust panic or `WebKitWebProcess` termination to drive the Crash Reporter & Session Recovery Modal.
 _Avoid_: core dump
+
+**Gateway Accordion**:
+A collapsible per-gateway card in Settings (`HermesHomelabPanel`) that groups a Hermes gateway's live status, API key handoff, inline edit form, tolerant multi-slug importer, and its registered agents with inline editing and `↑`/`↓` reordering.
+_Avoid_: flat agent dump, top edit form
+
+**Profile Key Gap**:
+The diagnosed state (`profile_key_unset`) where a Hermes gateway root `/v1/models` accepts the configured `API_SERVER_KEY` (`200`) while a named profile `/p/<slug>/v1/models` rejects it (`401`/`403`) because that profile's own `.env` has not yet been stamped.
+_Avoid_: wrong password, bad gateway key
+
+**System Tray Mode**:
+The desktop lifecycle setting (`close_to_tray`, persisted in `<app_data_dir>/tray_settings.json` `0600`, default ON) that hides the `main` window and closes docked child webviews on window close so the Desk MCP server stays reachable via the OS system tray (`Show`, `Lock Desk`, `Quit`, and `Ctrl+Q`).
+_Avoid_: background daemon hack

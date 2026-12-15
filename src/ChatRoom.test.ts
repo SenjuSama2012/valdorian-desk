@@ -27,6 +27,8 @@ function makeAgent(
     hermes_session_id: null,
     prompt_tokens: 0,
     completion_tokens: 0,
+    reasoning_effort: null,
+    position: id,
   };
 }
 

@@ -8,6 +8,8 @@ export const APP_ZOOM_MAX = 1.5;
 export const APP_ZOOM_STEP = 0.05;
 export const APP_ZOOM_DEFAULT = 1.0;
 export const MAX_AUDIO_SINK_NAME_CHARS = 256;
+export const MAX_PINNED_MODELS = 50;
+export const MAX_MODEL_ID_CHARS = 128;
 
 export type BrowserSlotKey = "research" | "calibre";
 export type BrowserPreferredMode = "embedded" | "window";
@@ -59,8 +61,11 @@ export interface RoomUiState {
   columnSortById: Record<string, ColumnSortMode>;
   collapsedAssigneeGroups: Record<string, boolean>;
   collapsedChatHosts: Record<string, boolean>;
+  collapsedGateways: Record<string, boolean>;
   chatAgentSort: AgentSortMode;
   recentlyTouchedCards: RecentCardRef[];
+  pinnedModels: string[];
+  trayHintDismissed: boolean;
   appZoom: number;
   ultrawideStudio: boolean;
   pdfTwoPageSpread: boolean | null;
@@ -230,8 +235,11 @@ export function createDefaultRoomUiState(): RoomUiState {
     columnSortById: {},
     collapsedAssigneeGroups: {},
     collapsedChatHosts: {},
+    collapsedGateways: {},
     chatAgentSort: "recent",
     recentlyTouchedCards: [],
+    pinnedModels: [],
+    trayHintDismissed: false,
     appZoom: APP_ZOOM_DEFAULT,
     ultrawideStudio: false,
     pdfTwoPageSpread: null,
@@ -277,6 +285,37 @@ function parseRecentCards(raw: unknown): RecentCardRef[] {
   return out;
 }
 
+export function sanitizeModelId(value: unknown): string | null {
+  if (typeof value !== "string") {
+    return null;
+  }
+  const stripped = value.replace(/[\u0000-\u001f\u007f]/g, "").trim();
+  if (stripped.length === 0 || stripped.length > MAX_MODEL_ID_CHARS) {
+    return null;
+  }
+  return stripped;
+}
+
+export function parsePinnedModels(raw: unknown): string[] {
+  if (!Array.isArray(raw)) {
+    return [];
+  }
+  const out: string[] = [];
+  const seen = new Set<string>();
+  for (const item of raw) {
+    if (out.length >= MAX_PINNED_MODELS) {
+      break;
+    }
+    const clean = sanitizeModelId(item);
+    if (!clean || seen.has(clean)) {
+      continue;
+    }
+    seen.add(clean);
+    out.push(clean);
+  }
+  return out;
+}
+
 export function sanitizeRoomUiState(raw: unknown): RoomUiState {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return createDefaultRoomUiState();
@@ -288,13 +327,17 @@ export function sanitizeRoomUiState(raw: unknown): RoomUiState {
   const rawUltrawide = getOwn("ultrawideStudio");
   const rawPdfSpread = getOwn("pdfTwoPageSpread");
   const rawSearchEngine = getOwn("researchSearchEngine");
+  const rawTrayHintDismissed = getOwn("trayHintDismissed");
   return {
     collapsedBoardGroups: safeParseRecord(getOwn("collapsedBoardGroups"), isBoolean),
     columnSortById: safeParseRecord(getOwn("columnSortById"), isColumnSortMode),
     collapsedAssigneeGroups: safeParseRecord(getOwn("collapsedAssigneeGroups"), isBoolean),
     collapsedChatHosts: safeParseRecord(getOwn("collapsedChatHosts"), isBoolean),
+    collapsedGateways: safeParseRecord(getOwn("collapsedGateways"), isBoolean),
     chatAgentSort: isAgentSortMode(rawChatSort) ? rawChatSort : "recent",
     recentlyTouchedCards: parseRecentCards(getOwn("recentlyTouchedCards")),
+    pinnedModels: parsePinnedModels(getOwn("pinnedModels")),
+    trayHintDismissed: typeof rawTrayHintDismissed === "boolean" ? rawTrayHintDismissed : false,
     appZoom: clampAppZoom(getOwn("appZoom")),
     ultrawideStudio: typeof rawUltrawide === "boolean" ? rawUltrawide : false,
     pdfTwoPageSpread: typeof rawPdfSpread === "boolean" ? rawPdfSpread : null,
@@ -513,6 +556,57 @@ export function setResearchSearchEngine(engine: ResearchSearchEngineId): RoomUiS
   }));
 }
 
+export function setTrayHintDismissed(dismissed: boolean): RoomUiState {
+  return updateRoomUiState((prev) => ({
+    ...prev,
+    trayHintDismissed: Boolean(dismissed),
+  }));
+}
+
+export function pinCustomModel(modelId: string): RoomUiState {
+  const clean = sanitizeModelId(modelId);
+  if (!clean) {
+    return readRoomUiState();
+  }
+  return updateRoomUiState((prev) => ({
+    ...prev,
+    pinnedModels: [clean, ...prev.pinnedModels.filter((m) => m !== clean)].slice(
+      0,
+      MAX_PINNED_MODELS,
+    ),
+  }));
+}
+
+export function unpinCustomModel(modelId: string): RoomUiState {
+  return updateRoomUiState((prev) => ({
+    ...prev,
+    pinnedModels: prev.pinnedModels.filter((m) => m !== modelId),
+  }));
+}
+
+export function setGatewayCollapsed(gatewayId: string, collapsed: boolean): RoomUiState {
+  if (isForbiddenRecordKey(gatewayId)) {
+    return readRoomUiState();
+  }
+  return updateRoomUiState((prev) => {
+    const next = safeParseRecord(prev.collapsedGateways, isBoolean);
+    const keys = Object.keys(next);
+    if (!hasOwn(next, gatewayId) && keys.length >= MAX_RECORD_ENTRIES) {
+      const oldest = keys[0];
+      if (oldest !== undefined) {
+        delete next[oldest];
+      }
+    }
+    Object.defineProperty(next, gatewayId, {
+      value: Boolean(collapsed),
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
+    return { ...prev, collapsedGateways: next };
+  });
+}
+
 export const CALIBRE_SESSION_URL_PREFIX = "valdorian:calibre-url:v1:";
 
 export function readCalibreSessionUrl(endpointKey: string): string | null {
@@ -625,6 +719,13 @@ export function useRoomUiState() {
     }));
   }, []);
 
+  const toggleGateway = useCallback((gatewayId: string, defaultCollapsed = false) => {
+    updateRoomUiState((prev) => ({
+      ...prev,
+      collapsedGateways: toggleCollapsedKey(prev.collapsedGateways, gatewayId, defaultCollapsed),
+    }));
+  }, []);
+
   const setChatAgentSort = useCallback((mode: AgentSortMode) => {
     updateRoomUiState((prev) => ({
       ...prev,
@@ -646,6 +747,7 @@ export function useRoomUiState() {
     setColumnSort,
     toggleAssigneeGroup,
     toggleChatHost,
+    toggleGateway,
     setChatAgentSort,
     touchRecentCard,
   };

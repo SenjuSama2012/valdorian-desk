@@ -1,3 +1,5 @@
+use std::collections::HashSet;
+
 use rusqlite::params;
 
 use super::*;
@@ -10,6 +12,90 @@ pub(super) fn profile_api_base(host_base: &str, profile: Option<&str>) -> String
     }
 }
 
+/// Canonical `(origin, profile)` identity helper shared with `src-tauri`.
+/// Returns bare lowercase `scheme://host:port` and normalized profile slug
+/// (`/p/<slug>/v1` in the URL path takes precedence over `profile`; `"default"` maps to `""`).
+pub fn normalize_agent_identity(
+    endpoint: Option<&str>,
+    profile: Option<&str>,
+) -> Option<(String, String)> {
+    let raw = endpoint?.trim();
+    if raw.is_empty() {
+        return None;
+    }
+    let parsed = url::Url::parse(raw).ok()?;
+    let host = parsed.host_str()?.to_ascii_lowercase();
+    let port = parsed.port_or_known_default()?;
+    let origin = format!("{}://{host}:{port}", parsed.scheme().to_ascii_lowercase());
+
+    let path_slug = parsed.path_segments().and_then(|segments| {
+        let parts: Vec<&str> = segments.filter(|s| !s.is_empty()).collect();
+        if parts.len() == 3 && parts[0] == "p" && parts[2] == "v1" {
+            Some(parts[1].trim().to_ascii_lowercase())
+        } else {
+            None
+        }
+    });
+
+    let raw_profile = path_slug.unwrap_or_else(|| {
+        profile
+            .map(str::trim)
+            .unwrap_or("")
+            .to_ascii_lowercase()
+    });
+    let normalized_profile = if raw_profile == "default" {
+        String::new()
+    } else {
+        raw_profile
+    };
+    Some((origin, normalized_profile))
+}
+
+fn normalize_origin_key(origin: &str) -> Option<String> {
+    if let Some((norm_origin, _)) = normalize_agent_identity(Some(origin), None) {
+        return Some(norm_origin);
+    }
+    let trimmed = origin.trim().to_ascii_lowercase();
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed)
+    }
+}
+
+fn normalize_profile_key(profile: &str) -> String {
+    let lower = profile.trim().to_ascii_lowercase();
+    if lower == "default" {
+        String::new()
+    } else {
+        lower
+    }
+}
+
+fn validate_agent_model(model: Option<&str>) -> Result<Option<String>, String> {
+    let Some(trimmed) = model.map(str::trim).filter(|m| !m.is_empty()) else {
+        return Ok(None);
+    };
+    if trimmed.chars().count() > 128 {
+        return Err("Model ID must be 128 characters or fewer.".to_string());
+    }
+    if trimmed.chars().any(char::is_control) {
+        return Err("Model ID cannot contain control characters.".to_string());
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+fn validate_reasoning_effort(effort: Option<&str>) -> Result<Option<String>, String> {
+    let Some(trimmed) = effort.map(str::trim).filter(|e| !e.is_empty()) else {
+        return Ok(None);
+    };
+    let lower = trimmed.to_ascii_lowercase();
+    match lower.as_str() {
+        "low" | "medium" | "high" | "xhigh" => Ok(Some(lower)),
+        _ => Err("Reasoning effort must be low, medium, high, or xhigh.".to_string()),
+    }
+}
+
 
 impl Store {
     pub fn list_agents(&self) -> Result<Vec<AgentSummary>, String> {
@@ -17,8 +103,9 @@ impl Store {
             .conn
             .prepare(
                 "SELECT id, name, role, endpoint, port, model, profile, env_path, last_active,
-                        hermes_session_id, prompt_tokens, completion_tokens
-                 FROM agents ORDER BY id",
+                        hermes_session_id, prompt_tokens, completion_tokens,
+                        reasoning_effort, position
+                 FROM agents ORDER BY position ASC, id ASC",
             )
             .map_err(|err| err.to_string())?;
 
@@ -37,6 +124,8 @@ impl Store {
                     hermes_session_id: row.get(9)?,
                     prompt_tokens: row.get(10)?,
                     completion_tokens: row.get(11)?,
+                    reasoning_effort: row.get(12)?,
+                    position: row.get(13)?,
                 })
             })
             .map_err(|err| err.to_string())?;
@@ -313,8 +402,8 @@ impl Store {
         }
         self.conn
             .execute(
-                "INSERT INTO agents (name, role, endpoint, port, model, profile, env_path, last_active)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL)",
+                "INSERT INTO agents (name, role, endpoint, port, model, profile, env_path, last_active, position)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, COALESCE((SELECT MAX(position) FROM agents), 0) + 1)",
                 params![
                     name,
                     role,
@@ -801,6 +890,132 @@ impl Store {
             )
             .map_err(|err| err.to_string())?;
         Ok(())
+    }
+
+    /// Find the first existing agent matching the canonical `(origin, profile)` identity,
+    /// optionally excluding `exclude_id`.
+    pub fn find_duplicate_agent(
+        &self,
+        origin: &str,
+        profile: &str,
+        exclude_id: Option<i64>,
+    ) -> Result<Option<AgentSummary>, String> {
+        let Some(target_origin) = normalize_origin_key(origin) else {
+            return Ok(None);
+        };
+        let target_profile = normalize_profile_key(profile);
+        let agents = self.list_agents()?;
+        Ok(agents.into_iter().find(|agent| {
+            if Some(agent.id) == exclude_id {
+                return false;
+            }
+            normalize_agent_identity(agent.endpoint.as_deref(), agent.profile.as_deref())
+                .is_some_and(|(o, p)| o == target_origin && p == target_profile)
+        }))
+    }
+
+    /// Full-replacement update for an agent's model and reasoning effort.
+    pub fn set_agent_model_and_effort(
+        &self,
+        id: i64,
+        model: Option<&str>,
+        reasoning_effort: Option<&str>,
+    ) -> Result<AgentSummary, String> {
+        let clean_model = validate_agent_model(model)?;
+        let clean_effort = validate_reasoning_effort(reasoning_effort)?;
+        let changed = self
+            .conn
+            .execute(
+                "UPDATE agents SET model = ?1, reasoning_effort = ?2 WHERE id = ?3",
+                params![clean_model, clean_effort, id],
+            )
+            .map_err(|err| err.to_string())?;
+        if changed == 0 {
+            return Err(format!("No agent with id {id}"));
+        }
+        self.agent_summary(id)
+    }
+
+    /// Reorder all Desk agents in one transaction. `ordered_ids` must contain the exact set of
+    /// existing `agents.id` values with no duplicates, missing IDs, or extra IDs.
+    pub fn reorder_agents(&self, ordered_ids: &[i64]) -> Result<Vec<AgentSummary>, String> {
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|err| err.to_string())?;
+        let existing: HashSet<i64> = {
+            let mut stmt = tx
+                .prepare("SELECT id FROM agents")
+                .map_err(|err| err.to_string())?;
+            let rows = stmt
+                .query_map([], |row| row.get::<_, i64>(0))
+                .map_err(|err| err.to_string())?;
+            rows.collect::<Result<HashSet<_>, _>>()
+                .map_err(|err| err.to_string())?
+        };
+        let mut seen = HashSet::with_capacity(ordered_ids.len());
+        for &agent_id in ordered_ids {
+            if !seen.insert(agent_id) {
+                return Err(format!("Reorder lists agent {agent_id} more than once."));
+            }
+            if !existing.contains(&agent_id) {
+                return Err(format!("No agent with id {agent_id}"));
+            }
+        }
+        if seen.len() != existing.len() {
+            return Err("Reorder must include every agent exactly once.".to_string());
+        }
+        for (idx, &agent_id) in ordered_ids.iter().enumerate() {
+            let position = i64::try_from(idx + 1).map_err(|_| "Reorder is too long.".to_string())?;
+            tx.execute(
+                "UPDATE agents SET position = ?1 WHERE id = ?2",
+                params![position, agent_id],
+            )
+            .map_err(|err| err.to_string())?;
+        }
+        tx.commit().map_err(|err| err.to_string())?;
+        self.list_agents()
+    }
+
+    /// Update `env_path` (`NULL` if empty, else `Some(trimmed)`) for every agent whose normalized
+    /// endpoint origin matches `origin`, returning the number of updated rows.
+    pub fn set_agents_env_path_by_origin(
+        &self,
+        origin: &str,
+        env_path: &str,
+    ) -> Result<usize, String> {
+        let Some(target_origin) = normalize_origin_key(origin) else {
+            return Err("Origin is required.".to_string());
+        };
+        let env_value = blank(Some(env_path));
+        let matching_ids: Vec<i64> = self
+            .list_agents()?
+            .into_iter()
+            .filter(|agent| {
+                normalize_agent_identity(agent.endpoint.as_deref(), agent.profile.as_deref())
+                    .is_some_and(|(o, _)| o == target_origin)
+            })
+            .map(|agent| agent.id)
+            .collect();
+        if matching_ids.is_empty() {
+            return Ok(0);
+        }
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|err| err.to_string())?;
+        let mut updated = 0usize;
+        for agent_id in matching_ids {
+            let changed = tx
+                .execute(
+                    "UPDATE agents SET env_path = ?1 WHERE id = ?2",
+                    params![env_value, agent_id],
+                )
+                .map_err(|err| err.to_string())?;
+            updated = updated.saturating_add(changed);
+        }
+        tx.commit().map_err(|err| err.to_string())?;
+        Ok(updated)
     }
 }
 

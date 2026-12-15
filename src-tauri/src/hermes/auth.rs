@@ -658,19 +658,6 @@ pub(crate) fn resolve_api_base(
     Ok((validate_agent_endpoint(&raw)?, slug.map(str::to_string), None))
 }
 
-pub(crate) fn resolve_model_id(profile: &str, desk_agents: &[AgentSummary]) -> String {
-    if let Some(agent) = desk_agents.iter().find(|a| a.name == profile) {
-        if let Some(slug) = &agent.profile {
-            return slug.clone();
-        }
-    }
-    if profile.is_empty() || profile == "default" || profile == "Constantine Valdor" {
-        "hermes-agent".to_string()
-    } else {
-        profile.to_string()
-    }
-}
-
 pub(crate) fn resolve_probe_token(
     models_url: &str,
     env_path: Option<&str>,

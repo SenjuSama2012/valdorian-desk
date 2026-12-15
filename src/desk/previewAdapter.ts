@@ -236,6 +236,8 @@ export function createPreviewDeskClient(): DeskHost {
       hermes_session_id: null,
       prompt_tokens: 0,
       completion_tokens: 0,
+      reasoning_effort: null,
+      position: 1,
     },
     {
       id: 2,
@@ -250,6 +252,8 @@ export function createPreviewDeskClient(): DeskHost {
       hermes_session_id: null,
       prompt_tokens: 0,
       completion_tokens: 0,
+      reasoning_effort: null,
+      position: 2,
     },
     {
       id: 3,
@@ -264,6 +268,8 @@ export function createPreviewDeskClient(): DeskHost {
       hermes_session_id: null,
       prompt_tokens: 0,
       completion_tokens: 0,
+      reasoning_effort: null,
+      position: 3,
     },
   ];
   let nextAgentId = 4;
@@ -480,6 +486,8 @@ export function createPreviewDeskClient(): DeskHost {
   function listHighlightsSync(bookId: number): ReaderHighlight[] {
     return readerMarks.filter((mark) => mark.book_id === bookId).map((mark) => ({ ...mark }));
   }
+
+  let previewCloseToTray = true;
 
   function listEventsSync(): CalendarEvent[] {
     return events.map((event) => ({ ...event }));
@@ -1896,7 +1904,9 @@ export function createPreviewDeskClient(): DeskHost {
     },
 
     async listAgents() {
-      return agents.map((agent) => ({ ...agent }));
+      return [...agents]
+        .sort((a, b) => a.position - b.position || a.id - b.id)
+        .map((agent) => ({ ...agent }));
     },
 
     async addAgent(name, role, endpoint, model, profile, envPath) {
@@ -1907,6 +1917,7 @@ export function createPreviewDeskClient(): DeskHost {
       }
       const host = requireHost(endpoint);
       const cleanEnv = envPath?.trim() ? envPath.trim() : null;
+      const maxPos = agents.reduce((max, item) => Math.max(max, item.position), 0);
       const agent: AgentSummary = {
         id: nextAgentId,
         name: trimmedName,
@@ -1920,6 +1931,8 @@ export function createPreviewDeskClient(): DeskHost {
         hermes_session_id: null,
         prompt_tokens: 0,
         completion_tokens: 0,
+        reasoning_effort: null,
+        position: maxPos + 1,
       };
       nextAgentId += 1;
       agents = [...agents, agent];
@@ -1963,8 +1976,113 @@ export function createPreviewDeskClient(): DeskHost {
       seats = seats.filter((seat) => seat.agent_id !== id);
     },
 
+    async setAgentModelAndEffort(id, model, reasoningEffort) {
+      requireAgent(id);
+      const cleanModel = model?.trim() ? model.trim() : null;
+      if (cleanModel !== null && (cleanModel.length > 128 || /[\x00-\x1f\x7f]/.test(cleanModel))) {
+        throw new Error("Model ID must be 128 characters or fewer with no control characters.");
+      }
+      const cleanEffort = reasoningEffort === null ? null : reasoningEffort;
+      if (
+        cleanEffort !== null &&
+        cleanEffort !== "low" &&
+        cleanEffort !== "medium" &&
+        cleanEffort !== "high" &&
+        cleanEffort !== "xhigh"
+      ) {
+        throw new Error("Reasoning effort must be low, medium, high, or xhigh.");
+      }
+      agents = agents.map((agent) =>
+        agent.id === id
+          ? { ...agent, model: cleanModel, reasoning_effort: cleanEffort }
+          : agent,
+      );
+      return { ...requireAgent(id) };
+    },
+
+    async reorderAgents(orderedIds) {
+      const existingIds = new Set(agents.map((a) => a.id));
+      const seen = new Set<number>();
+      for (const id of orderedIds) {
+        if (seen.has(id)) {
+          throw new Error(`Reorder lists agent ${id} more than once.`);
+        }
+        if (!existingIds.has(id)) {
+          throw new Error(`No agent with id ${id}`);
+        }
+        seen.add(id);
+      }
+      if (seen.size !== existingIds.size) {
+        throw new Error("Reorder must include every agent exactly once.");
+      }
+      const posById = new Map<number, number>();
+      orderedIds.forEach((id, idx) => posById.set(id, idx + 1));
+      agents = agents.map((agent) => ({
+        ...agent,
+        position: posById.get(agent.id) ?? agent.position,
+      }));
+      return [...agents]
+        .sort((a, b) => a.position - b.position || a.id - b.id)
+        .map((agent) => ({ ...agent }));
+    },
+
+    async updateGatewayAgentsEnvPath(origin, envPath) {
+      let targetOrigin: string;
+      try {
+        const parsed = new URL(origin.trim());
+        targetOrigin = `${parsed.protocol.toLowerCase()}//${parsed.hostname.toLowerCase()}:${parsed.port || (parsed.protocol === "https:" ? "443" : "80")}`;
+      } catch {
+        throw new Error("Enter a valid http:// or https:// Hermes gateway URL.");
+      }
+      const trimmedEnv = envPath.trim();
+      if (
+        trimmedEnv.length > 0 &&
+        (!trimmedEnv.startsWith("peers/") ||
+          !trimmedEnv.endsWith(".env") ||
+          trimmedEnv === "peers/.env" ||
+          trimmedEnv.slice("peers/".length).includes("/") ||
+          trimmedEnv.includes("\\") ||
+          trimmedEnv.includes(".."))
+      ) {
+        throw new Error("Gateway env_path must be a single .env file under peers/.");
+      }
+      const nextEnv = trimmedEnv.length === 0 ? null : trimmedEnv;
+      let count = 0;
+      agents = agents.map((agent) => {
+        if (!agent.endpoint) {
+          return agent;
+        }
+        try {
+          const ep = new URL(agent.endpoint);
+          const epOrigin = `${ep.protocol.toLowerCase()}//${ep.hostname.toLowerCase()}:${ep.port || (ep.protocol === "https:" ? "443" : "80")}`;
+          if (epOrigin === targetOrigin) {
+            count += 1;
+            return { ...agent, env_path: nextEnv };
+          }
+        } catch {
+          // ignore invalid endpoint
+        }
+        return agent;
+      });
+      return count;
+    },
+
     async saveGatewayApiKey(label, apiKey, hostUrl) {
-      const trimmedKey = apiKey.trim();
+      let normalizedKey = apiKey.trim();
+      if (/^export\s+/i.test(normalizedKey)) {
+        normalizedKey = normalizedKey.replace(/^export\s+/i, "").trim();
+      }
+      if (normalizedKey.startsWith("API_SERVER_KEY=")) {
+        normalizedKey = normalizedKey.slice("API_SERVER_KEY=".length).trim();
+      }
+      if (
+        normalizedKey.length >= 2 &&
+        ((normalizedKey.startsWith('"') && normalizedKey.endsWith('"')) ||
+          (normalizedKey.startsWith("'") && normalizedKey.endsWith("'")))
+      ) {
+        normalizedKey = normalizedKey.slice(1, -1).trim();
+      }
+      const trimmedKey = normalizedKey;
       if (trimmedKey.length === 0) {
         throw new Error("API key cannot be empty.");
       }
@@ -3347,6 +3465,22 @@ export function createPreviewDeskClient(): DeskHost {
       previewOnboardingCompleted = false;
       bus.emit("onboarding-updated", undefined);
       return { completed: false, completed_at: null, local_hermes_detected: false };
+    },
+    async getTraySettings() {
+      return {
+        close_to_tray: previewCloseToTray,
+        tray_available: false,
+      };
+    },
+    async setTraySettings(closeToTray) {
+      previewCloseToTray = Boolean(closeToTray);
+      return {
+        close_to_tray: previewCloseToTray,
+        tray_available: false,
+      };
+    },
+    async quitApp() {
+      // No-op in browser preview mode.
     },
   };
 }

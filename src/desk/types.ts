@@ -194,6 +194,8 @@ export type ChatLine = {
 
 export type ScopeType = "card" | "board" | "focus" | "draft" | "book" | "calendar" | "home";
 
+export type ReasoningEffort = "low" | "medium" | "high" | "xhigh";
+
 export type AgentSummary = {
   id: number;
   name: string;
@@ -207,6 +209,8 @@ export type AgentSummary = {
   hermes_session_id: string | null;
   prompt_tokens: number;
   completion_tokens: number;
+  reasoning_effort: ReasoningEffort | null;
+  position: number;
 };
 
 export type VerifiedHermesProfile = {
@@ -798,12 +802,17 @@ export type VoxBellEventPayload = {
   createdAt: string;
 };
 
+export type TraySettings = {
+  close_to_tray: boolean;
+  tray_available: boolean;
+};
+
 export type DeskHostEvents = {
   "store-changed": DeskStoreNote | null;
   "focus-changed": void;
   "agent-stream": AgentStreamPayload;
   "onboarding-updated": void;
-  "auth-updated": void;
+  "auth-updated": { locked?: boolean } | undefined;
   "research-url": { url?: string };
   "calibre-url": { url?: string };
   "vault-changed": VaultChangedPayload;
@@ -813,6 +822,9 @@ export type DeskHostEvents = {
   "vox-bell": VoxBellEventPayload;
   "webview-crash-loop": { slot: string };
   "crash-captured": CrashReportDto;
+  "minimized-to-tray": void;
+  "tray-restored": void;
+  "navigate": { path: string };
 };
 
 export type DeskHostEventName = keyof DeskHostEvents;
