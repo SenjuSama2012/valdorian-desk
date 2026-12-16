@@ -15,5 +15,6 @@ pub use db::{
     MirroredCardInput, OfflineOutboxItem, OnboardingStateRow, OutboxDelta, PersistedToolCall,
     PriorityPatch, PriorityShift, RoomMessage, RoomSeat, RoomSummary, ScopedMessage, ScopedThread,
     SnapshotSyncResult, Store, SyncAccountState, SyncCodec, SyncCursorState, SyncOp, SyncPayload,
-    TurnMetadata, UtcTimestamp, DEFAULT_AKANE_BASE, DEFAULT_MAINRIG_BASE, DEFAULT_OPTIPLEX_BASE,
+    SyncQuarantineRecord, TurnMetadata, UtcTimestamp, DEFAULT_AKANE_BASE, DEFAULT_MAINRIG_BASE,
+    DEFAULT_OPTIPLEX_BASE,
 };

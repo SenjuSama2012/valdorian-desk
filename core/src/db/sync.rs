@@ -12,13 +12,13 @@ use super::cards::validate_forgejo_ref;
 use super::sync_codec::{
     BoardAssigneePayload, BoardCardEventPayload, BoardCardPayload, BoardColumnPayload,
     BoardGroupPayload, BoardPayload, BoardTemplatePayload, BookPayload,
-    CANONICAL_FOCUS_SITTING_SYNC_ID, CalendarEventPayload, CardDiabloLinePayload, DraftPayload,
-    EntityType, FocusLinePayload, FocusSittingPayload, HighlightPayload, MAX_BOARD_ASSIGNEES,
-    MasteryItemPayload, NotePayload, SyncCodec, SyncOp, SyncPayload, derive_conflict_sync_id,
-    is_valid_source_url, normalize_assignee_key, normalize_assignee_kind, normalize_assignees,
-    normalize_cadence, normalize_card_type, normalize_focus_sitting_sync_id,
-    normalize_mirror_fields, normalize_template_input, select_sync_meta, soft_delete_sync_meta,
-    stamp_sync_meta, validate_mastery_payload,
+    CANONICAL_FOCUS_SITTING_SYNC_ID, CalendarEventPayload, CardDiabloLinePayload,
+    DecodePayloadError, DraftPayload, EntityType, FocusLinePayload, FocusSittingPayload,
+    HighlightPayload, MAX_BOARD_ASSIGNEES, MasteryItemPayload, NotePayload, SyncCodec, SyncOp,
+    SyncPayload, derive_conflict_sync_id, is_valid_source_url, normalize_assignee_key,
+    normalize_assignee_kind, normalize_assignees, normalize_cadence, normalize_card_type,
+    normalize_focus_sitting_sync_id, normalize_mirror_fields, normalize_template_input,
+    select_sync_meta, soft_delete_sync_meta, stamp_sync_meta, validate_mastery_payload,
 };
 
 pub const SYNCED_TABLES: &[&str] = &[
@@ -77,12 +77,22 @@ pub struct DecryptedRemoteDelta {
     pub payload: Option<Value>,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SyncQuarantineRecord {
+    pub seq: i64,
+    pub entity_type: String,
+    pub entity_sync_id: String,
+    pub field_path: String,
+    pub quarantined_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ApplyOutcome {
     Applied,
     IgnoredOlder,
     ConflictCopyCreated,
     DeferredMissingParent,
+    Quarantined { field_path: String },
 }
 
 fn now_wall_ms() -> u64 {
@@ -322,7 +332,63 @@ impl Store {
         let _ = self.conn.execute("DELETE FROM sync_cursor_state", []);
         let _ = self.conn.execute("DELETE FROM sync_outbox", []);
         let _ = self.conn.execute("DELETE FROM sync_deferred", []);
+        let _ = self.conn.execute("DELETE FROM sync_quarantine", []);
         Ok(())
+    }
+
+    pub fn record_sync_quarantine(
+        &self,
+        seq: i64,
+        entity_type: &str,
+        entity_sync_id: &str,
+        field_path: &str,
+    ) -> Result<(), String> {
+        let clean_field_path: String = field_path
+            .trim()
+            .chars()
+            .filter(|c| !c.is_control())
+            .take(128)
+            .collect();
+        let safe_field_path = if clean_field_path.is_empty() {
+            "<unknown>"
+        } else {
+            clean_field_path.as_str()
+        };
+        self.conn
+            .execute(
+                "INSERT OR REPLACE INTO sync_quarantine (seq, entity_type, entity_sync_id, field_path, quarantined_at)
+                 VALUES (?1, ?2, ?3, ?4, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                params![seq, entity_type, entity_sync_id, safe_field_path],
+            )
+            .map_err(|_| "Failed to record quarantined sync delta".to_string())?;
+        Ok(())
+    }
+
+    pub fn list_sync_quarantine(&self) -> Result<Vec<SyncQuarantineRecord>, String> {
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT seq, entity_type, entity_sync_id, field_path, quarantined_at
+                 FROM sync_quarantine
+                 ORDER BY seq ASC, entity_sync_id ASC",
+            )
+            .map_err(|_| "Failed to prepare sync quarantine query".to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(SyncQuarantineRecord {
+                    seq: row.get(0)?,
+                    entity_type: row.get(1)?,
+                    entity_sync_id: row.get(2)?,
+                    field_path: row.get(3)?,
+                    quarantined_at: row.get(4)?,
+                })
+            })
+            .map_err(|_| "Failed to list sync quarantine".to_string())?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r.map_err(|_| "Failed to decode sync quarantine row".to_string())?);
+        }
+        Ok(out)
     }
 
     pub fn count_outbox(&self) -> Result<usize, String> {
@@ -1024,7 +1090,13 @@ impl Store {
                 .payload
                 .as_ref()
                 .ok_or_else(|| "Missing payload".to_string())?;
-            Some(SyncCodec::decode_payload(entity_type, val)?)
+            match SyncCodec::decode_payload_detailed(entity_type, val) {
+                Ok(decoded) => Some(decoded),
+                Err(DecodePayloadError::Serde { field_path }) => {
+                    return Ok(ApplyOutcome::Quarantined { field_path });
+                }
+                Err(DecodePayloadError::Validation(msg)) => return Err(msg),
+            }
         } else {
             None
         };

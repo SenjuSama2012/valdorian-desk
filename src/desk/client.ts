@@ -597,7 +597,11 @@ export interface DeskClient {
   authLogout(): Promise<void>;
   authTotpBegin(currentPassword: string): Promise<TotpSetupDto>;
   authTotpConfirm(code: string): Promise<TotpConfirmDto>;
-  authTotpDisable(currentPassword: string, code: string): Promise<AuthStatusDto>;
+  authTotpDisable(
+    currentPassword: string,
+    code: string,
+    typedConfirmation?: string,
+  ): Promise<AuthStatusDto>;
   authListDevices(): Promise<DeviceSessionDto[]>;
   authRevokeDevice(deviceId: string): Promise<AuthStatusDto>;
   authCreateInvite(ttlHours?: number | null): Promise<InviteDto>;

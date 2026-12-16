@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { Check } from "lucide-react";
 import { useDesk } from "../desk";
 import type { AuthStatusDto } from "../desk/types";
 import { sanitizeDiagnosticsText } from "../diagnosticsFormat";
@@ -33,6 +34,8 @@ export function SyncAuthForm({
   const [error, setError] = useState<string | null>(null);
 
   const showHttpConfirm = isLocalHttpCandidate(serverUrl);
+  const showJoinSteps = mode === "signin" || mfaChallengeId !== null;
+  const activeJoinStep: 1 | 2 = mfaChallengeId !== null ? 2 : 1;
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -87,6 +90,42 @@ export function SyncAuthForm({
 
   return (
     <form onSubmit={handleSubmit} className="space-y-3">
+      {showJoinSteps ? (
+        <ol
+          aria-label="Sign-in steps"
+          className="grid grid-cols-1 gap-1.5 rounded-lg border border-border bg-muted/25 p-2.5 text-xs sm:grid-cols-3"
+        >
+          {(
+            [
+              { step: 1, label: "Step 1: Account Password" },
+              { step: 2, label: "Step 2: Authenticator or Backup Code" },
+              { step: 3, label: "Step 3: Sync Recovery Key (VALD-...)" },
+            ] as const
+          ).map(({ step, label }) => {
+            const isCompleted = step < activeJoinStep;
+            const isActive = step === activeJoinStep;
+            return (
+              <li
+                key={step}
+                aria-current={isActive ? "step" : undefined}
+                className={
+                  isActive
+                    ? "flex items-center gap-1.5 rounded-md border border-primary/50 bg-primary/10 px-2 py-1.5 font-semibold text-foreground"
+                    : isCompleted
+                      ? "flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-1.5 font-medium text-foreground"
+                      : "flex items-center gap-1.5 rounded-md border border-border/60 bg-background/50 px-2 py-1.5 text-muted-foreground"
+                }
+              >
+                {isCompleted ? (
+                  <Check className="h-3.5 w-3.5 shrink-0 text-emerald-500" aria-hidden="true" />
+                ) : null}
+                <span>{label}</span>
+              </li>
+            );
+          })}
+        </ol>
+      ) : null}
+
       {!mfaChallengeId ? (
         <>
           <div className="flex justify-center gap-2">
@@ -229,7 +268,9 @@ export function SyncAuthForm({
       ) : (
         <div className="space-y-2">
           <p className="text-sm text-foreground">
-            Enter your 6-digit authenticator code or a single-use backup code.
+            Enter your 6-digit authenticator code or a single-use backup code. Do not paste your{" "}
+            <code className="font-mono text-xs">VALD-...</code> Sync Recovery Key here — that comes
+            in Step 3.
           </p>
           <Input
             value={mfaCode}

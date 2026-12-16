@@ -220,6 +220,8 @@ Each line is the method name, what it does in plain words, and the day it appear
 - `ack_outbox_deltas` — Removes acknowledged delta IDs from the local sync outbox. Landed 2026-12-09.
 - `backfill_sync_ids` — Assigns deterministic/UUID `sync_id`s across synced tables and enqueues initial deltas. Landed 2026-12-09.
 - `apply_remote_delta` — Applies one authenticated remote sync delta with HLC LWW, append-only union, Conflict Copy, and deferred parent handling. Landed 2026-12-09.
+- `record_sync_quarantine` — Records metadata for a decrypted remote sync delta that failed payload decode (never storing the payload body). Landed 2026-12-15.
+- `list_sync_quarantine` — Lists locally quarantined decode-failed sync delta records ordered by sequence and entity sync id. Landed 2026-12-15.
 
 ## Onboarding
 

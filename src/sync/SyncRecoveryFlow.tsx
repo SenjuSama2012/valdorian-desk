@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Check, Copy, KeyRound, Printer, ShieldAlert } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -225,12 +226,26 @@ export function SyncRecoveryFlow({
             ) : null}
 
             <div className="flex flex-col items-center gap-4 sm:flex-row sm:items-start">
-              <div className="shrink-0 rounded-lg border border-border bg-white p-3">
-                <img
-                  src={`data:image/png;base64,${generatedKey.qr_png_base64}`}
-                  alt="Sync Recovery Key QR code"
-                  className="h-36 w-36"
-                />
+              <div className="flex w-full max-w-[13rem] shrink-0 flex-col items-center gap-2">
+                <div className="rounded-lg border border-border bg-white p-3">
+                  <img
+                    src={`data:image/png;base64,${generatedKey.qr_png_base64}`}
+                    alt="Sync Recovery Key QR code (not an authenticator QR)"
+                    className="h-36 w-36"
+                  />
+                </div>
+                <div className="w-full rounded-md border border-amber-500/50 bg-amber-500/15 p-2 text-[11px] leading-snug text-foreground">
+                  <span className="inline-flex items-center gap-1 rounded bg-amber-500/25 px-1.5 py-0.5 text-[10px] font-semibold uppercase tracking-wide text-foreground">
+                    <ShieldAlert className="h-3 w-3 shrink-0 text-amber-500" aria-hidden="true" />
+                    Not an authenticator QR
+                  </span>
+                  <p className="mt-1 text-muted-foreground">
+                    Not an authenticator QR — do not scan this into an authenticator app (Proton
+                    Authenticator, Authy, Google Authenticator). This QR stores your{" "}
+                    <code className="font-mono text-foreground">VALD-...</code> encryption key only
+                    and does not generate 6-digit codes.
+                  </p>
+                </div>
               </div>
               <div className="min-w-0 flex-1 space-y-2.5">
                 <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
@@ -317,13 +332,33 @@ export function SyncRecoveryFlow({
         )
       ) : (
         <form onSubmit={handleImportKey} className="space-y-3">
+          <ol
+            aria-label="Sign-in steps"
+            className="grid grid-cols-1 gap-1.5 rounded-lg border border-border bg-muted/25 p-2.5 text-xs sm:grid-cols-3"
+          >
+            <li className="flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-1.5 font-medium text-foreground">
+              <Check className="h-3.5 w-3.5 shrink-0 text-emerald-500" aria-hidden="true" />
+              <span>Step 1: Account Password</span>
+            </li>
+            <li className="flex items-center gap-1.5 rounded-md border border-emerald-500/40 bg-emerald-500/10 px-2 py-1.5 font-medium text-foreground">
+              <Check className="h-3.5 w-3.5 shrink-0 text-emerald-500" aria-hidden="true" />
+              <span>Step 2: Authenticator or Backup Code</span>
+            </li>
+            <li
+              aria-current="step"
+              className="flex items-center gap-1.5 rounded-md border border-primary/50 bg-primary/10 px-2 py-1.5 font-semibold text-foreground"
+            >
+              <span>Step 3: Sync Recovery Key (VALD-...)</span>
+            </li>
+          </ol>
+
           <div className="space-y-1 text-xs">
             <label htmlFor="recovery-import-input" className="font-medium text-foreground">
               Enter your existing Sync Recovery Key
             </label>
             <p className="text-muted-foreground">
-              Paste your 53-character key (starting with <code className="font-mono">VALD-</code>)
-              from your first device to unlock encrypted sync here.
+              Paste your 53-character <code className="font-mono text-foreground">VALD-...</code>{" "}
+              Sync Recovery Key (11 groups). Do not enter a 6-digit authenticator code here.
             </p>
           </div>
           <Input
@@ -364,7 +399,7 @@ export function SyncRecoveryFlow({
   );
 
   if (presentation === "modal") {
-    return (
+    return createPortal(
       <div
         className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
         onClick={handleModalDismiss}
@@ -373,7 +408,7 @@ export function SyncRecoveryFlow({
           role="dialog"
           aria-modal="true"
           aria-label="Sync Recovery Key"
-          className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-border bg-card p-6 shadow-xl"
+          className="max-h-[85vh] w-full max-w-2xl overflow-y-auto rounded-xl border border-border bg-card p-6 shadow-xl"
           onClick={(e) => e.stopPropagation()}
         >
           <h3
@@ -385,7 +420,8 @@ export function SyncRecoveryFlow({
           </h3>
           {content}
         </div>
-      </div>
+      </div>,
+      document.body,
     );
   }
 

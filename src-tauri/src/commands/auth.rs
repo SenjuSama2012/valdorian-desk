@@ -568,26 +568,70 @@ pub(crate) async fn auth_totp_confirm(
     Ok(data)
 }
 
+fn build_totp_disable_payload(
+    current_password: &str,
+    code: Option<&str>,
+    typed_confirmation: Option<&str>,
+) -> Result<(serde_json::Value, bool), String> {
+    let trimmed_code = code.map(str::trim).filter(|s| !s.is_empty());
+    if let Some(valid_code) = trimmed_code {
+        return Ok((
+            serde_json::json!({
+                "current_password": current_password,
+                "code": valid_code,
+            }),
+            false,
+        ));
+    }
+    if typed_confirmation.map(str::trim) != Some("DISABLE 2FA") {
+        return Err(
+            "Type DISABLE 2FA to confirm password-only 2FA reset on this signed-in device."
+                .to_string(),
+        );
+    }
+    Ok((
+        serde_json::json!({
+            "current_password": current_password,
+            "confirm_reset": true,
+            "typed_confirmation": "DISABLE 2FA",
+        }),
+        true,
+    ))
+}
+
 #[tauri::command]
 pub(crate) async fn auth_totp_disable(
     current_password: String,
-    code: String,
+    code: Option<String>,
+    typed_confirmation: Option<String>,
     host: tauri::State<'_, HostState>,
     auth: tauri::State<'_, AuthClientState>,
     sync: tauri::State<'_, SyncEngineState>,
 ) -> Result<AuthStatusDto, String> {
     host.require_unlocked()?;
+    let (payload, is_owner_reset) = build_totp_disable_payload(
+        &current_password,
+        code.as_deref(),
+        typed_confirmation.as_deref(),
+    )?;
     let (mut st, token) = require_authed_token(&host, &auth, &sync).await?;
     let client = build_guarded_client(&st.server_url, st.using_local_http)?;
     let url = format!("{}/v1/auth/totp/disable", st.server_url.trim_end_matches('/'));
     let resp = client
         .post(&url)
         .bearer_auth(&*token)
-        .json(&serde_json::json!({ "current_password": current_password, "code": code }))
+        .json(&payload)
         .send()
         .await
         .map_err(|_| "Could not reach Sync Server".to_string())?;
     if !resp.status().is_success() {
+        let status = resp.status().as_u16();
+        if is_owner_reset && (status == 400 || status == 422) {
+            return Err(
+                "This Sync Server version still requires a 6-digit authenticator or backup code to disable 2FA. Use a backup code or update your Sync Server to enable password-only owner reset."
+                    .to_string(),
+            );
+        }
         return Err(extract_server_error(resp, "Could not disable 2FA").await);
     }
     st.totp_enabled = false;
@@ -1002,7 +1046,27 @@ pub(crate) fn onboarding_reset(
 
 #[cfg(test)]
 mod tests {
-    use super::detect_local_hermes_in;
+    use super::{build_totp_disable_payload, detect_local_hermes_in};
+
+    #[test]
+    fn totp_disable_payload_supports_code_and_owner_reset() {
+        let (code_payload, is_owner_reset) =
+            build_totp_disable_payload("pw", Some(" 123456 "), None).expect("code payload");
+        assert!(!is_owner_reset);
+        assert_eq!(code_payload["code"], "123456");
+        assert!(code_payload.get("confirm_reset").is_none());
+
+        assert!(build_totp_disable_payload("pw", Some("   "), None).is_err());
+        assert!(build_totp_disable_payload("pw", None, Some("disable 2fa")).is_err());
+
+        let (reset_payload, is_owner_reset) =
+            build_totp_disable_payload("pw", Some(""), Some(" DISABLE 2FA "))
+                .expect("owner reset payload");
+        assert!(is_owner_reset);
+        assert_eq!(reset_payload["confirm_reset"], true);
+        assert_eq!(reset_payload["typed_confirmation"], "DISABLE 2FA");
+        assert!(reset_payload.get("code").is_none());
+    }
 
     #[test]
     fn detect_local_hermes_rejects_symlinks_and_directories() {

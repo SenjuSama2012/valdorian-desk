@@ -3855,6 +3855,8 @@ export function createPreviewDeskClient(): DeskHost {
         quota_bytes: null,
         held_entity_types: [],
         held_notice: null,
+        quarantined_count: 0,
+        quarantined_notice: null,
       };
     },
     async syncGenerateRecoveryKey() {
