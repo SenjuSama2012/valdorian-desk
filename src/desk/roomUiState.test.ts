@@ -92,6 +92,7 @@ describe("roomUiState prototype-pollution & schema hardening", () => {
       collapsedAssigneeGroups: {},
       collapsedChatHosts: {},
       collapsedGateways: {},
+      collapsedMcpGateways: {},
       chatAgentSort: "recent",
       recentlyTouchedCards: [],
       pinnedModels: [],
@@ -264,11 +265,14 @@ describe("roomUiState prototype-pollution & schema hardening", () => {
     setResearchSearchEngine(DEFAULT_RESEARCH_SEARCH_ENGINE);
   });
 
-  test("sanitizes trayHintDismissed and blocks prototype pollution in collapsedGateways", () => {
+  test("sanitizes trayHintDismissed and blocks prototype pollution in collapsedGateways and collapsedMcpGateways", () => {
     const parsed = parseRoomUiState(
       JSON.stringify({
         collapsedGateways: JSON.parse(
           '{"__proto__":true,"constructor":true,"prototype":true,"local":true,"remote":false}',
+        ),
+        collapsedMcpGateways: JSON.parse(
+          '{"__proto__":true,"constructor":true,"prototype":true,"http://192.0.2.10:8642":true,"https://gateway.example.test:8642":false,"bad":"yes"}',
         ),
         trayHintDismissed: true,
       }),
@@ -277,7 +281,22 @@ describe("roomUiState prototype-pollution & schema hardening", () => {
     expect(Object.hasOwn(parsed.collapsedGateways, "constructor")).toBe(false);
     expect(Object.hasOwn(parsed.collapsedGateways, "prototype")).toBe(false);
     expect(parsed.collapsedGateways).toEqual({ local: true, remote: false });
+
+    expect(Object.hasOwn(parsed.collapsedMcpGateways, "__proto__")).toBe(false);
+    expect(Object.hasOwn(parsed.collapsedMcpGateways, "constructor")).toBe(false);
+    expect(Object.hasOwn(parsed.collapsedMcpGateways, "prototype")).toBe(false);
+    expect(parsed.collapsedMcpGateways).toEqual({
+      "http://192.0.2.10:8642": true,
+      "https://gateway.example.test:8642": false,
+    });
     expect(parsed.trayHintDismissed).toBe(true);
+
+    const oversizedMcp: Record<string, boolean> = {};
+    for (let i = 0; i < 300; i += 1) {
+      oversizedMcp[`http://198.51.100.${i % 250}:${8642 + i}`] = i % 2 === 0;
+    }
+    const cappedMcp = parseRoomUiState(JSON.stringify({ collapsedMcpGateways: oversizedMcp }));
+    expect(Object.keys(cappedMcp.collapsedMcpGateways).length).toBe(MAX_RECORD_ENTRIES);
 
     expect(parseRoomUiState(JSON.stringify({ trayHintDismissed: "yes" })).trayHintDismissed).toBe(
       false,

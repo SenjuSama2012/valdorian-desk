@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Check, ChevronDown, ChevronRight, Copy, KeyRound, Terminal } from "lucide-react";
 import { buildHermesApiKeyPrompt } from "../settings/accountSecurityModel";
 
@@ -47,6 +47,16 @@ export function GatewayKeyHelper({
   const [selectedOs, setSelectedOs] = useState<KeyHelperOs>(() => detectDefaultKeyHelperOs());
   const [copiedTarget, setCopiedTarget] = useState<"command" | "prompt" | null>(null);
   const [copyError, setCopyError] = useState<string | null>(null);
+  const copyTimeoutRef = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (copyTimeoutRef.current !== null) {
+        window.clearTimeout(copyTimeoutRef.current);
+        copyTimeoutRef.current = null;
+      }
+    };
+  }, []);
 
   const terminalCommand = buildSafeApiKeyClipboardCommand(selectedOs);
   const agentPrompt = buildHermesApiKeyPrompt();
@@ -56,7 +66,11 @@ export function GatewayKeyHelper({
     try {
       await navigator.clipboard.writeText(text);
       setCopiedTarget(target);
-      window.setTimeout(() => {
+      if (copyTimeoutRef.current !== null) {
+        window.clearTimeout(copyTimeoutRef.current);
+      }
+      copyTimeoutRef.current = window.setTimeout(() => {
+        copyTimeoutRef.current = null;
         setCopiedTarget((current) => (current === target ? null : current));
       }, 2200);
     } catch {

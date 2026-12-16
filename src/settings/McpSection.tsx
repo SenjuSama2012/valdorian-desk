@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -20,15 +20,25 @@ import {
   X,
 } from "lucide-react";
 import { useOpenAgentDrawer } from "../conclave/deskScope";
+import { agentStatusIndicator } from "../conclave/GatewayAccordionCard";
+import { useOptionalHomelabHealth } from "../conclave/homelabHealth";
+import {
+  deriveAgentStatus,
+  readHomelabHosts,
+  sameGatewayOrigin,
+  type HomelabHost,
+} from "../conclave/homelabModel";
 import {
   errorMessage,
   useDesk,
   type AgentSummary,
   type AgentTelemetryRow,
   type CreatedAgentToken,
+  type HermesGatewayProbe,
   type McpTrustPolicyView,
   type McpTrustTier,
 } from "../desk";
+import { useRoomUiState } from "../desk/roomUiState";
 import { sanitizeDiagnosticsText } from "../diagnosticsFormat";
 import { listenerErrorMessage } from "../mcpListenerError";
 import {
@@ -42,6 +52,40 @@ import { copySecretWithAutoClear } from "../sync/clipboardGuard";
 import { usePairingCountdown } from "../sync/usePairingCountdown";
 
 type SetupTarget = "local" | "remote";
+
+const UNMATCHED_MCP_GATEWAY_KEY = "__unmatched__";
+const EMPTY_PROBES: Readonly<Record<string, HermesGatewayProbe>> = {};
+
+function normalizeGatewayOriginKey(raw: string | null | undefined): string | null {
+  if (!raw || raw.trim().length === 0) {
+    return null;
+  }
+  try {
+    const parsed = new URL(raw.trim());
+    const port =
+      parsed.port ||
+      (parsed.protocol === "https:" ? "443" : parsed.protocol === "http:" ? "80" : "");
+    return `${parsed.protocol.toLowerCase()}//${parsed.hostname.toLowerCase()}:${port}`;
+  } catch {
+    return null;
+  }
+}
+
+function formatHostPort(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
+  } catch {
+    return rawUrl;
+  }
+}
+
+type McpAgentGatewayGroup = {
+  key: string;
+  label: string;
+  hostSubtitle: string | null;
+  agents: AgentSummary[];
+};
 
 const TRUST_TIER_OPTIONS: readonly {
   readonly id: McpTrustTier;
@@ -110,6 +154,14 @@ function buildAgentSetupPrompt(url: string, target: SetupTarget): string {
 export function McpSection() {
   const desk = useDesk();
   const openAgentDrawer = useOpenAgentDrawer();
+  const { state: roomUiState, toggleMcpGateway } = useRoomUiState();
+  const homelabHealth = useOptionalHomelabHealth();
+  const fallbackHosts = useMemo<readonly HomelabHost[]>(
+    () => (typeof localStorage !== "undefined" ? readHomelabHosts(localStorage) : []),
+    [],
+  );
+  const homelabHosts = homelabHealth?.hosts ?? fallbackHosts;
+  const homelabProbes = homelabHealth?.hostProbes ?? EMPTY_PROBES;
   const [port, setPort] = useState("14210");
   const [bind, setBind] = useState("");
   const [savedPort, setSavedPort] = useState("14210");
@@ -148,6 +200,45 @@ export function McpSection() {
   const [telemetryRows, setTelemetryRows] = useState<AgentTelemetryRow[]>([]);
   const [telemetryLoading, setTelemetryLoading] = useState(false);
   const [confirmRevokeAgentId, setConfirmRevokeAgentId] = useState<number | null>(null);
+  const [expandedTokenAgentId, setExpandedTokenAgentId] = useState<number | null>(null);
+
+  const agentGatewayGroups = useMemo<McpAgentGatewayGroup[]>(() => {
+    const byHost = new Map<string, AgentSummary[]>();
+    for (const host of homelabHosts) {
+      byHost.set(host.id, []);
+    }
+    const unmatched: AgentSummary[] = [];
+    for (const agent of registeredAgents) {
+      const matched = homelabHosts.find((host) => sameGatewayOrigin(agent.endpoint, host.hostUrl));
+      if (matched) {
+        byHost.get(matched.id)?.push(agent);
+      } else {
+        unmatched.push(agent);
+      }
+    }
+    const groups: McpAgentGatewayGroup[] = [];
+    for (const host of homelabHosts) {
+      const list = byHost.get(host.id) ?? [];
+      if (list.length === 0) {
+        continue;
+      }
+      groups.push({
+        key: normalizeGatewayOriginKey(host.hostUrl) ?? host.id,
+        label: host.label,
+        hostSubtitle: formatHostPort(host.hostUrl),
+        agents: list,
+      });
+    }
+    if (unmatched.length > 0) {
+      groups.push({
+        key: UNMATCHED_MCP_GATEWAY_KEY,
+        label: "Other / Unmatched",
+        hostSubtitle: null,
+        agents: unmatched,
+      });
+    }
+    return groups;
+  }, [homelabHosts, registeredAgents]);
 
   const loadTrustAndTelemetry = useCallback(async () => {
     setTelemetryLoading(true);
@@ -447,7 +538,7 @@ export function McpSection() {
             <p className="max-w-3xl text-[11px] leading-relaxed text-muted-foreground">
               <strong>Hermes &amp; Homelab (:8642)</strong> lets Desk chat <em>to</em> your agents.{" "}
               <strong>Desk MCP (:{savedPort})</strong> is the front door on <em>this</em> computer
-              that lets your agents read and update Valdorian Desk (<strong>85 tools</strong> across
+              that lets your agents read and update Valdorian Desk (<strong>89 tools</strong> across
               Boards — including multi-assignees, live Kanban mirroring, and{" "}
               <code className="font-mono">move_board_card_to_board</code> — Calendar with event
               durations, Focus with <code className="font-mono">reorder_focus_lines</code>, Lyceum,
@@ -798,7 +889,7 @@ export function McpSection() {
             </div>
             <p className="text-[11px] text-muted-foreground">
               Once your agent confirms MCP is reloaded, run a quick read test. If it lists your real
-              boards, all 85 Desk MCP tools (including multi-assignees, Kanban mirroring, cross-board
+              boards, all 89 Desk MCP tools (including multi-assignees, Kanban mirroring, cross-board
               transfers, Focus line reordering, and Calendar durations) are live.
             </p>
           </div>
@@ -941,7 +1032,7 @@ export function McpSection() {
             </p>
           ) : null}
 
-          <div className="space-y-2">
+          <div className="space-y-2.5">
             <div className="text-[11px] font-semibold text-foreground">
               Per-Agent Scoped Tokens ({trustPolicy?.agentTokens.length ?? 0} active)
             </div>
@@ -951,108 +1042,253 @@ export function McpSection() {
                 tokens.
               </p>
             ) : (
-              <div className="space-y-1.5">
-                {registeredAgents.map((agent) => {
-                  const activeToken =
-                    trustPolicy?.agentTokens.find((t) => t.agentId === agent.id) ?? null;
-                  const selectedTier: McpTrustTier =
-                    agentTierChoices[agent.id] ?? activeToken?.tier ?? "read_only";
-                  return (
-                    <div
-                      key={agent.id}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-border bg-card px-3 py-2"
-                    >
-                      <div className="min-w-0">
-                        <div className="flex items-center gap-2">
-                          <span className="truncate text-xs font-medium text-foreground">
-                            {agent.name}
-                          </span>
-                          {activeToken ? (
-                            <span className="rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
-                              {trustTierLabel(activeToken.tier)}
-                            </span>
-                          ) : (
-                            <span className="text-[10px] text-muted-foreground">
-                              Uses global token
-                            </span>
-                          )}
-                        </div>
-                        {activeToken ? (
-                          <div className="font-mono text-[10px] text-muted-foreground">
-                            Issued {activeToken.createdAt.slice(0, 19).replace("T", " ")} UTC
-                          </div>
-                        ) : null}
-                      </div>
+              <div className="space-y-2.5">
+                {agentGatewayGroups.map((group) => {
+                  const isCollapsed = roomUiState.collapsedMcpGateways[group.key] === true;
+                  const activeCountInGroup = group.agents.filter((agent) =>
+                    trustPolicy?.agentTokens.some((t) => t.agentId === agent.id),
+                  ).length;
+                  const expandedAgent =
+                    expandedTokenAgentId !== null
+                      ? group.agents.find((agent) => agent.id === expandedTokenAgentId) ?? null
+                      : null;
+                  const expandedActiveToken = expandedAgent
+                    ? trustPolicy?.agentTokens.find((t) => t.agentId === expandedAgent.id) ?? null
+                    : null;
+                  const expandedSelectedTier: McpTrustTier = expandedAgent
+                    ? agentTierChoices[expandedAgent.id] ?? expandedActiveToken?.tier ?? "read_only"
+                    : "read_only";
 
-                      <div className="flex flex-wrap items-center gap-1.5">
-                        <select
-                          aria-label={`Trust tier for ${agent.name}`}
-                          disabled={trustBusy}
-                          value={selectedTier}
-                          onChange={(e) => {
-                            const val = e.currentTarget.value;
-                            if (
-                              val === "standard" ||
-                              val === "boards_calendar_write" ||
-                              val === "read_only"
-                            ) {
-                              setAgentTierChoices((prev) => ({ ...prev, [agent.id]: val }));
-                            }
-                          }}
-                          className="rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground outline-none focus:border-primary"
-                        >
-                          {TRUST_TIER_OPTIONS.map((opt) => (
-                            <option key={opt.id} value={opt.id}>
-                              {opt.label}
-                            </option>
-                          ))}
-                        </select>
-                        <button
-                          type="button"
-                          disabled={trustBusy}
-                          onClick={() => void handleGenerateAgentToken(agent)}
-                          className="inline-flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1 text-[11px] font-medium hover:border-primary hover:bg-accent disabled:opacity-50"
-                        >
-                          <KeyRound size={11} aria-hidden="true" />
-                          {activeToken ? "Rotate Token" : "Generate Token"}
-                        </button>
-                        {activeToken ? (
-                          confirmRevokeAgentId === agent.id ? (
-                            <span className="inline-flex items-center gap-1">
-                              <button
-                                type="button"
-                                disabled={trustBusy}
-                                onClick={() => {
-                                  setConfirmRevokeAgentId(null);
-                                  void handleRevokeAgentToken(agent);
-                                }}
-                                className="inline-flex items-center gap-1 rounded border border-destructive bg-destructive px-2 py-1 text-[11px] font-medium text-destructive-foreground hover:opacity-90 disabled:opacity-50"
-                              >
-                                Confirm?
-                              </button>
-                              <button
-                                type="button"
-                                disabled={trustBusy}
-                                onClick={() => setConfirmRevokeAgentId(null)}
-                                className="rounded border border-border px-1.5 py-1 text-[11px] text-muted-foreground hover:bg-accent"
-                              >
-                                Cancel
-                              </button>
-                            </span>
+                  return (
+                    <section
+                      key={group.key}
+                      className="rounded-[var(--desk-radius)] border border-border bg-card/60"
+                    >
+                      <button
+                        type="button"
+                        aria-expanded={!isCollapsed}
+                        onClick={() => toggleMcpGateway(group.key)}
+                        className="flex w-full flex-wrap items-center justify-between gap-2 px-3 py-2 text-left hover:bg-accent/30"
+                      >
+                        <div className="flex min-w-0 flex-wrap items-center gap-2">
+                          {isCollapsed ? (
+                            <ChevronRight
+                              size={13}
+                              className="shrink-0 text-muted-foreground"
+                              aria-hidden="true"
+                            />
                           ) : (
-                            <button
-                              type="button"
-                              disabled={trustBusy}
-                              onClick={() => setConfirmRevokeAgentId(agent.id)}
-                              className="inline-flex items-center gap-1 rounded border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px] font-medium text-destructive hover:bg-destructive/20 disabled:opacity-50"
-                            >
-                              <Trash2 size={11} aria-hidden="true" />
-                              Revoke
-                            </button>
-                          )
-                        ) : null}
-                      </div>
-                    </div>
+                            <ChevronDown
+                              size={13}
+                              className="shrink-0 text-muted-foreground"
+                              aria-hidden="true"
+                            />
+                          )}
+                          <span className="text-xs font-semibold text-foreground">
+                            {group.label}
+                          </span>
+                          {group.hostSubtitle ? (
+                            <span className="truncate font-mono text-[10px] text-muted-foreground">
+                              {group.hostSubtitle}
+                            </span>
+                          ) : null}
+                        </div>
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          <span className="rounded-full border border-border bg-background px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
+                            {group.agents.length}{" "}
+                            {group.agents.length === 1 ? "agent" : "agents"}
+                          </span>
+                          {activeCountInGroup > 0 ? (
+                            <span className="rounded-full border border-emerald-500/40 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                              {activeCountInGroup}{" "}
+                              {activeCountInGroup === 1 ? "token" : "tokens"}
+                            </span>
+                          ) : null}
+                        </div>
+                      </button>
+
+                      {!isCollapsed ? (
+                        <div className="space-y-2.5 border-t border-border/60 p-3">
+                          <ul className="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
+                            {group.agents.map((agent) => {
+                              const activeToken =
+                                trustPolicy?.agentTokens.find((t) => t.agentId === agent.id) ??
+                                null;
+                              const isExpanded = expandedTokenAgentId === agent.id;
+                              const health = deriveAgentStatus(agent, homelabHosts, homelabProbes);
+                              const indicator = agentStatusIndicator(health);
+
+                              return (
+                                <li
+                                  key={agent.id}
+                                  className={`flex flex-col justify-between gap-2 rounded-[var(--desk-radius)] border p-2.5 transition-colors ${
+                                    isExpanded
+                                      ? "border-primary bg-accent/40"
+                                      : "border-border bg-card"
+                                  }`}
+                                >
+                                  <div className="min-w-0 space-y-1.5">
+                                    <div className="flex items-center gap-1.5">
+                                      <span
+                                        className={`inline-block h-2 w-2 shrink-0 rounded-full ${indicator.dotClass}`}
+                                        title={indicator.label}
+                                        aria-label={indicator.label}
+                                      />
+                                      <span
+                                        className="truncate text-xs font-medium text-foreground"
+                                        title={agent.name}
+                                      >
+                                        {agent.name}
+                                      </span>
+                                    </div>
+                                    <div>
+                                      {activeToken ? (
+                                        <span className="inline-block max-w-full truncate rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                                          {trustTierLabel(activeToken.tier)}
+                                        </span>
+                                      ) : (
+                                        <span className="inline-block rounded border border-border/70 bg-muted/50 px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                          Global token
+                                        </span>
+                                      )}
+                                    </div>
+                                  </div>
+
+                                  <div className="flex items-center justify-end border-t border-border/50 pt-1.5">
+                                    <button
+                                      type="button"
+                                      aria-expanded={isExpanded}
+                                      aria-label={`Token settings for ${agent.name}`}
+                                      onClick={() => {
+                                        setConfirmRevokeAgentId(null);
+                                        setExpandedTokenAgentId((prev) =>
+                                          prev === agent.id ? null : agent.id,
+                                        );
+                                      }}
+                                      className={`inline-flex items-center gap-1 rounded border px-2 py-0.5 text-[10px] font-medium transition-colors ${
+                                        isExpanded
+                                          ? "border-primary bg-primary/15 text-foreground"
+                                          : "border-border bg-background text-foreground hover:border-primary hover:bg-accent"
+                                      }`}
+                                    >
+                                      <KeyRound size={10} aria-hidden="true" />
+                                      {isExpanded ? "Close" : "Token / Edit"}
+                                    </button>
+                                  </div>
+                                </li>
+                              );
+                            })}
+                          </ul>
+
+                          {expandedAgent ? (
+                            <div className="space-y-2.5 rounded-[var(--desk-radius)] border border-primary/40 bg-card p-3">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="min-w-0 space-y-0.5">
+                                  <div className="text-xs font-semibold text-foreground">
+                                    {expandedAgent.name} · Per-Agent MCP Token
+                                  </div>
+                                  {expandedActiveToken ? (
+                                    <div className="font-mono text-[10px] text-muted-foreground">
+                                      Issued{" "}
+                                      {expandedActiveToken.createdAt
+                                        .slice(0, 19)
+                                        .replace("T", " ")}{" "}
+                                      UTC
+                                    </div>
+                                  ) : (
+                                    <div className="text-[10px] text-muted-foreground">
+                                      Currently inherits the global MCP token.
+                                    </div>
+                                  )}
+                                </div>
+                                <button
+                                  type="button"
+                                  onClick={() => {
+                                    setConfirmRevokeAgentId(null);
+                                    setExpandedTokenAgentId(null);
+                                  }}
+                                  className="text-[11px] text-muted-foreground hover:text-foreground"
+                                >
+                                  Close
+                                </button>
+                              </div>
+
+                              <div className="flex flex-wrap items-center gap-2">
+                                <select
+                                  aria-label={`Trust tier for ${expandedAgent.name}`}
+                                  disabled={trustBusy}
+                                  value={expandedSelectedTier}
+                                  onChange={(e) => {
+                                    const val = e.currentTarget.value;
+                                    if (
+                                      val === "standard" ||
+                                      val === "boards_calendar_write" ||
+                                      val === "read_only"
+                                    ) {
+                                      setAgentTierChoices((prev) => ({
+                                        ...prev,
+                                        [expandedAgent.id]: val,
+                                      }));
+                                    }
+                                  }}
+                                  className="rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground outline-none focus:border-primary"
+                                >
+                                  {TRUST_TIER_OPTIONS.map((opt) => (
+                                    <option key={opt.id} value={opt.id}>
+                                      {opt.label}
+                                    </option>
+                                  ))}
+                                </select>
+                                <button
+                                  type="button"
+                                  disabled={trustBusy}
+                                  onClick={() => void handleGenerateAgentToken(expandedAgent)}
+                                  className="inline-flex items-center gap-1 rounded border border-border bg-background px-2.5 py-1 text-[11px] font-medium hover:border-primary hover:bg-accent disabled:opacity-50"
+                                >
+                                  <KeyRound size={11} aria-hidden="true" />
+                                  {expandedActiveToken ? "Rotate Token" : "Generate Token"}
+                                </button>
+                                {expandedActiveToken ? (
+                                  confirmRevokeAgentId === expandedAgent.id ? (
+                                    <span className="inline-flex items-center gap-1">
+                                      <button
+                                        type="button"
+                                        disabled={trustBusy}
+                                        onClick={() => {
+                                          setConfirmRevokeAgentId(null);
+                                          void handleRevokeAgentToken(expandedAgent);
+                                        }}
+                                        className="inline-flex items-center gap-1 rounded border border-destructive bg-destructive px-2 py-1 text-[11px] font-medium text-destructive-foreground hover:opacity-90 disabled:opacity-50"
+                                      >
+                                        Confirm?
+                                      </button>
+                                      <button
+                                        type="button"
+                                        disabled={trustBusy}
+                                        onClick={() => setConfirmRevokeAgentId(null)}
+                                        className="rounded border border-border px-1.5 py-1 text-[11px] text-muted-foreground hover:bg-accent"
+                                      >
+                                        Cancel
+                                      </button>
+                                    </span>
+                                  ) : (
+                                    <button
+                                      type="button"
+                                      disabled={trustBusy}
+                                      onClick={() => setConfirmRevokeAgentId(expandedAgent.id)}
+                                      className="inline-flex items-center gap-1 rounded border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px] font-medium text-destructive hover:bg-destructive/20 disabled:opacity-50"
+                                    >
+                                      <Trash2 size={11} aria-hidden="true" />
+                                      Revoke
+                                    </button>
+                                  )
+                                ) : null}
+                              </div>
+                            </div>
+                          ) : null}
+                        </div>
+                      ) : null}
+                    </section>
                   );
                 })}
               </div>

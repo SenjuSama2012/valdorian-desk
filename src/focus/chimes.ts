@@ -1,4 +1,4 @@
-export type ChimeId = "bell" | "chime" | "ping" | "silent";
+export type ChimeId = "bell" | "chime" | "bowl" | "ping" | "silent";
 
 export type ChimeOption = {
   readonly id: ChimeId;
@@ -8,6 +8,7 @@ export type ChimeOption = {
 export const CHIME_OPTIONS: readonly ChimeOption[] = [
   { id: "bell", label: "Bell" },
   { id: "chime", label: "Chime" },
+  { id: "bowl", label: "Bowl" },
   { id: "ping", label: "Ping" },
   { id: "silent", label: "Silent" },
 ] as const;
@@ -16,7 +17,13 @@ export const CHIME_STORAGE_KEY = "valdorian.focus.chimeId.v1";
 export const LEGACY_CHIME_KEY = "desk-focus-chime";
 
 export function isChimeId(value: unknown): value is ChimeId {
-  return value === "bell" || value === "chime" || value === "ping" || value === "silent";
+  return (
+    value === "bell" ||
+    value === "chime" ||
+    value === "bowl" ||
+    value === "ping" ||
+    value === "silent"
+  );
 }
 
 function defaultStorage(): Storage | null {
@@ -68,16 +75,68 @@ export function setStoredChimeId(
   }
 }
 
-export function playCompletionChime(id: ChimeId): void {
+let cachedAudioContext: AudioContext | null = null;
+
+function resolveAudioContextCtor(): (new () => AudioContext) | null {
+  if (typeof globalThis === "undefined") {
+    return null;
+  }
+  const ctor = Reflect.get(globalThis, "AudioContext");
+  if (typeof ctor === "function") {
+    return ctor;
+  }
+  return null;
+}
+
+function getOrCreateChimeAudioContext(): AudioContext | null {
+  if (cachedAudioContext !== null && cachedAudioContext.state !== "closed") {
+    return cachedAudioContext;
+  }
+  const AudioCtx = resolveAudioContextCtor();
+  if (!AudioCtx) {
+    return null;
+  }
+  cachedAudioContext = new AudioCtx();
+  return cachedAudioContext;
+}
+
+/**
+ * Resets the module-level cached AudioContext (primarily for deterministic unit tests).
+ */
+export function resetChimeAudioContext(): void {
+  cachedAudioContext = null;
+}
+
+/**
+ * Pre-warms and resumes the cached completion-chime AudioContext inside a user gesture
+ * so asynchronous timer completion chimes are not blocked by browser/WebKit autoplay policies.
+ */
+export async function unlockChimeAudio(): Promise<void> {
+  try {
+    const ctx = getOrCreateChimeAudioContext();
+    if (!ctx) {
+      return;
+    }
+    if (ctx.state === "suspended") {
+      await ctx.resume();
+    }
+  } catch {
+    // AudioContext unavailable or blocked
+  }
+}
+
+export async function playCompletionChime(id: ChimeId): Promise<void> {
   if (id === "silent") {
     return;
   }
   try {
-    const AudioCtx = window.AudioContext;
-    if (typeof AudioCtx !== "function") {
+    const ctx = getOrCreateChimeAudioContext();
+    if (!ctx) {
       return;
     }
-    const ctx = new AudioCtx();
+    if (ctx.state === "suspended") {
+      await ctx.resume();
+    }
     const now = ctx.currentTime;
 
     if (id === "ping") {
@@ -93,9 +152,6 @@ export function playCompletionChime(id: ChimeId): void {
       osc.connect(gain);
       osc.start(now);
       osc.stop(now + 0.46);
-      osc.onended = () => {
-        void ctx.close().catch(() => undefined);
-      };
       return;
     }
 
@@ -111,7 +167,6 @@ export function playCompletionChime(id: ChimeId): void {
         { hz: 880, gain: 0.25 },
         { hz: 1318.5, gain: 0.1 },
       ];
-      let lastOsc: OscillatorNode | null = null;
       for (const partial of partials) {
         const g = ctx.createGain();
         g.gain.setValueAtTime(partial.gain, now);
@@ -122,12 +177,33 @@ export function playCompletionChime(id: ChimeId): void {
         g.connect(master);
         osc.start(now);
         osc.stop(now + 1.46);
-        lastOsc = osc;
       }
-      if (lastOsc) {
-        lastOsc.onended = () => {
-          void ctx.close().catch(() => undefined);
-        };
+      return;
+    }
+
+    if (id === "bowl") {
+      const master = ctx.createGain();
+      master.gain.setValueAtTime(0.0001, now);
+      master.gain.exponentialRampToValueAtTime(0.2, now + 0.08);
+      master.gain.exponentialRampToValueAtTime(0.0001, now + 2.2);
+      master.connect(ctx.destination);
+
+      const partials: ReadonlyArray<{ hz: number; gain: number }> = [
+        { hz: 220, gain: 0.55 },
+        { hz: 222.4, gain: 0.3 },
+        { hz: 440, gain: 0.1 },
+        { hz: 659.25, gain: 0.05 },
+      ];
+      for (const partial of partials) {
+        const g = ctx.createGain();
+        g.gain.setValueAtTime(partial.gain, now);
+        const osc = ctx.createOscillator();
+        osc.type = "sine";
+        osc.frequency.setValueAtTime(partial.hz, now);
+        osc.connect(g);
+        g.connect(master);
+        osc.start(now);
+        osc.stop(now + 2.22);
       }
       return;
     }
@@ -152,9 +228,6 @@ export function playCompletionChime(id: ChimeId): void {
     osc2.connect(gain);
     osc2.start(now + 0.22);
     osc2.stop(now + 0.9);
-    osc2.onended = () => {
-      void ctx.close().catch(() => undefined);
-    };
   } catch {
     // AudioContext unavailable or blocked
   }

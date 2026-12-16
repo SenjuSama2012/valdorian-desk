@@ -2820,7 +2820,7 @@ export function BoardsRoom() {
                                         ) : null}
                                         {cardDispatched ? (
                                           <span className="rounded bg-primary/15 px-1.5 py-0.5 text-primary">
-                                            Diablo
+                                            Hermes
                                           </span>
                                         ) : cardQueued ? (
                                           <span className="rounded bg-muted px-1.5 py-0.5">
@@ -2929,7 +2929,7 @@ export function BoardsRoom() {
                   {columns.find((col) => col.id === openCard.column_id)
                     ? ` · ${columns.find((col) => col.id === openCard.column_id)?.name}`
                     : ""}
-                  {panelDispatched ? " · Dispatched to Diablo" : panelQueued ? " · Queued for Diablo" : ""}
+                  {panelDispatched ? " · Dispatched to Hermes" : panelQueued ? " · Queued for Hermes" : ""}
                 </p>
               </div>
               <div className="flex shrink-0 items-center gap-1.5">
@@ -3208,15 +3208,15 @@ export function BoardsRoom() {
                     )}
                   </section>
 
-                  {/* Preview: Diablo status/reply (ADR 0011) */}
+                  {/* Preview: Hermes status/reply (ADR 0011) */}
                   {panelThinking || panelLatestDiablo ? (
-                    <section className="space-y-1.5" aria-label="Diablo status">
-                      <h4 className="font-medium text-muted-foreground">Diablo</h4>
+                    <section className="space-y-1.5" aria-label="Hermes status">
+                      <h4 className="font-medium text-muted-foreground">Hermes</h4>
                       {panelThinking ? (
-                        <p className="text-[11px] text-muted-foreground">Diablo is thinking…</p>
+                        <p className="text-[11px] text-muted-foreground">Hermes is thinking…</p>
                       ) : panelLatestDiablo ? (
                         <div className="rounded-[var(--desk-radius)] border border-border bg-background/60 p-2.5 text-[11px] leading-relaxed">
-                          <span className="font-semibold text-foreground">Diablo: </span>
+                          <span className="font-semibold text-foreground">Hermes: </span>
                           <span className="text-muted-foreground">{panelLatestDiablo.content}</span>
                         </div>
                       ) : null}
@@ -3397,7 +3397,7 @@ export function BoardsRoom() {
                             }`}
                             onClick={() => void markForDiablo(openCard.id, !panelQueued)}
                           >
-                            {panelQueued ? "Queued for Diablo" : "Queue for Diablo"}
+                            {panelQueued ? "Queued for Hermes" : "Queue for Hermes"}
                           </button>
                           {panelQueued && openCard.card_date && !panelDispatched ? (
                             <button
@@ -3407,20 +3407,20 @@ export function BoardsRoom() {
                               onClick={() => void confirmDiablo(openCard.id)}
                             >
                               <Send size={12} aria-hidden="true" />
-                              {panelThinking ? "Sending…" : "Send to Diablo"}
+                              {panelThinking ? "Sending…" : "Send to Hermes"}
                             </button>
                           ) : null}
                         </div>
                         {panelQueued && !openCard.card_date ? (
                           <p className="text-[11px] text-muted-foreground">
-                            Add a date before sending this card to Diablo.
+                            Add a date before sending this card to Hermes.
                           </p>
                         ) : null}
                         {panelThinking ? (
-                          <p className="text-[11px] text-muted-foreground">Diablo is thinking…</p>
+                          <p className="text-[11px] text-muted-foreground">Hermes is thinking…</p>
                         ) : panelLatestDiablo ? (
                           <div className="rounded border border-border bg-card p-2 text-[11px]">
-                            <span className="font-semibold text-foreground">Diablo: </span>
+                            <span className="font-semibold text-foreground">Hermes: </span>
                             <span className="text-muted-foreground">{panelLatestDiablo.content}</span>
                           </div>
                         ) : null}
@@ -3604,9 +3604,9 @@ export function BoardsRoom() {
 
       {queuePromptCard ? (
         <ConfirmDialog
-          title={`Queue “${queuePromptCard.title}” for Diablo?`}
-          body="You saved a date on this Advanced card. Queue it so Diablo can pick it up when you sync?"
-          confirmLabel="Queue for Diablo"
+          title={`Queue “${queuePromptCard.title}” for Hermes?`}
+          body="You saved a date on this Advanced card. Queue it so Hermes can pick it up when you sync?"
+          confirmLabel="Queue for Hermes"
           destructive={false}
           onCancel={() => setQueuePromptCard(null)}
           onConfirm={() => {

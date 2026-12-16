@@ -27,6 +27,71 @@ export type EffortOption = {
   label: string;
 };
 
+export type ModelSwitcherPlacement = "down" | "up";
+
+export type HermesModelPresetGroup = {
+  provider: string;
+  models: readonly string[];
+};
+
+export const HERMES_MODEL_PRESETS: readonly HermesModelPresetGroup[] = [
+  {
+    provider: "Anthropic",
+    models: [
+      "anthropic/claude-sonnet-4",
+      "anthropic/claude-opus-4",
+      "anthropic/claude-3.7-sonnet",
+      "anthropic/claude-3.5-haiku",
+    ],
+  },
+  {
+    provider: "Google",
+    models: ["google/gemini-2.5-pro", "google/gemini-2.5-flash"],
+  },
+  {
+    provider: "OpenAI",
+    models: ["openai/gpt-5", "openai/gpt-4.1", "openai/o3", "openai/o4-mini"],
+  },
+  {
+    provider: "xAI",
+    models: ["x-ai/grok-4", "x-ai/grok-3"],
+  },
+  {
+    provider: "DeepSeek / OpenRouter",
+    models: [
+      "deepseek/deepseek-r1",
+      "deepseek/deepseek-chat-v3-0324",
+      "openrouter/auto",
+    ],
+  },
+];
+
+export function getModelSwitcherPopoverPlacementClass(
+  placement: ModelSwitcherPlacement = "down",
+): string {
+  return placement === "up" ? "bottom-full mb-1.5" : "top-full mt-1.5";
+}
+
+export function filterPresetGroups(
+  groups: readonly HermesModelPresetGroup[],
+  query: string,
+): HermesModelPresetGroup[] {
+  const normalizedQuery = query.trim().toLowerCase();
+  const out: HermesModelPresetGroup[] = [];
+  for (const group of groups) {
+    const providerMatches =
+      normalizedQuery.length === 0 ||
+      group.provider.toLowerCase().includes(normalizedQuery);
+    const models = providerMatches
+      ? filterModelList(group.models, "")
+      : filterModelList(group.models, query);
+    if (models.length > 0) {
+      out.push({ provider: group.provider, models });
+    }
+  }
+  return out;
+}
+
 export const EFFORT_OPTIONS: readonly EffortOption[] = [
   { value: null, label: "Auto" },
   { value: "low", label: "Low" },
@@ -160,6 +225,7 @@ export type ModelSwitcherProps = {
   agent: AgentSummary;
   busy: boolean;
   compact?: boolean;
+  placement?: ModelSwitcherPlacement;
   onModelUpdated: (updated: AgentSummary) => void;
 };
 
@@ -167,6 +233,7 @@ export function ModelSwitcher({
   agent,
   busy,
   compact = false,
+  placement = "down",
   onModelUpdated,
 }: ModelSwitcherProps) {
   const desk = useDesk();
@@ -482,6 +549,10 @@ export function ModelSwitcher({
     () => filterModelList(roomUiState.pinnedModels, filterText),
     [roomUiState.pinnedModels, filterText],
   );
+  const filteredPresetGroups = useMemo(
+    () => filterPresetGroups(HERMES_MODEL_PRESETS, filterText),
+    [filterText],
+  );
 
   const isMutating = savingModel !== null || savingEffort;
   const trimmedFilter = filterText.trim();
@@ -531,7 +602,7 @@ export function ModelSwitcher({
           role="dialog"
           aria-modal="false"
           aria-label="Model and reasoning effort"
-          className="absolute right-0 top-full z-40 mt-1.5 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-[var(--desk-radius)] border border-border bg-popover text-popover-foreground shadow-lg"
+          className={`absolute right-0 z-40 ${getModelSwitcherPopoverPlacementClass(placement)} w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-[var(--desk-radius)] border border-border bg-popover text-popover-foreground shadow-lg`}
         >
           {/* Filter / Custom Model Input */}
           <div className="border-b border-border p-2.5">
@@ -570,7 +641,7 @@ export function ModelSwitcher({
           </div>
 
           {/* Scrollable Model Groups */}
-          <div className="max-h-56 overflow-y-auto divide-y divide-border">
+          <div className="max-h-64 overflow-y-auto divide-y divide-border">
             {/* Group 1: Gateway / Profile */}
             <section className="p-2" aria-label="Gateway and profile models">
               <div className="mb-1 flex items-center justify-between gap-2 px-1">
@@ -624,7 +695,7 @@ export function ModelSwitcher({
                     const selected = modelId === currentModel;
                     const isSavingThis = savingModel === modelId;
                     return (
-                      <li key={modelId}>
+                      <li key={modelId} role="presentation">
                         <button
                           type="button"
                           role="option"
@@ -679,7 +750,7 @@ export function ModelSwitcher({
                     const selected = modelId === currentModel;
                     const isSavingThis = savingModel === modelId;
                     return (
-                      <li key={modelId} className="flex items-center gap-1">
+                      <li key={modelId} role="presentation" className="flex items-center gap-1">
                         <button
                           type="button"
                           role="option"
@@ -723,6 +794,76 @@ export function ModelSwitcher({
                     );
                   })}
                 </ul>
+              )}
+            </section>
+
+            {/* Group 3: Curated Hermes Provider Presets */}
+            <section className="p-2" aria-label="Hermes provider presets">
+              <div className="mb-1 flex items-center justify-between gap-2 px-1">
+                <span className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+                  Hermes Presets
+                </span>
+              </div>
+
+              {filteredPresetGroups.length === 0 ? (
+                <p className="px-1.5 py-1.5 text-[11px] text-muted-foreground">
+                  No matching presets.
+                </p>
+              ) : (
+                <div className="space-y-2">
+                  {filteredPresetGroups.map((group) => (
+                    <div key={group.provider} className="space-y-0.5">
+                      <div className="px-1.5 pt-0.5 text-[10px] font-medium text-muted-foreground">
+                        {group.provider}
+                      </div>
+                      <ul
+                        className="space-y-0.5"
+                        role="listbox"
+                        aria-label={`${group.provider} preset models`}
+                      >
+                        {group.models.map((modelId) => {
+                          const selected = modelId === currentModel;
+                          const isSavingThis = savingModel === modelId;
+                          return (
+                            <li key={modelId} role="presentation">
+                              <button
+                                type="button"
+                                role="option"
+                                aria-selected={selected}
+                                disabled={isMutating}
+                                onClick={() =>
+                                  void persistModel(modelId, { pin: false, closeAfter: true })
+                                }
+                                className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1.5 text-left font-mono text-[11px] transition-colors disabled:opacity-50 ${
+                                  selected
+                                    ? "bg-accent font-medium text-accent-foreground"
+                                    : "text-popover-foreground hover:bg-accent/60"
+                                }`}
+                              >
+                                <span className="min-w-0 flex-1 truncate" title={modelId}>
+                                  {modelId}
+                                </span>
+                                {isSavingThis ? (
+                                  <Loader2
+                                    size={11}
+                                    className="shrink-0 animate-spin"
+                                    aria-hidden="true"
+                                  />
+                                ) : selected ? (
+                                  <Check
+                                    size={11}
+                                    className="shrink-0 text-primary"
+                                    aria-hidden="true"
+                                  />
+                                ) : null}
+                              </button>
+                            </li>
+                          );
+                        })}
+                      </ul>
+                    </div>
+                  ))}
+                </div>
               )}
             </section>
           </div>

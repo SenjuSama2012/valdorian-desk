@@ -448,13 +448,8 @@ impl HermesClient {
 
     /// Structurally extracts `<slug>` from a validated `{origin}/p/<slug>/v1` base URL.
     fn extract_profile_slug_from_v1_base(v1_base: &str) -> Option<String> {
-        let parsed = reqwest::Url::parse(v1_base).ok()?;
-        let segments: Vec<&str> = parsed.path_segments()?.filter(|s| !s.is_empty()).collect();
-        if segments.len() == 3 && segments[0] == "p" && segments[2] == "v1" {
-            let clean = validate_profile_slug(segments[1]).ok()?;
-            return Some(clean);
-        }
-        None
+        let slug = focus_core::extract_profile_slug_from_url(v1_base)?;
+        validate_profile_slug(&slug).ok()
     }
 
     /// Single non-looping 4s probe against `GET {v1_base}/models` on named-profile `404`.

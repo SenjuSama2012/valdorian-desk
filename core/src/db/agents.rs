@@ -12,6 +12,23 @@ pub(super) fn profile_api_base(host_base: &str, profile: Option<&str>) -> String
     }
 }
 
+/// Extracts the lowercase `<slug>` from a `/p/<slug>/v1` endpoint URL.
+/// Returns `None` if the URL is invalid or does not match the exact `/p/<slug>/v1` path shape.
+pub fn extract_profile_slug_from_url(endpoint: &str) -> Option<String> {
+    let parsed = url::Url::parse(endpoint.trim()).ok()?;
+    let parts: Vec<&str> = parsed.path_segments()?.filter(|s| !s.is_empty()).collect();
+    if parts.len() == 3 && parts[0] == "p" && parts[2] == "v1" {
+        let slug = parts[1].trim().to_ascii_lowercase();
+        if slug.is_empty() {
+            None
+        } else {
+            Some(slug)
+        }
+    } else {
+        None
+    }
+}
+
 /// Canonical `(origin, profile)` identity helper shared with `src-tauri`.
 /// Returns bare lowercase `scheme://host:port` and normalized profile slug
 /// (`/p/<slug>/v1` in the URL path takes precedence over `profile`; `"default"` maps to `""`).
@@ -28,14 +45,7 @@ pub fn normalize_agent_identity(
     let port = parsed.port_or_known_default()?;
     let origin = format!("{}://{host}:{port}", parsed.scheme().to_ascii_lowercase());
 
-    let path_slug = parsed.path_segments().and_then(|segments| {
-        let parts: Vec<&str> = segments.filter(|s| !s.is_empty()).collect();
-        if parts.len() == 3 && parts[0] == "p" && parts[2] == "v1" {
-            Some(parts[1].trim().to_ascii_lowercase())
-        } else {
-            None
-        }
-    });
+    let path_slug = extract_profile_slug_from_url(raw);
 
     let raw_profile = path_slug.unwrap_or_else(|| {
         profile
@@ -1031,5 +1041,63 @@ pub(super) fn port_from_endpoint(endpoint: &str) -> Option<i64> {
     let host = after_scheme.split('/').next()?;
     let port = host.rsplit_once(':')?.1;
     port.parse().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn extract_profile_slug_from_url_handles_valid_and_invalid_shapes() {
+        assert_eq!(
+            extract_profile_slug_from_url("http://192.0.2.10:8642/p/Rimuru/v1"),
+            Some("rimuru".to_string())
+        );
+        assert_eq!(
+            extract_profile_slug_from_url("  https://gateway.example.test/p/veldora-ops/v1/  "),
+            Some("veldora-ops".to_string())
+        );
+        assert_eq!(
+            extract_profile_slug_from_url("http://198.51.100.5:8642/v1"),
+            None
+        );
+        assert_eq!(
+            extract_profile_slug_from_url("http://203.0.113.8:8642/p/rimuru/v2"),
+            None
+        );
+        assert_eq!(
+            extract_profile_slug_from_url("http://192.0.2.10:8642/p/rimuru/v1/extra"),
+            None
+        );
+        assert_eq!(
+            extract_profile_slug_from_url("not-a-url"),
+            None
+        );
+    }
+
+    #[test]
+    fn normalize_agent_identity_uses_extracted_url_slug() {
+        assert_eq!(
+            normalize_agent_identity(
+                Some("http://192.0.2.10:8642/p/Diablo/v1"),
+                Some("other")
+            ),
+            Some(("http://192.0.2.10:8642".to_string(), "diablo".to_string()))
+        );
+        assert_eq!(
+            normalize_agent_identity(
+                Some("http://192.0.2.10:8642/p/default/v1"),
+                None
+            ),
+            Some(("http://192.0.2.10:8642".to_string(), String::new()))
+        );
+        assert_eq!(
+            normalize_agent_identity(
+                Some("http://198.51.100.7:8642/v1"),
+                Some("Frey")
+            ),
+            Some(("http://198.51.100.7:8642".to_string(), "frey".to_string()))
+        );
+    }
 }
 

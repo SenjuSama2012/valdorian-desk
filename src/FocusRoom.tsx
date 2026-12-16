@@ -44,6 +44,7 @@ import {
   useDesk,
   errorMessage,
   type BoardCard,
+  type BoardGroup,
   type BoardRecord,
   type FocusLineRecord,
 } from "./desk";
@@ -65,7 +66,12 @@ import {
 import { formatAudioTime } from "./focus/audiobookPlayer";
 import { AudioDevicePicker } from "./focus/AudioDevicePicker";
 import { SystemVolumeSlider } from "./focus/SystemVolumeSlider";
-import { CHIME_OPTIONS, isChimeId, playCompletionChime } from "./focus/chimes";
+import {
+  CHIME_OPTIONS,
+  isChimeId,
+  playCompletionChime,
+  unlockChimeAudio,
+} from "./focus/chimes";
 import { useFastMediaPolling, useMediaStatus } from "./focus/mediaStatus";
 import {
   computeFocusProgressPct,
@@ -84,6 +90,7 @@ import {
   useFocusTimer,
 } from "./focus/focusTimer";
 import { FocusTimeline } from "./focus/FocusTimeline";
+import { PlanDayModal } from "./focus/PlanDayModal";
 import { ShutdownRitualModal } from "./focus/ShutdownRitualModal";
 import { collectWeeklyDigest, type WeeklyDigestSummary } from "./desk/weeklyDigest";
 import {
@@ -152,6 +159,7 @@ export function FocusRoom() {
   const [pinnedCardId, setPinnedCardId] = useState<number | null>(null);
   const [todayQueueIds, setTodayQueueIds] = useState<number[]>(() => readTodayQueue());
   const [boards, setBoards] = useState<BoardRecord[]>([]);
+  const [boardGroups, setBoardGroups] = useState<BoardGroup[]>([]);
   const [allCards, setAllCards] = useState<BoardCard[]>([]);
   const [pickerOpen, setPickerOpen] = useState(false);
   const [pickerBoardId, setPickerBoardId] = useState<number | null>(null);
@@ -171,8 +179,9 @@ export function FocusRoom() {
   const [promotingLotIndex, setPromotingLotIndex] = useState<number | null>(null);
   const [busyLotIndex, setBusyLotIndex] = useState<number | null>(null);
 
-  // Phase 11: Shutdown Ritual & Weekly Synthesis Digest
+  // Phase 11: Shutdown Ritual, Plan Day & Weekly Synthesis Digest
   const [shutdownOpen, setShutdownOpen] = useState(false);
+  const [planDayOpen, setPlanDayOpen] = useState(false);
   const [digestOpen, setDigestOpen] = useState(false);
   const [digestLoading, setDigestLoading] = useState(false);
   const [digestSaving, setDigestSaving] = useState(false);
@@ -191,10 +200,11 @@ export function FocusRoom() {
         setLoadError(null);
       }
       try {
-        const [nextLines, nextSitting, nextBoards] = await Promise.all([
+        const [nextLines, nextSitting, nextBoards, nextBoardGroups] = await Promise.all([
           desk.listFocusLines(),
           desk.focusSitting(),
           desk.listBoards(),
+          desk.listBoardGroups(),
         ]);
         const cardBatches = await Promise.all(
           nextBoards.map((board) => desk.listBoardCards(board.id)),
@@ -210,6 +220,7 @@ export function FocusRoom() {
         }
         setPinnedCardId(nextSitting.pinned_card_id);
         setBoards(nextBoards);
+        setBoardGroups(nextBoardGroups);
         setAllCards(active);
         setHasLoaded(true);
         setLoadError(null);
@@ -766,7 +777,7 @@ export function FocusRoom() {
   }
 
   function openGraduate(lineId: number) {
-    setGraduatingId(lineId);
+    setGraduatingId((current) => (current === lineId ? null : lineId));
   }
 
   function removeParkingLotLine(lineIndex: number) {
@@ -886,6 +897,14 @@ export function FocusRoom() {
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            className="inline-flex items-center gap-1.5 rounded border border-primary/50 bg-primary/10 px-3 py-1.5 text-xs font-medium text-primary hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            onClick={() => setPlanDayOpen(true)}
+          >
+            <Sparkles size={13} aria-hidden="true" />
+            Plan Day with Agent
+          </button>
           <button
             type="button"
             className="inline-flex items-center gap-1.5 rounded border border-border bg-background px-3 py-1.5 text-xs font-medium hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
@@ -1138,7 +1157,7 @@ export function FocusRoom() {
                             setDragOverLineId(null);
                             suppressLineClickUntilRef.current = Date.now() + 250;
                           }}
-                          className={`flex items-center gap-2 rounded border px-2.5 py-2 text-sm transition-colors ${
+                          className={`flex flex-col gap-2 rounded border px-2.5 py-2 text-sm transition-colors ${
                             isDragOver
                               ? "border-primary bg-primary/10 ring-1 ring-primary/40"
                               : isLinkedTask
@@ -1146,6 +1165,7 @@ export function FocusRoom() {
                                 : "border-border/70 bg-background/60"
                           } ${isDragging ? "opacity-50" : ""} ${celebrating ? "focus-celebrate" : ""}`}
                         >
+                          <div className="flex items-center gap-2">
                           {!isEditing ? (
                             <span
                               title="Drag to reorder"
@@ -1342,34 +1362,35 @@ export function FocusRoom() {
                               </div>
                             </>
                           )}
+                          </div>
+                          {graduatingId === line.id ? (
+                            <div className="flex flex-wrap items-center gap-2 border-t border-border/60 pt-2 text-xs">
+                              <span className="font-medium">Graduate to {boardsLabel}:</span>
+                              <BoardTargetPicker
+                                key={graduatingId}
+                                boards={boards}
+                                groups={boardGroups}
+                                layout="inline"
+                                boardAriaLabel="Board for graduated line"
+                                columnAriaLabel="Column for graduated line"
+                                submitLabel="Move"
+                                onSubmit={(boardId, columnId) => confirmGraduate(boardId, columnId)}
+                                onError={(msg) => setActionError(`Could not load columns: ${msg}`)}
+                              />
+                              <button
+                                type="button"
+                                className="rounded border border-border px-2 py-1 hover:bg-accent"
+                                onClick={() => setGraduatingId(null)}
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                          ) : null}
                         </li>
                       );
                     })}
                   </ul>
                 )}
-
-                {/* Graduate to Board Inline Picker */}
-                {graduatingId !== null ? (
-                  <div className="mt-3 flex flex-wrap items-center gap-2 rounded border border-border bg-background p-2.5 text-xs">
-                    <span className="font-medium">Graduate to {boardsLabel}:</span>
-                    <BoardTargetPicker
-                      boards={boards}
-                      layout="inline"
-                      boardAriaLabel="Board for graduated line"
-                      columnAriaLabel="Column for graduated line"
-                      submitLabel="Move"
-                      onSubmit={(boardId, columnId) => confirmGraduate(boardId, columnId)}
-                      onError={(msg) => setActionError(`Could not load columns: ${msg}`)}
-                    />
-                    <button
-                      type="button"
-                      className="rounded border border-border px-2 py-1 hover:bg-accent"
-                      onClick={() => setGraduatingId(null)}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                ) : null}
               </section>
 
               {/* Sitting Notes / Distraction Parking Lot */}
@@ -1451,6 +1472,7 @@ export function FocusRoom() {
                               <div className="flex flex-wrap items-center gap-1.5 border-t border-border/50 pt-1.5">
                                 <BoardTargetPicker
                                   boards={boards}
+                                  groups={boardGroups}
                                   layout="inline"
                                   boardAriaLabel="Board for parked line"
                                   columnAriaLabel="Column for parked line"
@@ -2302,6 +2324,7 @@ export function FocusRoom() {
                         muted={mediaCtx.systemVolume.muted}
                         onCommitVolume={mediaCtx.setSystemVolume}
                         onToggleMute={mediaCtx.toggleSystemMute}
+                        onDragStateChange={mediaCtx.setVolumeDragging}
                       />
                     </div>
                   ) : null}
@@ -2537,7 +2560,10 @@ export function FocusRoom() {
                         <button
                           type="button"
                           disabled={timer.chimeId === "silent"}
-                          onClick={() => playCompletionChime(timer.chimeId)}
+                          onClick={() => {
+                            void unlockChimeAudio();
+                            void playCompletionChime(timer.chimeId);
+                          }}
                           className="rounded border border-border bg-background px-2 py-0.5 hover:bg-accent disabled:opacity-40"
                         >
                           Preview
@@ -2551,6 +2577,24 @@ export function FocusRoom() {
           </div>
         </>
       ) : null}
+
+      <PlanDayModal
+        open={planDayOpen}
+        onClose={() => setPlanDayOpen(false)}
+        lines={lines}
+        cards={allCards}
+        boards={boards}
+        boardGroups={boardGroups}
+        onFocusLineAdded={(created) => {
+          setLines((current) => [created, ...current]);
+          if (filter === "done") {
+            setFilter("open");
+          }
+        }}
+        onBoardCardAdded={() => {
+          void loadAll({ silent: true });
+        }}
+      />
 
       <ShutdownRitualModal
         open={shutdownOpen}

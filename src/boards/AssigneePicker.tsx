@@ -1,7 +1,27 @@
-import { useEffect, useId, useRef, useState } from "react";
-import { Bot, Check, ChevronDown, ChevronRight, Plus, Trash2, User, Users, X } from "lucide-react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  Bot,
+  Check,
+  ChevronDown,
+  ChevronRight,
+  Plus,
+  Search,
+  Server,
+  Trash2,
+  User,
+  Users,
+  X,
+} from "lucide-react";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
-import type { AssigneeOption } from "../desk";
+import { useOptionalHomelabHealth } from "../conclave/homelabHealth";
+import {
+  deriveAgentStatus,
+  readHomelabHosts,
+  sameGatewayOrigin,
+  type AgentHealthStatus,
+  type HomelabHost,
+} from "../conclave/homelabModel";
+import { useDesk, type AgentSummary, type AssigneeOption } from "../desk";
 import { useRoomUiState } from "../desk/roomUiState";
 
 type AssigneePickerProps = {
@@ -14,6 +34,28 @@ type AssigneePickerProps = {
   disabled?: boolean;
 };
 
+type AgentEntry = {
+  option: AssigneeOption;
+  agent: AgentSummary | null;
+  status: AgentHealthStatus;
+};
+
+type GatewayAgentGroup = {
+  key: string;
+  label: string;
+  entries: AgentEntry[];
+};
+
+function statusDotClass(status: AgentHealthStatus): string {
+  if (status === "online") {
+    return "bg-primary";
+  }
+  if (status === "auth" || status === "offline") {
+    return "bg-destructive";
+  }
+  return "bg-muted-foreground/40";
+}
+
 export function AssigneePicker({
   roster,
   selected,
@@ -23,15 +65,19 @@ export function AssigneePicker({
   compact = false,
   disabled = false,
 }: AssigneePickerProps) {
+  const desk = useDesk();
+  const homelabHealth = useOptionalHomelabHealth();
   const [open, setOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState("");
   const [newName, setNewName] = useState("");
   const [newKind, setNewKind] = useState<"person" | "role">("person");
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState<string | null>(null);
+  const [registeredAgents, setRegisteredAgents] = useState<AgentSummary[]>([]);
+  const [savedHosts, setSavedHosts] = useState<HomelabHost[]>(() => readHomelabHosts(localStorage));
   const containerRef = useRef<HTMLDivElement>(null);
   const popoverId = useId();
   const { state: roomUi, toggleAssigneeGroup } = useRoomUiState();
-  const agentsCollapsed = roomUi.collapsedAssigneeGroups["agents"] === true;
   const customCollapsed = roomUi.collapsedAssigneeGroups["custom"] === true;
 
   useDismissLayer(
@@ -39,7 +85,29 @@ export function AssigneePicker({
     DISMISS_PRIORITY.contextMenu,
     open,
     () => setOpen(false),
+    { occludesWebview: true },
   );
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    setSavedHosts(readHomelabHosts(localStorage));
+    let cancelled = false;
+    void desk
+      .listAgents()
+      .then((list) => {
+        if (!cancelled) {
+          setRegisteredAgents(list);
+        }
+      })
+      .catch(() => {
+        // Fall back gracefully to ungrouped roster agents
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [desk, open]);
 
   useEffect(() => {
     if (!open) {
@@ -58,10 +126,98 @@ export function AssigneePicker({
     return () => document.removeEventListener("mousedown", onPointerDown);
   }, [open]);
 
-  const agents = roster.filter((opt) => opt.kind === "agent");
-  const customs = roster.filter((opt) => opt.kind !== "agent");
-  const rosterBySlug = new Map(roster.map((opt) => [opt.slug.toLowerCase(), opt]));
-  const normalizedSelected = selected.map((s) => s.toLowerCase());
+  const effectiveHosts = useMemo<readonly HomelabHost[]>(
+    () => (homelabHealth && homelabHealth.hosts.length > 0 ? homelabHealth.hosts : savedHosts),
+    [homelabHealth, savedHosts],
+  );
+  const hostProbes = homelabHealth?.hostProbes ?? {};
+
+  const agents = useMemo(() => roster.filter((opt) => opt.kind === "agent"), [roster]);
+  const customs = useMemo(() => roster.filter((opt) => opt.kind !== "agent"), [roster]);
+  const rosterBySlug = useMemo(
+    () => new Map(roster.map((opt) => [opt.slug.toLowerCase(), opt])),
+    [roster],
+  );
+  const normalizedSelected = useMemo(() => selected.map((s) => s.toLowerCase()), [selected]);
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+
+  const gatewayGroups = useMemo<GatewayAgentGroup[]>(() => {
+    const byId = new Map<number, AgentSummary>();
+    for (const ag of registeredAgents) {
+      byId.set(ag.id, ag);
+    }
+
+    const buckets = new Map<string, GatewayAgentGroup>();
+    for (const host of effectiveHosts) {
+      buckets.set(`gw:${host.id}`, {
+        key: `gw:${host.id}`,
+        label: host.label,
+        entries: [],
+      });
+    }
+    const otherBucket: GatewayAgentGroup = {
+      key: "gw:other",
+      label: "Other / Unmatched",
+      entries: [],
+    };
+
+    for (const opt of agents) {
+      const matchedAgent = opt.agent_id !== null ? (byId.get(opt.agent_id) ?? null) : null;
+      const matchedHost = matchedAgent
+        ? (effectiveHosts.find((host) => sameGatewayOrigin(matchedAgent.endpoint, host.hostUrl)) ??
+          null)
+        : null;
+      const gatewayLabel = matchedHost?.label ?? otherBucket.label;
+
+      if (normalizedQuery.length > 0) {
+        const haystack = [
+          opt.display_name,
+          opt.slug,
+          matchedAgent?.profile ?? "",
+          matchedAgent?.role ?? "",
+          gatewayLabel,
+        ]
+          .join(" ")
+          .toLowerCase();
+        if (!haystack.includes(normalizedQuery)) {
+          continue;
+        }
+      }
+
+      const status: AgentHealthStatus = matchedAgent
+        ? deriveAgentStatus(matchedAgent, effectiveHosts, hostProbes)
+        : "unknown";
+      const entry: AgentEntry = { option: opt, agent: matchedAgent, status };
+      if (matchedHost) {
+        buckets.get(`gw:${matchedHost.id}`)?.entries.push(entry);
+      } else {
+        otherBucket.entries.push(entry);
+      }
+    }
+
+    const groups: GatewayAgentGroup[] = [];
+    for (const group of buckets.values()) {
+      if (group.entries.length > 0) {
+        groups.push(group);
+      }
+    }
+    if (otherBucket.entries.length > 0) {
+      groups.push(otherBucket);
+    }
+    return groups;
+  }, [agents, effectiveHosts, hostProbes, normalizedQuery, registeredAgents]);
+
+  const filteredCustoms = useMemo(() => {
+    if (normalizedQuery.length === 0) {
+      return customs;
+    }
+    return customs.filter(
+      (opt) =>
+        opt.display_name.toLowerCase().includes(normalizedQuery) ||
+        opt.slug.toLowerCase().includes(normalizedQuery) ||
+        opt.kind.toLowerCase().includes(normalizedQuery),
+    );
+  }, [customs, normalizedQuery]);
 
   function toggleSlug(slug: string) {
     const key = slug.toLowerCase();
@@ -141,21 +297,22 @@ export function AssigneePicker({
         <div
           role="dialog"
           aria-label="Choose assignees"
-          className="absolute left-0 top-full z-40 mt-1.5 w-64 rounded-[var(--desk-radius)] border border-border bg-card p-2.5 shadow-lg"
+          className="absolute left-0 top-full z-40 mt-1.5 w-80 rounded-[var(--desk-radius)] border border-border bg-card p-2.5 shadow-lg sm:w-96"
         >
           <div className="mb-2 flex items-center justify-between">
             <span className="text-xs font-medium text-foreground">
               Assignees ({selected.length}/5)
             </span>
-            {selected.length > 0 ? (
-              <button
-                type="button"
-                onClick={() => onChange([])}
-                className="text-[11px] text-muted-foreground hover:text-foreground"
-              >
-                Clear
-              </button>
-            ) : (
+            <div className="flex items-center gap-2">
+              {selected.length > 0 ? (
+                <button
+                  type="button"
+                  onClick={() => onChange([])}
+                  className="text-[11px] text-muted-foreground hover:text-foreground"
+                >
+                  Clear
+                </button>
+              ) : null}
               <button
                 type="button"
                 aria-label="Close assignee picker"
@@ -164,67 +321,115 @@ export function AssigneePicker({
               >
                 <X className="size-3.5" aria-hidden="true" />
               </button>
-            )}
+            </div>
           </div>
 
-          <div className="max-h-52 space-y-2 overflow-y-auto pr-0.5">
-            {agents.length > 0 ? (
-              <div>
-                <button
-                  type="button"
-                  aria-expanded={!agentsCollapsed}
-                  onClick={() => toggleAssigneeGroup("agents")}
-                  className="mb-1 flex w-full items-center justify-between rounded px-1 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground hover:bg-accent/50 hover:text-foreground"
-                >
-                  <span className="inline-flex items-center gap-1">
-                    {agentsCollapsed ? (
-                      <ChevronRight className="size-3 shrink-0" aria-hidden="true" />
-                    ) : (
-                      <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
-                    )}
-                    Agents
-                  </span>
-                  <span className="rounded bg-muted px-1 py-0.25 text-[9px] font-medium tabular-nums">
-                    {agents.length}
-                  </span>
-                </button>
-                {!agentsCollapsed ? (
-                  <div className="space-y-0.5">
-                    {agents.map((opt) => {
-                      const active = normalizedSelected.includes(opt.slug.toLowerCase());
-                      return (
-                        <button
-                          key={opt.slug}
-                          type="button"
-                          onClick={() => toggleSlug(opt.slug)}
-                          className={`flex w-full items-center justify-between rounded-[var(--desk-radius)] px-2 py-1 text-left text-xs transition-colors ${
-                            active ? "bg-accent text-foreground" : "text-foreground hover:bg-accent/60"
-                          }`}
-                        >
-                          <span className="flex min-w-0 items-center gap-1.5 truncate">
-                            <Bot className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
-                            <span className="truncate">{opt.display_name}</span>
-                          </span>
-                          {active ? (
-                            <Check className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
-                          ) : null}
-                        </button>
-                      );
-                    })}
-                  </div>
-                ) : null}
-              </div>
+          <div className="relative mb-2">
+            <Search
+              className="pointer-events-none absolute left-2 top-1/2 size-3 -translate-y-1/2 text-muted-foreground"
+              aria-hidden="true"
+            />
+            <input
+              type="text"
+              value={searchQuery}
+              onChange={(e) => setSearchQuery(e.target.value)}
+              placeholder="Search agents, gateways, people…"
+              aria-label="Search assignees"
+              className="w-full rounded-[var(--desk-radius)] border border-border bg-background py-1 pl-7 pr-6 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+            />
+            {searchQuery.length > 0 ? (
+              <button
+                type="button"
+                aria-label="Clear assignee search"
+                onClick={() => setSearchQuery("")}
+                className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
+              >
+                <X className="size-3" aria-hidden="true" />
+              </button>
+            ) : null}
+          </div>
+
+          <div className="max-h-64 space-y-2.5 overflow-y-auto pr-0.5">
+            {gatewayGroups.map((group) => {
+              const collapsed =
+                normalizedQuery.length === 0 && roomUi.collapsedAssigneeGroups[group.key] === true;
+              return (
+                <div key={group.key}>
+                  <button
+                    type="button"
+                    aria-expanded={!collapsed}
+                    onClick={() => toggleAssigneeGroup(group.key)}
+                    className="mb-1 flex w-full items-center justify-between rounded px-1 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground hover:bg-accent/50 hover:text-foreground"
+                  >
+                    <span className="inline-flex min-w-0 items-center gap-1 truncate">
+                      {collapsed ? (
+                        <ChevronRight className="size-3 shrink-0" aria-hidden="true" />
+                      ) : (
+                        <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
+                      )}
+                      <Server className="size-2.5 shrink-0" aria-hidden="true" />
+                      <span className="truncate">{group.label}</span>
+                    </span>
+                    <span className="rounded bg-muted px-1 py-0.25 text-[9px] font-medium tabular-nums">
+                      {group.entries.length}
+                    </span>
+                  </button>
+                  {!collapsed ? (
+                    <div className="grid grid-cols-2 gap-1">
+                      {group.entries.map(({ option: opt, agent, status }) => {
+                        const active = normalizedSelected.includes(opt.slug.toLowerCase());
+                        return (
+                          <button
+                            key={opt.slug}
+                            type="button"
+                            onClick={() => toggleSlug(opt.slug)}
+                            title={
+                              agent?.profile
+                                ? `${opt.display_name} (/p/${agent.profile})`
+                                : opt.display_name
+                            }
+                            className={`flex min-w-0 items-center justify-between gap-1 rounded-[var(--desk-radius)] border px-2 py-1 text-left text-xs transition-colors ${
+                              active
+                                ? "border-primary/50 bg-accent text-foreground"
+                                : "border-border/60 bg-background/60 text-foreground hover:bg-accent/60"
+                            }`}
+                          >
+                            <span className="flex min-w-0 items-center gap-1.5">
+                              <span
+                                className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotClass(status)}`}
+                                aria-hidden="true"
+                              />
+                              <span className="truncate font-medium">{opt.display_name}</span>
+                            </span>
+                            {active ? (
+                              <Check className="size-3 shrink-0 text-primary" aria-hidden="true" />
+                            ) : null}
+                          </button>
+                        );
+                      })}
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+
+            {normalizedQuery.length > 0 &&
+            gatewayGroups.length === 0 &&
+            filteredCustoms.length === 0 ? (
+              <p className="px-2 py-2 text-center text-[11px] text-muted-foreground">
+                No assignees match &ldquo;{searchQuery.trim()}&rdquo;.
+              </p>
             ) : null}
 
             <div>
               <button
                 type="button"
-                aria-expanded={!customCollapsed}
+                aria-expanded={normalizedQuery.length > 0 || !customCollapsed}
                 onClick={() => toggleAssigneeGroup("custom")}
                 className="mb-1 flex w-full items-center justify-between rounded px-1 py-0.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground hover:bg-accent/50 hover:text-foreground"
               >
                 <span className="inline-flex items-center gap-1">
-                  {customCollapsed ? (
+                  {normalizedQuery.length === 0 && customCollapsed ? (
                     <ChevronRight className="size-3 shrink-0" aria-hidden="true" />
                   ) : (
                     <ChevronDown className="size-3 shrink-0" aria-hidden="true" />
@@ -232,41 +437,48 @@ export function AssigneePicker({
                   People &amp; Roles
                 </span>
                 <span className="rounded bg-muted px-1 py-0.25 text-[9px] font-medium tabular-nums">
-                  {customs.length}
+                  {filteredCustoms.length}
                 </span>
               </button>
-              {!customCollapsed ? (
-                customs.length === 0 ? (
+              {normalizedQuery.length > 0 || !customCollapsed ? (
+                filteredCustoms.length === 0 ? (
                   <p className="px-2 py-1 text-[11px] text-muted-foreground">
-                    No custom people or roles yet.
+                    {customs.length === 0
+                      ? "No custom people or roles yet."
+                      : "No matching people or roles."}
                   </p>
                 ) : (
-                  <div className="space-y-0.5">
-                    {customs.map((opt) => {
+                  <div className="grid grid-cols-2 gap-1">
+                    {filteredCustoms.map((opt) => {
                       const active = normalizedSelected.includes(opt.slug.toLowerCase());
                       return (
                         <div
                           key={opt.slug}
-                          className={`flex items-center justify-between rounded-[var(--desk-radius)] px-2 py-1 text-xs ${
-                            active ? "bg-accent text-foreground" : "text-foreground hover:bg-accent/60"
+                          className={`flex min-w-0 items-center justify-between gap-1 rounded-[var(--desk-radius)] border px-2 py-1 text-xs ${
+                            active
+                              ? "border-primary/50 bg-accent text-foreground"
+                              : "border-border/60 bg-background/60 text-foreground hover:bg-accent/60"
                           }`}
                         >
                           <button
                             type="button"
                             onClick={() => toggleSlug(opt.slug)}
-                            className="flex min-w-0 flex-1 items-center gap-1.5 truncate text-left"
+                            className="flex min-w-0 flex-1 items-center gap-1 truncate text-left"
                           >
-                            <User className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+                            <User
+                              className="size-3 shrink-0 text-muted-foreground"
+                              aria-hidden="true"
+                            />
                             <span className="truncate">{opt.display_name}</span>
                             {opt.kind === "role" ? (
-                              <span className="rounded bg-muted px-1 text-[10px] text-muted-foreground">
+                              <span className="shrink-0 rounded bg-muted px-1 text-[9px] text-muted-foreground">
                                 role
                               </span>
                             ) : null}
                           </button>
-                          <div className="flex items-center gap-1">
+                          <div className="flex shrink-0 items-center gap-0.5">
                             {active ? (
-                              <Check className="size-3.5 shrink-0 text-primary" aria-hidden="true" />
+                              <Check className="size-3 shrink-0 text-primary" aria-hidden="true" />
                             ) : null}
                             {onDeleteCustom && opt.custom_id !== null ? (
                               <button
@@ -325,7 +537,9 @@ export function AssigneePicker({
                     void handleCreate();
                   }
                 }}
-                placeholder={newKind === "person" ? "Add person (e.g. Me)..." : "Add role (e.g. QA Lead)..."}
+                placeholder={
+                  newKind === "person" ? "Add person (e.g. Me)..." : "Add role (e.g. QA Lead)..."
+                }
                 className="min-w-0 flex-1 rounded-[var(--desk-radius)] border border-border bg-background px-2 py-1 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
               />
               <button

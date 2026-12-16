@@ -62,6 +62,7 @@ export interface RoomUiState {
   collapsedAssigneeGroups: Record<string, boolean>;
   collapsedChatHosts: Record<string, boolean>;
   collapsedGateways: Record<string, boolean>;
+  collapsedMcpGateways: Record<string, boolean>;
   chatAgentSort: AgentSortMode;
   recentlyTouchedCards: RecentCardRef[];
   pinnedModels: string[];
@@ -236,6 +237,7 @@ export function createDefaultRoomUiState(): RoomUiState {
     collapsedAssigneeGroups: {},
     collapsedChatHosts: {},
     collapsedGateways: {},
+    collapsedMcpGateways: {},
     chatAgentSort: "recent",
     recentlyTouchedCards: [],
     pinnedModels: [],
@@ -334,6 +336,7 @@ export function sanitizeRoomUiState(raw: unknown): RoomUiState {
     collapsedAssigneeGroups: safeParseRecord(getOwn("collapsedAssigneeGroups"), isBoolean),
     collapsedChatHosts: safeParseRecord(getOwn("collapsedChatHosts"), isBoolean),
     collapsedGateways: safeParseRecord(getOwn("collapsedGateways"), isBoolean),
+    collapsedMcpGateways: safeParseRecord(getOwn("collapsedMcpGateways"), isBoolean),
     chatAgentSort: isAgentSortMode(rawChatSort) ? rawChatSort : "recent",
     recentlyTouchedCards: parseRecentCards(getOwn("recentlyTouchedCards")),
     pinnedModels: parsePinnedModels(getOwn("pinnedModels")),
@@ -726,6 +729,17 @@ export function useRoomUiState() {
     }));
   }, []);
 
+  const toggleMcpGateway = useCallback((gatewayKey: string, defaultCollapsed = false) => {
+    updateRoomUiState((prev) => ({
+      ...prev,
+      collapsedMcpGateways: toggleCollapsedKey(
+        prev.collapsedMcpGateways,
+        gatewayKey,
+        defaultCollapsed,
+      ),
+    }));
+  }, []);
+
   const setChatAgentSort = useCallback((mode: AgentSortMode) => {
     updateRoomUiState((prev) => ({
       ...prev,
@@ -748,6 +762,7 @@ export function useRoomUiState() {
     toggleAssigneeGroup,
     toggleChatHost,
     toggleGateway,
+    toggleMcpGateway,
     setChatAgentSort,
     touchRecentCard,
   };

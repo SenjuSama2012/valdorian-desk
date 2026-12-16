@@ -277,3 +277,29 @@ _Avoid_: wrong password, bad gateway key
 **System Tray Mode**:
 The desktop lifecycle setting (`close_to_tray`, persisted in `<app_data_dir>/tray_settings.json` `0600`, default ON) that hides the `main` window and closes docked child webviews on window close so the Desk MCP server stays reachable via the OS system tray (`Show`, `Lock Desk`, `Quit`, and `Ctrl+Q`).
 _Avoid_: background daemon hack
+
+**Agent Card Grid**:
+A responsive 3-to-4 column grid (`grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4`) of compact, collapsible rectangular agent cards used inside Gateway Accordions, per-gateway Desk MCP token accordions, and Board card assignee pickers.
+_Avoid_: full-width agent row, flat agent table
+
+**Composer Model Dock**:
+The Model & Reasoning Effort selector anchored inside the Chat and Agent Drawer composer bar beside Send, opening an upward searchable popover with live gateway/profile models, curated Hermes provider presets, shared pinned models, and reasoning effort controls.
+_Avoid_: top header model dropdown
+
+**Modern Minimalism**:
+The expanded default non-faction theme collection in Themes Room combining the five Quiet palettes with curated multi-stop ambient gradient palettes and a Live Interactive Mini-Desk Preview Stage.
+_Avoid_: plain defaults only
+
+**Sisters of Silence**:
+A flagship faction skin, id `sisters-of-silence`, positioned beside Adeptus Custodes. Home Somnus, Focus Vow, Boards Cadre, Lyceum Lex, Library Archive, Chat Null, Calendar Vigil. Four Cadres (`vigilators`, `prosecutors`, `witchseekers`, `oblivion-knights`).
+
+**Thousand Sons**:
+A flagship faction skin, id `thousand-sons`. Home Prospero, Focus Enumerations, Boards Cult, Lyceum Grimoire, Library Athenaeum-Tizca, Chat Corvidae, Calendar Astrolabe. Four Cults (`time`, `magic`, `knowledge`, `duplicity`).
+
+**Offline Outbox**:
+A bounded local SQLite queue (`hermes_offline_outbox`, cap 50) storing user-approved Hermes prompts targeted at an offline/sleeping NetBird gateway and dispatching them when the gateway heartbeat returns online.
+_Avoid_: silent retry loop
+
+**External MCP Token**:
+A named, revocable, SHA-256-hashed bearer token stored in `McpTrustStore` (`external_tokens`) for non-Hermes coding harnesses without requiring a registered Hermes agent row.
+_Avoid_: shared admin token, fake agent

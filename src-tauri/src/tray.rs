@@ -365,6 +365,20 @@ fn handle_tray_lock(app: &AppHandle) {
     }
 }
 
+fn should_restore_on_tray_event(event: &TrayIconEvent) -> bool {
+    matches!(
+        event,
+        TrayIconEvent::Click {
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+            ..
+        } | TrayIconEvent::DoubleClick {
+            button: MouseButton::Left,
+            ..
+        }
+    )
+}
+
 pub(crate) fn setup_tray(app: &App) {
     let Some(tray_state) = app.try_state::<Arc<TrayState>>() else {
         return;
@@ -386,12 +400,7 @@ pub(crate) fn setup_tray(app: &App) {
                 _ => {}
             })
             .on_tray_icon_event(|tray, event| {
-                if let TrayIconEvent::Click {
-                    button: MouseButton::Left,
-                    button_state: MouseButtonState::Up,
-                    ..
-                } = event
-                {
+                if should_restore_on_tray_event(&event) {
                     restore_main_window(tray.app_handle());
                 }
             });
@@ -619,5 +628,46 @@ mod tests {
         assert!(should_lock_on_tray_restore(10_000, 200_000, Some(60)));
         // Clock went backwards -> saturating_sub yields 0 -> no lock
         assert!(!should_lock_on_tray_restore(100_000, 50_000, Some(60)));
+    }
+
+    #[test]
+    fn tray_event_restores_on_left_click_up_and_left_double_click() {
+        let id = tauri::tray::TrayIconId::new("desk-tray");
+        let position = tauri::PhysicalPosition::new(0.0, 0.0);
+        let rect = tauri::Rect::default();
+
+        assert!(should_restore_on_tray_event(&TrayIconEvent::Click {
+            id: id.clone(),
+            position,
+            rect,
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Up,
+        }));
+        assert!(!should_restore_on_tray_event(&TrayIconEvent::Click {
+            id: id.clone(),
+            position,
+            rect,
+            button: MouseButton::Left,
+            button_state: MouseButtonState::Down,
+        }));
+        assert!(!should_restore_on_tray_event(&TrayIconEvent::Click {
+            id: id.clone(),
+            position,
+            rect,
+            button: MouseButton::Right,
+            button_state: MouseButtonState::Up,
+        }));
+        assert!(should_restore_on_tray_event(&TrayIconEvent::DoubleClick {
+            id: id.clone(),
+            position,
+            rect,
+            button: MouseButton::Left,
+        }));
+        assert!(!should_restore_on_tray_event(&TrayIconEvent::DoubleClick {
+            id,
+            position,
+            rect,
+            button: MouseButton::Right,
+        }));
     }
 }

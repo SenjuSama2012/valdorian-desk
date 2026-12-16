@@ -74,6 +74,10 @@ pub(crate) struct CreatedAgentToken {
 
 /// Exact static write allowlist for `McpTrustTier::BoardsCalendarWrite` (Phase 11 spec Section 2.2).
 pub(crate) const BOARDS_CALENDAR_WRITE_ALLOWLIST: &[&str] = &[
+    "create_board_group",
+    "rename_board_group",
+    "move_board_to_group",
+    "move_board_group",
     "create_board_with_columns",
     "add_board_card",
     "add_board_card_with_details",
@@ -543,6 +547,18 @@ mod tests {
             tier: McpTrustTier::BoardsCalendarWrite,
         };
         assert!(check_tool_allowed(&bcw, "add_board_card", ToolClass::Write, &json!({})).is_ok());
+        assert!(
+            check_tool_allowed(&bcw, "create_board_group", ToolClass::Write, &json!({})).is_ok()
+        );
+        assert!(
+            check_tool_allowed(&bcw, "rename_board_group", ToolClass::Write, &json!({})).is_ok()
+        );
+        assert!(
+            check_tool_allowed(&bcw, "move_board_to_group", ToolClass::Write, &json!({})).is_ok()
+        );
+        assert!(
+            check_tool_allowed(&bcw, "move_board_group", ToolClass::Write, &json!({})).is_ok()
+        );
         assert!(check_tool_allowed(&bcw, "add_calendar_event", ToolClass::Write, &json!({})).is_ok());
         assert!(
             check_tool_allowed(&bcw, "sync_kanban_snapshot", ToolClass::Write, &json!({})).is_ok()

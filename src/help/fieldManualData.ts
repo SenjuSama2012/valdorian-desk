@@ -87,7 +87,7 @@ export const FIELD_MANUAL_SECTIONS: readonly FieldManualSectionMeta[] = [
   {
     id: "chat-mcp",
     label: "Chat & Desk MCP",
-    description: "Hermes AI agents, the slide-over Agent Drawer, Council critiques, and 85 MCP tools.",
+    description: "Hermes AI agents, the slide-over Agent Drawer, Council critiques, and 89 MCP tools.",
   },
   {
     id: "sync-security",
@@ -493,7 +493,7 @@ export const FIELD_MANUAL_ENTRIES: readonly FieldManualEntry[] = [
   {
     id: "chat-desk-mcp-setup",
     section: "chat-mcp",
-    title: "Embedded Desk MCP (85 tools) & Per-Agent Trust Tiers",
+    title: "Embedded Desk MCP (89 tools) & Per-Agent Trust Tiers",
     summary:
       "Let your Hermes agents read and update Boards, Calendar, Focus, Lyceum, Library, and Conclave safely over localhost or your private mesh VPN.",
     steps: [

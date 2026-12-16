@@ -13,7 +13,7 @@ mod sync;
 mod sync_codec;
 mod writer;
 
-pub use agents::normalize_agent_identity;
+pub use agents::{extract_profile_slug_from_url, normalize_agent_identity};
 pub use auth::{LocalAppLockRow, SyncAccountState, is_valid_idle_timeout};
 pub use calendar::validate_calendar_duration;
 pub use cards::{diablo_calendar_body, diablo_calendar_message};

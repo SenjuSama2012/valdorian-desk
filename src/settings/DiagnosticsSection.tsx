@@ -363,7 +363,7 @@ export function DiagnosticsSection({ healthSummary }: DiagnosticsSectionProps = 
       <div className="w-full max-w-5xl rounded-[var(--desk-radius)] border border-border bg-card p-3.5 text-xs">
         <div className="flex flex-wrap items-start justify-between gap-3">
           <div className="min-w-0 flex-1 space-y-1">
-            <h3 className="font-medium text-foreground">
+            <h3 className="text-sm font-semibold text-foreground">
               Linux Compatibility Mode (Disable WebKit DMA-BUF)
             </h3>
             <p className="text-muted-foreground">

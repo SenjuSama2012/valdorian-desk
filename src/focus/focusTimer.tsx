@@ -14,6 +14,7 @@ import {
   getStoredChimeId,
   playCompletionChime,
   setStoredChimeId,
+  unlockChimeAudio,
   type ChimeId,
 } from "./chimes";
 import {
@@ -283,6 +284,17 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
   const pausedElapsedRef = useRef(pausedElapsed);
   pausedElapsedRef.current = pausedElapsed;
 
+  // Unlock completion chime AudioContext on first user pointer interaction
+  useEffect(() => {
+    const onFirstPointerDown = () => {
+      void unlockChimeAudio();
+    };
+    window.addEventListener("pointerdown", onFirstPointerDown, { once: true, passive: true });
+    return () => {
+      window.removeEventListener("pointerdown", onFirstPointerDown);
+    };
+  }, []);
+
   // Midnight rollover check every 60s so dailyLog resets cleanly if app stays open overnight
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -332,7 +344,7 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
           });
         }
 
-        playCompletionChime(chimeIdRef.current);
+        void playCompletionChime(chimeIdRef.current);
 
         if (autoCycleRef.current) {
           if (finishedMode !== "break") {
@@ -421,6 +433,7 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
   }, [startedAt]);
 
   const startMinutes = useCallback((minutes: number, modeOverride?: FocusMode) => {
+    void unlockChimeAudio();
     const clean = Math.max(1, Math.min(240, Math.round(minutes)));
     const nextTotal = clean * 60;
     const nextMode = modeOverride ?? modeRef.current;
@@ -453,6 +466,7 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const startStopwatch = useCallback((modeOverride?: FocusMode) => {
+    void unlockChimeAudio();
     const nextMode = modeOverride ?? (modeRef.current === "break" ? "deep-work" : modeRef.current);
     const startTs = Date.now();
     setTimerKindState("stopwatch");
@@ -596,6 +610,7 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
   }, [endAt]);
 
   const resume = useCallback(() => {
+    void unlockChimeAudio();
     if (timerKindRef.current === "stopwatch") {
       if (pausedElapsedRef.current === null) {
         return;
@@ -677,7 +692,7 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
       mode: effectiveMode,
       label: `Flow ${focusModeOption(effectiveMode).label} (${loggedMinutes}m)`,
     });
-    playCompletionChime(chimeIdRef.current);
+    void playCompletionChime(chimeIdRef.current);
     setStartedAt(null);
     setPausedElapsed(null);
     setPulsing(false);

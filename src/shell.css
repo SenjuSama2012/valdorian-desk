@@ -61,11 +61,11 @@
 
 button[data-slot="sidebar-menu-button"],
 a[data-slot="sidebar-menu-button"] {
-  font-size: var(--type-ui);
+  font-size: 0.9375rem;
 }
 
 div[data-slot="sidebar-group-label"] {
-  font-size: var(--type-ui);
+  font-size: 0.75rem;
 }
 
 .settings-room h2 {

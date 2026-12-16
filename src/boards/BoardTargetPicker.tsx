@@ -1,9 +1,10 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import {
   errorMessage,
   useDesk,
   type BoardCard,
   type BoardColumn,
+  type BoardGroup,
   type BoardRecord,
   type DeskHost,
 } from "@/desk";
@@ -42,6 +43,8 @@ export async function createBoardCardWithDescription(
 export type BoardTargetPickerProps = {
   /** Optional pre-loaded boards list; if omitted, loads via `useDesk().listBoards()`. */
   boards?: readonly BoardRecord[];
+  /** Optional pre-loaded board groups; if omitted, loads via `useDesk().listBoardGroups()`. */
+  groups?: readonly BoardGroup[];
   initialBoardId?: number | null;
   initialColumnId?: number | null;
   refreshTick?: number;
@@ -67,6 +70,7 @@ export type BoardTargetPickerProps = {
  */
 export function BoardTargetPicker({
   boards: externalBoards,
+  groups: externalGroups,
   initialBoardId = null,
   initialColumnId = null,
   refreshTick = 0,
@@ -82,6 +86,7 @@ export function BoardTargetPicker({
 }: BoardTargetPickerProps) {
   const desk = useDesk();
   const [loadedBoards, setLoadedBoards] = useState<BoardRecord[]>([]);
+  const [loadedGroups, setLoadedGroups] = useState<BoardGroup[]>([]);
   const [boardsLoading, setBoardsLoading] = useState(externalBoards === undefined);
   const [columns, setColumns] = useState<BoardColumn[]>([]);
   const [columnsLoading, setColumnsLoading] = useState(false);
@@ -90,6 +95,7 @@ export function BoardTargetPicker({
   const [localError, setLocalError] = useState<string | null>(null);
 
   const boards = externalBoards ?? loadedBoards;
+  const groups = externalGroups ?? loadedGroups;
   const columnSeqRef = useRef(0);
   const initialColRef = useRef<number | null>(initialColumnId);
   const onSelectionChangeRef = useRef(onSelectionChange);
@@ -131,6 +137,48 @@ export function BoardTargetPicker({
       cancelled = true;
     };
   }, [desk, externalBoards, refreshTick]);
+
+  // Load board groups when not externally supplied
+  useEffect(() => {
+    if (externalGroups !== undefined) {
+      return;
+    }
+    let cancelled = false;
+    desk
+      .listBoardGroups()
+      .then((rows) => {
+        if (!cancelled) {
+          setLoadedGroups(rows);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setLoadedGroups([]);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [desk, externalGroups, refreshTick]);
+
+  const groupedBoards = useMemo(() => {
+    const orderedGroups = [...groups].sort((a, b) => a.position - b.position || a.id - b.id);
+    const groupIds = new Set(orderedGroups.map((g) => g.id));
+    const sections: Array<{ key: string; label: string; items: BoardRecord[] }> = [];
+
+    for (const group of orderedGroups) {
+      const items = boards.filter((b) => b.group_id === group.id);
+      if (items.length > 0) {
+        sections.push({ key: `group-${group.id}`, label: group.name, items });
+      }
+    }
+
+    const ungrouped = boards.filter((b) => !groupIds.has(b.group_id));
+    if (ungrouped.length > 0) {
+      sections.push({ key: "ungrouped", label: "Ungrouped", items: ungrouped });
+    }
+    return sections;
+  }, [boards, groups]);
 
   // Keep selected boardId valid against available boards
   useEffect(() => {
@@ -236,10 +284,14 @@ export function BoardTargetPicker({
           }}
           className={selectClass}
         >
-          {boards.map((board) => (
-            <option key={board.id} value={board.id}>
-              {board.name}
-            </option>
+          {groupedBoards.map((section) => (
+            <optgroup key={section.key} label={section.label}>
+              {section.items.map((board) => (
+                <option key={board.id} value={board.id}>
+                  {board.name}
+                </option>
+              ))}
+            </optgroup>
           ))}
         </select>
 

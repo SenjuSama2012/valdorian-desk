@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { Volume2, VolumeX } from "lucide-react";
+import { useOptionalMediaStatus } from "./mediaStatus";
 
 const DEFAULT_DEBOUNCE_MS = 80;
 const KEYBOARD_STEP_PCT = 5;
@@ -158,6 +159,7 @@ export type SystemVolumeSliderProps = {
   muted: boolean;
   onCommitVolume: (volume: number) => void | Promise<void>;
   onToggleMute: () => void | Promise<void>;
+  onDragStateChange?: (dragging: boolean) => void;
   label?: string;
   compact?: boolean;
   debounceMs?: number;
@@ -168,13 +170,20 @@ export function SystemVolumeSlider({
   muted,
   onCommitVolume,
   onToggleMute,
+  onDragStateChange,
   label = "System",
   compact = false,
   debounceMs = DEFAULT_DEBOUNCE_MS,
 }: SystemVolumeSliderProps) {
+  const mediaCtx = useOptionalMediaStatus();
   const [draftPct, setDraftPct] = useState<number | null>(null);
   const trackRef = useRef<HTMLDivElement | null>(null);
   const dragCleanupRef = useRef<(() => void) | null>(null);
+  const notifyDragRef = useRef<(dragging: boolean) => void>(() => {});
+  notifyDragRef.current = (dragging: boolean) => {
+    onDragStateChange?.(dragging);
+    mediaCtx?.setVolumeDragging(dragging);
+  };
   const controllerRef = useRef<SystemVolumeController | null>(null);
   if (controllerRef.current === null) {
     controllerRef.current = createSystemVolumeController({
@@ -191,6 +200,9 @@ export function SystemVolumeSlider({
   useEffect(() => {
     controller.mount();
     return () => {
+      if (controller.isDragging()) {
+        notifyDragRef.current(false);
+      }
       dragCleanupRef.current?.();
       dragCleanupRef.current = null;
       controller.dispose();
@@ -225,6 +237,7 @@ export function SystemVolumeSlider({
 
     const activePointerId = event.pointerId;
     controller.pointerDown();
+    notifyDragRef.current(true);
     const initialPct = pctFromClientX(event.clientX);
     if (initialPct !== null) {
       controller.change(initialPct);
@@ -253,6 +266,7 @@ export function SystemVolumeSlider({
       }
       stopListening();
       controller.finishDrag(true);
+      notifyDragRef.current(false);
     };
 
     const onWindowPointerCancel = (cancelEvent: PointerEvent) => {
@@ -261,6 +275,7 @@ export function SystemVolumeSlider({
       }
       stopListening();
       controller.finishDrag(false);
+      notifyDragRef.current(false);
     };
 
     window.addEventListener("pointermove", onWindowPointerMove);

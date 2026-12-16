@@ -1,27 +1,12 @@
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react";
 import {
-  AlertTriangle,
-  ArrowDown,
-  ArrowUp,
-  Check,
-  CheckCircle2,
   ChevronDown,
   ChevronRight,
-  Copy,
   Eye,
   EyeOff,
-  KeyRound,
-  Loader2,
-  MessageSquare,
-  Pencil,
   Plug,
   Plus,
-  Radio,
-  RotateCw,
   Server,
-  Trash2,
-  X,
-  XCircle,
 } from "lucide-react";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import { ConfirmDialog } from "../ConfirmDialog";
@@ -32,110 +17,31 @@ import {
   type AgentSummary,
   type HermesGatewayProbe,
 } from "../desk";
-import type { ReasoningEffort } from "../desk/types";
 import { setGatewayCollapsed, useRoomUiState } from "../desk/roomUiState";
 import { configureRemoteHermesGateway } from "../mcpSettings";
 import { useOpenAgentDrawer } from "./deskScope";
-import { GatewayKeyHelper } from "./GatewayKeyHelper";
+import { AgentCardGrid, GatewayAccordionCard } from "./GatewayAccordionCard";
 import {
   buildAgentEndpoint,
   buildProfileStampHandoff,
-  classifyProbeError,
   computeSwappedAgentOrder,
-  deriveAgentStatus,
   isValidProfileSlug,
   normalizeHostBase,
   parseDuplicateAgentError,
-  parseProfileSlugsDetailed,
-  partitionGatewayDiscoveries,
   readHomelabHosts,
   reorderHomelabHosts,
   sameGatewayOrigin,
   writeHomelabHosts,
-  type AgentHealthStatus,
   type GatewayDiscoveryItem,
   type HomelabHost,
 } from "./homelabModel";
+import type { BatchSlugResult } from "./MultiSlugImporter";
 
 const UNMATCHED_GATEWAY_ID = "__unmatched__";
-
-type BatchSlugStatus =
-  | "pending"
-  | "probing"
-  | "added"
-  | "profile_key_unset"
-  | "duplicate"
-  | "error";
-
-type BatchSlugResult = {
-  slug: string;
-  status: BatchSlugStatus;
-  detail?: string;
-  model?: string;
-  duplicateAgentId?: number;
-  duplicateAgentName?: string;
-};
-
-const EFFORT_LABELS: Record<ReasoningEffort, string> = {
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xhigh: "XHigh",
-};
-
-function formatHostPort(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    return parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
-  } catch {
-    return rawUrl;
-  }
-}
-
-function agentProfileRouteLabel(agent: AgentSummary): string {
-  const slug = (agent.profile ?? "").trim();
-  if (slug.length === 0 || slug.toLowerCase() === "default") {
-    return "default";
-  }
-  return `/p/${slug}`;
-}
-
-function agentStatusIndicator(status: AgentHealthStatus): {
-  dotClass: string;
-  label: string;
-} {
-  if (status === "online") {
-    return { dotClass: "bg-emerald-500", label: "Gateway online" };
-  }
-  if (status === "auth") {
-    return { dotClass: "bg-[var(--desk-warn)]", label: "Gateway needs API key" };
-  }
-  if (status === "offline") {
-    return { dotClass: "bg-destructive", label: "Gateway offline" };
-  }
-  return { dotClass: "bg-muted-foreground/40", label: "Gateway not yet probed" };
-}
 
 function findGatewayIdForAgent(agent: AgentSummary, hosts: readonly HomelabHost[]): string {
   const match = hosts.find((host) => sameGatewayOrigin(agent.endpoint, host.hostUrl));
   return match ? match.id : UNMATCHED_GATEWAY_ID;
-}
-
-function isSlugAlreadyInDesk(
-  host: HomelabHost,
-  slug: string,
-  agents: readonly AgentSummary[],
-): AgentSummary | undefined {
-  const targetSlug = slug.trim().toLowerCase();
-  const targetEndpoint = buildAgentEndpoint(host.hostUrl, slug).toLowerCase().replace(/\/+$/, "");
-  return agents.find((agent) => {
-    if (!sameGatewayOrigin(agent.endpoint, host.hostUrl)) {
-      return false;
-    }
-    const agentProfile = (agent.profile ?? "").trim().toLowerCase();
-    const agentEndpoint = (agent.endpoint ?? "").trim().toLowerCase().replace(/\/+$/, "");
-    return agentProfile === targetSlug || agentEndpoint === targetEndpoint;
-  });
 }
 
 function formatPrettyName(slug: string): string {
@@ -215,6 +121,7 @@ export function HermesHomelabPanel({
   const [confirmDeleteAgent, setConfirmDeleteAgent] = useState<AgentSummary | null>(null);
 
   const inlineAgentNameRef = useRef<HTMLInputElement | null>(null);
+  const handledInitialEditRef = useRef<number | null>(null);
   const batchRunTokenRef = useRef<Record<string, number>>({});
   const mountedRef = useRef(true);
   const agentsRef = useRef(agents);
@@ -332,10 +239,15 @@ export function HermesHomelabPanel({
 
   useEffect(() => {
     if (initialEditAgentId === undefined || initialEditAgentId === null) {
+      handledInitialEditRef.current = null;
+      return;
+    }
+    if (handledInitialEditRef.current === initialEditAgentId) {
       return;
     }
     const found = agents.find((agent) => agent.id === initialEditAgentId);
     if (found) {
+      handledInitialEditRef.current = initialEditAgentId;
       openInlineAgentEdit(found);
     }
   }, [initialEditAgentId, agents, openInlineAgentEdit]);
@@ -1204,106 +1116,16 @@ export function HermesHomelabPanel({
     );
   }
 
-  function renderAgentRows(groupAgents: readonly AgentSummary[]) {
-    if (groupAgents.length === 0) {
-      return (
-        <p className="rounded border border-dashed border-border/70 px-3 py-2 text-[11px] text-muted-foreground">
-          No agents added from this gateway yet.
-        </p>
-      );
-    }
-    return (
-      <ul className="space-y-1.5">
-        {groupAgents.map((agent, indexInGroup) => {
-          const health = deriveAgentStatus(agent, hosts, probes);
-          const indicator = agentStatusIndicator(health);
-          const isEditingThis = editingAgentId === agent.id;
-          const modelLabel = agent.model?.trim() || "hermes-agent";
-          const effortLabel = agent.reasoning_effort
-            ? EFFORT_LABELS[agent.reasoning_effort]
-            : null;
-          return (
-            <li key={agent.id} className="space-y-1.5">
-              <div
-                className={`flex flex-wrap items-center justify-between gap-2 rounded-[var(--desk-radius)] border px-2.5 py-2 ${
-                  isEditingThis
-                    ? "border-primary bg-accent/40"
-                    : "border-border bg-card/80"
-                }`}
-              >
-                <div className="min-w-0 flex-1 space-y-0.5">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <span
-                      className={`inline-block h-2 w-2 shrink-0 rounded-full ${indicator.dotClass}`}
-                      title={indicator.label}
-                      aria-label={indicator.label}
-                    />
-                    <span className="font-semibold text-foreground">{agent.name}</span>
-                    <span className="rounded bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
-                      {agentProfileRouteLabel(agent)}
-                    </span>
-                    <span
-                      className="max-w-[14rem] truncate rounded border border-border/70 bg-background px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground"
-                      title={effortLabel ? `${modelLabel} · ${effortLabel}` : modelLabel}
-                    >
-                      {modelLabel}
-                      {effortLabel ? ` · ${effortLabel}` : ""}
-                    </span>
-                  </div>
-                  <p className="truncate text-[10px] text-muted-foreground">{agent.role}</p>
-                </div>
-
-                <div className="flex shrink-0 items-center gap-0.5">
-                  <button
-                    type="button"
-                    aria-label={`Move ${agent.name} up`}
-                    disabled={reorderingAgents || indexInGroup === 0}
-                    onClick={() => void reorderAgentInGroup(groupAgents, indexInGroup, "up")}
-                    className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-30"
-                  >
-                    <ArrowUp size={12} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Move ${agent.name} down`}
-                    disabled={reorderingAgents || indexInGroup === groupAgents.length - 1}
-                    onClick={() => void reorderAgentInGroup(groupAgents, indexInGroup, "down")}
-                    className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-30"
-                  >
-                    <ArrowDown size={12} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Edit ${agent.name}`}
-                    className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
-                    onClick={() => {
-                      if (isEditingThis) {
-                        cancelInlineEdits();
-                      } else {
-                        openInlineAgentEdit(agent);
-                      }
-                    }}
-                  >
-                    <Pencil size={12} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Remove ${agent.name}`}
-                    className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
-                    onClick={() => setConfirmDeleteAgent(agent)}
-                  >
-                    <Trash2 size={12} aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-
-              {isEditingThis ? renderAgentInlineForm(true) : null}
-            </li>
-          );
-        })}
-      </ul>
-    );
-  }
+  const handleToggleEditAgent = useCallback(
+    (agent: AgentSummary) => {
+      if (editingAgentId === agent.id) {
+        cancelInlineEdits();
+      } else {
+        openInlineAgentEdit(agent);
+      }
+    },
+    [editingAgentId, cancelInlineEdits, openInlineAgentEdit],
+  );
 
   return (
     <div className="space-y-4 text-xs text-foreground">
@@ -1396,553 +1218,85 @@ export function HermesHomelabPanel({
       {/* Single-Column Vertical Stack of Collapsible Gateway Accordions */}
       <div className="space-y-3">
         {hosts.map((host, hostIndex) => {
-          const isCollapsed = uiState.collapsedGateways[host.id] === true;
-          const probe = probes[host.id];
-          const isProbing = probingHostIds[host.id] === true;
-          const probeError = probe && !probe.ok ? classifyProbeError(probe) : null;
-          const discovery = probe ? partitionGatewayDiscoveries(host, probe, agents) : null;
           const groupAgents = agentsByHostId[host.id] ?? [];
-
-          const showKeySection =
-            keyEditorHostId === host.id || probeError?.kind === "auth";
-          const savingKey = savingKeyHostId === host.id;
-          const keyDraft = gatewayKeyDrafts[host.id] ?? "";
           const keyVisible = showGatewayKey[host.id] === true;
-          const keyError = hostKeyErrors[host.id] ?? null;
-
-          const slugDraft = slugDrafts[host.id] ?? "";
-          const parsedSlugs = parseProfileSlugsDetailed(slugDraft, 24);
-          const dismissedSet = new Set(
-            (dismissedSlugsByHost[host.id] ?? []).map((s) => s.toLowerCase()),
-          );
-          const activeChips = parsedSlugs.slugs.filter(
-            (slug) => !dismissedSet.has(slug.toLowerCase()),
-          );
-          const readySlugs = activeChips.filter(
-            (slug) => !isSlugAlreadyInDesk(host, slug, agents),
-          );
-          const batchRunning = batchRunningByHost[host.id] === true;
-          const batchResults = batchResultsByHost[host.id] ?? [];
-
           return (
-            <section
+            <GatewayAccordionCard
               key={host.id}
-              className="rounded-[var(--desk-radius)] border border-border bg-background/60"
-            >
-              {/* Accordion Header */}
-              <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2.5">
-                <button
-                  type="button"
-                  aria-expanded={!isCollapsed}
-                  onClick={() => toggleGateway(host.id)}
-                  className="flex min-w-0 flex-1 flex-wrap items-center gap-2 text-left"
-                >
-                  {isCollapsed ? (
-                    <ChevronRight
-                      size={14}
-                      className="shrink-0 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                  ) : (
-                    <ChevronDown
-                      size={14}
-                      className="shrink-0 text-muted-foreground"
-                      aria-hidden="true"
-                    />
-                  )}
-                  <span className="font-semibold text-foreground">{host.label}</span>
-                  <span className="truncate font-mono text-[11px] text-muted-foreground">
-                    {formatHostPort(host.hostUrl)}
-                  </span>
-
-                  {/* Status Badge */}
-                  {isProbing ? (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-border bg-muted px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-                      <Loader2 size={10} className="animate-spin" aria-hidden="true" />
-                      Checking…
-                    </span>
-                  ) : probe?.ok ? (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
-                      <CheckCircle2 size={10} aria-hidden="true" />
-                      Online · {probe.latency_ms}ms
-                    </span>
-                  ) : probeError?.kind === "auth" ? (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] font-medium text-[var(--desk-warn)]">
-                      <AlertTriangle size={10} aria-hidden="true" />
-                      Auth Required
-                    </span>
-                  ) : probe ? (
-                    <span className="inline-flex items-center gap-1 rounded-full border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-[10px] font-medium text-destructive">
-                      <XCircle size={10} aria-hidden="true" />
-                      Offline
-                    </span>
-                  ) : (
-                    <span className="rounded-full border border-border bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">
-                      Unchecked
-                    </span>
-                  )}
-
-                  {/* Agent Count Badge */}
-                  <span className="rounded-full border border-border bg-card px-2 py-0.5 text-[10px] font-medium text-muted-foreground">
-                    {groupAgents.length} {groupAgents.length === 1 ? "agent" : "agents"}
-                  </span>
-                </button>
-
-                {/* Gateway Reorder Buttons */}
-                <div className="flex shrink-0 items-center gap-0.5">
-                  <button
-                    type="button"
-                    aria-label={`Move gateway ${host.label} up`}
-                    disabled={hostIndex === 0}
-                    onClick={() => moveGateway(hostIndex, "up")}
-                    className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-30"
-                  >
-                    <ArrowUp size={12} aria-hidden="true" />
-                  </button>
-                  <button
-                    type="button"
-                    aria-label={`Move gateway ${host.label} down`}
-                    disabled={hostIndex === hosts.length - 1}
-                    onClick={() => moveGateway(hostIndex, "down")}
-                    className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-30"
-                  >
-                    <ArrowDown size={12} aria-hidden="true" />
-                  </button>
-                </div>
-              </div>
-
-              {/* Expanded Gateway Body */}
-              {!isCollapsed ? (
-                <div className="space-y-3 border-t border-border/60 p-3">
-                  {/* Action Row */}
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      className="inline-flex items-center gap-1 rounded border border-border bg-card px-2 py-1 text-[11px] font-medium hover:border-primary hover:bg-accent"
-                      onClick={() => startEditHost(host)}
-                    >
-                      <Pencil size={11} aria-hidden="true" />
-                      Edit Gateway
-                    </button>
-                    <button
-                      type="button"
-                      className="inline-flex items-center gap-1 rounded border border-border bg-card px-2 py-1 text-[11px] font-medium hover:border-primary hover:bg-accent"
-                      onClick={() =>
-                        setKeyEditorHostId((current) => (current === host.id ? null : host.id))
-                      }
-                    >
-                      <KeyRound size={11} aria-hidden="true" />
-                      {host.envPath ? "Update Key" : "Set Key"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={isProbing}
-                      className="inline-flex items-center gap-1 rounded border border-border bg-card px-2 py-1 text-[11px] font-medium hover:border-primary hover:bg-accent disabled:opacity-50"
-                      onClick={() => void probeHost(host)}
-                    >
-                      {isProbing ? (
-                        <Loader2 size={11} className="animate-spin" aria-hidden="true" />
-                      ) : (
-                        <Radio size={11} aria-hidden="true" />
-                      )}
-                      Re-probe
-                    </button>
-
-                    {probe?.ok && discovery?.defaultCandidate ? (
-                      <button
-                        type="button"
-                        disabled={quickAddingKey !== null}
-                        className="inline-flex items-center gap-1 rounded border border-primary/50 bg-primary/10 px-2 py-1 text-[11px] font-medium text-foreground hover:border-primary hover:bg-primary/20 disabled:opacity-50"
-                        onClick={() => {
-                          if (discovery.defaultCandidate) {
-                            void quickAddDiscoveredCandidate(host, discovery.defaultCandidate);
-                          }
-                        }}
-                      >
-                        <Plus size={11} aria-hidden="true" />
-                        Add Default Agent
-                      </button>
-                    ) : null}
-
-                    {probe?.ok &&
-                      discovery?.verifiedNotInDesk.map((item) => (
-                        <button
-                          key={item.key}
-                          type="button"
-                          disabled={quickAddingKey !== null}
-                          className="inline-flex items-center gap-1 rounded border border-primary/40 bg-primary/10 px-2 py-1 font-mono text-[10px] font-medium text-foreground hover:border-primary disabled:opacity-50"
-                          onClick={() => void quickAddDiscoveredCandidate(host, item)}
-                        >
-                          <Plus size={10} aria-hidden="true" />
-                          Add {item.label}
-                        </button>
-                      ))}
-
-                    {!host.builtin ? (
-                      <button
-                        type="button"
-                        className="ml-auto inline-flex items-center gap-1 rounded border border-destructive/40 bg-destructive/10 px-2 py-1 text-[11px] font-medium text-destructive hover:bg-destructive/20"
-                        onClick={() => setConfirmRemoveHost(host)}
-                      >
-                        <Trash2 size={11} aria-hidden="true" />
-                        Remove Gateway
-                      </button>
-                    ) : null}
-                  </div>
-
-                  {/* Probe Error Guidance */}
-                  {probeError ? (
-                    <div
-                      className={`rounded border px-2.5 py-2 text-[11px] ${
-                        probeError.kind === "auth"
-                          ? "border-amber-500/40 bg-amber-500/10 text-foreground"
-                          : "border-destructive/40 bg-destructive/10 text-destructive"
-                      }`}
-                    >
-                      <p className="font-medium">{probeError.summary}</p>
-                      <p className="mt-0.5 text-[10px] text-muted-foreground">{probeError.hint}</p>
-                    </div>
-                  ) : null}
-
-                  {/* Inline Gateway Edit Form (inside this card) */}
-                  {editingHostId === host.id ? renderGatewayForm(true) : null}
-
-                  {/* Inline API Key Section + Shared GatewayKeyHelper */}
-                  {showKeySection ? (
-                    <div className="space-y-2 rounded-[var(--desk-radius)] border border-border bg-card/70 p-2.5">
-                      <form
-                        className="flex flex-wrap items-center gap-1.5"
-                        onSubmit={(event) => {
-                          event.preventDefault();
-                          void saveKeyAndReprobe(host);
-                        }}
-                      >
-                        <div className="relative flex min-w-[12rem] flex-1 items-center">
-                          <input
-                            type={keyVisible ? "text" : "password"}
-                            value={keyDraft}
-                            placeholder="Paste API_SERVER_KEY (or full export line)…"
-                            aria-label={`API key for ${host.label}`}
-                            autoComplete="off"
-                            onChange={(event) => {
-                              const val = event.currentTarget.value;
-                              setGatewayKeyDrafts((current) => ({ ...current, [host.id]: val }));
-                            }}
-                            className="w-full rounded border border-border bg-background py-1 pl-2 pr-8 text-[11px] outline-none focus:border-primary"
-                          />
-                          <button
-                            type="button"
-                            aria-label={keyVisible ? "Hide API key" : "Show API key"}
-                            onClick={() =>
-                              setShowGatewayKey((current) => ({
-                                ...current,
-                                [host.id]: !keyVisible,
-                              }))
-                            }
-                            className="absolute right-1.5 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground"
-                          >
-                            {keyVisible ? (
-                              <EyeOff size={12} aria-hidden="true" />
-                            ) : (
-                              <Eye size={12} aria-hidden="true" />
-                            )}
-                          </button>
-                        </div>
-                        <button
-                          type="submit"
-                          disabled={savingKey}
-                          className="shrink-0 rounded bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground disabled:opacity-50"
-                        >
-                          {savingKey ? "Saving…" : "Save Key & Re-probe"}
-                        </button>
-                      </form>
-                      {keyError ? (
-                        <p role="alert" className="text-[10px] text-destructive">
-                          {keyError}
-                        </p>
-                      ) : null}
-                      <GatewayKeyHelper label="Get Key" />
-                    </div>
-                  ) : null}
-
-                  {/* Inline Tolerant Multi-Slug Importer */}
-                  {probe?.ok ? (
-                    <div className="space-y-2 rounded-[var(--desk-radius)] border border-border/80 bg-card/60 p-2.5">
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <span className="text-[11px] font-medium text-foreground">
-                          Add Named Profiles (Verify &amp; Add All)
-                        </span>
-                        <button
-                          type="button"
-                          className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-0.5 text-[10px] font-medium text-muted-foreground hover:border-primary hover:text-foreground"
-                          onClick={() => askGatewayAgentForSlugs(host)}
-                        >
-                          <MessageSquare size={10} aria-hidden="true" />
-                          Ask Agent for Slugs
-                        </button>
-                      </div>
-
-                      <div className="space-y-1.5">
-                        <textarea
-                          rows={2}
-                          value={slugDraft}
-                          placeholder="Paste one or more slugs, markdown list, fenced code block, JSON array, or /p/<slug>/v1 URLs…"
-                          aria-label={`Profile slugs for ${host.label}`}
-                          disabled={batchRunning}
-                          onChange={(event) => {
-                            const val = event.currentTarget.value;
-                            setSlugDrafts((current) => ({ ...current, [host.id]: val }));
-                            setDismissedSlugsByHost((current) => ({ ...current, [host.id]: [] }));
-                          }}
-                          className="w-full resize-y rounded border border-border bg-background px-2 py-1.5 font-mono text-[11px] outline-none focus:border-primary disabled:opacity-50"
-                        />
-
-                        {/* Suggested Local Profiles (Unverified until clicked) */}
-                        {discovery && discovery.suggestedLocalSlugs.length > 0 ? (
-                          <div className="flex flex-wrap items-center gap-1">
-                            <span className="text-[10px] text-muted-foreground">
-                              Local profiles detected:
-                            </span>
-                            {discovery.suggestedLocalSlugs.map((slug) => (
-                              <button
-                                key={slug}
-                                type="button"
-                                disabled={batchRunning}
-                                className="rounded border border-dashed border-border bg-background px-1.5 py-0.5 font-mono text-[10px] text-foreground hover:border-primary disabled:opacity-50"
-                                onClick={() => void runVerifyAndAddBatch(host, [slug])}
-                              >
-                                + {slug}
-                              </button>
-                            ))}
-                          </div>
-                        ) : null}
-
-                        {/* Live Removable Chip Queue */}
-                        {activeChips.length > 0 ? (
-                          <div className="flex flex-wrap items-center gap-1.5">
-                            {activeChips.map((slug) => {
-                              const already = isSlugAlreadyInDesk(host, slug, agents);
-                              return (
-                                <span
-                                  key={slug}
-                                  className={`inline-flex items-center gap-1 rounded-full border px-2 py-0.5 font-mono text-[10px] ${
-                                    already
-                                      ? "border-border bg-muted text-muted-foreground"
-                                      : "border-primary/40 bg-primary/10 text-foreground"
-                                  }`}
-                                >
-                                  <span>{slug}</span>
-                                  <span className="font-sans text-[9px] opacity-80">
-                                    · {already ? "Already in Desk" : "Ready"}
-                                  </span>
-                                  <button
-                                    type="button"
-                                    aria-label={`Remove ${slug}`}
-                                    onClick={() =>
-                                      setDismissedSlugsByHost((current) => ({
-                                        ...current,
-                                        [host.id]: [...(current[host.id] ?? []), slug],
-                                      }))
-                                    }
-                                    className="rounded-full p-0.5 hover:bg-accent"
-                                  >
-                                    <X size={9} aria-hidden="true" />
-                                  </button>
-                                </span>
-                              );
-                            })}
-                          </div>
-                        ) : null}
-
-                        <div className="flex flex-wrap items-center justify-between gap-2">
-                          <span className="text-[10px] text-muted-foreground">
-                            {parsedSlugs.ignoredCount > 0
-                              ? `Ignored ${parsedSlugs.ignoredCount} non-slug token${
-                                  parsedSlugs.ignoredCount === 1 ? "" : "s"
-                                }.`
-                              : "Supports up to 24 slugs in one batch."}
-                          </span>
-                          <button
-                            type="button"
-                            disabled={batchRunning || readySlugs.length === 0}
-                            onClick={() => void runVerifyAndAddBatch(host, readySlugs)}
-                            className="inline-flex items-center gap-1 rounded bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground disabled:opacity-50"
-                          >
-                            {batchRunning ? (
-                              <Loader2 size={11} className="animate-spin" aria-hidden="true" />
-                            ) : (
-                              <Plus size={11} aria-hidden="true" />
-                            )}
-                            {batchRunning
-                              ? "Verifying…"
-                              : `Verify & Add All${
-                                  readySlugs.length > 0 ? ` (${readySlugs.length})` : ""
-                                }`}
-                          </button>
-                        </div>
-                      </div>
-
-                      {/* Inline Batch Result List (zero popups) */}
-                      {batchResults.length > 0 ? (
-                        <div className="space-y-1.5 border-t border-border/60 pt-2">
-                          <div className="flex items-center justify-between">
-                            <span className="text-[10px] font-medium text-muted-foreground">
-                              Batch Verification Results
-                            </span>
-                            {!batchRunning ? (
-                              <button
-                                type="button"
-                                onClick={() =>
-                                  setBatchResultsByHost((current) => {
-                                    const next = { ...current };
-                                    delete next[host.id];
-                                    return next;
-                                  })
-                                }
-                                className="text-[10px] text-muted-foreground hover:text-foreground"
-                              >
-                                Clear
-                              </button>
-                            ) : null}
-                          </div>
-
-                          <ul className="space-y-1">
-                            {batchResults.map((row) => {
-                              const handoffKey = `${host.id}:${row.slug.toLowerCase()}`;
-                              return (
-                                <li
-                                  key={row.slug}
-                                  className={`flex flex-wrap items-center justify-between gap-2 rounded border px-2 py-1.5 text-[11px] ${
-                                    row.status === "profile_key_unset"
-                                      ? "border-amber-500/40 bg-amber-500/10"
-                                      : row.status === "error"
-                                        ? "border-destructive/40 bg-destructive/10"
-                                        : row.status === "added"
-                                          ? "border-emerald-500/30 bg-emerald-500/10"
-                                          : "border-border bg-background"
-                                  }`}
-                                >
-                                  <div className="min-w-0 flex-1">
-                                    <div className="flex flex-wrap items-center gap-1.5">
-                                      <code className="font-mono font-semibold text-foreground">
-                                        {row.slug}
-                                      </code>
-                                      {row.status === "pending" ? (
-                                        <span className="text-[10px] text-muted-foreground">
-                                          Queued…
-                                        </span>
-                                      ) : row.status === "probing" ? (
-                                        <span className="inline-flex items-center gap-1 text-[10px] text-muted-foreground">
-                                          <Loader2
-                                            size={10}
-                                            className="animate-spin"
-                                            aria-hidden="true"
-                                          />
-                                          Verifying…
-                                        </span>
-                                      ) : row.status === "added" ? (
-                                        <span className="inline-flex items-center gap-1 text-[10px] font-medium text-emerald-600 dark:text-emerald-400">
-                                          <CheckCircle2 size={10} aria-hidden="true" />
-                                          Added{row.model ? ` · ${row.model}` : ""}
-                                        </span>
-                                      ) : row.status === "profile_key_unset" ? (
-                                        <span className="inline-flex items-center gap-1 text-[10px] font-medium text-[var(--desk-warn)]">
-                                          <AlertTriangle size={10} aria-hidden="true" />
-                                          Profile has no API key yet
-                                        </span>
-                                      ) : row.status === "duplicate" ? (
-                                        <span className="text-[10px] font-medium text-muted-foreground">
-                                          Already in Desk
-                                          {row.duplicateAgentName
-                                            ? ` (${row.duplicateAgentName})`
-                                            : ""}
-                                        </span>
-                                      ) : (
-                                        <span className="text-[10px] text-destructive">
-                                          {row.detail ?? "Could not verify profile."}
-                                        </span>
-                                      )}
-                                    </div>
-                                  </div>
-
-                                  <div className="flex shrink-0 items-center gap-1">
-                                    {row.status === "profile_key_unset" ? (
-                                      <>
-                                        <button
-                                          type="button"
-                                          onClick={() => void copyStampHandoff(host.id, row.slug)}
-                                          className="inline-flex items-center gap-1 rounded border border-border bg-card px-2 py-0.5 text-[10px] font-medium text-foreground hover:border-primary"
-                                        >
-                                          {copiedHandoffKey === handoffKey ? (
-                                            <Check
-                                              size={10}
-                                              className="text-emerald-500"
-                                              aria-hidden="true"
-                                            />
-                                          ) : (
-                                            <Copy size={10} aria-hidden="true" />
-                                          )}
-                                          {copiedHandoffKey === handoffKey
-                                            ? "Copied Handoff"
-                                            : "Copy Stamp Handoff"}
-                                        </button>
-                                        <button
-                                          type="button"
-                                          disabled={batchRunning}
-                                          onClick={() => void retryBatchSlug(host, row.slug)}
-                                          className="inline-flex items-center gap-1 rounded border border-border bg-card px-2 py-0.5 text-[10px] font-medium text-foreground hover:border-primary disabled:opacity-50"
-                                        >
-                                          <RotateCw size={10} aria-hidden="true" />
-                                          Retry
-                                        </button>
-                                      </>
-                                    ) : row.status === "duplicate" &&
-                                      row.duplicateAgentId !== undefined ? (
-                                      <button
-                                        type="button"
-                                        onClick={() => {
-                                          const found = agentsRef.current.find(
-                                            (a) => a.id === row.duplicateAgentId,
-                                          );
-                                          if (found) {
-                                            openInlineAgentEdit(found);
-                                          }
-                                        }}
-                                        className="rounded border border-border bg-card px-2 py-0.5 text-[10px] font-medium text-foreground hover:border-primary"
-                                      >
-                                        Edit existing
-                                      </button>
-                                    ) : row.status === "error" ? (
-                                      <button
-                                        type="button"
-                                        disabled={batchRunning}
-                                        onClick={() => void retryBatchSlug(host, row.slug)}
-                                        className="inline-flex items-center gap-1 rounded border border-border bg-card px-2 py-0.5 text-[10px] font-medium text-foreground hover:border-primary disabled:opacity-50"
-                                      >
-                                        <RotateCw size={10} aria-hidden="true" />
-                                        Retry
-                                      </button>
-                                    ) : null}
-                                  </div>
-                                </li>
-                              );
-                            })}
-                          </ul>
-                        </div>
-                      ) : null}
-                    </div>
-                  ) : null}
-
-                  {/* Gateway's Agents List */}
-                  <div className="space-y-1.5">
-                    <div className="text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-                      Agents on {host.label} ({groupAgents.length})
-                    </div>
-                    {renderAgentRows(groupAgents)}
-                  </div>
-                </div>
-              ) : null}
-            </section>
+              host={host}
+              hostIndex={hostIndex}
+              hostCount={hosts.length}
+              hosts={hosts}
+              probes={probes}
+              agents={agents}
+              groupAgents={groupAgents}
+              isCollapsed={uiState.collapsedGateways[host.id] === true}
+              isProbing={probingHostIds[host.id] === true}
+              isEditingGateway={editingHostId === host.id}
+              showKeyEditor={keyEditorHostId === host.id}
+              savingKey={savingKeyHostId === host.id}
+              keyDraft={gatewayKeyDrafts[host.id] ?? ""}
+              keyVisible={keyVisible}
+              keyError={hostKeyErrors[host.id] ?? null}
+              quickAddingKey={quickAddingKey}
+              slugDraft={slugDrafts[host.id] ?? ""}
+              dismissedSlugs={dismissedSlugsByHost[host.id] ?? []}
+              batchRunning={batchRunningByHost[host.id] === true}
+              batchResults={batchResultsByHost[host.id] ?? []}
+              copiedHandoffKey={copiedHandoffKey}
+              editingAgentId={editingAgentId}
+              reorderingAgents={reorderingAgents}
+              gatewayEditForm={renderGatewayForm(true)}
+              inlineAgentEditor={renderAgentInlineForm(true)}
+              onToggleCollapse={() => toggleGateway(host.id)}
+              onMoveGateway={(direction) => moveGateway(hostIndex, direction)}
+              onEditGateway={() => startEditHost(host)}
+              onToggleKeyEditor={() =>
+                setKeyEditorHostId((current) => (current === host.id ? null : host.id))
+              }
+              onProbeHost={() => void probeHost(host)}
+              onQuickAddCandidate={(item) => void quickAddDiscoveredCandidate(host, item)}
+              onRequestRemoveHost={() => setConfirmRemoveHost(host)}
+              onKeyDraftChange={(val) =>
+                setGatewayKeyDrafts((current) => ({ ...current, [host.id]: val }))
+              }
+              onToggleKeyVisible={() =>
+                setShowGatewayKey((current) => ({ ...current, [host.id]: !keyVisible }))
+              }
+              onSaveKeyAndReprobe={() => void saveKeyAndReprobe(host)}
+              onSlugDraftChange={(val) => {
+                setSlugDrafts((current) => ({ ...current, [host.id]: val }));
+                setDismissedSlugsByHost((current) => ({ ...current, [host.id]: [] }));
+              }}
+              onDismissSlug={(slug) =>
+                setDismissedSlugsByHost((current) => ({
+                  ...current,
+                  [host.id]: [...(current[host.id] ?? []), slug],
+                }))
+              }
+              onAskAgentForSlugs={() => askGatewayAgentForSlugs(host)}
+              onRunBatch={(slugs) => void runVerifyAndAddBatch(host, slugs)}
+              onRetrySlug={(slug) => void retryBatchSlug(host, slug)}
+              onClearResults={() =>
+                setBatchResultsByHost((current) => {
+                  const next = { ...current };
+                  delete next[host.id];
+                  return next;
+                })
+              }
+              onCopyStampHandoff={(slug) => void copyStampHandoff(host.id, slug)}
+              onEditDuplicateAgent={(agentId) => {
+                const found = agentsRef.current.find((a) => a.id === agentId);
+                if (found) {
+                  openInlineAgentEdit(found);
+                }
+              }}
+              onReorderAgent={(indexInGroup, direction) =>
+                void reorderAgentInGroup(groupAgents, indexInGroup, direction)
+              }
+              onToggleEditAgent={handleToggleEditAgent}
+              onRequestDeleteAgent={(agent) => setConfirmDeleteAgent(agent)}
+            />
           );
         })}
 
@@ -1980,7 +1334,19 @@ export function HermesHomelabPanel({
             </div>
             {uiState.collapsedGateways[UNMATCHED_GATEWAY_ID] !== true ? (
               <div className="border-t border-border/60 p-3">
-                {renderAgentRows(unmatchedAgents)}
+                <AgentCardGrid
+                  groupAgents={unmatchedAgents}
+                  hosts={hosts}
+                  probes={probes}
+                  editingAgentId={editingAgentId}
+                  reorderingAgents={reorderingAgents}
+                  onReorderAgent={(indexInGroup, direction) =>
+                    void reorderAgentInGroup(unmatchedAgents, indexInGroup, direction)
+                  }
+                  onToggleEditAgent={handleToggleEditAgent}
+                  onRequestDeleteAgent={(agent) => setConfirmDeleteAgent(agent)}
+                  inlineEditor={renderAgentInlineForm(true)}
+                />
               </div>
             ) : null}
           </section>
