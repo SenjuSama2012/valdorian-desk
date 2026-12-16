@@ -274,9 +274,57 @@ export function BlackTemplarsWatermark({
   );
 }
 
+/** Black Templars — Maltese Cross */
+export function TemplarCross({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M9 3 L12 10 L15 3 H9 Z" />
+      <path d="M9 21 L12 14 L15 21 H9 Z" />
+      <path d="M3 9 L10 12 L3 15 V9 Z" />
+      <path d="M21 9 L14 12 L21 15 V9 Z" />
+    </svg>
+  );
+}
+
+export function BlackTemplarsBookmark() {
+  return (
+    <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+      <path d="M2.5 1.5 H11.5 V14.8 L7 12.2 L2.5 14.8 Z" fill="var(--desk-cloth)" fillOpacity="0.9" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="miter" />
+      <path d="M5.2 4.5 L7 6.8 L8.8 4.5 H5.2 Z M5.2 10.2 L7 7.9 L8.8 10.2 H5.2 Z M4.2 5.8 L6.2 7.3 L4.2 8.8 V5.8 Z M9.8 5.8 L7.8 7.3 L9.8 8.8 V5.8 Z" fill="var(--desk-cloth-ink)" />
+    </svg>
+  );
+}
+
+const BLACK_TEMPLARS_EPIGRAPHS = [
+  "No pity. No remorse. No fear.",
+  "Accept any challenge, no matter the odds.",
+  "A vow spoken in the chapel is paid in sweat and iron upon the field.",
+  "Chain the weapon to your wrist and never let the task slip from your grasp.",
+  "The Eternal Crusade does not pause for comfort or weariness. March on.",
+  "Suffer not distraction to live inside this hour.",
+  "Hold the breach until the work is broken to your will.",
+  "Let cowards bargain with delay; a Templar strikes straight through the obstacle.",
+  "Stand with the Marshal's resolve: every objective taken, none abandoned.",
+  "Carry the Black Sword with steady hands and an unyielding heart.",
+  "We do not wait for easier ground. We conquer the ground beneath our boots.",
+  "Abhor the half-measure; finish what you swore to begin.",
+  "In the smoke of Helsreach or the quiet of the study, duty stays the same.",
+  "Raise the Maltese cross above doubt and drive the campaign forward.",
+  "Speak your oath once, then let your relentless labor prove it true.",
+  "There is no shelter for sloth aboard an Eternal Crusader.",
+  "Break the problem cleanly, seal the record, and advance to the next target.",
+  "Iron chains bind the faithful to their calling; wear yours with pride.",
+  "When the wall seems unbroken, strike it again until it yields.",
+  "Only the finished crusade earns rest — and the crusade is not yet done.",
+] as const;
+
 export const blackTemplarsManifest: FactionSkinManifest = {
   id: "black-templars",
   label: "Black Templars",
+  gist: "Eternal Crusade obsidian plate, iron chains, vow parchment, and Maltese seals.",
+  swatch: "#9e1b1b",
+  flagship: false,
+  fullSkin: true,
   subFactionTitle: "Crusade",
   subFactionDescription: "Choose a Black Templars Crusade to tune obsidian plate, iron chains, and oath-parchment accents.",
   defaultSubFaction: "eternal",
@@ -312,6 +360,19 @@ export const blackTemplarsManifest: FactionSkinManifest = {
     sealShape: "maltese-iron-seal",
     motionProfile: "crusade-snap",
   },
+  sealClass: "rounded-[1px]",
+  coats: {
+    home: "Crusade",
+    focus: "Vow",
+    boards: "Marshal",
+    "writing-desk": "Oath",
+    library: "Reliquary",
+    chat: "Chapter",
+    calendar: "Campaign",
+  },
+  epigraphs: BLACK_TEMPLARS_EPIGRAPHS,
+  Emblem: TemplarCross,
+  Bookmark: BlackTemplarsBookmark,
   Crest: BlackTemplarsCrest,
   MastheadOrnament: BlackTemplarsMastheadChain,
   Divider: BlackTemplarsDivider,

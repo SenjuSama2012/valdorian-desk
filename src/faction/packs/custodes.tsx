@@ -295,9 +295,56 @@ export function CustodesWatermark({
   );
 }
 
+/** Adeptus Custodes — Imperial Eagle */
+export function Eagle({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M3 15 Q8 6 12 11 Q16 6 21 15" />
+      <path d="M12 11 L12 19" />
+      <path d="M9 17 L12 20 L15 17" />
+    </svg>
+  );
+}
+
+export function CustodesBookmark() {
+  return (
+    <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+      <circle cx="7" cy="4.2" r="2.8" fill="var(--desk-cloth)" stroke="currentColor" strokeWidth="1.2" />
+      <path d="M4.6 6.8 V15 L7 12.6 L9.4 15 V6.8" stroke="currentColor" strokeWidth="1.2" fill="currentColor" fillOpacity="0.22" strokeLinejoin="round" />
+    </svg>
+  );
+}
+
+const CUSTODES_EPIGRAPHS = [
+  "Only in death does duty end.",
+  "We are the shield that never yields, the spear that never wavers.",
+  "Vigilance is our armour; discipline is our blade. Hold your post.",
+  "Ten thousand names, one unbroken watch. Do not falter on yours.",
+  "Silence keeps the Palace; precision keeps the Imperium.",
+  "Measure the hour before you strike, and never strike twice.",
+  "No crown is heavier than the oath that guards the Golden Throne.",
+  "Auramite endures the furnace; temper your will to the same standard.",
+  "In stillness we see the flaw before the storm breaks. Look closer.",
+  "Every corridor accounted for, every shadow weighed. Leave nothing unguarded.",
+  "A Custodian does not ask for ease — only clarity of purpose and a worthy blade.",
+  "Stand the post until the stars themselves grow cold.",
+  "The Emperor's work does not wait for your comfort. Begin.",
+  "We are not soldiers. We are the Talons of the Master of Mankind.",
+  "Hesitation is a breach in the Eternity Gate. Seal it now.",
+  "Let lesser men beg for mercy; you were forged to endure the weight.",
+  "Account for every minute as though Terra itself depended upon it.",
+  "Strike with the certainty of a guardian spear — swift, final, unanswerable.",
+  "When the dark closes in, the Ten Thousand do not retreat. Neither will you.",
+  "Your vigil is not a burden. It is the price of keeping the light alive.",
+] as const;
+
 export const custodesManifest: FactionSkinManifest = {
   id: "custodes",
   label: "Adeptus Custodes",
+  gist: "Flagship — Retributor gold, parchment, obsidian, and Mephiston crimson.",
+  swatch: "#c89b3c",
+  flagship: true,
+  fullSkin: true,
   subFactionTitle: "Shield Host",
   subFactionDescription: "Choose a Custodes Shield Host to tune auramite, obsidian, and wax-seal accents.",
   defaultSubFaction: "shadowkeepers",
@@ -333,6 +380,19 @@ export const custodesManifest: FactionSkinManifest = {
     sealShape: "wax-medallion",
     motionProfile: "ceremonial",
   },
+  sealClass: "rounded-full",
+  coats: {
+    home: "Aegis",
+    focus: "Vigil",
+    boards: "Strategium",
+    "writing-desk": "Scriptorium",
+    library: "Athenaeum",
+    chat: "Conclave",
+    calendar: "Chronarium",
+  },
+  epigraphs: CUSTODES_EPIGRAPHS,
+  Emblem: Eagle,
+  Bookmark: CustodesBookmark,
   Crest: CustodesCrest,
   MastheadOrnament: CustodesMastheadWing,
   Divider: CustodesDivider,

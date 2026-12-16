@@ -321,9 +321,57 @@ export function SororitasWatermark({
   );
 }
 
+/** Adeptus Sororitas — Fleur-de-Lis */
+export function SororitasFleur({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 2.5 C14.5 6.5 14.5 11.5 12 16 C9.5 11.5 9.5 6.5 12 2.5 Z" />
+      <path d="M11.5 15.5 C7.5 13 4.5 10.5 5.5 8 C6.5 6.2 9 8.2 10.8 12.5" />
+      <path d="M12.5 15.5 C16.5 13 19.5 10.5 18.5 8 C17.5 6.2 15 8.2 13.2 12.5" />
+      <path d="M7.5 16 H16.5 M12 16 V21.5" />
+    </svg>
+  );
+}
+
+export function SororitasBookmark() {
+  return (
+    <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+      <path d="M3 5 C3 2.8 5 1.5 7 1.2 C9 1.5 11 2.8 11 5 V14.8 L7 12.4 L3 14.8 Z" fill="var(--desk-cloth)" fillOpacity="0.85" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+      <path d="M7 4.2 V9.4 M5 6.8 H9" stroke="var(--desk-cloth-ink)" strokeWidth="1.1" strokeLinecap="round" />
+    </svg>
+  );
+}
+
+const SORORITAS_EPIGRAPHS = [
+  "Faith is the lantern that burns brightest in the long night.",
+  "Burn the doubt from your mind before it takes root in your hands.",
+  "From the quiet vigil comes the fury of the dawn. Rise to the work.",
+  "Keep the flame pure, and let your deeds answer every heresy.",
+  "Mercy is for the penitent; iron resolve is for the task before you.",
+  "Offer this hour without complaint, without fear, and without surrender.",
+  "Where shadow gathers, strike a match and march straight through it.",
+  "The sacred rose blooms even upon the scorched stone of the battlefield.",
+  "Devotion is proven in small vows kept without fail when no one watches.",
+  "Speak little, keep your oaths, and leave no duty half-finished.",
+  "Through ash, bolter-fire, and bell-toll, the Preceptory stands unbroken.",
+  "Courage is not the absence of weariness — it is lifting the blade again.",
+  "An idle hand is an open door to ruin. Take up your charge.",
+  "Let your focus be a flamer's tongue: clean, relentless, and absolute.",
+  "The martyrs did not bleed so you could shrink from a single morning's labor.",
+  "Hold the line of your own discipline as you would hold the sanctum gate.",
+  "In the Emperor's light there are no excuses — only the next step forward.",
+  "Steel your heart against despair; faith is a weapon, not a shelter.",
+  "Ring the chapel bell and scatter your hesitation to the wind.",
+  "What you vow at the altar, you must bleed to finish in the field.",
+] as const;
+
 export const sororitasManifest: FactionSkinManifest = {
   id: "sororitas",
   label: "Adeptus Sororitas",
+  gist: "Cathedrum obsidian, gothic lancet frames, stained rose, and Leadbelcher tracery.",
+  swatch: "#991115",
+  flagship: false,
+  fullSkin: true,
   subFactionTitle: "Order Militant",
   subFactionDescription: "Choose an Order of the Adepta Sororitas to tune vestments, leadwork, and rose-light accents.",
   defaultSubFaction: "martyred-lady",
@@ -359,6 +407,19 @@ export const sororitasManifest: FactionSkinManifest = {
     sealShape: "reliquary-shield",
     motionProfile: "liturgical",
   },
+  sealClass: "rounded-t-[5px] rounded-b-[2px]",
+  coats: {
+    home: "Sanctum",
+    focus: "Oratory",
+    boards: "Preceptory",
+    "writing-desk": "Missal",
+    library: "Canonry",
+    chat: "Chantry",
+    calendar: "Matins",
+  },
+  epigraphs: SORORITAS_EPIGRAPHS,
+  Emblem: SororitasFleur,
+  Bookmark: SororitasBookmark,
   Crest: SororitasCrest,
   MastheadOrnament: SororitasMastheadWing,
   Divider: SororitasDivider,

@@ -223,9 +223,57 @@ export function SistersOfSilenceWatermark({
   );
 }
 
+/** Sisters of Silence — Null Eclipse & Greatblade */
+export function SistersOfSilenceBlade({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="6.5" />
+      <path d="M12 2.5 V21.5" />
+      <path d="M7.5 16.5 L16.5 7.5" />
+    </svg>
+  );
+}
+
+export function SistersOfSilenceBookmark() {
+  return (
+    <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+      <path d="M3 1.5 H11 V14.8 L7 12.2 L3 14.8 Z" fill="var(--desk-cloth)" fillOpacity="0.9" stroke="currentColor" strokeWidth="1.2" />
+      <circle cx="7" cy="6.6" r="2.2" stroke="var(--desk-cloth-ink)" strokeWidth="1.1" />
+      <path d="M5.2 8.4 L8.8 4.8" stroke="var(--desk-cloth-ink)" strokeWidth="1.1" />
+    </svg>
+  );
+}
+
+const SISTERS_OF_SILENCE_EPIGRAPHS = [
+  "Silence is not the absence of speech; it is the edge that severs the lie.",
+  "Speak nothing. Let the finished work answer every question.",
+  "Where the warp howls loudest, the Null-Maiden walks in total calm.",
+  "The Vow of Tranquillity is kept in the hands, not the tongue.",
+  "Cut away every distraction until only the objective remains.",
+  "A whispered excuse is still noise. Extinguish it and begin.",
+  "From the Somnus Citadel we watch without boast and strike without warning.",
+  "No glamour survives the presence of the Anathema Psykana. See the task as it is.",
+  "Discipline needs no applause. Hold your vigil in quiet steel.",
+  "When chaos clamors for your attention, answer with an unbroken stillness.",
+  "Measure the room in a single glance; act before the enemy draws breath.",
+  "Burnished bronze endures the dark; quiet resolve endures the day.",
+  "The Talons of the Emperor do not argue with the storm — they end it.",
+  "Let lesser voices spend themselves in debate while you finish the ledger.",
+  "Your attention is a sealed chamber. Admit nothing unworthy.",
+  "One clean stroke of the executioner's blade settles what ten speeches cannot.",
+  "Stand beside the Golden Throne in silence, and let your deeds be loud.",
+  "Fear is static on the vox. Dampen it and advance.",
+  "What is sworn in Thoughtmark is carried out to the last letter.",
+  "Keep the silence. Keep the watch. Leave no witch-fire burning behind you.",
+] as const;
+
 export const sistersOfSilenceManifest: FactionSkinManifest = {
   id: "sisters-of-silence",
   label: "Sisters of Silence",
+  gist: "Somnus Citadel burnished bronze, storm-steel obsidian, and null-veil stillness.",
+  swatch: "#b88a4a",
+  flagship: false,
+  fullSkin: true,
   subFactionTitle: "Silent Cadre",
   subFactionDescription: "Choose a Silent Sisterhood Cadre to tune burnished bronze, storm-steel, and null-veil accents.",
   defaultSubFaction: "vigilators",
@@ -261,6 +309,19 @@ export const sistersOfSilenceManifest: FactionSkinManifest = {
     sealShape: "silent-brooch",
     motionProfile: "null-stillness",
   },
+  sealClass: "rounded-full",
+  coats: {
+    home: "Somnus",
+    focus: "Vow",
+    boards: "Cadre",
+    "writing-desk": "Lex",
+    library: "Archive",
+    chat: "Null",
+    calendar: "Vigil",
+  },
+  epigraphs: SISTERS_OF_SILENCE_EPIGRAPHS,
+  Emblem: SistersOfSilenceBlade,
+  Bookmark: SistersOfSilenceBookmark,
   Crest: SistersOfSilenceCrest,
   MastheadOrnament: SistersOfSilenceMastheadOrnament,
   Divider: SistersOfSilenceDivider,

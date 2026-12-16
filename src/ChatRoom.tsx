@@ -40,13 +40,13 @@ import {
 import { ConversationThread, type DraftRequest } from "./conclave/ConversationThread";
 import type { TranscriptItem } from "./conclave/conversationModel";
 import { HermesHomelabPanel } from "./conclave/HermesHomelabPanel";
+import { useHomelabHealth } from "./conclave/homelabHealth";
 import {
   buildHandoffBrief,
   findMentionQuery,
   formatMentionToken,
   inferAgentCapabilities,
   inferHostLabel,
-  readHomelabHosts,
   type HomelabHost,
   type MentionQuery,
 } from "./conclave/homelabModel";
@@ -248,7 +248,7 @@ export function ChatRoom() {
   const instanceId = useId();
   const [agentSearchQuery, setAgentSearchQuery] = useState("");
 
-  const [hosts, setHosts] = useState<HomelabHost[]>(() => readHomelabHosts(localStorage));
+  const { hosts } = useHomelabHealth();
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [rooms, setRooms] = useState<RoomSummary[]>([]);
   const [archives, setArchives] = useState<ChatThread[]>([]);
@@ -1980,7 +1980,6 @@ export function ChatRoom() {
               <HermesHomelabPanel
                 agents={agents}
                 initialEditAgentId={manageEditAgentId}
-                onHostsChanged={(nextHosts) => setHosts(nextHosts)}
                 onAgentsChanged={(nextAgents, deletedId) => {
                   setAgents(nextAgents);
                   if (deletedId !== undefined) {

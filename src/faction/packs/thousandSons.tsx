@@ -172,9 +172,56 @@ export function ThousandSonsWatermark({
   );
 }
 
+/** Thousand Sons — Prospero Astral Star */
+export function ThousandSonsStar({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="7" />
+      <path d="M12 2.5 L14 9 L20.5 7 L15.5 12 L20.5 17 L14 15 L12 21.5 L10 15 L3.5 17 L8.5 12 L3.5 7 L10 9 Z" />
+    </svg>
+  );
+}
+
+export function ThousandSonsBookmark() {
+  return (
+    <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+      <path d="M3 3.5 C3 2 4.8 1.5 7 1.5 C9.2 1.5 11 2 11 3.5 V14.5 L7 12.2 L3 14.5 Z" fill="var(--desk-cloth)" fillOpacity="0.9" stroke="currentColor" strokeWidth="1.2" />
+      <circle cx="7" cy="6.8" r="2" stroke="var(--desk-cloth-ink)" strokeWidth="1.1" />
+      <path d="M7 3.8 V9.8 M4.8 6.8 H9.2" stroke="var(--desk-cloth-ink)" strokeWidth="1" />
+    </svg>
+  );
+}
+
+const THOUSAND_SONS_EPIGRAPHS = [
+  "Knowledge is power; guard it well, and wield it with clarity.",
+  "Ascend the Enumerations until distraction falls away like dust.",
+  "All is dust — except the wisdom you carve into permanence today.",
+  "Read deeply, think cleanly, and see the pattern beneath the noise.",
+  "In Tizca's grand libraries, every question was a doorway to mastery.",
+  "Do not guess when you can calculate, trace, and verify the truth.",
+  "A disciplined mind turns the wildest storm into structured geometry.",
+  "Look past the surface symptom; the true cause lies two layers deeper.",
+  "The Corvidae foresee the obstacle before the first step is taken. Plan accordingly.",
+  "Refine your craft as a scholar refines a theorem — until nothing superfluous remains.",
+  "Ignorance is the only prison. Open the grimoire and break the lock.",
+  "Let curiosity lead you, and let rigor keep your footing sure.",
+  "Every great work begins as a quiet enumeration of first principles.",
+  "The astrolabe aligns only for the patient hand. Take the measure of the hour.",
+  "Seek understanding first; speed follows effortlessly behind comprehension.",
+  "What you master in the mind cannot be stolen by fortune or flame.",
+  "Prospero taught us to reach higher than safety allows — and to pay attention to the cost.",
+  "Trace the threads of cause and effect until the entire board stands illuminated.",
+  "Turn complexity into lucidity; that is the highest sorcery of all.",
+  "Think with precision, write with grace, and leave a work worthy of the Athenaeum.",
+] as const;
+
 export const thousandSonsManifest: FactionSkinManifest = {
   id: "thousand-sons",
   label: "Thousand Sons",
+  gist: "Prospero lapis lazuli, arcane astrolabe brass, and astral turquoise.",
+  swatch: "#0284c7",
+  flagship: false,
+  fullSkin: true,
   subFactionTitle: "Great Cult",
   subFactionDescription: "Choose a Prospero Great Cult to tune lapis lazuli, arcane brass, and astral turquoise accents.",
   defaultSubFaction: "time",
@@ -210,6 +257,19 @@ export const thousandSonsManifest: FactionSkinManifest = {
     sealShape: "prospero-sigil",
     motionProfile: "astral-drift",
   },
+  sealClass: "rounded-[4px]",
+  coats: {
+    home: "Prospero",
+    focus: "Enumerations",
+    boards: "Cult",
+    "writing-desk": "Grimoire",
+    library: "Athenaeum-Tizca",
+    chat: "Corvidae",
+    calendar: "Astrolabe",
+  },
+  epigraphs: THOUSAND_SONS_EPIGRAPHS,
+  Emblem: ThousandSonsStar,
+  Bookmark: ThousandSonsBookmark,
   Crest: ThousandSonsCrest,
   MastheadOrnament: ThousandSonsMastheadOrnament,
   Divider: ThousandSonsDivider,

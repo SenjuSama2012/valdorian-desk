@@ -265,9 +265,56 @@ export function DarkAngelsWatermark({
   );
 }
 
+/** Dark Angels — Winged Sword */
+export function DarkAngelsSword({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 2.5 V21.5 M8.5 7 H15.5" />
+      <path d="M3 9 L9 12 L5 14.5 L9.5 15.5" />
+      <path d="M21 9 L15 12 L19 14.5 L14.5 15.5" />
+    </svg>
+  );
+}
+
+export function DarkAngelsBookmark() {
+  return (
+    <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+      <path d="M3 1.5 H11 V11.5 L7 14.8 L3 11.5 Z" fill="var(--desk-cloth)" fillOpacity="0.85" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="miter" />
+      <path d="M7 3.8 V10.6 M5 6 H9" stroke="var(--desk-cloth-ink)" strokeWidth="1.15" />
+    </svg>
+  );
+}
+
+const DARK_ANGELS_EPIGRAPHS = [
+  "Loyalty is its own reward.",
+  "Keep your counsel close, and your blade closer.",
+  "What is sworn in the cloister is honored in blood upon the field.",
+  "Silence is the strongest wall of the Rock. Guard what you know.",
+  "First in the breach, last to speak of what the victory cost.",
+  "Truth weighs heavy; carry it without flinching and without witness.",
+  "Every reckoning begins with merciless, honest sight. Look at the ledger.",
+  "Resolve carved in Caliban stone outlasts every passing tempest.",
+  "Watch the horizon, bar the gate, and finish the chronicle.",
+  "A secret well kept is a duty half fulfilled. Say nothing; act.",
+  "Neither haste nor hesitation belongs inside the Inner Circle.",
+  "Stand unbowed in the shadow, and the Hunt will find you ready.",
+  "Never forgive. Never forget. Never leave a quarry unpursued.",
+  "The First Legion does not ask for praise — only that the mission be complete.",
+  "You know what must be done. Step into the dark and see it through.",
+  "Doubt is the first step toward the Fallen. Cut it out at the root.",
+  "Let the Chapter's secrets stay buried; let your discipline stand in plain sight.",
+  "When the Lion's sons commit to a hunt, they do not turn back until it ends.",
+  "No excuse survives the Interrogator's gaze. Deliver the result.",
+  "Wear the hood, hold the silence, and strike when the hour is yours.",
+] as const;
+
 export const darkAngelsManifest: FactionSkinManifest = {
   id: "dark-angels",
   label: "Dark Angels",
+  gist: "The Rock Caliban pine, carved ashlar stonework, and Deathwing bone vellum.",
+  swatch: "#00401e",
+  flagship: false,
+  fullSkin: true,
   subFactionTitle: "Wing",
   subFactionDescription: "Choose a Dark Angels Wing to tune fortress stonework, bone vellum, and oath-seal accents.",
   defaultSubFaction: "greenwing",
@@ -303,6 +350,19 @@ export const darkAngelsManifest: FactionSkinManifest = {
     sealShape: "octagonal-oath",
     motionProfile: "vigilant",
   },
+  sealClass: "rounded-[2px]",
+  coats: {
+    home: "The Rock",
+    focus: "Watch",
+    boards: "Hexagram",
+    "writing-desk": "Chronicle",
+    library: "Librarius",
+    chat: "Cloister",
+    calendar: "Reckoning",
+  },
+  epigraphs: DARK_ANGELS_EPIGRAPHS,
+  Emblem: DarkAngelsSword,
+  Bookmark: DarkAngelsBookmark,
   Crest: DarkAngelsCrest,
   MastheadOrnament: DarkAngelsMastheadWing,
   Divider: DarkAngelsDivider,
