@@ -190,8 +190,8 @@ export function MediaWidget({
                   <div className="space-y-0.5">
                     <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
                       <div
-                        className="h-full bg-primary transition-all"
-                        style={{ width: `${mediaProgressPct}%` }}
+                        className="h-full w-full origin-left bg-primary transition-transform"
+                        style={{ transform: `scaleX(${Math.max(0, Math.min(100, mediaProgressPct)) / 100})` }}
                       />
                     </div>
                     <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground">

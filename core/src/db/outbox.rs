@@ -310,7 +310,7 @@ impl Store {
             .execute(
                 "UPDATE hermes_offline_outbox
                  SET status = ?1, last_error = ?2
-                 WHERE id = ?3",
+                 WHERE id = ?3 AND status IN ('queued', 'sending', 'failed')",
                 params![status, last_error, id],
             )
             .map_err(|err| err.to_string())?;

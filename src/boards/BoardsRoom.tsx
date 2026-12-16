@@ -2497,7 +2497,7 @@ export function BoardsRoom() {
                             key={column.id}
                             aria-label={`${column.name} (collapsed)`}
                             className={[
-                              "flex w-11 shrink-0 flex-col items-center gap-2 rounded-[var(--desk-radius)] border border-border bg-card/50 py-2.5 transition-all",
+                              "flex w-11 shrink-0 flex-col items-center gap-2 rounded-[var(--desk-radius)] border border-border bg-card/50 py-2.5 transition-opacity",
                               dropColumnId === column.id ? "ring-2 ring-primary/40" : "",
                               isDimmed ? "opacity-45 hover:opacity-85" : "",
                             ].join(" ")}
@@ -2570,7 +2570,7 @@ export function BoardsRoom() {
                           key={column.id}
                           aria-label={column.name}
                           className={[
-                            "relative flex w-[296px] shrink-0 flex-col rounded-[var(--desk-radius)] border border-border bg-card/70 p-2.5 transition-all",
+                            "relative flex w-[296px] shrink-0 flex-col rounded-[var(--desk-radius)] border border-border bg-card/70 p-2.5 transition-opacity",
                             isAll ? "max-h-full" : "",
                             hasFactionSkin(paint) ? "faction-framed" : "",
                             dropColumnId === column.id ? "ring-2 ring-primary/40" : "",

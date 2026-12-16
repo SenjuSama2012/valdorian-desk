@@ -180,7 +180,6 @@ div[data-slot="sidebar-group-label"] {
   overflow: hidden;
   border-right: 1px solid color-mix(in oklab, var(--line) 70%, transparent);
   background: color-mix(in oklab, var(--paper) 94%, var(--room));
-  transition: width 200ms ease-out, flex-basis 200ms ease-out;
 }
 
 .room-pane.is-collapsed {

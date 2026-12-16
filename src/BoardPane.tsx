@@ -827,7 +827,7 @@ export function BoardPane({
                         ) : null}
                         <div
                           className={[
-                            "group flex cursor-grab items-center justify-between gap-1 rounded-[calc(var(--desk-radius)*0.6)] px-2 py-1.5 transition-all active:cursor-grabbing",
+                            "group flex cursor-grab items-center justify-between gap-1 rounded-[calc(var(--desk-radius)*0.6)] px-2 py-1.5 transition-[background-color,color,transform,opacity] active:cursor-grabbing",
                             board.id === openId
                               ? "bg-accent font-medium text-accent-foreground"
                               : "text-foreground/85 hover:bg-accent/50",

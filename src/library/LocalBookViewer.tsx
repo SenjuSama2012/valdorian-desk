@@ -1049,7 +1049,7 @@ function EpubViewer({
         const ePub = mod.default;
         const container = hostRef.current;
         if (!container || cancelled) return;
-        container.innerHTML = "";
+        container.replaceChildren();
 
         const arrayBuf = new Uint8Array(bytes).buffer;
         const book = ePub(arrayBuf);

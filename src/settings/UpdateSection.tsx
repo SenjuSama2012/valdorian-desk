@@ -556,14 +556,15 @@ export function UpdateSection({ onUpdateInfoChange }: UpdateSectionProps = {}) {
                 </div>
                 <div className="h-2 w-full overflow-hidden rounded-full bg-muted">
                   <div
-                    className="h-full rounded-full bg-primary transition-all duration-150"
+                    className="h-full w-full origin-left rounded-full bg-primary transition-transform duration-150"
                     style={{
-                      width:
+                      transform: `scaleX(${
                         progress.stage === "installing"
-                          ? "100%"
+                          ? 1
                           : progress.stage === "downloading" && progress.total && progress.total > 0
-                            ? `${Math.min(100, Math.round((progress.downloaded / progress.total) * 100))}%`
-                            : "20%",
+                            ? Math.min(100, Math.round((progress.downloaded / progress.total) * 100)) / 100
+                            : 0.2
+                      })`,
                     }}
                   />
                 </div>
