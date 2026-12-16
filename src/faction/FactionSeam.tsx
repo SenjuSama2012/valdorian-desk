@@ -184,6 +184,9 @@ export function FactionSeal({
     case "wax-medallion":
       shapeClass = "rounded-full";
       break;
+    case "silent-brooch":
+      shapeClass = "rounded-full";
+      break;
     case "hex-engram":
       shapeClass = "rounded-none";
       break;
@@ -204,6 +207,21 @@ export function FactionSeal({
       break;
     case "blood-drop-chalice":
       shapeClass = "rounded-t-[4px] rounded-b-full";
+      break;
+    case "iron-hex-rivet":
+      shapeClass = "rounded-none";
+      break;
+    case "obsidian-shard":
+      shapeClass = "rounded-[1px]";
+      break;
+    case "brass-fang":
+      shapeClass = "rounded-[2px]";
+      break;
+    case "fractured-cog":
+      shapeClass = "rounded-none";
+      break;
+    case "prospero-sigil":
+      shapeClass = "rounded-[4px]";
       break;
   }
   return (
@@ -289,6 +307,44 @@ export function FactionBookmark({
         <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
           <path d="M3 1.5 H11 V14.8 L7 12.4 L3 14.8 Z" fill="var(--desk-cloth)" fillOpacity="0.9" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
           <path d="M7 3.8 C8.5 6.2 9 7.6 9 8.6 C9 9.7 8.1 10.6 7 10.6 C5.9 10.6 5 9.7 5 8.6 C5 7.6 5.5 6.2 7 3.8 Z" fill="var(--desk-cloth-ink)" />
+        </svg>
+      )}
+      {shape === "null-pennant" && (
+        <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+          <path d="M3 1.5 H11 V14.8 L7 12.2 L3 14.8 Z" fill="var(--desk-cloth)" fillOpacity="0.9" stroke="currentColor" strokeWidth="1.2" />
+          <circle cx="7" cy="6.6" r="2.2" stroke="var(--desk-cloth-ink)" strokeWidth="1.1" />
+          <path d="M5.2 8.4 L8.8 4.8" stroke="var(--desk-cloth-ink)" strokeWidth="1.1" />
+        </svg>
+      )}
+      {shape === "bionic-plate" && (
+        <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+          <path d="M2.5 1.5 H11.5 V12.5 L7 15 L2.5 12.5 Z" fill="var(--desk-cloth)" fillOpacity="0.9" stroke="currentColor" strokeWidth="1.2" />
+          <rect x="5" y="4.5" width="4" height="4" stroke="var(--desk-cloth-ink)" strokeWidth="1.1" />
+        </svg>
+      )}
+      {shape === "splinter-blade" && (
+        <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+          <path d="M7 1.2 L11.5 7 L7 15 L2.5 7 Z" fill="var(--desk-cloth)" fillOpacity="0.9" stroke="currentColor" strokeWidth="1.2" />
+          <path d="M7 4.2 L8.8 7.2 L7 10.8 L5.2 7.2 Z" fill="var(--desk-cloth-ink)" />
+        </svg>
+      )}
+      {shape === "chain-tassel" && (
+        <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+          <path d="M2.5 1.5 H11.5 V14.8 L9 12.6 L7 14.8 L5 12.6 L2.5 14.8 Z" fill="var(--desk-cloth)" fillOpacity="0.9" stroke="currentColor" strokeWidth="1.2" />
+          <path d="M4.5 6 L6.2 8 L7.8 6 L9.5 8" stroke="var(--desk-cloth-ink)" strokeWidth="1.2" />
+        </svg>
+      )}
+      {shape === "scrapcode-ribbon" && (
+        <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+          <path d="M3 1.5 H11 V14.5 L7 11.8 L3 14.5 Z" fill="var(--desk-cloth)" fillOpacity="0.9" stroke="currentColor" strokeWidth="1.2" />
+          <path d="M4.5 6.5 L6.5 4.5 L7.8 8.5 L9.5 6.5" stroke="var(--desk-cloth-ink)" strokeWidth="1.15" />
+        </svg>
+      )}
+      {shape === "scarab-cartouche" && (
+        <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+          <path d="M3 3.5 C3 2 4.8 1.5 7 1.5 C9.2 1.5 11 2 11 3.5 V14.5 L7 12.2 L3 14.5 Z" fill="var(--desk-cloth)" fillOpacity="0.9" stroke="currentColor" strokeWidth="1.2" />
+          <circle cx="7" cy="6.8" r="2" stroke="var(--desk-cloth-ink)" strokeWidth="1.1" />
+          <path d="M7 3.8 V9.8 M4.8 6.8 H9.2" stroke="var(--desk-cloth-ink)" strokeWidth="1" />
         </svg>
       )}
     </span>

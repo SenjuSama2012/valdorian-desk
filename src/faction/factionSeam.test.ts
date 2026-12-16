@@ -20,13 +20,19 @@ import {
 
 const FLAGSHIP_IDS = [
   "custodes",
+  "sisters-of-silence",
   "necrons",
   "sororitas",
   "dark-angels",
+  "iron-hands",
   "mechanicus",
   "black-templars",
   "aeldari",
+  "drukhari",
+  "world-eaters",
+  "dark-mechanicum",
   "blood-angels",
+  "thousand-sons",
 ] as const satisfies readonly FactionPaintId[];
 
 const ALL_COAT_SEATS = [
@@ -40,8 +46,8 @@ const ALL_COAT_SEATS = [
 ] as const satisfies readonly CoatSeat[];
 
 describe("FactionSkinManifest registry & dispatch", () => {
-  test("FACTION_SKIN_MANIFESTS registers all 8 flagship factions with complete metadata and 7 room icons", () => {
-    expect(FACTION_SKIN_MANIFESTS.size).toBe(8);
+  test("FACTION_SKIN_MANIFESTS registers all 14 flagship factions with complete metadata and 7 room icons", () => {
+    expect(FACTION_SKIN_MANIFESTS.size).toBe(14);
     for (const id of FLAGSHIP_IDS) {
       const manifest = getFactionManifest(id);
       expect(manifest).not.toBeNull();
@@ -68,13 +74,11 @@ describe("FactionSkinManifest registry & dispatch", () => {
     }
   });
 
-  test("Quiet paints and palette-only faction paints return null manifest and false for hasFactionSkin", () => {
+  test("Quiet paints return null manifest and false for hasFactionSkin; all 14 faction paints are full flagship skins", () => {
     for (const quiet of quietPaintIds) {
       expect(getFactionManifest(quiet)).toBeNull();
       expect(hasFactionSkin(quiet)).toBe(false);
     }
-    expect(getFactionManifest("iron-hands")).toBeNull();
-    expect(hasFactionSkin("iron-hands")).toBe(false);
     for (const faction of factionPaints) {
       const expected = FLAGSHIP_IDS.some((id) => id === faction.id);
       expect(hasFactionSkin(faction.id)).toBe(expected);
@@ -109,8 +113,26 @@ describe("FactionSkinManifest registry & dispatch", () => {
     expect(resolveSubFaction("blood-angels", "death-company")).toBe("death-company");
     expect(resolveSubFaction("blood-angels", "")).toBe("baal-host");
 
+    expect(resolveSubFaction("sisters-of-silence", "witchseekers")).toBe("witchseekers");
+    expect(resolveSubFaction("sisters-of-silence", "invalid")).toBe("vigilators");
+
+    expect(resolveSubFaction("iron-hands", "raukaan")).toBe("raukaan");
+    expect(resolveSubFaction("iron-hands", "invalid")).toBe("avernii");
+
+    expect(resolveSubFaction("drukhari", "obsidian-rose")).toBe("obsidian-rose");
+    expect(resolveSubFaction("drukhari", "")).toBe("black-heart");
+
+    expect(resolveSubFaction("world-eaters", "gladiator-cadre")).toBe("gladiator-cadre");
+    expect(resolveSubFaction("world-eaters", null)).toBe("berzerkers");
+
+    expect(resolveSubFaction("dark-mechanicum", "infernus")).toBe("infernus");
+    expect(resolveSubFaction("dark-mechanicum", "bad")).toBe("xana-ii");
+
+    expect(resolveSubFaction("thousand-sons", "duplicity")).toBe("duplicity");
+    expect(resolveSubFaction("thousand-sons", "")).toBe("time");
+
     expect(resolveSubFaction("neutral", "shadowkeepers")).toBeNull();
-    expect(resolveSubFaction("iron-hands", "szarekhan")).toBeNull();
+    expect(resolveSubFaction("nordic-frost", "time")).toBeNull();
   });
 });
 
@@ -213,12 +235,10 @@ describe("getDailyFactionEpigraph", () => {
     }
   });
 
-  test("returns null for Quiet paints and palette-only faction paints", () => {
+  test("returns null for Quiet paints", () => {
     for (const quiet of quietPaintIds) {
       expect(getDailyFactionEpigraph(quiet, "2026-12-12")).toBeNull();
     }
-    expect(getDailyFactionEpigraph("iron-hands", "2026-12-12")).toBeNull();
-    expect(getDailyFactionEpigraph("drukhari", "2026-12-12")).toBeNull();
   });
 });
 
@@ -242,13 +262,19 @@ describe("FactionSeam compatibility & seal classes", () => {
     expect(custodesSeal).toContain("var(--desk-cloth)");
 
     for (const id of [
+      "sisters-of-silence",
       "necrons",
       "sororitas",
       "dark-angels",
+      "iron-hands",
       "mechanicus",
       "black-templars",
       "aeldari",
+      "drukhari",
+      "world-eaters",
+      "dark-mechanicum",
       "blood-angels",
+      "thousand-sons",
     ] as const) {
       const seal = factionSealClassName(id);
       expect(seal.length).toBeGreaterThan(0);
@@ -260,7 +286,6 @@ describe("FactionSeam compatibility & seal classes", () => {
     for (const quiet of quietPaintIds) {
       expect(factionSealClassName(quiet)).toBe("");
     }
-    expect(factionSealClassName("iron-hands")).toBe("");
   });
 
   test("shieldHostOptions exposes all 4 Custodes hosts with complete metadata", () => {

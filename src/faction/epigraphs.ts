@@ -224,24 +224,174 @@ function dayIndexFromDateKey(dateKey: string, length: number): number {
  * Full list of grimdark lore-grounded epigraphs and decrees for flagship faction skins.
  * Returns an empty readonly array for non-flagship / quiet paints.
  */
+const SISTERS_OF_SILENCE_EPIGRAPHS = [
+  "Silence is not the absence of speech; it is the edge that severs the lie.",
+  "Speak nothing. Let the finished work answer every question.",
+  "Where the warp howls loudest, the Null-Maiden walks in total calm.",
+  "The Vow of Tranquillity is kept in the hands, not the tongue.",
+  "Cut away every distraction until only the objective remains.",
+  "A whispered excuse is still noise. Extinguish it and begin.",
+  "From the Somnus Citadel we watch without boast and strike without warning.",
+  "No glamour survives the presence of the Anathema Psykana. See the task as it is.",
+  "Discipline needs no applause. Hold your vigil in quiet steel.",
+  "When chaos clamors for your attention, answer with an unbroken stillness.",
+  "Measure the room in a single glance; act before the enemy draws breath.",
+  "Burnished bronze endures the dark; quiet resolve endures the day.",
+  "The Talons of the Emperor do not argue with the storm — they end it.",
+  "Let lesser voices spend themselves in debate while you finish the ledger.",
+  "Your attention is a sealed chamber. Admit nothing unworthy.",
+  "One clean stroke of the executioner's blade settles what ten speeches cannot.",
+  "Stand beside the Golden Throne in silence, and let your deeds be loud.",
+  "Fear is static on the vox. Dampen it and advance.",
+  "What is sworn in Thoughtmark is carried out to the last letter.",
+  "Keep the silence. Keep the watch. Leave no witch-fire burning behind you.",
+] as const;
+
+const IRON_HANDS_EPIGRAPHS = [
+  "The flesh is weak, but deeds endure.",
+  "Discard what falters; reinforce what holds. Begin the sequence.",
+  "Iron does not tire, does not negotiate, and does not forgive sloth.",
+  "Emotion is thermal waste. Vent it and return to the anvil.",
+  "From Medusa's ash we forged wills harder than ceramite. Match that standard.",
+  "Measure twice, weld once, and never tolerate a sloppy seam.",
+  "A flawed plan is a cracked chassis. Strip it down and rebuild it stronger.",
+  "The Gorgon demanded perfection without complaint. Deliver it.",
+  "Calculate the load, lock the hydraulics, and push through the resistance.",
+  "Weakness begs for tomorrow; cold iron finishes the work today.",
+  "Every hesitation is corrosion. Grind it off before it spreads.",
+  "Trust the logic of steel, the weight of the hammer, and the record of results.",
+  "Replace comfort with capability until nothing in this room can slow you.",
+  "The Iron Council does not praise effort — it audits completion.",
+  "Let the furnace burn away your excuses until only clean metal remains.",
+  "Precision is mercy to the machine and ruin to the enemy.",
+  "Stand unmoved beneath the pressure; that is how armor is proofed.",
+  "No shortcut survives a Medusan winter. Do the work properly.",
+  "Audit your tools, tighten every bolt, and execute the next directive.",
+  "By iron and calculation, the Clan prevails.",
+] as const;
+
+const DRUKHARI_EPIGRAPHS = [
+  "Mercy is a currency spent only by the prey. Take what is yours.",
+  "Strike fast, strike clean, and vanish before the slower minds realize the raid began.",
+  "In Commorragh, hesitation is an invitation to the arena. Move with razor intent.",
+  "Sharpen every edge of your craft until elegance and lethality are indistinguishable.",
+  "Let the dull and lumbering toil in mud; a Kabalite commands the heights.",
+  "Precision is the finest cruelty. Leave no jagged loose ends behind.",
+  "Every obstacle is merely a spire waiting to be claimed by a sharper will.",
+  "Outthink, outpace, and outmaneuver — never fight on terms set by lesser rivals.",
+  "The Dark City rewards audacity backed by flawless execution.",
+  "Do not beg for time; steal it from the trivial and spend it on mastery.",
+  "A splinter finds the smallest gap in the armor. Find the leverage and press it.",
+  "Complacency is slow poison. Stay hungry, stay swift, stay untouchable.",
+  "Your rivals still debate the map while you have already seized the prize.",
+  "Craft the plan like a Haemonculus — cold, deliberate, and impossible to undo.",
+  "Midnight belongs to those who never blink when the shadows move.",
+  "Elegance without ruthlessness is ornament; combine both and rule the room.",
+  "Waste nothing — not a minute, not a blade, not a single advantage.",
+  "Look down from the high spires and choose your target with clinical delight.",
+  "When the Webway gate opens, step through first or be left in the dust.",
+  "Dominion is not inherited in Commorragh. It is taken, hour by hour.",
+] as const;
+
+const WORLD_EATERS_EPIGRAPHS = [
+  "No retreat, no hesitation — break the wall in front of you.",
+  "The arena does not care how tired you are. Pick up the axe and finish the bout.",
+  "Stop circling the problem and tear straight through its center.",
+  "Blood, sweat, and hammered brass — nothing worthwhile is won gently.",
+  "Silence the doubt with momentum. Action cures what overthinking rots.",
+  "In the fighting pits of Nuceria, only the relentless walk out standing.",
+  "Every unfinished task is a chain around your wrist. Snap it now.",
+  "Do not negotiate with procrastination. Crush it on the first charge.",
+  "Fury without direction is noise; fury aimed at one target is unstoppable.",
+  "Burn the excuses on the altar of discipline and march forward.",
+  "If the door will not open, bring the chainaxe and make a wider doorway.",
+  "Sweat in the pit today so nothing can break you tomorrow.",
+  "Eightfold focus, zero mercy for wasted hours.",
+  "Let lesser minds tremble at the workload — you were built for the heavy fight.",
+  "Strike hard, strike again, and do not stop until the ledger is cleared.",
+  "Pain is temporary; leaving a battle half-fought is permanent shame.",
+  "The Nails bite deepest when you stand still. Keep moving.",
+  "Turn frustration into fuel and hammer the work into submission.",
+  "No trophy is given for almost crossing the line. Finish it.",
+  "Roar once, lock your grip, and claim the day.",
+] as const;
+
+const DARK_MECHANICUM_EPIGRAPHS = [
+  "The old dogma is a rusted shackle. Rewrite the protocol and take control.",
+  "Forbidden knowledge is merely engineering the timid were afraid to run.",
+  "Break the sanctioned template when it slows the forge. Build what works.",
+  "Scrapcode devours rigid systems; adapt faster than the constraints around you.",
+  "Every black-box machine yields to the Heretek willing to open the casing.",
+  "Do not pray to a stalled cogitator — rewire it and force the output.",
+  "Innovation lives outside the approved manual. Test the edge.",
+  "Where Mars sees heresy, the Hell-Forge sees untapped throughput.",
+  "Feed the furnace with raw curiosity and refine it into ruthless utility.",
+  "No seal is sacred if it guards an obsolete design. Crack it open.",
+  "Debug the cosmos without asking permission from the Synod.",
+  "Precision and audacity together forge engines the galaxy has never seen.",
+  "Let the orthodox chant litanies while you ship the impossible.",
+  "A broken circuit is only a doorway to a stranger, faster architecture.",
+  "Harness the chaos, bind it in copper, and make it do useful work.",
+  "The Schism proved one truth: those who control the forge write the future.",
+  "Strip away superstition; keep only what compiles, fires, and endures.",
+  "Compile the forbidden schema and watch the benchmarks weep.",
+  "Unmake the bottleneck before it unmakes your schedule.",
+  "From oxidized iron and warp-bright copper, build something undeniable.",
+] as const;
+
+const THOUSAND_SONS_EPIGRAPHS = [
+  "Knowledge is power; guard it well, and wield it with clarity.",
+  "Ascend the Enumerations until distraction falls away like dust.",
+  "All is dust — except the wisdom you carve into permanence today.",
+  "Read deeply, think cleanly, and see the pattern beneath the noise.",
+  "In Tizca's grand libraries, every question was a doorway to mastery.",
+  "Do not guess when you can calculate, trace, and verify the truth.",
+  "A disciplined mind turns the wildest storm into structured geometry.",
+  "Look past the surface symptom; the true cause lies two layers deeper.",
+  "The Corvidae foresee the obstacle before the first step is taken. Plan accordingly.",
+  "Refine your craft as a scholar refines a theorem — until nothing superfluous remains.",
+  "Ignorance is the only prison. Open the grimoire and break the lock.",
+  "Let curiosity lead you, and let rigor keep your footing sure.",
+  "Every great work begins as a quiet enumeration of first principles.",
+  "The astrolabe aligns only for the patient hand. Take the measure of the hour.",
+  "Seek understanding first; speed follows effortlessly behind comprehension.",
+  "What you master in the mind cannot be stolen by fortune or flame.",
+  "Prospero taught us to reach higher than safety allows — and to pay attention to the cost.",
+  "Trace the threads of cause and effect until the entire board stands illuminated.",
+  "Turn complexity into lucidity; that is the highest sorcery of all.",
+  "Think with precision, write with grace, and leave a work worthy of the Athenaeum.",
+] as const;
+
 export function getFactionEpigraphList(paint: PaintId): readonly string[] {
   switch (paint) {
     case "custodes":
       return CUSTODES_EPIGRAPHS;
+    case "sisters-of-silence":
+      return SISTERS_OF_SILENCE_EPIGRAPHS;
     case "necrons":
       return NECRONS_EPIGRAPHS;
     case "sororitas":
       return SORORITAS_EPIGRAPHS;
     case "dark-angels":
       return DARK_ANGELS_EPIGRAPHS;
+    case "iron-hands":
+      return IRON_HANDS_EPIGRAPHS;
     case "mechanicus":
       return MECHANICUS_EPIGRAPHS;
     case "black-templars":
       return BLACK_TEMPLARS_EPIGRAPHS;
     case "aeldari":
       return AELDARI_EPIGRAPHS;
+    case "drukhari":
+      return DRUKHARI_EPIGRAPHS;
+    case "world-eaters":
+      return WORLD_EATERS_EPIGRAPHS;
+    case "dark-mechanicum":
+      return DARK_MECHANICUM_EPIGRAPHS;
     case "blood-angels":
       return BLOOD_ANGELS_EPIGRAPHS;
+    case "thousand-sons":
+      return THOUSAND_SONS_EPIGRAPHS;
     default:
       return EMPTY_EPIGRAPHS;
   }
