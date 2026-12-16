@@ -17,11 +17,11 @@ import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { ConversationThread, type DraftRequest } from "./conclave/ConversationThread";
 import type { TranscriptItem } from "./conclave/conversationModel";
 import { contextLine, useDeskScope, useStoreRefresh } from "./conclave/deskScope";
+import { useHomelabHealth } from "./conclave/homelabHealth";
 import {
   defaultCardTitleFromReply,
   inferAgentCapabilities,
   inferHostLabel,
-  readHomelabHosts,
 } from "./conclave/homelabModel";
 import { newSessionId, scopeForPath } from "./conclave/scope";
 import { ModelSwitcher } from "./conclave/ModelSwitcher";
@@ -81,7 +81,7 @@ export function AgentDrawer({
   const { activeTurns, focusTarget } = useTurnAlerts();
   const { drawerTarget, followRoom, setDrawerTarget, setFollowRoom } = useTurnNavigation();
 
-  const [hosts] = useState(() => readHomelabHosts(localStorage));
+  const { hosts } = useHomelabHealth();
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [agentId, setAgentId] = useState<number | null>(() => drawerTarget?.agentId ?? null);
   const [syncedDrawerThreadId, setSyncedDrawerThreadId] = useState<number | null>(

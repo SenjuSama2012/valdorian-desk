@@ -159,9 +159,55 @@ export function DrukhariWatermark({
   );
 }
 
+/** Drukhari — Kabal Blade */
+export function DrukhariBlade({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 2 L16 12 L12 22 L8 12 Z" />
+      <path d="M5 10 L12 13 L19 10" />
+    </svg>
+  );
+}
+
+export function DrukhariBookmark() {
+  return (
+    <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+      <path d="M7 1.2 L11.5 7 L7 15 L2.5 7 Z" fill="var(--desk-cloth)" fillOpacity="0.9" stroke="currentColor" strokeWidth="1.2" />
+      <path d="M7 4.2 L8.8 7.2 L7 10.8 L5.2 7.2 Z" fill="var(--desk-cloth-ink)" />
+    </svg>
+  );
+}
+
+const DRUKHARI_EPIGRAPHS = [
+  "Mercy is a currency spent only by the prey. Take what is yours.",
+  "Strike fast, strike clean, and vanish before the slower minds realize the raid began.",
+  "In Commorragh, hesitation is an invitation to the arena. Move with razor intent.",
+  "Sharpen every edge of your craft until elegance and lethality are indistinguishable.",
+  "Let the dull and lumbering toil in mud; a Kabalite commands the heights.",
+  "Precision is the finest cruelty. Leave no jagged loose ends behind.",
+  "Every obstacle is merely a spire waiting to be claimed by a sharper will.",
+  "Outthink, outpace, and outmaneuver — never fight on terms set by lesser rivals.",
+  "The Dark City rewards audacity backed by flawless execution.",
+  "Do not beg for time; steal it from the trivial and spend it on mastery.",
+  "A splinter finds the smallest gap in the armor. Find the leverage and press it.",
+  "Complacency is slow poison. Stay hungry, stay swift, stay untouchable.",
+  "Your rivals still debate the map while you have already seized the prize.",
+  "Craft the plan like a Haemonculus — cold, deliberate, and impossible to undo.",
+  "Midnight belongs to those who never blink when the shadows move.",
+  "Elegance without ruthlessness is ornament; combine both and rule the room.",
+  "Waste nothing — not a minute, not a blade, not a single advantage.",
+  "Look down from the high spires and choose your target with clinical delight.",
+  "When the Webway gate opens, step through first or be left in the dust.",
+  "Dominion is not inherited in Commorragh. It is taken, hour by hour.",
+] as const;
+
 export const drukhariManifest: FactionSkinManifest = {
   id: "drukhari",
   label: "Drukhari",
+  gist: "Commorragh obsidian spires, Kabal amethyst, and razor venom jade.",
+  swatch: "#10b981",
+  flagship: false,
+  fullSkin: true,
   subFactionTitle: "Commorrite Kabal",
   subFactionDescription: "Choose a Dark City Kabal to tune obsidian spires, venom jade, and amethyst rift accents.",
   defaultSubFaction: "black-heart",
@@ -197,6 +243,19 @@ export const drukhariManifest: FactionSkinManifest = {
     sealShape: "obsidian-shard",
     motionProfile: "razor-dart",
   },
+  sealClass: "rounded-[1px]",
+  coats: {
+    home: "Kabal",
+    focus: "Raid",
+    boards: "Arena",
+    "writing-desk": "Haemonculus",
+    library: "Ossuary",
+    chat: "Splinter",
+    calendar: "Midnight",
+  },
+  epigraphs: DRUKHARI_EPIGRAPHS,
+  Emblem: DrukhariBlade,
+  Bookmark: DrukhariBookmark,
   Crest: DrukhariCrest,
   MastheadOrnament: DrukhariMastheadOrnament,
   Divider: DrukhariDivider,

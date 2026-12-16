@@ -43,104 +43,349 @@ impl SyncOp {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+#[repr(usize)]
 pub enum EntityType {
-    BoardGroup,
-    BoardTemplate,
-    BoardAssignee,
-    Board,
-    BoardColumn,
-    BoardCard,
-    BoardCardEvent,
-    CardDiabloLine,
-    CalendarEvent,
-    FocusSitting,
-    FocusLine,
-    Draft,
-    Book,
-    Note,
-    Highlight,
-    MasteryItem,
+    BoardGroup = 0,
+    BoardTemplate = 1,
+    BoardAssignee = 2,
+    FocusLine = 3,
+    Draft = 4,
+    Book = 5,
+    CalendarEvent = 6,
+    MasteryItem = 7,
+    Board = 8,
+    Note = 9,
+    BoardColumn = 10,
+    Highlight = 11,
+    BoardCard = 12,
+    BoardCardEvent = 13,
+    CardDiabloLine = 14,
+    FocusSitting = 15,
+}
+
+/// How `backfill_sync_ids` scans and assigns deterministic or UUID `sync_id`s for an entity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BackfillKind {
+    /// Standard UUID backfill using a static `SELECT id, sync_id FROM ...` query.
+    Standard { select_sql: &'static str },
+    /// Seeded `General` group (`seed:board-group:general`) plus UUIDs for user groups.
+    SeedBoardGroup,
+    /// Seeded default `Board` (`seed:board:default`) plus UUIDs for user boards.
+    SeedBoard,
+    /// Seeded default columns (`Today`, `Week`, `Routines`) plus UUIDs for user columns.
+    SeedBoardColumn,
+    /// Singleton `id = 1` row stamped with `CANONICAL_FOCUS_SITTING_SYNC_ID`.
+    SingletonFocusSitting,
+}
+
+/// How remote `SyncOp::Tombstone` deltas are applied to an entity.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TombstoneMode {
+    /// Standard LWW soft-delete: ignore if `hlc <= local.sync_hlc`, else set `deleted_at` and `sync_hlc`.
+    LwwSoftDelete,
+    /// Append-only or singleton entities that ignore remote tombstones.
+    Ignore,
+    /// Soft-delete directly by `sync_id` without an HLC lookup.
+    DirectSoftDelete,
+}
+
+/// Canonical per-entity sync metadata. Single source of truth for wire names, SQLite tables,
+/// topological dependency tiers, static metadata SQL, backfill strategy, and tombstone behavior.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EntitySyncDescriptor {
+    pub entity_type: EntityType,
+    pub as_str: &'static str,
+    pub table: &'static str,
+    pub topo_tier: u8,
+    pub select_sync_meta_sql: &'static str,
+    pub stamp_sync_meta_sql: &'static str,
+    pub soft_delete_sync_meta_sql: &'static str,
+    pub select_by_sync_id_sql: &'static str,
+    pub tombstone_by_id_sql: &'static str,
+    pub tombstone_by_sync_id_sql: &'static str,
+    pub backfill_stamp_sql: &'static str,
+    pub backfill: BackfillKind,
+    pub tombstone_mode: TombstoneMode,
+}
+
+macro_rules! entity_descriptor {
+    (
+        $variant:ident,
+        $as_str:literal,
+        $table:literal,
+        $topo_tier:literal,
+        $backfill:expr,
+        $tombstone_mode:expr
+    ) => {
+        EntitySyncDescriptor {
+            entity_type: EntityType::$variant,
+            as_str: $as_str,
+            table: $table,
+            topo_tier: $topo_tier,
+            select_sync_meta_sql: concat!(
+                "SELECT sync_id, sync_hlc FROM ",
+                $table,
+                " WHERE id = ?1"
+            ),
+            stamp_sync_meta_sql: concat!(
+                "UPDATE ",
+                $table,
+                " SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
+            ),
+            soft_delete_sync_meta_sql: concat!(
+                "UPDATE ",
+                $table,
+                " SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
+            ),
+            select_by_sync_id_sql: concat!(
+                "SELECT id, sync_hlc FROM ",
+                $table,
+                " WHERE sync_id = ?1"
+            ),
+            tombstone_by_id_sql: concat!(
+                "UPDATE ",
+                $table,
+                " SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE id = ?2"
+            ),
+            tombstone_by_sync_id_sql: concat!(
+                "UPDATE ",
+                $table,
+                " SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE sync_id = ?2"
+            ),
+            backfill_stamp_sql: concat!(
+                "UPDATE ",
+                $table,
+                " SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
+            ),
+            backfill: $backfill,
+            tombstone_mode: $tombstone_mode,
+        }
+    };
+}
+
+/// All 16 synced entities in topological parent-first order.
+pub const ENTITY_DESCRIPTORS: [EntitySyncDescriptor; 16] = [
+    entity_descriptor!(
+        BoardGroup,
+        "board_group",
+        "board_groups",
+        1,
+        BackfillKind::SeedBoardGroup,
+        TombstoneMode::LwwSoftDelete
+    ),
+    entity_descriptor!(
+        BoardTemplate,
+        "board_template",
+        "board_templates",
+        1,
+        BackfillKind::Standard {
+            select_sql: "SELECT id, sync_id FROM board_templates WHERE deleted_at IS NULL ORDER BY id ASC",
+        },
+        TombstoneMode::LwwSoftDelete
+    ),
+    entity_descriptor!(
+        BoardAssignee,
+        "board_assignee",
+        "board_assignees",
+        1,
+        BackfillKind::Standard {
+            select_sql: "SELECT id, sync_id FROM board_assignees WHERE deleted_at IS NULL ORDER BY id ASC",
+        },
+        TombstoneMode::LwwSoftDelete
+    ),
+    entity_descriptor!(
+        FocusLine,
+        "focus_line",
+        "focus_lines",
+        1,
+        BackfillKind::Standard {
+            select_sql: "SELECT id, sync_id FROM focus_lines WHERE deleted_at IS NULL ORDER BY id ASC",
+        },
+        TombstoneMode::LwwSoftDelete
+    ),
+    entity_descriptor!(
+        Draft,
+        "draft",
+        "drafts",
+        1,
+        BackfillKind::Standard {
+            select_sql: "SELECT id, sync_id FROM drafts WHERE deleted_at IS NULL ORDER BY id ASC",
+        },
+        TombstoneMode::LwwSoftDelete
+    ),
+    entity_descriptor!(
+        Book,
+        "book",
+        "books",
+        1,
+        BackfillKind::Standard {
+            select_sql: "SELECT id, sync_id FROM books WHERE deleted_at IS NULL ORDER BY id ASC",
+        },
+        TombstoneMode::LwwSoftDelete
+    ),
+    entity_descriptor!(
+        CalendarEvent,
+        "calendar_event",
+        "calendar_events",
+        1,
+        BackfillKind::Standard {
+            select_sql: "SELECT id, sync_id FROM calendar_events WHERE deleted_at IS NULL ORDER BY id ASC",
+        },
+        TombstoneMode::LwwSoftDelete
+    ),
+    entity_descriptor!(
+        MasteryItem,
+        "mastery_item",
+        "mastery_items",
+        1,
+        BackfillKind::Standard {
+            select_sql: "SELECT id, sync_id FROM mastery_items WHERE deleted_at IS NULL ORDER BY id ASC",
+        },
+        TombstoneMode::LwwSoftDelete
+    ),
+    entity_descriptor!(
+        Board,
+        "board",
+        "boards",
+        2,
+        BackfillKind::SeedBoard,
+        TombstoneMode::LwwSoftDelete
+    ),
+    entity_descriptor!(
+        Note,
+        "note",
+        "notes",
+        2,
+        BackfillKind::Standard {
+            select_sql: "SELECT n.id, n.sync_id
+                         FROM notes n
+                         JOIN books b ON b.id = n.book_id
+                         WHERE n.deleted_at IS NULL AND b.deleted_at IS NULL
+                         ORDER BY n.id ASC",
+        },
+        TombstoneMode::LwwSoftDelete
+    ),
+    entity_descriptor!(
+        BoardColumn,
+        "board_column",
+        "board_columns",
+        3,
+        BackfillKind::SeedBoardColumn,
+        TombstoneMode::LwwSoftDelete
+    ),
+    entity_descriptor!(
+        Highlight,
+        "highlight",
+        "highlights",
+        3,
+        BackfillKind::Standard {
+            select_sql: "SELECT h.id, h.sync_id
+                         FROM highlights h
+                         JOIN books b ON b.id = h.book_id
+                         WHERE h.deleted_at IS NULL AND b.deleted_at IS NULL
+                         ORDER BY h.id ASC",
+        },
+        TombstoneMode::LwwSoftDelete
+    ),
+    entity_descriptor!(
+        BoardCard,
+        "board_card",
+        "board_cards",
+        4,
+        BackfillKind::Standard {
+            select_sql: "SELECT k.id, k.sync_id
+                         FROM board_cards k
+                         JOIN boards b ON b.id = k.board_id
+                         JOIN board_columns c ON c.id = k.column_id
+                         WHERE k.deleted_at IS NULL AND b.deleted_at IS NULL AND c.deleted_at IS NULL
+                         ORDER BY k.id ASC",
+        },
+        TombstoneMode::LwwSoftDelete
+    ),
+    entity_descriptor!(
+        BoardCardEvent,
+        "board_card_event",
+        "board_card_events",
+        5,
+        BackfillKind::Standard {
+            select_sql: "SELECT e.id, e.sync_id
+                         FROM board_card_events e
+                         JOIN board_cards k ON k.id = e.card_id
+                         JOIN boards b ON b.id = k.board_id
+                         WHERE e.deleted_at IS NULL AND k.deleted_at IS NULL AND b.deleted_at IS NULL
+                         ORDER BY e.id ASC",
+        },
+        TombstoneMode::Ignore
+    ),
+    entity_descriptor!(
+        CardDiabloLine,
+        "card_diablo_line",
+        "card_diablo_lines",
+        5,
+        BackfillKind::Standard {
+            select_sql: "SELECT l.id, l.sync_id
+                         FROM card_diablo_lines l
+                         JOIN board_cards k ON k.id = l.card_id
+                         JOIN boards b ON b.id = k.board_id
+                         WHERE l.deleted_at IS NULL AND k.deleted_at IS NULL AND b.deleted_at IS NULL
+                         ORDER BY l.id ASC",
+        },
+        TombstoneMode::DirectSoftDelete
+    ),
+    entity_descriptor!(
+        FocusSitting,
+        "focus_sitting",
+        "focus_sittings",
+        5,
+        BackfillKind::SingletonFocusSitting,
+        TombstoneMode::Ignore
+    ),
+];
+
+const _: () = {
+    let mut i = 0;
+    while i < ENTITY_DESCRIPTORS.len() {
+        assert!(ENTITY_DESCRIPTORS[i].entity_type as usize == i);
+        i += 1;
+    }
+};
+
+const fn all_entity_types() -> [EntityType; ENTITY_DESCRIPTORS.len()] {
+    let mut out = [EntityType::BoardGroup; ENTITY_DESCRIPTORS.len()];
+    let mut i = 0;
+    while i < ENTITY_DESCRIPTORS.len() {
+        out[i] = ENTITY_DESCRIPTORS[i].entity_type;
+        i += 1;
+    }
+    out
 }
 
 impl EntityType {
     /// All 16 synced entities in topological parent-first order.
-    pub const ALL: [EntityType; 16] = [
-        Self::BoardGroup,
-        Self::BoardTemplate,
-        Self::BoardAssignee,
-        Self::FocusLine,
-        Self::Draft,
-        Self::Book,
-        Self::CalendarEvent,
-        Self::MasteryItem,
-        Self::Board,
-        Self::Note,
-        Self::BoardColumn,
-        Self::Highlight,
-        Self::BoardCard,
-        Self::BoardCardEvent,
-        Self::CardDiabloLine,
-        Self::FocusSitting,
-    ];
+    pub const ALL: [EntityType; ENTITY_DESCRIPTORS.len()] = all_entity_types();
 
-    pub fn as_str(self) -> &'static str {
-        match self {
-            Self::BoardGroup => "board_group",
-            Self::BoardTemplate => "board_template",
-            Self::BoardAssignee => "board_assignee",
-            Self::Board => "board",
-            Self::BoardColumn => "board_column",
-            Self::BoardCard => "board_card",
-            Self::BoardCardEvent => "board_card_event",
-            Self::CardDiabloLine => "card_diablo_line",
-            Self::CalendarEvent => "calendar_event",
-            Self::FocusSitting => "focus_sitting",
-            Self::FocusLine => "focus_line",
-            Self::Draft => "draft",
-            Self::Book => "book",
-            Self::Note => "note",
-            Self::Highlight => "highlight",
-            Self::MasteryItem => "mastery_item",
-        }
+    pub const fn descriptor(self) -> &'static EntitySyncDescriptor {
+        &ENTITY_DESCRIPTORS[self as usize]
+    }
+
+    pub const fn as_str(self) -> &'static str {
+        self.descriptor().as_str
+    }
+
+    pub const fn table_name(self) -> &'static str {
+        self.descriptor().table
     }
 
     pub fn from_str(raw: &str) -> Result<Self, String> {
-        match raw {
-            "board_group" => Ok(Self::BoardGroup),
-            "board_template" => Ok(Self::BoardTemplate),
-            "board_assignee" => Ok(Self::BoardAssignee),
-            "board" => Ok(Self::Board),
-            "board_column" => Ok(Self::BoardColumn),
-            "board_card" => Ok(Self::BoardCard),
-            "board_card_event" => Ok(Self::BoardCardEvent),
-            "card_diablo_line" => Ok(Self::CardDiabloLine),
-            "calendar_event" => Ok(Self::CalendarEvent),
-            "focus_sitting" => Ok(Self::FocusSitting),
-            "focus_line" => Ok(Self::FocusLine),
-            "draft" => Ok(Self::Draft),
-            "book" => Ok(Self::Book),
-            "note" => Ok(Self::Note),
-            "highlight" => Ok(Self::Highlight),
-            "mastery_item" => Ok(Self::MasteryItem),
-            _ => Err("Unknown sync entity_type".to_string()),
-        }
+        ENTITY_DESCRIPTORS
+            .iter()
+            .find(|desc| desc.as_str == raw)
+            .map(|desc| desc.entity_type)
+            .ok_or_else(|| "Unknown sync entity_type".to_string())
     }
 
-    pub fn topo_tier(self) -> i64 {
-        match self {
-            Self::BoardGroup
-            | Self::BoardTemplate
-            | Self::BoardAssignee
-            | Self::FocusLine
-            | Self::Draft
-            | Self::Book
-            | Self::CalendarEvent
-            | Self::MasteryItem => 1,
-            Self::Board | Self::Note => 2,
-            Self::BoardColumn | Self::Highlight => 3,
-            Self::BoardCard => 4,
-            Self::BoardCardEvent | Self::CardDiabloLine | Self::FocusSitting => 5,
-        }
+    pub const fn topo_tier(self) -> i64 {
+        self.descriptor().topo_tier as i64
     }
 }
 
@@ -1709,31 +1954,13 @@ pub fn select_sync_meta(
     entity_type: EntityType,
     row_id: i64,
 ) -> Result<Option<(Option<String>, Option<String>)>, String> {
-    let sql = match entity_type {
-        EntityType::BoardGroup => "SELECT sync_id, sync_hlc FROM board_groups WHERE id = ?1",
-        EntityType::BoardTemplate => "SELECT sync_id, sync_hlc FROM board_templates WHERE id = ?1",
-        EntityType::BoardAssignee => "SELECT sync_id, sync_hlc FROM board_assignees WHERE id = ?1",
-        EntityType::Board => "SELECT sync_id, sync_hlc FROM boards WHERE id = ?1",
-        EntityType::BoardColumn => "SELECT sync_id, sync_hlc FROM board_columns WHERE id = ?1",
-        EntityType::BoardCard => "SELECT sync_id, sync_hlc FROM board_cards WHERE id = ?1",
-        EntityType::BoardCardEvent => {
-            "SELECT sync_id, sync_hlc FROM board_card_events WHERE id = ?1"
-        }
-        EntityType::CardDiabloLine => {
-            "SELECT sync_id, sync_hlc FROM card_diablo_lines WHERE id = ?1"
-        }
-        EntityType::CalendarEvent => "SELECT sync_id, sync_hlc FROM calendar_events WHERE id = ?1",
-        EntityType::FocusSitting => "SELECT sync_id, sync_hlc FROM focus_sittings WHERE id = ?1",
-        EntityType::FocusLine => "SELECT sync_id, sync_hlc FROM focus_lines WHERE id = ?1",
-        EntityType::Draft => "SELECT sync_id, sync_hlc FROM drafts WHERE id = ?1",
-        EntityType::Book => "SELECT sync_id, sync_hlc FROM books WHERE id = ?1",
-        EntityType::Note => "SELECT sync_id, sync_hlc FROM notes WHERE id = ?1",
-        EntityType::Highlight => "SELECT sync_id, sync_hlc FROM highlights WHERE id = ?1",
-        EntityType::MasteryItem => "SELECT sync_id, sync_hlc FROM mastery_items WHERE id = ?1",
-    };
-    conn.query_row(sql, params![row_id], |r| Ok((r.get(0)?, r.get(1)?)))
-        .optional()
-        .map_err(|_| "Sync metadata lookup failed".to_string())
+    conn.query_row(
+        entity_type.descriptor().select_sync_meta_sql,
+        params![row_id],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .optional()
+    .map_err(|_| "Sync metadata lookup failed".to_string())
 }
 
 /// Static compile-time SQL update for `(sync_id, sync_hlc)` by `EntityType`.
@@ -1744,50 +1971,11 @@ pub fn stamp_sync_meta(
     sync_id: &str,
     hlc: &str,
 ) -> Result<(), String> {
-    let sql = match entity_type {
-        EntityType::BoardGroup => {
-            "UPDATE board_groups SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
-        }
-        EntityType::BoardTemplate => {
-            "UPDATE board_templates SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
-        }
-        EntityType::BoardAssignee => {
-            "UPDATE board_assignees SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
-        }
-        EntityType::Board => "UPDATE boards SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3",
-        EntityType::BoardColumn => {
-            "UPDATE board_columns SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
-        }
-        EntityType::BoardCard => {
-            "UPDATE board_cards SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
-        }
-        EntityType::BoardCardEvent => {
-            "UPDATE board_card_events SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
-        }
-        EntityType::CardDiabloLine => {
-            "UPDATE card_diablo_lines SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
-        }
-        EntityType::CalendarEvent => {
-            "UPDATE calendar_events SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
-        }
-        EntityType::FocusSitting => {
-            "UPDATE focus_sittings SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
-        }
-        EntityType::FocusLine => {
-            "UPDATE focus_lines SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
-        }
-        EntityType::Draft => "UPDATE drafts SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3",
-        EntityType::Book => "UPDATE books SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3",
-        EntityType::Note => "UPDATE notes SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3",
-        EntityType::Highlight => {
-            "UPDATE highlights SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
-        }
-        EntityType::MasteryItem => {
-            "UPDATE mastery_items SET sync_id = ?1, sync_hlc = ?2 WHERE id = ?3"
-        }
-    };
-    conn.execute(sql, params![sync_id, hlc, row_id])
-        .map_err(|_| "Sync metadata stamp failed".to_string())?;
+    conn.execute(
+        entity_type.descriptor().stamp_sync_meta_sql,
+        params![sync_id, hlc, row_id],
+    )
+    .map_err(|_| "Sync metadata stamp failed".to_string())?;
     Ok(())
 }
 
@@ -1799,57 +1987,97 @@ pub fn soft_delete_sync_meta(
     sync_id: &str,
     hlc: &str,
 ) -> Result<(), String> {
-    let sql = match entity_type {
-        EntityType::BoardGroup => {
-            "UPDATE board_groups SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
-        }
-        EntityType::BoardTemplate => {
-            "UPDATE board_templates SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
-        }
-        EntityType::BoardAssignee => {
-            "UPDATE board_assignees SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
-        }
-        EntityType::Board => {
-            "UPDATE boards SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
-        }
-        EntityType::BoardColumn => {
-            "UPDATE board_columns SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
-        }
-        EntityType::BoardCard => {
-            "UPDATE board_cards SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
-        }
-        EntityType::BoardCardEvent => {
-            "UPDATE board_card_events SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
-        }
-        EntityType::CardDiabloLine => {
-            "UPDATE card_diablo_lines SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
-        }
-        EntityType::CalendarEvent => {
-            "UPDATE calendar_events SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
-        }
-        EntityType::FocusSitting => {
-            "UPDATE focus_sittings SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
-        }
-        EntityType::FocusLine => {
-            "UPDATE focus_lines SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
-        }
-        EntityType::Draft => {
-            "UPDATE drafts SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
-        }
-        EntityType::Book => {
-            "UPDATE books SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
-        }
-        EntityType::Note => {
-            "UPDATE notes SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
-        }
-        EntityType::Highlight => {
-            "UPDATE highlights SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
-        }
-        EntityType::MasteryItem => {
-            "UPDATE mastery_items SET sync_id = ?1, sync_hlc = ?2, deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') WHERE id = ?3"
-        }
-    };
-    conn.execute(sql, params![sync_id, hlc, row_id])
-        .map_err(|_| "Failed to soft-delete synced row".to_string())?;
+    conn.execute(
+        entity_type.descriptor().soft_delete_sync_meta_sql,
+        params![sync_id, hlc, row_id],
+    )
+    .map_err(|_| "Failed to soft-delete synced row".to_string())?;
     Ok(())
+}
+
+#[cfg(test)]
+mod descriptor_tests {
+    use std::collections::HashSet;
+
+    use super::*;
+
+    #[test]
+    fn entity_descriptors_are_complete_unique_and_topologically_ordered() {
+        assert_eq!(ENTITY_DESCRIPTORS.len(), 16);
+        assert_eq!(EntityType::ALL.len(), ENTITY_DESCRIPTORS.len());
+
+        let mut seen_types = HashSet::new();
+        let mut seen_names = HashSet::new();
+        let mut seen_tables = HashSet::new();
+        let mut prev_tier = 0u8;
+
+        for (idx, desc) in ENTITY_DESCRIPTORS.iter().enumerate() {
+            assert_eq!(desc.entity_type as usize, idx);
+            assert_eq!(EntityType::ALL[idx], desc.entity_type);
+            assert_eq!(desc.entity_type.descriptor(), desc);
+            assert_eq!(desc.entity_type.as_str(), desc.as_str);
+            assert_eq!(desc.entity_type.table_name(), desc.table);
+            assert_eq!(desc.entity_type.topo_tier(), i64::from(desc.topo_tier));
+            assert_eq!(EntityType::from_str(desc.as_str), Ok(desc.entity_type));
+
+            assert!(
+                seen_types.insert(desc.entity_type),
+                "duplicate entity_type: {:?}",
+                desc.entity_type
+            );
+            assert!(
+                seen_names.insert(desc.as_str),
+                "duplicate as_str: {}",
+                desc.as_str
+            );
+            assert!(
+                seen_tables.insert(desc.table),
+                "duplicate table: {}",
+                desc.table
+            );
+
+            assert!(
+                desc.topo_tier >= prev_tier,
+                "ENTITY_DESCRIPTORS must be ordered by non-decreasing topo_tier: {:?} ({}) < prev ({})",
+                desc.entity_type,
+                desc.topo_tier,
+                prev_tier
+            );
+            prev_tier = desc.topo_tier;
+
+            assert!(desc.select_sync_meta_sql.contains(desc.table));
+            assert!(desc.stamp_sync_meta_sql.contains(desc.table));
+            assert!(desc.soft_delete_sync_meta_sql.contains(desc.table));
+            assert!(desc.select_by_sync_id_sql.contains(desc.table));
+            assert!(desc.tombstone_by_id_sql.contains(desc.table));
+            assert!(desc.tombstone_by_sync_id_sql.contains(desc.table));
+            assert!(desc.backfill_stamp_sql.contains(desc.table));
+        }
+
+        // Foreign-key parent-before-child tier invariants
+        let fk_edges = [
+            (EntityType::BoardGroup, EntityType::Board),
+            (EntityType::Board, EntityType::BoardColumn),
+            (EntityType::Board, EntityType::BoardCard),
+            (EntityType::BoardColumn, EntityType::BoardCard),
+            (EntityType::BoardCard, EntityType::BoardCardEvent),
+            (EntityType::BoardCard, EntityType::CardDiabloLine),
+            (EntityType::BoardCard, EntityType::FocusSitting),
+            (EntityType::Book, EntityType::Note),
+            (EntityType::Book, EntityType::Highlight),
+            (EntityType::Note, EntityType::Highlight),
+        ];
+        for (parent, child) in fk_edges {
+            assert!(
+                parent.topo_tier() < child.topo_tier(),
+                "parent {:?} (tier {}) must precede child {:?} (tier {})",
+                parent,
+                parent.topo_tier(),
+                child,
+                child.topo_tier()
+            );
+        }
+
+        assert!(EntityType::from_str("not_a_real_entity").is_err());
+    }
 }

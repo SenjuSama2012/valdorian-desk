@@ -673,7 +673,7 @@ export function EditColumnsModal({
                       setDragOverKey(null);
                     }}
                     className={[
-                      "flex w-36 shrink-0 cursor-grab flex-col justify-between rounded-md border bg-card p-2 shadow-xs transition-all active:cursor-grabbing",
+                      "flex w-36 shrink-0 cursor-grab flex-col justify-between rounded-md border bg-card p-2 shadow-xs transition-opacity active:cursor-grabbing",
                       col.isNew
                         ? "border-primary/60 ring-1 ring-primary/20"
                         : "border-border",

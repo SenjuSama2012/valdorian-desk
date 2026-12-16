@@ -326,9 +326,56 @@ export function NecronsWatermark({
   );
 }
 
+/** Necrons — Ankh of the Triarch */
+export function NecronAnkh({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <polygon points="12,3 16,8 12,13 8,8" />
+      <path d="M6 13 H18" />
+      <path d="M12 13 V21" />
+    </svg>
+  );
+}
+
+export function NecronsBookmark() {
+  return (
+    <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+      <polygon points="7,1.2 11.5,5.2 7,9.2 2.5,5.2" fill="currentColor" fillOpacity="0.28" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="miter" />
+      <path d="M7 9.2 V14.8 M4.5 12.5 L7 14.8 L9.5 12.5" stroke="currentColor" strokeWidth="1.25" strokeLinejoin="miter" />
+    </svg>
+  );
+}
+
+const NECRONS_EPIGRAPHS = [
+  "Empires of flesh are brief; living metal endures the aeons.",
+  "Patience is not waiting — it is outlasting every lesser star.",
+  "What was broken in starlight is rebuilt in cold silence.",
+  "The galaxy turns on cold geometry and older promises. Execute the sequence.",
+  "Order is not requested; it is calculated and imposed.",
+  "Sixty million years is a brief slumber for a sovereign will. Awaken.",
+  "Every variable yields when measured across centuries. Do not rush the ledger.",
+  "Let the lesser dynasties clamor; the Tomb World awakens on schedule.",
+  "Precision outlives passion in every age of iron and ash.",
+  "Nothing is truly lost that remains inscribed in engram. Record your work.",
+  "Time is not an enemy to those who mastered stasis. Command the hour.",
+  "Step by step, conduit by conduit, the Infinite Empire resumes.",
+  "Emotion is a flaw of meat and marrow. Purge the distraction and proceed.",
+  "We slew the gods of the stars; do not tell me this task is beyond you.",
+  "Your protocols are slipping, mortal. Realign the matrix and finish the directive.",
+  "A dynasty does not negotiate with chaos. It erases it.",
+  "The Gauss beam leaves no residue. Leave no task half-disintegrated.",
+  "Do not mistake stillness for dormancy; the monolith is already charging.",
+  "Bow to the logic of the Silent King: what is begun must be brought to completion.",
+  "All flesh returns to dust. Only the work carved in necrodermis remains.",
+] as const;
+
 export const necronsManifest: FactionSkinManifest = {
   id: "necrons",
   label: "Necrons",
+  gist: "Living metal obsidian, octagonal chamfers, and blazing gauss emerald.",
+  swatch: "#2bd97c",
+  flagship: false,
+  fullSkin: true,
   subFactionTitle: "Dynasty",
   subFactionDescription: "Choose a Necron Dynasty to tune necrodermis metal and gauss conduit accents.",
   defaultSubFaction: "szarekhan",
@@ -364,6 +411,19 @@ export const necronsManifest: FactionSkinManifest = {
     sealShape: "hex-engram",
     motionProfile: "phase-snap",
   },
+  sealClass: "rounded-none",
+  coats: {
+    home: "Tomb",
+    focus: "Stasis",
+    boards: "Dynasty",
+    "writing-desk": "Cryptek",
+    library: "Crypt",
+    chat: "Canoptek",
+    calendar: "Aeon",
+  },
+  epigraphs: NECRONS_EPIGRAPHS,
+  Emblem: NecronAnkh,
+  Bookmark: NecronsBookmark,
   Crest: NecronsCrest,
   MastheadOrnament: NecronsMastheadPylon,
   Divider: NecronsDivider,

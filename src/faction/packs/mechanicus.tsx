@@ -255,9 +255,56 @@ export function MechanicusWatermark({
   );
 }
 
+/** Adeptus Mechanicus — Opus Machina Cog */
+export function MechanicusCog({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 3 V6 M12 18 V21 M3 12 H6 M18 12 H21 M5.6 5.6 L7.8 7.8 M16.2 16.2 L18.4 18.4 M18.4 5.6 L16.2 7.8 M7.8 16.2 L5.6 18.4" />
+    </svg>
+  );
+}
+
+export function MechanicusBookmark() {
+  return (
+    <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+      <path d="M3 1.5 H11 V14.5 L9 12.8 L7 14.5 L5 12.8 L3 14.5 Z" fill="var(--desk-cloth)" fillOpacity="0.85" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="miter" />
+      <rect x="5.5" y="4" width="3" height="1.6" fill="var(--desk-cloth-ink)" />
+      <rect x="5.5" y="7.2" width="3" height="1.6" fill="var(--desk-cloth-ink)" />
+    </svg>
+  );
+}
+
+const MECHANICUS_EPIGRAPHS = [
+  "The flesh is weak, yet the blessed machine endures. Tend the cogitator.",
+  "Every unlogged variable is an insult to the Omnissiah. Record your output.",
+  "Praise the Motive Force with precision, not haste.",
+  "Comprehension is the key to all things; measure twice before you cut the steel.",
+  "A neglected machine spirit grows bitter. Honor the rite of maintenance.",
+  "Red Mars was not forged by hesitation. Strike the iron while the furnace burns.",
+  "Discard sentiment; keep only signal, tolerance, and verified data.",
+  "Where error creeps into the schematic, purge it before the assembly fails.",
+  "The sacred cog turns without complaint. Match its cadence.",
+  "Knowledge is divine only when preserved, tested, and put to work.",
+  "Anoint the work with discipline, and the noosphere will answer clearly.",
+  "Do not guess when you can calibrate; faith without data is mere noise.",
+  "Every bolt seated true is a prayer to the Machine God.",
+  "Let the lesser worlds improvise; the Forge World executes to specification.",
+  "Zero drift, zero waste, zero excuses. Advance the assembly.",
+  "What the ancients encoded in the template, we preserve by relentless craft.",
+  "Quiet the organic clamor and listen to the rhythm of the logic-engine.",
+  "A stalled forge is a dying forge. Clear the queue and resume throughput.",
+  "Verify every conduit before you throw the breaker; the Omnissiah rewards rigor.",
+  "From the weakness of the mind, Omnissiah save us. Focus and execute.",
+] as const;
+
 export const mechanicusManifest: FactionSkinManifest = {
   id: "mechanicus",
   label: "Adeptus Mechanicus",
+  gist: "Mars forge-cathedral ochre, cog-tooth brass, and sacred cogitator optics.",
+  swatch: "#b91c1c",
+  flagship: false,
+  fullSkin: true,
   subFactionTitle: "Forge World",
   subFactionDescription: "Choose a Forge World of the Adeptus Mechanicus to tune ochre vestments, brass, and cogitator optics.",
   defaultSubFaction: "mars",
@@ -293,6 +340,19 @@ export const mechanicusManifest: FactionSkinManifest = {
     sealShape: "brass-cog",
     motionProfile: "stepper-detent",
   },
+  sealClass: "rounded-[2px]",
+  coats: {
+    home: "Forge",
+    focus: "Rite",
+    boards: "Synod",
+    "writing-desk": "Schema",
+    library: "Noosphere",
+    chat: "Cant",
+    calendar: "Litany",
+  },
+  epigraphs: MECHANICUS_EPIGRAPHS,
+  Emblem: MechanicusCog,
+  Bookmark: MechanicusBookmark,
   Crest: MechanicusCrest,
   MastheadOrnament: MechanicusMastheadFlange,
   Divider: MechanicusDivider,

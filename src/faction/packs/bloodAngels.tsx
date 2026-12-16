@@ -244,9 +244,56 @@ export function BloodAngelsWatermark({
   );
 }
 
+/** Blood Angels — Winged Blood-Drop */
+export function BloodAngelsDrop({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 4.5 C14.6 8.8 15.5 11.8 15.5 14 C15.5 16.2 13.9 18 12 18 C10.1 18 8.5 16.2 8.5 14 C8.5 11.8 9.4 8.8 12 4.5 Z" />
+      <path d="M2.5 9.5 L8.5 12 L4.5 14.8 L8.8 15.6" />
+      <path d="M21.5 9.5 L15.5 12 L19.5 14.8 L15.2 15.6" />
+    </svg>
+  );
+}
+
+export function BloodAngelsBookmark() {
+  return (
+    <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+      <path d="M3 1.5 H11 V14.8 L7 12.4 L3 14.8 Z" fill="var(--desk-cloth)" fillOpacity="0.9" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+      <path d="M7 3.8 C8.5 6.2 9 7.6 9 8.6 C9 9.7 8.1 10.6 7 10.6 C5.9 10.6 5 9.7 5 8.6 C5 7.6 5.5 6.2 7 3.8 Z" fill="var(--desk-cloth-ink)" />
+    </svg>
+  );
+}
+
+const BLOOD_ANGELS_EPIGRAPHS = [
+  "By the blood of Sanguinius, rise above the shadow and finish the work.",
+  "Grace under fire is not a gift — it is a discipline forged every morning.",
+  "Turn the storm within into craft, clarity, and unshakable resolve.",
+  "Even on scorched Baal, the Angels shape beauty out of ash and iron.",
+  "Hold the chalice steady; let neither rage nor weariness spill your focus.",
+  "Honor the Great Angel by leaving this hour finer than you found it.",
+  "Wings are meant for ascent, not flight from hard duty. Climb.",
+  "Master the Red Thirst of haste; strike cleanly, deliberately, and with nobility.",
+  "We are artisans as well as warriors — make the work worthy of the Arx.",
+  "When the dark urges you to rush, breathe deep and choose perfection.",
+  "Carry the banner of Baal with quiet dignity and relentless follow-through.",
+  "Every stroke of the chisel, every line of the ledger, is an act of self-mastery.",
+  "Do not surrender the day to chaos; govern your spirit and command the task.",
+  "Remember the sacrifice on the Vengeful Spirit — no labor before you is too steep.",
+  "Let golden restraint temper crimson zeal until the result shines.",
+  "Stand as the Sanguinary Guard stands: radiant, watchful, and unyielding.",
+  "Grief and fury are fuel only when bound to a noble purpose.",
+  "Lift your eyes to the horizon of Baal and complete the vow you made.",
+  "True nobility is keeping your standard high when nobody is watching.",
+  "Out of darkness, light; out of struggle, mastery. Begin.",
+] as const;
+
 export const bloodAngelsManifest: FactionSkinManifest = {
   id: "blood-angels",
   label: "Blood Angels",
+  gist: "Arx Angelicum sanguine velvet, Baalite marble, and Sanguinary gold.",
+  swatch: "#991115",
+  flagship: false,
+  fullSkin: true,
   subFactionTitle: "Host of Baal",
   subFactionDescription: "Choose a Host of Baal to tune sanguine velvet, auric gold, and Baalite marble accents.",
   defaultSubFaction: "baal-host",
@@ -282,6 +329,19 @@ export const bloodAngelsManifest: FactionSkinManifest = {
     sealShape: "blood-drop-chalice",
     motionProfile: "elegiac",
   },
+  sealClass: "rounded-t-[4px] rounded-b-full",
+  coats: {
+    home: "Arx",
+    focus: "Chalice",
+    boards: "Host",
+    "writing-desk": "Canto",
+    library: "Scrolls",
+    chat: "Chorus",
+    calendar: "Vesper",
+  },
+  epigraphs: BLOOD_ANGELS_EPIGRAPHS,
+  Emblem: BloodAngelsDrop,
+  Bookmark: BloodAngelsBookmark,
   Crest: BloodAngelsCrest,
   MastheadOrnament: BloodAngelsMastheadWing,
   Divider: BloodAngelsDivider,

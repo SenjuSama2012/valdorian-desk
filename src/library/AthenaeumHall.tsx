@@ -817,8 +817,8 @@ export function AthenaeumHall({
                           </div>
                           <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
                             <div
-                              className="h-full bg-primary transition-all"
-                              style={{ width: `${Math.min(100, Math.round(adler.progressPercent))}%` }}
+                              className="h-full w-full origin-left bg-primary transition-transform"
+                              style={{ transform: `scaleX(${Math.max(0, Math.min(100, Math.round(adler.progressPercent))) / 100})` }}
                             />
                           </div>
                         </div>

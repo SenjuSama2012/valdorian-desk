@@ -405,7 +405,7 @@ export function PriorityEntry({
         }
         aria-expanded={open}
         aria-haspopup="dialog"
-        className={`inline-flex h-5 items-center rounded border px-1.5 font-mono text-[11px] leading-none transition-all ${pillClasses}`}
+        className={`inline-flex h-5 items-center rounded border px-1.5 font-mono text-[11px] leading-none transition-colors ${pillClasses}`}
         onClick={() => {
           setDraft(priority === null ? "" : String(priority));
           setOpen((current) => !current);

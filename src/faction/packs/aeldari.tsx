@@ -273,9 +273,56 @@ export function AeldariWatermark({
   );
 }
 
+/** Aeldari — Craftworld Rune */
+export function AeldariRune({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M12 3 L18 19 H6 Z" />
+      <circle cx="12" cy="13" r="2.5" />
+      <path d="M12 3 V10.5" />
+    </svg>
+  );
+}
+
+export function AeldariBookmark() {
+  return (
+    <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+      <path d="M7 1.2 C9.8 3.6 10.8 6.8 10.4 10.2 L7 14.8 L3.6 10.2 C3.2 6.8 4.2 3.6 7 1.2 Z" fill="var(--desk-cloth)" fillOpacity="0.85" stroke="currentColor" strokeWidth="1.2" strokeLinejoin="round" />
+      <ellipse cx="7" cy="7.2" rx="1.8" ry="3" fill="var(--desk-cloth-ink)" />
+    </svg>
+  );
+}
+
+const AELDARI_EPIGRAPHS = [
+  "Walk one Path with your whole mind, lest distraction claim your spirit.",
+  "See the skein of fate clearly before you pluck a single thread.",
+  "Precision is the blade that spares a thousand needless blows.",
+  "What the Bonesinger shapes in patience endures across the stars.",
+  "Move like starlight through the Webway: swift, deliberate, and unseen.",
+  "The hasty hand shatters the crystal; the steady hand sings it whole.",
+  "Guard your focus as a Craftworld guards its Infinity Circuit.",
+  "Every strand of the future bends to the one who prepares in silence.",
+  "Do not waste an hour on noise when a single clean stroke decides the outcome.",
+  "Let the Seer Council weigh the omens; then act without hesitation.",
+  "Discipline is the armour that keeps the hunger of the void at bay.",
+  "A master of the Path knows when to strike and when to let the storm pass.",
+  "Shape the work until nothing superfluous remains — only grace and edge.",
+  "Remember the Fall: excess ruins, mastery preserves.",
+  "Trace the runes in order, and the distant gate will open cleanly.",
+  "Calm water reflects the starfield; quiet your mind and see the answer.",
+  "One deliberate step along the true strand outweighs a hundred blind sprints.",
+  "Honor the craft in small details, for they hold the greater design together.",
+  "Let your work sing like wraithbone — light, exact, and unbroken.",
+  "The future is not given to us. It is chosen, strand by careful strand.",
+] as const;
+
 export const aeldariManifest: FactionSkinManifest = {
   id: "aeldari",
   label: "Aeldari",
+  gist: "Webway obsidian, curved Craftworld wraithbone, and spiritstone cabochons.",
+  swatch: "#3b82f6",
+  flagship: false,
+  fullSkin: true,
   subFactionTitle: "Craftworld",
   subFactionDescription: "Choose an Asuryani Craftworld to tune wraithbone, Webway obsidian, and spiritstone accents.",
   defaultSubFaction: "ulthwe",
@@ -311,6 +358,19 @@ export const aeldariManifest: FactionSkinManifest = {
     sealShape: "spiritstone-cabochon",
     motionProfile: "webway-glide",
   },
+  sealClass: "rounded-full",
+  coats: {
+    home: "Craftworld",
+    focus: "Path",
+    boards: "Seer",
+    "writing-desk": "Bonesinger",
+    library: "Circuit",
+    chat: "Webway",
+    calendar: "Strand",
+  },
+  epigraphs: AELDARI_EPIGRAPHS,
+  Emblem: AeldariRune,
+  Bookmark: AeldariBookmark,
   Crest: AeldariCrest,
   MastheadOrnament: AeldariMastheadSpire,
   Divider: AeldariDivider,

@@ -169,9 +169,55 @@ export function IronHandsWatermark({
   );
 }
 
+/** Iron Hands — Gauntlet / Cog */
+export function IronGauntlet({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M7 11 V6 M10 11 V4 M13 11 V5 M16 11 V7" />
+      <path d="M7 11 H17 V17 C17 19.2 15.2 21 13 21 H11 C8.8 21 7 19.2 7 17 Z" />
+    </svg>
+  );
+}
+
+export function IronHandsBookmark() {
+  return (
+    <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+      <path d="M2.5 1.5 H11.5 V12.5 L7 15 L2.5 12.5 Z" fill="var(--desk-cloth)" fillOpacity="0.9" stroke="currentColor" strokeWidth="1.2" />
+      <rect x="5" y="4.5" width="4" height="4" stroke="var(--desk-cloth-ink)" strokeWidth="1.1" />
+    </svg>
+  );
+}
+
+const IRON_HANDS_EPIGRAPHS = [
+  "The flesh is weak, but deeds endure.",
+  "Discard what falters; reinforce what holds. Begin the sequence.",
+  "Iron does not tire, does not negotiate, and does not forgive sloth.",
+  "Emotion is thermal waste. Vent it and return to the anvil.",
+  "From Medusa's ash we forged wills harder than ceramite. Match that standard.",
+  "Measure twice, weld once, and never tolerate a sloppy seam.",
+  "A flawed plan is a cracked chassis. Strip it down and rebuild it stronger.",
+  "The Gorgon demanded perfection without complaint. Deliver it.",
+  "Calculate the load, lock the hydraulics, and push through the resistance.",
+  "Weakness begs for tomorrow; cold iron finishes the work today.",
+  "Every hesitation is corrosion. Grind it off before it spreads.",
+  "Trust the logic of steel, the weight of the hammer, and the record of results.",
+  "Replace comfort with capability until nothing in this room can slow you.",
+  "The Iron Council does not praise effort — it audits completion.",
+  "Let the furnace burn away your excuses until only clean metal remains.",
+  "Precision is mercy to the machine and ruin to the enemy.",
+  "Stand unmoved beneath the pressure; that is how armor is proofed.",
+  "No shortcut survives a Medusan winter. Do the work properly.",
+  "Audit your tools, tighten every bolt, and execute the next directive.",
+  "By iron and calculation, the Clan prevails.",
+] as const;
+
 export const ironHandsManifest: FactionSkinManifest = {
   id: "iron-hands",
   label: "Iron Hands",
+  gist: "Forged Medusa black-iron, gunmetal slate, and bionic emerald discipline.",
+  swatch: "#34d399",
+  flagship: false,
+  fullSkin: true,
   subFactionTitle: "Clan Company",
   subFactionDescription: "Choose a Medusan Clan Company to tune cold iron, gunmetal slate, and bionic optic accents.",
   defaultSubFaction: "avernii",
@@ -207,6 +253,19 @@ export const ironHandsManifest: FactionSkinManifest = {
     sealShape: "iron-hex-rivet",
     motionProfile: "piston-lock",
   },
+  sealClass: "rounded-none",
+  coats: {
+    home: "Medusa",
+    focus: "Gorgon",
+    boards: "Clan",
+    "writing-desk": "Father",
+    library: "Vault",
+    chat: "Signal",
+    calendar: "Council",
+  },
+  epigraphs: IRON_HANDS_EPIGRAPHS,
+  Emblem: IronGauntlet,
+  Bookmark: IronHandsBookmark,
   Crest: IronHandsCrest,
   MastheadOrnament: IronHandsMastheadOrnament,
   Divider: IronHandsDivider,

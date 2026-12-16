@@ -187,8 +187,8 @@ export function FocusTimerWidget({
             </div>
             <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
               <div
-                className="h-full rounded-full bg-primary transition-all"
-                style={{ width: `${goalPct}%` }}
+                className="h-full w-full origin-left rounded-full bg-primary transition-transform"
+                style={{ transform: `scaleX(${Math.max(0, Math.min(100, goalPct)) / 100})` }}
               />
             </div>
           </div>

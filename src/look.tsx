@@ -3,6 +3,7 @@ import { coatFor, type CoatSeat } from "./coats";
 import {
   FACTION_SKIN_MANIFESTS,
   getFactionManifest,
+  listFactionManifests,
   resolveSubFaction,
 } from "./faction/registry";
 
@@ -38,127 +39,21 @@ export const standardPaints = [
   { id: "rose-quartz", label: "Rose Quartz", gist: "Mineral blush porcelain with deep garnet ink." },
 ] as const;
 
-export const factionPaints = [
-  {
-    id: "custodes",
-    label: "Adeptus Custodes",
-    gist: "Flagship — Retributor gold, parchment, obsidian, and Mephiston crimson.",
-    flagship: true,
-    fullSkin: true,
-    swatch: "#c89b3c",
-  },
-  {
-    id: "sisters-of-silence",
-    label: "Sisters of Silence",
-    gist: "Somnus Citadel burnished bronze, storm-steel obsidian, and null-veil stillness.",
-    flagship: false,
-    fullSkin: true,
-    swatch: "#b88a4a",
-  },
-  {
-    id: "necrons",
-    label: "Necrons",
-    gist: "Living metal obsidian, octagonal chamfers, and blazing gauss emerald.",
-    flagship: false,
-    fullSkin: true,
-    swatch: "#2bd97c",
-  },
-  {
-    id: "sororitas",
-    label: "Adeptus Sororitas",
-    gist: "Cathedrum obsidian, gothic lancet frames, stained rose, and Leadbelcher tracery.",
-    flagship: false,
-    fullSkin: true,
-    swatch: "#991115",
-  },
-  {
-    id: "dark-angels",
-    label: "Dark Angels",
-    gist: "The Rock Caliban pine, carved ashlar stonework, and Deathwing bone vellum.",
-    flagship: false,
-    fullSkin: true,
-    swatch: "#00401e",
-  },
-  {
-    id: "iron-hands",
-    label: "Iron Hands",
-    gist: "Forged Medusa black-iron, gunmetal slate, and bionic emerald discipline.",
-    flagship: false,
-    fullSkin: true,
-    swatch: "#34d399",
-  },
-  {
-    id: "aeldari",
-    label: "Aeldari",
-    gist: "Webway obsidian, curved Craftworld wraithbone, and spiritstone cabochons.",
-    flagship: false,
-    fullSkin: true,
-    swatch: "#3b82f6",
-  },
-  {
-    id: "drukhari",
-    label: "Drukhari",
-    gist: "Commorragh obsidian spires, Kabal amethyst, and razor venom jade.",
-    flagship: false,
-    fullSkin: true,
-    swatch: "#10b981",
-  },
-  {
-    id: "black-templars",
-    label: "Black Templars",
-    gist: "Eternal Crusade obsidian plate, iron chains, vow parchment, and Maltese seals.",
-    flagship: false,
-    fullSkin: true,
-    swatch: "#9e1b1b",
-  },
-  {
-    id: "world-eaters",
-    label: "World Eaters",
-    gist: "Hammered battle-brass, warhost crimson iron, and pre-heresy bone.",
-    flagship: false,
-    fullSkin: true,
-    swatch: "#dc2626",
-  },
-  {
-    id: "mechanicus",
-    label: "Adeptus Mechanicus",
-    gist: "Mars forge-cathedral ochre, cog-tooth brass, and sacred cogitator optics.",
-    flagship: false,
-    fullSkin: true,
-    swatch: "#b91c1c",
-  },
-  {
-    id: "dark-mechanicum",
-    label: "Dark Mechanicum",
-    gist: "Schism hell-forge iron, oxidized warp copper, and scrapcode glow.",
-    flagship: false,
-    fullSkin: true,
-    swatch: "#d97706",
-  },
-  {
-    id: "blood-angels",
-    label: "Blood Angels",
-    gist: "Arx Angelicum sanguine velvet, Baalite marble, and Sanguinary gold.",
-    flagship: false,
-    fullSkin: true,
-    swatch: "#991115",
-  },
-  {
-    id: "thousand-sons",
-    label: "Thousand Sons",
-    gist: "Prospero lapis lazuli, arcane astrolabe brass, and astral turquoise.",
-    flagship: false,
-    fullSkin: true,
-    swatch: "#0284c7",
-  },
-] as const satisfies ReadonlyArray<{
-  id: FactionPaintId;
-  label: string;
-  gist: string;
-  flagship: boolean;
-  fullSkin: boolean;
-  swatch: string;
-}>;
+export const factionPaints: ReadonlyArray<{
+  readonly id: FactionPaintId;
+  readonly label: string;
+  readonly gist: string;
+  readonly flagship: boolean;
+  readonly fullSkin: boolean;
+  readonly swatch: string;
+}> = listFactionManifests().map((manifest) => ({
+  id: manifest.id,
+  label: manifest.label,
+  gist: manifest.gist,
+  flagship: manifest.flagship,
+  fullSkin: manifest.fullSkin,
+  swatch: manifest.swatch,
+}));
 
 export const skinOptions = [
   {

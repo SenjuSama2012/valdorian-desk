@@ -163,9 +163,56 @@ export function WorldEatersWatermark({
   );
 }
 
+/** World Eaters — Chain Maw / Fang */
+export function WorldEatersEmblem({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="7" />
+      <path d="M6 12 L9 9 L12 12 L15 9 L18 12" />
+      <path d="M8 15 L12 12 L16 15" />
+    </svg>
+  );
+}
+
+export function WorldEatersBookmark() {
+  return (
+    <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+      <path d="M2.5 1.5 H11.5 V14.8 L9 12.6 L7 14.8 L5 12.6 L2.5 14.8 Z" fill="var(--desk-cloth)" fillOpacity="0.9" stroke="currentColor" strokeWidth="1.2" />
+      <path d="M4.5 6 L6.2 8 L7.8 6 L9.5 8" stroke="var(--desk-cloth-ink)" strokeWidth="1.2" />
+    </svg>
+  );
+}
+
+const WORLD_EATERS_EPIGRAPHS = [
+  "No retreat, no hesitation — break the wall in front of you.",
+  "The arena does not care how tired you are. Pick up the axe and finish the bout.",
+  "Stop circling the problem and tear straight through its center.",
+  "Blood, sweat, and hammered brass — nothing worthwhile is won gently.",
+  "Silence the doubt with momentum. Action cures what overthinking rots.",
+  "In the fighting pits of Nuceria, only the relentless walk out standing.",
+  "Every unfinished task is a chain around your wrist. Snap it now.",
+  "Do not negotiate with procrastination. Crush it on the first charge.",
+  "Fury without direction is noise; fury aimed at one target is unstoppable.",
+  "Burn the excuses on the altar of discipline and march forward.",
+  "If the door will not open, bring the chainaxe and make a wider doorway.",
+  "Sweat in the pit today so nothing can break you tomorrow.",
+  "Eightfold focus, zero mercy for wasted hours.",
+  "Let lesser minds tremble at the workload — you were built for the heavy fight.",
+  "Strike hard, strike again, and do not stop until the ledger is cleared.",
+  "Pain is temporary; leaving a battle half-fought is permanent shame.",
+  "The Nails bite deepest when you stand still. Keep moving.",
+  "Turn frustration into fuel and hammer the work into submission.",
+  "No trophy is given for almost crossing the line. Finish it.",
+  "Roar once, lock your grip, and claim the day.",
+] as const;
+
 export const worldEatersManifest: FactionSkinManifest = {
   id: "world-eaters",
   label: "World Eaters",
+  gist: "Hammered battle-brass, warhost crimson iron, and pre-heresy bone.",
+  swatch: "#dc2626",
+  flagship: false,
+  fullSkin: true,
   subFactionTitle: "Warband",
   subFactionDescription: "Choose a Twelfth Legion Warband to tune hammered brass, warhost crimson, and iron-pit accents.",
   defaultSubFaction: "berzerkers",
@@ -201,6 +248,19 @@ export const worldEatersManifest: FactionSkinManifest = {
     sealShape: "brass-fang",
     motionProfile: "chain-strike",
   },
+  sealClass: "rounded-[2px]",
+  coats: {
+    home: "Pit",
+    focus: "Nails",
+    boards: "Warhost",
+    "writing-desk": "Brand",
+    library: "Skulls",
+    chat: "Howl",
+    calendar: "Rampage",
+  },
+  epigraphs: WORLD_EATERS_EPIGRAPHS,
+  Emblem: WorldEatersEmblem,
+  Bookmark: WorldEatersBookmark,
   Crest: WorldEatersCrest,
   MastheadOrnament: WorldEatersMastheadOrnament,
   Divider: WorldEatersDivider,

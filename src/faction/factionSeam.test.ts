@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
-import type { CoatSeat } from "@/coats";
+import { coatFor, coats, type CoatSeat } from "@/coats";
+import { FactionEmblem } from "@/emblems";
 import {
   factionPaints,
   normalizeStoredHost,
@@ -9,12 +10,19 @@ import {
   shieldHostOptions,
   type FactionPaintId,
 } from "@/look";
-import { getDailyFactionEpigraph } from "./epigraphs";
-import { factionSealClassName, isCustodesSkin } from "./FactionSeam";
+import { getDailyFactionEpigraph, getFactionEpigraphList } from "./epigraphs";
 import {
+  FactionBookmark,
+  FactionSeal,
+  factionSealClassName,
+  isCustodesSkin,
+} from "./FactionSeam";
+import {
+  coatFor as registryCoatFor,
   FACTION_SKIN_MANIFESTS,
   getFactionManifest,
   hasFactionSkin,
+  listFactionManifests,
   resolveSubFaction,
 } from "./registry";
 
@@ -70,7 +78,65 @@ describe("FactionSkinManifest registry & dispatch", () => {
 
       for (const seat of ALL_COAT_SEATS) {
         expect(typeof manifest?.roomIcons[seat]).toBe("function");
+        expect(manifest?.coats[seat].trim().length).toBeGreaterThan(0);
       }
+
+      expect(manifest?.gist.trim().length).toBeGreaterThan(0);
+      expect(manifest?.swatch).toMatch(/^#[0-9a-fA-F]{6}$/);
+      expect(manifest?.fullSkin).toBe(true);
+      expect(manifest?.flagship).toBe(id === "custodes");
+      expect(manifest?.sealClass.trim().length).toBeGreaterThan(0);
+      expect(manifest?.epigraphs).toHaveLength(20);
+      expect(typeof manifest?.Emblem).toBe("function");
+      expect(typeof manifest?.Bookmark).toBe("function");
+    }
+  });
+
+  test("listFactionManifests drives factionPaints, coats/coatFor, epigraphs, emblems, seals, and bookmarks across all 14 factions", () => {
+    const manifests = listFactionManifests();
+    expect(manifests).toHaveLength(14);
+    expect(factionPaints.map((p) => p.id)).toEqual(manifests.map((m) => m.id));
+
+    for (const manifest of manifests) {
+      const paintOption = factionPaints.find((p) => p.id === manifest.id);
+      expect(paintOption).toEqual({
+        id: manifest.id,
+        label: manifest.label,
+        gist: manifest.gist,
+        flagship: manifest.flagship,
+        fullSkin: manifest.fullSkin,
+        swatch: manifest.swatch,
+      });
+
+      for (const seat of ALL_COAT_SEATS) {
+        expect(coatFor(manifest.id, seat)).toBe(manifest.coats[seat]);
+        expect(registryCoatFor(manifest.id, seat)).toBe(manifest.coats[seat]);
+        expect(coats[manifest.id][seat]).toBe(manifest.coats[seat]);
+      }
+
+      const epigraphs = getFactionEpigraphList(manifest.id);
+      expect(epigraphs).toBe(manifest.epigraphs);
+      expect(epigraphs).toHaveLength(20);
+      expect(new Set(epigraphs).size).toBe(20);
+
+      const emblemNode = FactionEmblem({ paint: manifest.id });
+      expect(emblemNode).not.toBeNull();
+      expect(emblemNode?.type).toBe(manifest.Emblem);
+
+      const bookmarkPinned = FactionBookmark({ paint: manifest.id, pinned: true });
+      expect(bookmarkPinned).not.toBeNull();
+      expect(FactionBookmark({ paint: manifest.id, priority: 1 })).not.toBeNull();
+      expect(FactionBookmark({ paint: manifest.id, priority: 10 })).toBeNull();
+
+      const sealNode = FactionSeal({ paint: manifest.id, label: "P1" });
+      expect(sealNode.props.className).toContain(manifest.sealClass);
+      expect(sealNode.props.className).toContain(`${manifest.id}-seal`);
+    }
+
+    for (const quiet of quietPaintIds) {
+      expect(getFactionEpigraphList(quiet)).toEqual([]);
+      expect(FactionEmblem({ paint: quiet })).toBeNull();
+      expect(FactionBookmark({ paint: quiet, pinned: true })).toBeNull();
     }
   });
 

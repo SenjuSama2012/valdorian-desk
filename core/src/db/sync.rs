@@ -10,35 +10,30 @@ use uuid::Uuid;
 use super::Store;
 use super::cards::validate_forgejo_ref;
 use super::sync_codec::{
-    BoardAssigneePayload, BoardCardEventPayload, BoardCardPayload, BoardColumnPayload,
-    BoardGroupPayload, BoardPayload, BoardTemplatePayload, BookPayload,
+    BackfillKind, BoardAssigneePayload, BoardCardEventPayload, BoardCardPayload,
+    BoardColumnPayload, BoardGroupPayload, BoardPayload, BoardTemplatePayload, BookPayload,
     CANONICAL_FOCUS_SITTING_SYNC_ID, CalendarEventPayload, CardDiabloLinePayload,
-    DecodePayloadError, DraftPayload, EntityType, FocusLinePayload, FocusSittingPayload,
-    HighlightPayload, MAX_BOARD_ASSIGNEES, MasteryItemPayload, NotePayload, SyncCodec, SyncOp,
-    SyncPayload, derive_conflict_sync_id, is_valid_source_url, normalize_assignee_key,
-    normalize_assignee_kind, normalize_assignees, normalize_cadence, normalize_card_type,
-    normalize_focus_sitting_sync_id, normalize_mirror_fields, normalize_template_input,
-    select_sync_meta, soft_delete_sync_meta, stamp_sync_meta, validate_mastery_payload,
+    DecodePayloadError, DraftPayload, ENTITY_DESCRIPTORS, EntitySyncDescriptor, EntityType,
+    FocusLinePayload, FocusSittingPayload, HighlightPayload, MAX_BOARD_ASSIGNEES,
+    MasteryItemPayload, NotePayload, SyncCodec, SyncOp, SyncPayload, TombstoneMode,
+    derive_conflict_sync_id, is_valid_source_url, normalize_assignee_key, normalize_assignee_kind,
+    normalize_assignees, normalize_cadence, normalize_card_type, normalize_focus_sitting_sync_id,
+    normalize_mirror_fields, normalize_template_input, select_sync_meta, soft_delete_sync_meta,
+    stamp_sync_meta, validate_mastery_payload,
 };
 
-pub const SYNCED_TABLES: &[&str] = &[
-    "board_groups",
-    "board_templates",
-    "board_assignees",
-    "boards",
-    "board_columns",
-    "board_cards",
-    "board_card_events",
-    "card_diablo_lines",
-    "calendar_events",
-    "focus_sittings",
-    "focus_lines",
-    "drafts",
-    "books",
-    "notes",
-    "highlights",
-    "mastery_items",
-];
+const fn synced_tables_from_descriptors() -> [&'static str; ENTITY_DESCRIPTORS.len()] {
+    let mut tables = [""; ENTITY_DESCRIPTORS.len()];
+    let mut i = 0;
+    while i < ENTITY_DESCRIPTORS.len() {
+        tables[i] = ENTITY_DESCRIPTORS[i].table;
+        i += 1;
+    }
+    tables
+}
+
+/// Synced SQLite table names derived directly from `ENTITY_DESCRIPTORS`.
+pub const SYNCED_TABLES: &[&str] = &synced_tables_from_descriptors();
 
 pub const MAX_DEFERRED_DELTAS: i64 = 500;
 const MAX_DEFERRED_DRAIN_PASSES: usize = 5;
@@ -541,10 +536,10 @@ impl Store {
             .unchecked_transaction()
             .map_err(|_| "Failed to begin backfill transaction".to_string())?;
 
-        for entity_type in EntityType::ALL {
+        for desc in &ENTITY_DESCRIPTORS {
             enqueued += Self::backfill_entity_tx(
                 &tx,
-                entity_type,
+                desc,
                 device_id,
                 enqueue_seeded,
                 &mut cursor.last_hlc,
@@ -566,15 +561,16 @@ impl Store {
 
     fn backfill_entity_tx(
         tx: &Connection,
-        entity_type: EntityType,
+        desc: &EntitySyncDescriptor,
         device_id: &str,
         enqueue_seeded: bool,
         last_hlc: &mut String,
     ) -> Result<usize, String> {
         let mut enqueued = 0usize;
+        let entity_type = desc.entity_type;
 
-        match entity_type {
-            EntityType::BoardGroup => {
+        match desc.backfill {
+            BackfillKind::SeedBoardGroup => {
                 let mut stmt = tx
                     .prepare(
                         "SELECT id, name, sync_id FROM board_groups WHERE deleted_at IS NULL ORDER BY id ASC",
@@ -609,22 +605,19 @@ impl Store {
                     };
                     let hlc = next_hlc(last_hlc, device_id);
                     *last_hlc = hlc.clone();
-                    tx.execute(
-                        "UPDATE board_groups SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3",
-                        params![sid, hlc, id],
-                    )
-                    .map_err(|_| "Failed to stamp board_group sync_id".to_string())?;
+                    tx.execute(desc.backfill_stamp_sql, params![sid, hlc, id])
+                        .map_err(|_| "Failed to stamp board_group sync_id".to_string())?;
                     if enqueue_seeded || !is_seed {
-                        if let Some(payload) = SyncCodec::encode_row(tx, EntityType::BoardGroup, id)? {
+                        if let Some(payload) = SyncCodec::encode_row(tx, entity_type, id)? {
                             let json = SyncCodec::to_json_string(&payload)?;
-                            insert_outbox_conn(tx, EntityType::BoardGroup, &sid, SyncOp::Upsert, &hlc, None, Some(&json))?;
+                            insert_outbox_conn(tx, entity_type, &sid, SyncOp::Upsert, &hlc, None, Some(&json))?;
                             enqueued += 1;
                         }
                     }
                 }
             }
 
-            EntityType::Board => {
+            BackfillKind::SeedBoard => {
                 let mut stmt = tx
                     .prepare(
                         "SELECT b.id, b.name, b.sync_id
@@ -663,22 +656,19 @@ impl Store {
                     };
                     let hlc = next_hlc(last_hlc, device_id);
                     *last_hlc = hlc.clone();
-                    tx.execute(
-                        "UPDATE boards SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3",
-                        params![sid, hlc, id],
-                    )
-                    .map_err(|_| "Failed to stamp board sync_id".to_string())?;
+                    tx.execute(desc.backfill_stamp_sql, params![sid, hlc, id])
+                        .map_err(|_| "Failed to stamp board sync_id".to_string())?;
                     if enqueue_seeded || !is_seed {
-                        if let Some(payload) = SyncCodec::encode_row(tx, EntityType::Board, id)? {
+                        if let Some(payload) = SyncCodec::encode_row(tx, entity_type, id)? {
                             let json = SyncCodec::to_json_string(&payload)?;
-                            insert_outbox_conn(tx, EntityType::Board, &sid, SyncOp::Upsert, &hlc, None, Some(&json))?;
+                            insert_outbox_conn(tx, entity_type, &sid, SyncOp::Upsert, &hlc, None, Some(&json))?;
                             enqueued += 1;
                         }
                     }
                 }
             }
 
-            EntityType::BoardColumn => {
+            BackfillKind::SeedBoardColumn => {
                 let mut stmt = tx
                     .prepare(
                         "SELECT c.id, c.name, c.sync_id, b.sync_id
@@ -732,22 +722,19 @@ impl Store {
                     };
                     let hlc = next_hlc(last_hlc, device_id);
                     *last_hlc = hlc.clone();
-                    tx.execute(
-                        "UPDATE board_columns SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3",
-                        params![sid, hlc, id],
-                    )
-                    .map_err(|_| "Failed to stamp board_column sync_id".to_string())?;
+                    tx.execute(desc.backfill_stamp_sql, params![sid, hlc, id])
+                        .map_err(|_| "Failed to stamp board_column sync_id".to_string())?;
                     if enqueue_seeded || seed_slug.is_none() {
-                        if let Some(payload) = SyncCodec::encode_row(tx, EntityType::BoardColumn, id)? {
+                        if let Some(payload) = SyncCodec::encode_row(tx, entity_type, id)? {
                             let json = SyncCodec::to_json_string(&payload)?;
-                            insert_outbox_conn(tx, EntityType::BoardColumn, &sid, SyncOp::Upsert, &hlc, None, Some(&json))?;
+                            insert_outbox_conn(tx, entity_type, &sid, SyncOp::Upsert, &hlc, None, Some(&json))?;
                             enqueued += 1;
                         }
                     }
                 }
             }
 
-            EntityType::FocusSitting => {
+            BackfillKind::SingletonFocusSitting => {
                 let exists: Option<i64> = tx
                     .query_row(
                         "SELECT id FROM focus_sittings WHERE id = 1 AND deleted_at IS NULL",
@@ -760,15 +747,15 @@ impl Store {
                     let hlc = next_hlc(last_hlc, device_id);
                     *last_hlc = hlc.clone();
                     tx.execute(
-                        "UPDATE focus_sittings SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3",
+                        desc.backfill_stamp_sql,
                         params![CANONICAL_FOCUS_SITTING_SYNC_ID, hlc, id],
                     )
                     .map_err(|_| "Failed to stamp focus_sitting sync_id".to_string())?;
-                    if let Some(payload) = SyncCodec::encode_row(tx, EntityType::FocusSitting, id)? {
+                    if let Some(payload) = SyncCodec::encode_row(tx, entity_type, id)? {
                         let json = SyncCodec::to_json_string(&payload)?;
                         insert_outbox_conn(
                             tx,
-                            EntityType::FocusSitting,
+                            entity_type,
                             CANONICAL_FOCUS_SITTING_SYNC_ID,
                             SyncOp::Upsert,
                             &hlc,
@@ -780,115 +767,7 @@ impl Store {
                 }
             }
 
-            _ => {
-                let select_sql = match entity_type {
-                    EntityType::BoardTemplate => {
-                        "SELECT id, sync_id FROM board_templates WHERE deleted_at IS NULL ORDER BY id ASC"
-                    }
-                    EntityType::BoardAssignee => {
-                        "SELECT id, sync_id FROM board_assignees WHERE deleted_at IS NULL ORDER BY id ASC"
-                    }
-                    EntityType::BoardCard => {
-                        "SELECT k.id, k.sync_id
-                         FROM board_cards k
-                         JOIN boards b ON b.id = k.board_id
-                         JOIN board_columns c ON c.id = k.column_id
-                         WHERE k.deleted_at IS NULL AND b.deleted_at IS NULL AND c.deleted_at IS NULL
-                         ORDER BY k.id ASC"
-                    }
-                    EntityType::BoardCardEvent => {
-                        "SELECT e.id, e.sync_id
-                         FROM board_card_events e
-                         JOIN board_cards k ON k.id = e.card_id
-                         JOIN boards b ON b.id = k.board_id
-                         WHERE e.deleted_at IS NULL AND k.deleted_at IS NULL AND b.deleted_at IS NULL
-                         ORDER BY e.id ASC"
-                    }
-                    EntityType::CardDiabloLine => {
-                        "SELECT l.id, l.sync_id
-                         FROM card_diablo_lines l
-                         JOIN board_cards k ON k.id = l.card_id
-                         JOIN boards b ON b.id = k.board_id
-                         WHERE l.deleted_at IS NULL AND k.deleted_at IS NULL AND b.deleted_at IS NULL
-                         ORDER BY l.id ASC"
-                    }
-                    EntityType::CalendarEvent => {
-                        "SELECT id, sync_id FROM calendar_events WHERE deleted_at IS NULL ORDER BY id ASC"
-                    }
-                    EntityType::FocusLine => {
-                        "SELECT id, sync_id FROM focus_lines WHERE deleted_at IS NULL ORDER BY id ASC"
-                    }
-                    EntityType::Draft => {
-                        "SELECT id, sync_id FROM drafts WHERE deleted_at IS NULL ORDER BY id ASC"
-                    }
-                    EntityType::Book => {
-                        "SELECT id, sync_id FROM books WHERE deleted_at IS NULL ORDER BY id ASC"
-                    }
-                    EntityType::Note => {
-                        "SELECT n.id, n.sync_id
-                         FROM notes n
-                         JOIN books b ON b.id = n.book_id
-                         WHERE n.deleted_at IS NULL AND b.deleted_at IS NULL
-                         ORDER BY n.id ASC"
-                    }
-                    EntityType::Highlight => {
-                        "SELECT h.id, h.sync_id
-                         FROM highlights h
-                         JOIN books b ON b.id = h.book_id
-                         WHERE h.deleted_at IS NULL AND b.deleted_at IS NULL
-                         ORDER BY h.id ASC"
-                    }
-                    EntityType::MasteryItem => {
-                        "SELECT id, sync_id FROM mastery_items WHERE deleted_at IS NULL ORDER BY id ASC"
-                    }
-                    EntityType::BoardGroup
-                    | EntityType::Board
-                    | EntityType::BoardColumn
-                    | EntityType::FocusSitting => unreachable!(),
-                };
-                let update_sql = match entity_type {
-                    EntityType::BoardTemplate => {
-                        "UPDATE board_templates SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
-                    }
-                    EntityType::BoardAssignee => {
-                        "UPDATE board_assignees SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
-                    }
-                    EntityType::BoardCard => {
-                        "UPDATE board_cards SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
-                    }
-                    EntityType::BoardCardEvent => {
-                        "UPDATE board_card_events SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
-                    }
-                    EntityType::CardDiabloLine => {
-                        "UPDATE card_diablo_lines SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
-                    }
-                    EntityType::CalendarEvent => {
-                        "UPDATE calendar_events SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
-                    }
-                    EntityType::FocusLine => {
-                        "UPDATE focus_lines SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
-                    }
-                    EntityType::Draft => {
-                        "UPDATE drafts SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
-                    }
-                    EntityType::Book => {
-                        "UPDATE books SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
-                    }
-                    EntityType::Note => {
-                        "UPDATE notes SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
-                    }
-                    EntityType::Highlight => {
-                        "UPDATE highlights SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
-                    }
-                    EntityType::MasteryItem => {
-                        "UPDATE mastery_items SET sync_id = ?1, sync_hlc = COALESCE(sync_hlc, ?2) WHERE id = ?3"
-                    }
-                    EntityType::BoardGroup
-                    | EntityType::Board
-                    | EntityType::BoardColumn
-                    | EntityType::FocusSitting => unreachable!(),
-                };
-
+            BackfillKind::Standard { select_sql } => {
                 let mut stmt = tx
                     .prepare(select_sql)
                     .map_err(|_| "Failed to query rows for backfill".to_string())?;
@@ -903,7 +782,7 @@ impl Store {
                     let sid = existing_sid.unwrap_or_else(|| Uuid::new_v4().to_string());
                     let hlc = next_hlc(last_hlc, device_id);
                     *last_hlc = hlc.clone();
-                    tx.execute(update_sql, params![sid, hlc, id])
+                    tx.execute(desc.backfill_stamp_sql, params![sid, hlc, id])
                         .map_err(|_| "Failed to stamp row sync_id".to_string())?;
                     if let Some(payload) = SyncCodec::encode_row(tx, entity_type, id)? {
                         let json = SyncCodec::to_json_string(&payload)?;
@@ -1083,13 +962,18 @@ impl Store {
         for item in items {
             let eff = clamp_remote_hlc(&item.hlc);
             let op = SyncOp::from_legacy_str(&item.op).unwrap_or(SyncOp::Upsert);
-            let parsed_payload = item
+            let outcome = if op == SyncOp::Tombstone {
+                self.apply_tombstone(EntityType::FocusSitting, &item, &eff)
+            } else if let Some(parsed_payload) = item
                 .payload
                 .as_ref()
-                .and_then(|v| serde_json::from_value::<FocusSittingPayload>(v.clone()).ok());
-            if let Ok(outcome) =
-                self.apply_focus_sitting(&item, op, parsed_payload.as_ref(), &eff, true)
+                .and_then(|v| serde_json::from_value::<FocusSittingPayload>(v.clone()).ok())
             {
+                self.apply_focus_sitting(&item, &parsed_payload, &eff, true)
+            } else {
+                continue;
+            };
+            if let Ok(outcome) = outcome {
                 if outcome != ApplyOutcome::DeferredMissingParent {
                     let _ = self.conn.execute(
                         "DELETE FROM sync_deferred WHERE delta_id = ?1",
@@ -1102,6 +986,58 @@ impl Store {
         Ok(finalized)
     }
 
+    fn lookup_local_lww(
+        &self,
+        entity_type: EntityType,
+        sync_id: &str,
+        hlc: &str,
+    ) -> Result<Result<Option<i64>, ApplyOutcome>, String> {
+        let desc = entity_type.descriptor();
+        let local: Option<(i64, Option<String>)> = self
+            .conn
+            .query_row(desc.select_by_sync_id_sql, params![sync_id], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .optional()
+            .map_err(|_| format!("Failed to look up {}", desc.as_str))?;
+        if let Some((_, Some(ref lhlc))) = local {
+            if hlc <= lhlc.as_str() {
+                return Ok(Err(ApplyOutcome::IgnoredOlder));
+            }
+        }
+        Ok(Ok(local.map(|(id, _)| id)))
+    }
+
+    fn apply_tombstone(
+        &self,
+        entity_type: EntityType,
+        d: &DecryptedRemoteDelta,
+        hlc: &str,
+    ) -> Result<ApplyOutcome, String> {
+        let desc = entity_type.descriptor();
+        match desc.tombstone_mode {
+            TombstoneMode::Ignore => Ok(ApplyOutcome::IgnoredOlder),
+            TombstoneMode::DirectSoftDelete => {
+                let _ = self
+                    .conn
+                    .execute(desc.tombstone_by_sync_id_sql, params![hlc, d.entity_sync_id]);
+                Ok(ApplyOutcome::Applied)
+            }
+            TombstoneMode::LwwSoftDelete => {
+                let local_id = match self.lookup_local_lww(entity_type, &d.entity_sync_id, hlc)? {
+                    Ok(id) => id,
+                    Err(outcome) => return Ok(outcome),
+                };
+                if let Some(id) = local_id {
+                    self.conn
+                        .execute(desc.tombstone_by_id_sql, params![hlc, id])
+                        .map_err(|_| format!("Failed to tombstone {}", desc.as_str))?;
+                }
+                Ok(ApplyOutcome::Applied)
+            }
+        }
+    }
+
     fn apply_single_delta(
         &self,
         delta: &DecryptedRemoteDelta,
@@ -1110,175 +1046,58 @@ impl Store {
         let entity_type = EntityType::from_str(&delta.entity_type)?;
         let op = SyncOp::from_legacy_str(&delta.op)?;
 
-        let payload = if op == SyncOp::Upsert {
-            let val = delta
-                .payload
-                .as_ref()
-                .ok_or_else(|| "Missing payload".to_string())?;
-            match SyncCodec::decode_payload_detailed(entity_type, val) {
-                Ok(decoded) => Some(decoded),
-                Err(DecodePayloadError::Serde { field_path }) => {
-                    return Ok(ApplyOutcome::Quarantined { field_path });
-                }
-                Err(DecodePayloadError::Validation(msg)) => return Err(msg),
+        if op == SyncOp::Tombstone {
+            return self.apply_tombstone(entity_type, delta, eff_hlc);
+        }
+
+        let val = delta
+            .payload
+            .as_ref()
+            .ok_or_else(|| "Missing payload".to_string())?;
+        let payload = match SyncCodec::decode_payload_detailed(entity_type, val) {
+            Ok(decoded) => decoded,
+            Err(DecodePayloadError::Serde { field_path }) => {
+                return Ok(ApplyOutcome::Quarantined { field_path });
             }
-        } else {
-            None
+            Err(DecodePayloadError::Validation(msg)) => return Err(msg),
         };
 
-        match (entity_type, payload) {
-            (EntityType::BoardGroup, p) => {
-                let typed = match p {
-                    Some(SyncPayload::BoardGroup(v)) => Some(v),
-                    _ => None,
-                };
-                self.apply_board_group(delta, op, typed.as_ref(), eff_hlc)
+        match payload {
+            SyncPayload::BoardGroup(ref p) => self.apply_board_group(delta, p, eff_hlc),
+            SyncPayload::BoardTemplate(ref p) => self.apply_board_template(delta, p, eff_hlc),
+            SyncPayload::BoardAssignee(ref p) => self.apply_board_assignee(delta, p, eff_hlc),
+            SyncPayload::Board(ref p) => self.apply_board(delta, p, eff_hlc),
+            SyncPayload::BoardColumn(ref p) => self.apply_board_column(delta, p, eff_hlc),
+            SyncPayload::BoardCard(ref p) => self.apply_board_card(delta, p, eff_hlc),
+            SyncPayload::BoardCardEvent(ref p) => self.apply_board_card_event(delta, p, eff_hlc),
+            SyncPayload::CardDiabloLine(ref p) => self.apply_card_diablo_line(delta, p, eff_hlc),
+            SyncPayload::CalendarEvent(ref p) => self.apply_calendar_event(delta, p, eff_hlc),
+            SyncPayload::FocusSitting(ref p) => {
+                self.apply_focus_sitting(delta, p, eff_hlc, false)
             }
-            (EntityType::BoardTemplate, p) => {
-                let typed = match p {
-                    Some(SyncPayload::BoardTemplate(v)) => Some(v),
-                    _ => None,
-                };
-                self.apply_board_template(delta, op, typed.as_ref(), eff_hlc)
-            }
-            (EntityType::BoardAssignee, p) => {
-                let typed = match p {
-                    Some(SyncPayload::BoardAssignee(v)) => Some(v),
-                    _ => None,
-                };
-                self.apply_board_assignee(delta, op, typed.as_ref(), eff_hlc)
-            }
-            (EntityType::Board, p) => {
-                let typed = match p {
-                    Some(SyncPayload::Board(v)) => Some(v),
-                    _ => None,
-                };
-                self.apply_board(delta, op, typed.as_ref(), eff_hlc)
-            }
-            (EntityType::BoardColumn, p) => {
-                let typed = match p {
-                    Some(SyncPayload::BoardColumn(v)) => Some(v),
-                    _ => None,
-                };
-                self.apply_board_column(delta, op, typed.as_ref(), eff_hlc)
-            }
-            (EntityType::BoardCard, p) => {
-                let typed = match p {
-                    Some(SyncPayload::BoardCard(v)) => Some(v),
-                    _ => None,
-                };
-                self.apply_board_card(delta, op, typed.as_ref(), eff_hlc)
-            }
-            (EntityType::BoardCardEvent, p) => {
-                let typed = match p {
-                    Some(SyncPayload::BoardCardEvent(v)) => Some(v),
-                    _ => None,
-                };
-                self.apply_board_card_event(delta, op, typed.as_ref(), eff_hlc)
-            }
-            (EntityType::CardDiabloLine, p) => {
-                let typed = match p {
-                    Some(SyncPayload::CardDiabloLine(v)) => Some(v),
-                    _ => None,
-                };
-                self.apply_card_diablo_line(delta, op, typed.as_ref(), eff_hlc)
-            }
-            (EntityType::CalendarEvent, p) => {
-                let typed = match p {
-                    Some(SyncPayload::CalendarEvent(v)) => Some(v),
-                    _ => None,
-                };
-                self.apply_calendar_event(delta, op, typed.as_ref(), eff_hlc)
-            }
-            (EntityType::FocusSitting, p) => {
-                let typed = match p {
-                    Some(SyncPayload::FocusSitting(v)) => Some(v),
-                    _ => None,
-                };
-                self.apply_focus_sitting(delta, op, typed.as_ref(), eff_hlc, false)
-            }
-            (EntityType::FocusLine, p) => {
-                let typed = match p {
-                    Some(SyncPayload::FocusLine(v)) => Some(v),
-                    _ => None,
-                };
-                self.apply_focus_line(delta, op, typed.as_ref(), eff_hlc)
-            }
-            (EntityType::Draft, p) => {
-                let typed = match p {
-                    Some(SyncPayload::Draft(v)) => Some(v),
-                    _ => None,
-                };
-                self.apply_draft(delta, op, typed.as_ref(), eff_hlc)
-            }
-            (EntityType::Book, p) => {
-                let typed = match p {
-                    Some(SyncPayload::Book(v)) => Some(v),
-                    _ => None,
-                };
-                self.apply_book(delta, op, typed.as_ref(), eff_hlc)
-            }
-            (EntityType::Note, p) => {
-                let typed = match p {
-                    Some(SyncPayload::Note(v)) => Some(v),
-                    _ => None,
-                };
-                self.apply_note(delta, op, typed.as_ref(), eff_hlc)
-            }
-            (EntityType::Highlight, p) => {
-                let typed = match p {
-                    Some(SyncPayload::Highlight(v)) => Some(v),
-                    _ => None,
-                };
-                self.apply_highlight(delta, op, typed.as_ref(), eff_hlc)
-            }
-            (EntityType::MasteryItem, p) => {
-                let typed = match p {
-                    Some(SyncPayload::MasteryItem(v)) => Some(v),
-                    _ => None,
-                };
-                self.apply_mastery_item(delta, op, typed.as_ref(), eff_hlc)
-            }
+            SyncPayload::FocusLine(ref p) => self.apply_focus_line(delta, p, eff_hlc),
+            SyncPayload::Draft(ref p) => self.apply_draft(delta, p, eff_hlc),
+            SyncPayload::Book(ref p) => self.apply_book(delta, p, eff_hlc),
+            SyncPayload::Note(ref p) => self.apply_note(delta, p, eff_hlc),
+            SyncPayload::Highlight(ref p) => self.apply_highlight(delta, p, eff_hlc),
+            SyncPayload::MasteryItem(ref p) => self.apply_mastery_item(delta, p, eff_hlc),
         }
     }
 
     fn apply_board_group(
         &self,
         d: &DecryptedRemoteDelta,
-        op: SyncOp,
-        payload: Option<&BoardGroupPayload>,
+        p: &BoardGroupPayload,
         hlc: &str,
     ) -> Result<ApplyOutcome, String> {
-        let local: Option<(i64, Option<String>)> = self
-            .conn
-            .query_row(
-                "SELECT id, sync_hlc FROM board_groups WHERE sync_id = ?1",
-                params![d.entity_sync_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(|_| "Failed to look up board_group".to_string())?;
-        if let Some((_, Some(ref lhlc))) = local {
-            if hlc <= lhlc.as_str() {
-                return Ok(ApplyOutcome::IgnoredOlder);
-            }
-        }
-        if op == SyncOp::Tombstone {
-            if let Some((id, _)) = local {
-                self.conn
-                    .execute(
-                        "UPDATE board_groups SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE id = ?2",
-                        params![hlc, id],
-                    )
-                    .map_err(|_| "Failed to tombstone board_group".to_string())?;
-            }
-            return Ok(ApplyOutcome::Applied);
-        }
-        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
+        let local_id = match self.lookup_local_lww(EntityType::BoardGroup, &d.entity_sync_id, hlc)? {
+            Ok(id) => id,
+            Err(outcome) => return Ok(outcome),
+        };
         let now = utc_now_rfc3339(&self.conn);
         let created_at = non_empty_ts(p.created_at.as_deref(), &now);
         let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
-        if let Some((id, _)) = local {
+        if let Some(id) = local_id {
             self.conn
                 .execute(
                     "UPDATE board_groups SET name = ?1, position = ?2, updated_at = ?3, sync_hlc = ?4, deleted_at = NULL WHERE id = ?5",
@@ -1300,43 +1119,21 @@ impl Store {
     fn apply_board_template(
         &self,
         d: &DecryptedRemoteDelta,
-        op: SyncOp,
-        payload: Option<&BoardTemplatePayload>,
+        p: &BoardTemplatePayload,
         hlc: &str,
     ) -> Result<ApplyOutcome, String> {
-        let local: Option<(i64, Option<String>)> = self
-            .conn
-            .query_row(
-                "SELECT id, sync_hlc FROM board_templates WHERE sync_id = ?1",
-                params![d.entity_sync_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(|_| "Failed to look up board_template".to_string())?;
-        if let Some((_, Some(ref lhlc))) = local {
-            if hlc <= lhlc.as_str() {
-                return Ok(ApplyOutcome::IgnoredOlder);
-            }
-        }
-        if op == SyncOp::Tombstone {
-            if let Some((id, _)) = local {
-                self.conn
-                    .execute(
-                        "UPDATE board_templates SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE id = ?2",
-                        params![hlc, id],
-                    )
-                    .map_err(|_| "Failed to tombstone board_template".to_string())?;
-            }
-            return Ok(ApplyOutcome::Applied);
-        }
-        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
+        let local_id =
+            match self.lookup_local_lww(EntityType::BoardTemplate, &d.entity_sync_id, hlc)? {
+                Ok(id) => id,
+                Err(outcome) => return Ok(outcome),
+            };
         let (clean_name, clean_columns) = normalize_template_input(&p.name, &p.columns)?;
         let columns_json = serde_json::to_string(&clean_columns)
             .map_err(|_| "Failed to serialize board_template columns".to_string())?;
         let now = utc_now_rfc3339(&self.conn);
         let created_at = non_empty_ts(p.created_at.as_deref(), &now);
         let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
-        if let Some((id, _)) = local {
+        if let Some(id) = local_id {
             self.conn
                 .execute(
                     "UPDATE board_templates SET name = ?1, columns_json = ?2, updated_at = ?3, sync_hlc = ?4, deleted_at = NULL WHERE id = ?5",
@@ -1358,8 +1155,7 @@ impl Store {
     fn apply_board_assignee(
         &self,
         d: &DecryptedRemoteDelta,
-        op: SyncOp,
-        payload: Option<&BoardAssigneePayload>,
+        p: &BoardAssigneePayload,
         hlc: &str,
     ) -> Result<ApplyOutcome, String> {
         let local: Option<(i64, Option<String>, Option<String>)> = self
@@ -1376,18 +1172,6 @@ impl Store {
                 return Ok(ApplyOutcome::IgnoredOlder);
             }
         }
-        if op == SyncOp::Tombstone {
-            if let Some((id, _, _)) = local {
-                self.conn
-                    .execute(
-                        "UPDATE board_assignees SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE id = ?2",
-                        params![hlc, id],
-                    )
-                    .map_err(|_| "Failed to tombstone board_assignee".to_string())?;
-            }
-            return Ok(ApplyOutcome::Applied);
-        }
-        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
         let slug = normalize_assignee_key(&p.slug)?;
         let display_name = p.display_name.trim();
         let dn_len = display_name.chars().count();
@@ -1466,36 +1250,13 @@ impl Store {
     fn apply_board(
         &self,
         d: &DecryptedRemoteDelta,
-        op: SyncOp,
-        payload: Option<&BoardPayload>,
+        p: &BoardPayload,
         hlc: &str,
     ) -> Result<ApplyOutcome, String> {
-        let local: Option<(i64, Option<String>)> = self
-            .conn
-            .query_row(
-                "SELECT id, sync_hlc FROM boards WHERE sync_id = ?1",
-                params![d.entity_sync_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(|_| "Failed to look up board".to_string())?;
-        if let Some((_, Some(ref lhlc))) = local {
-            if hlc <= lhlc.as_str() {
-                return Ok(ApplyOutcome::IgnoredOlder);
-            }
-        }
-        if op == SyncOp::Tombstone {
-            if let Some((id, _)) = local {
-                self.conn
-                    .execute(
-                        "UPDATE boards SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE id = ?2",
-                        params![hlc, id],
-                    )
-                    .map_err(|_| "Failed to tombstone board".to_string())?;
-            }
-            return Ok(ApplyOutcome::Applied);
-        }
-        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
+        let local_id = match self.lookup_local_lww(EntityType::Board, &d.entity_sync_id, hlc)? {
+            Ok(id) => id,
+            Err(outcome) => return Ok(outcome),
+        };
         let group_sid = p
             .group_sync_id
             .as_deref()
@@ -1517,7 +1278,7 @@ impl Store {
         let now = utc_now_rfc3339(&self.conn);
         let created_at = non_empty_ts(p.created_at.as_deref(), &now);
         let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
-        if let Some((id, _)) = local {
+        if let Some(id) = local_id {
             self.conn
                 .execute(
                     "UPDATE boards SET name = ?1, position = ?2, group_id = ?3, updated_at = ?4, sync_hlc = ?5, deleted_at = NULL WHERE id = ?6",
@@ -1539,36 +1300,14 @@ impl Store {
     fn apply_board_column(
         &self,
         d: &DecryptedRemoteDelta,
-        op: SyncOp,
-        payload: Option<&BoardColumnPayload>,
+        p: &BoardColumnPayload,
         hlc: &str,
     ) -> Result<ApplyOutcome, String> {
-        let local: Option<(i64, Option<String>)> = self
-            .conn
-            .query_row(
-                "SELECT id, sync_hlc FROM board_columns WHERE sync_id = ?1",
-                params![d.entity_sync_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(|_| "Failed to look up board_column".to_string())?;
-        if let Some((_, Some(ref lhlc))) = local {
-            if hlc <= lhlc.as_str() {
-                return Ok(ApplyOutcome::IgnoredOlder);
-            }
-        }
-        if op == SyncOp::Tombstone {
-            if let Some((id, _)) = local {
-                self.conn
-                    .execute(
-                        "UPDATE board_columns SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE id = ?2",
-                        params![hlc, id],
-                    )
-                    .map_err(|_| "Failed to tombstone board_column".to_string())?;
-            }
-            return Ok(ApplyOutcome::Applied);
-        }
-        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
+        let local_id =
+            match self.lookup_local_lww(EntityType::BoardColumn, &d.entity_sync_id, hlc)? {
+                Ok(id) => id,
+                Err(outcome) => return Ok(outcome),
+            };
         let board_id: Option<i64> = self
             .conn
             .query_row(
@@ -1585,7 +1324,7 @@ impl Store {
         let now = utc_now_rfc3339(&self.conn);
         let created_at = non_empty_ts(p.created_at.as_deref(), &now);
         let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
-        if let Some((id, _)) = local {
+        if let Some(id) = local_id {
             self.conn
                 .execute(
                     "UPDATE board_columns SET name = ?1, position = ?2, board_id = ?3, updated_at = ?4, sync_hlc = ?5, deleted_at = NULL WHERE id = ?6",
@@ -1607,36 +1346,13 @@ impl Store {
     fn apply_board_card(
         &self,
         d: &DecryptedRemoteDelta,
-        op: SyncOp,
-        payload: Option<&BoardCardPayload>,
+        p: &BoardCardPayload,
         hlc: &str,
     ) -> Result<ApplyOutcome, String> {
-        let local: Option<(i64, Option<String>)> = self
-            .conn
-            .query_row(
-                "SELECT id, sync_hlc FROM board_cards WHERE sync_id = ?1",
-                params![d.entity_sync_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(|_| "Failed to look up board_card".to_string())?;
-        if let Some((_, Some(ref lhlc))) = local {
-            if hlc <= lhlc.as_str() {
-                return Ok(ApplyOutcome::IgnoredOlder);
-            }
-        }
-        if op == SyncOp::Tombstone {
-            if let Some((id, _)) = local {
-                self.conn
-                    .execute(
-                        "UPDATE board_cards SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE id = ?2",
-                        params![hlc, id],
-                    )
-                    .map_err(|_| "Failed to tombstone board_card".to_string())?;
-            }
-            return Ok(ApplyOutcome::Applied);
-        }
-        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
+        let local_id = match self.lookup_local_lww(EntityType::BoardCard, &d.entity_sync_id, hlc)? {
+            Ok(id) => id,
+            Err(outcome) => return Ok(outcome),
+        };
         let col_row: Option<(i64, i64)> = self
             .conn
             .query_row(
@@ -1697,7 +1413,7 @@ impl Store {
         let created_at = non_empty_ts(p.created_at.as_deref(), &now);
         let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
 
-        if let Some((id, _)) = local {
+        if let Some(id) = local_id {
             self.conn
                 .execute(
                     "UPDATE board_cards
@@ -1791,15 +1507,10 @@ impl Store {
     fn apply_board_card_event(
         &self,
         d: &DecryptedRemoteDelta,
-        op: SyncOp,
-        payload: Option<&BoardCardEventPayload>,
+        p: &BoardCardEventPayload,
         hlc: &str,
     ) -> Result<ApplyOutcome, String> {
         // Append-only union (ADR 0012): INSERT OR IGNORE by sync_id
-        if op == SyncOp::Tombstone {
-            return Ok(ApplyOutcome::IgnoredOlder);
-        }
-        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
         let card_id: Option<i64> = self
             .conn
             .query_row(
@@ -1871,18 +1582,9 @@ impl Store {
     fn apply_card_diablo_line(
         &self,
         d: &DecryptedRemoteDelta,
-        op: SyncOp,
-        payload: Option<&CardDiabloLinePayload>,
+        p: &CardDiabloLinePayload,
         hlc: &str,
     ) -> Result<ApplyOutcome, String> {
-        if op == SyncOp::Tombstone {
-            let _ = self.conn.execute(
-                "UPDATE card_diablo_lines SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE sync_id = ?2",
-                params![hlc, d.entity_sync_id],
-            );
-            return Ok(ApplyOutcome::Applied);
-        }
-        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
         let card_id: Option<i64> = self
             .conn
             .query_row(
@@ -1909,39 +1611,19 @@ impl Store {
     fn apply_calendar_event(
         &self,
         d: &DecryptedRemoteDelta,
-        op: SyncOp,
-        payload: Option<&CalendarEventPayload>,
+        p: &CalendarEventPayload,
         hlc: &str,
     ) -> Result<ApplyOutcome, String> {
-        let local: Option<(i64, Option<String>)> = self
-            .conn
-            .query_row(
-                "SELECT id, sync_hlc FROM calendar_events WHERE sync_id = ?1",
-                params![d.entity_sync_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(|_| "Failed to look up calendar_event".to_string())?;
-        if let Some((_, Some(ref lhlc))) = local {
-            if hlc <= lhlc.as_str() {
-                return Ok(ApplyOutcome::IgnoredOlder);
-            }
-        }
-        if op == SyncOp::Tombstone {
-            if let Some((id, _)) = local {
-                let _ = self.conn.execute(
-                    "UPDATE calendar_events SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE id = ?2",
-                    params![hlc, id],
-                );
-            }
-            return Ok(ApplyOutcome::Applied);
-        }
-        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
+        let local_id =
+            match self.lookup_local_lww(EntityType::CalendarEvent, &d.entity_sync_id, hlc)? {
+                Ok(id) => id,
+                Err(outcome) => return Ok(outcome),
+            };
         let duration_minutes = super::calendar::validate_calendar_duration(p.duration_minutes)?;
         let now = utc_now_rfc3339(&self.conn);
         let created_at = non_empty_ts(p.created_at.as_deref(), &now);
         let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
-        if let Some((id, _)) = local {
+        if let Some(id) = local_id {
             self.conn
                 .execute(
                     "UPDATE calendar_events SET day = ?1, kind = ?2, text = ?3, at_time = ?4, duration_minutes = ?5, updated_at = ?6, sync_hlc = ?7, deleted_at = NULL WHERE id = ?8",
@@ -1963,15 +1645,10 @@ impl Store {
     fn apply_focus_sitting(
         &self,
         d: &DecryptedRemoteDelta,
-        op: SyncOp,
-        payload: Option<&FocusSittingPayload>,
+        p: &FocusSittingPayload,
         hlc: &str,
         allow_missing_pinned_fallback: bool,
     ) -> Result<ApplyOutcome, String> {
-        // Singleton id=1: ignore tombstones so focus_sittings row 1 is never deleted
-        if op == SyncOp::Tombstone {
-            return Ok(ApplyOutcome::IgnoredOlder);
-        }
         let local_hlc: Option<String> = self
             .conn
             .query_row("SELECT sync_hlc FROM focus_sittings WHERE id = 1", [], |r| r.get(0))
@@ -1983,7 +1660,6 @@ impl Store {
                 return Ok(ApplyOutcome::IgnoredOlder);
             }
         }
-        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
         let pinned_card_id: Option<i64> = match p.pinned_card_sync_id.as_deref() {
             Some(csid) if !csid.trim().is_empty() => {
                 let found: Option<i64> = self
@@ -2030,39 +1706,18 @@ impl Store {
     fn apply_focus_line(
         &self,
         d: &DecryptedRemoteDelta,
-        op: SyncOp,
-        payload: Option<&FocusLinePayload>,
+        p: &FocusLinePayload,
         hlc: &str,
     ) -> Result<ApplyOutcome, String> {
-        let local: Option<(i64, Option<String>)> = self
-            .conn
-            .query_row(
-                "SELECT id, sync_hlc FROM focus_lines WHERE sync_id = ?1",
-                params![d.entity_sync_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(|_| "Failed to look up focus_line".to_string())?;
-        if let Some((_, Some(ref lhlc))) = local {
-            if hlc <= lhlc.as_str() {
-                return Ok(ApplyOutcome::IgnoredOlder);
-            }
-        }
-        if op == SyncOp::Tombstone {
-            if let Some((id, _)) = local {
-                let _ = self.conn.execute(
-                    "UPDATE focus_lines SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE id = ?2",
-                    params![hlc, id],
-                );
-            }
-            return Ok(ApplyOutcome::Applied);
-        }
-        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
+        let local_id = match self.lookup_local_lww(EntityType::FocusLine, &d.entity_sync_id, hlc)? {
+            Ok(id) => id,
+            Err(outcome) => return Ok(outcome),
+        };
         let done = if p.done { 1i64 } else { 0i64 };
         let now = utc_now_rfc3339(&self.conn);
         let created_at = non_empty_ts(p.created_at.as_deref(), &now);
         let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
-        if let Some((id, _)) = local {
+        if let Some(id) = local_id {
             self.conn
                 .execute(
                     "UPDATE focus_lines SET text = ?1, done = ?2, position = ?3, updated_at = ?4, sync_hlc = ?5, deleted_at = NULL WHERE id = ?6",
@@ -2086,8 +1741,7 @@ impl Store {
     fn apply_draft(
         &self,
         d: &DecryptedRemoteDelta,
-        op: SyncOp,
-        payload: Option<&DraftPayload>,
+        p: &DraftPayload,
         hlc: &str,
     ) -> Result<ApplyOutcome, String> {
         let local: Option<(i64, String, String, Option<String>)> = self
@@ -2100,20 +1754,6 @@ impl Store {
             .optional()
             .map_err(|_| "Failed to look up draft".to_string())?;
 
-        if op == SyncOp::Tombstone {
-            if let Some((id, _, _, ref lhlc)) = local {
-                if lhlc.as_deref().is_some_and(|l| hlc <= l) {
-                    return Ok(ApplyOutcome::IgnoredOlder);
-                }
-                let _ = self.conn.execute(
-                    "UPDATE drafts SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE id = ?2",
-                    params![hlc, id],
-                );
-            }
-            return Ok(ApplyOutcome::Applied);
-        }
-
-        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
         let folder = p.folder.as_deref().unwrap_or("");
         let tags_json = p.tags_json.as_deref().unwrap_or("[]");
         let now = utc_now_rfc3339(&self.conn);
@@ -2200,41 +1840,20 @@ impl Store {
     fn apply_book(
         &self,
         d: &DecryptedRemoteDelta,
-        op: SyncOp,
-        payload: Option<&BookPayload>,
+        p: &BookPayload,
         hlc: &str,
     ) -> Result<ApplyOutcome, String> {
-        let local: Option<(i64, Option<String>)> = self
-            .conn
-            .query_row(
-                "SELECT id, sync_hlc FROM books WHERE sync_id = ?1",
-                params![d.entity_sync_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(|_| "Failed to look up book".to_string())?;
-        if let Some((_, Some(ref lhlc))) = local {
-            if hlc <= lhlc.as_str() {
-                return Ok(ApplyOutcome::IgnoredOlder);
-            }
-        }
-        if op == SyncOp::Tombstone {
-            if let Some((id, _)) = local {
-                let _ = self.conn.execute(
-                    "UPDATE books SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE id = ?2",
-                    params![hlc, id],
-                );
-            }
-            return Ok(ApplyOutcome::Applied);
-        }
-        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
+        let local_id = match self.lookup_local_lww(EntityType::Book, &d.entity_sync_id, hlc)? {
+            Ok(id) => id,
+            Err(outcome) => return Ok(outcome),
+        };
         if !is_valid_source_url(&p.source_url) {
             return Err("Rejected remote book with invalid source_url".to_string());
         }
         let now = utc_now_rfc3339(&self.conn);
         let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
         let created_at = non_empty_ts(p.created_at.as_deref(), &updated_at);
-        if let Some((id, _)) = local {
+        if let Some(id) = local_id {
             // Note: source_path is intentionally NOT touched on update
             self.conn
                 .execute(
@@ -2267,8 +1886,7 @@ impl Store {
     fn apply_note(
         &self,
         d: &DecryptedRemoteDelta,
-        op: SyncOp,
-        payload: Option<&NotePayload>,
+        p: &NotePayload,
         hlc: &str,
     ) -> Result<ApplyOutcome, String> {
         let local: Option<(i64, i64, String, String, Option<String>)> = self
@@ -2281,20 +1899,6 @@ impl Store {
             .optional()
             .map_err(|_| "Failed to look up note".to_string())?;
 
-        if op == SyncOp::Tombstone {
-            if let Some((id, _, _, _, ref lhlc)) = local {
-                if lhlc.as_deref().is_some_and(|l| hlc <= l) {
-                    return Ok(ApplyOutcome::IgnoredOlder);
-                }
-                let _ = self.conn.execute(
-                    "UPDATE notes SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE id = ?2",
-                    params![hlc, id],
-                );
-            }
-            return Ok(ApplyOutcome::Applied);
-        }
-
-        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
         let book_id: Option<i64> = self
             .conn
             .query_row(
@@ -2380,34 +1984,13 @@ impl Store {
     fn apply_highlight(
         &self,
         d: &DecryptedRemoteDelta,
-        op: SyncOp,
-        payload: Option<&HighlightPayload>,
+        p: &HighlightPayload,
         hlc: &str,
     ) -> Result<ApplyOutcome, String> {
-        let local: Option<(i64, Option<String>)> = self
-            .conn
-            .query_row(
-                "SELECT id, sync_hlc FROM highlights WHERE sync_id = ?1",
-                params![d.entity_sync_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(|_| "Failed to look up highlight".to_string())?;
-        if let Some((_, Some(ref lhlc))) = local {
-            if hlc <= lhlc.as_str() {
-                return Ok(ApplyOutcome::IgnoredOlder);
-            }
-        }
-        if op == SyncOp::Tombstone {
-            if let Some((id, _)) = local {
-                let _ = self.conn.execute(
-                    "UPDATE highlights SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1 WHERE id = ?2",
-                    params![hlc, id],
-                );
-            }
-            return Ok(ApplyOutcome::Applied);
-        }
-        let p = payload.ok_or_else(|| "Missing payload".to_string())?;
+        let local_id = match self.lookup_local_lww(EntityType::Highlight, &d.entity_sync_id, hlc)? {
+            Ok(id) => id,
+            Err(outcome) => return Ok(outcome),
+        };
         let book_id: Option<i64> = self
             .conn
             .query_row(
@@ -2436,7 +2019,7 @@ impl Store {
         let now = utc_now_rfc3339(&self.conn);
         let created_at = non_empty_ts(p.created_at.as_deref(), &now);
         let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
-        if let Some((id, _)) = local {
+        if let Some(id) = local_id {
             self.conn
                 .execute(
                     "UPDATE highlights SET book_id = ?1, note_id = ?2, text = ?3, location = ?4, updated_at = ?5, sync_hlc = ?6, deleted_at = NULL WHERE id = ?7",
@@ -2458,40 +2041,16 @@ impl Store {
     fn apply_mastery_item(
         &self,
         d: &DecryptedRemoteDelta,
-        op: SyncOp,
-        payload: Option<&MasteryItemPayload>,
+        raw: &MasteryItemPayload,
         hlc: &str,
     ) -> Result<ApplyOutcome, String> {
-        let local: Option<(i64, Option<String>)> = self
-            .conn
-            .query_row(
-                "SELECT id, sync_hlc FROM mastery_items WHERE sync_id = ?1",
-                params![d.entity_sync_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()
-            .map_err(|_| "Failed to look up mastery_item".to_string())?;
-        if let Some((_, Some(ref lhlc))) = local {
-            if hlc <= lhlc.as_str() {
-                return Ok(ApplyOutcome::IgnoredOlder);
-            }
-        }
-        if op == SyncOp::Tombstone {
-            if let Some((id, _)) = local {
-                self.conn
-                    .execute(
-                        "UPDATE mastery_items
-                         SET deleted_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), sync_hlc = ?1
-                         WHERE id = ?2",
-                        params![hlc, id],
-                    )
-                    .map_err(|_| "Failed to tombstone mastery_item".to_string())?;
-            }
-            return Ok(ApplyOutcome::Applied);
-        }
-        let raw = payload.ok_or_else(|| "Missing payload".to_string())?;
+        let local_id =
+            match self.lookup_local_lww(EntityType::MasteryItem, &d.entity_sync_id, hlc)? {
+                Ok(id) => id,
+                Err(outcome) => return Ok(outcome),
+            };
         let p = validate_mastery_payload(raw)?;
-        if let Some((id, _)) = local {
+        if let Some(id) = local_id {
             self.conn
                 .execute(
                     "UPDATE mastery_items
@@ -2749,5 +2308,14 @@ mod outbox_filter_tests {
             .expect_err("must reject > 64 excluded types");
         assert!(err.contains("Too many excluded entity types"));
         let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn synced_tables_matches_entity_descriptors_one_to_one() {
+        assert_eq!(SYNCED_TABLES.len(), ENTITY_DESCRIPTORS.len());
+        for (table, desc) in SYNCED_TABLES.iter().zip(ENTITY_DESCRIPTORS.iter()) {
+            assert_eq!(*table, desc.table);
+            assert_eq!(*table, desc.entity_type.table_name());
+        }
     }
 }

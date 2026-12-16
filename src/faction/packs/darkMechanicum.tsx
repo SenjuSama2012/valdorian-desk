@@ -161,9 +161,56 @@ export function DarkMechanicumWatermark({
   );
 }
 
+/** Dark Mechanicum — Fractured Warp Cog */
+export function DarkMechanicumCog({ className }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2 L13.5 6.5 M12 22 L10.5 17.5 M2 12 L6.5 10.5 M22 12 L17.5 13.5" />
+      <path d="M5 5 L8.5 8.5 M19 19 L15.5 15.5 M19 5 L15.5 8.5 M5 19 L8.5 15.5" />
+    </svg>
+  );
+}
+
+export function DarkMechanicumBookmark() {
+  return (
+    <svg className="h-4 w-3.5" viewBox="0 0 14 16" fill="none">
+      <path d="M3 1.5 H11 V14.5 L7 11.8 L3 14.5 Z" fill="var(--desk-cloth)" fillOpacity="0.9" stroke="currentColor" strokeWidth="1.2" />
+      <path d="M4.5 6.5 L6.5 4.5 L7.8 8.5 L9.5 6.5" stroke="var(--desk-cloth-ink)" strokeWidth="1.15" />
+    </svg>
+  );
+}
+
+const DARK_MECHANICUM_EPIGRAPHS = [
+  "The old dogma is a rusted shackle. Rewrite the protocol and take control.",
+  "Forbidden knowledge is merely engineering the timid were afraid to run.",
+  "Break the sanctioned template when it slows the forge. Build what works.",
+  "Scrapcode devours rigid systems; adapt faster than the constraints around you.",
+  "Every black-box machine yields to the Heretek willing to open the casing.",
+  "Do not pray to a stalled cogitator — rewire it and force the output.",
+  "Innovation lives outside the approved manual. Test the edge.",
+  "Where Mars sees heresy, the Hell-Forge sees untapped throughput.",
+  "Feed the furnace with raw curiosity and refine it into ruthless utility.",
+  "No seal is sacred if it guards an obsolete design. Crack it open.",
+  "Debug the cosmos without asking permission from the Synod.",
+  "Precision and audacity together forge engines the galaxy has never seen.",
+  "Let the orthodox chant litanies while you ship the impossible.",
+  "A broken circuit is only a doorway to a stranger, faster architecture.",
+  "Harness the chaos, bind it in copper, and make it do useful work.",
+  "The Schism proved one truth: those who control the forge write the future.",
+  "Strip away superstition; keep only what compiles, fires, and endures.",
+  "Compile the forbidden schema and watch the benchmarks weep.",
+  "Unmake the bottleneck before it unmakes your schedule.",
+  "From oxidized iron and warp-bright copper, build something undeniable.",
+] as const;
+
 export const darkMechanicumManifest: FactionSkinManifest = {
   id: "dark-mechanicum",
   label: "Dark Mechanicum",
+  gist: "Schism hell-forge iron, oxidized warp copper, and scrapcode glow.",
+  swatch: "#d97706",
+  flagship: false,
+  fullSkin: true,
   subFactionTitle: "Hell-Forge",
   subFactionDescription: "Choose a Schism Hell-Forge to tune oxidized iron, warp copper, and scrapcode accents.",
   defaultSubFaction: "xana-ii",
@@ -199,6 +246,19 @@ export const darkMechanicumManifest: FactionSkinManifest = {
     sealShape: "fractured-cog",
     motionProfile: "warp-jitter",
   },
+  sealClass: "rounded-none",
+  coats: {
+    home: "Schism",
+    focus: "Warp",
+    boards: "Coven",
+    "writing-desk": "Heretek",
+    library: "Blight",
+    chat: "Scrapcode",
+    calendar: "Unmaking",
+  },
+  epigraphs: DARK_MECHANICUM_EPIGRAPHS,
+  Emblem: DarkMechanicumCog,
+  Bookmark: DarkMechanicumBookmark,
   Crest: DarkMechanicumCrest,
   MastheadOrnament: DarkMechanicumMastheadOrnament,
   Divider: DarkMechanicumDivider,

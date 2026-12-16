@@ -1803,10 +1803,10 @@ export function FocusRoom() {
                   </div>
                   <div className="mb-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
                     <div
-                      className={`h-full rounded-full transition-all ${
+                      className={`h-full w-full origin-left rounded-full transition-transform ${
                         hasSkin ? "bg-[var(--desk-ornament)]" : "bg-primary"
                       }`}
-                      style={{ width: `${goalPct}%` }}
+                      style={{ transform: `scaleX(${Math.max(0, Math.min(100, goalPct)) / 100})` }}
                     />
                   </div>
                   <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted-foreground">
@@ -2299,12 +2299,12 @@ export function FocusRoom() {
                         <div className="space-y-1">
                           <div className="h-1 w-full overflow-hidden rounded-full bg-muted">
                             <div
-                              className={`h-full transition-all ${
+                              className={`h-full w-full origin-left transition-transform ${
                                 hasSkin
                                   ? "bg-[linear-gradient(90deg,var(--desk-ornament),var(--desk-accent))]"
                                   : "bg-primary"
                               }`}
-                              style={{ width: `${mediaProgressPct}%` }}
+                              style={{ transform: `scaleX(${Math.max(0, Math.min(100, mediaProgressPct)) / 100})` }}
                             />
                           </div>
                           <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground">

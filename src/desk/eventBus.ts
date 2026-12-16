@@ -22,6 +22,8 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null;
 }
 
+export type InProcessBus = ReturnType<typeof createInProcessBus>;
+
 export function createInProcessBus() {
   const listeners: ListenerMap = {
     "store-changed": new Set(),

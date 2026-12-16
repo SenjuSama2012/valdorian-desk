@@ -21,12 +21,10 @@ import {
 } from "lucide-react";
 import { useOpenAgentDrawer } from "../conclave/deskScope";
 import { agentStatusIndicator } from "../conclave/GatewayAccordionCard";
-import { useOptionalHomelabHealth } from "../conclave/homelabHealth";
+import { useHomelabHealth } from "../conclave/homelabHealth";
 import {
   deriveAgentStatus,
   groupAgentsByGateway,
-  readHomelabHosts,
-  type HomelabHost,
 } from "../conclave/homelabModel";
 import {
   errorMessage,
@@ -36,7 +34,6 @@ import {
   type CreatedAgentToken,
   type CreatedExternalToken,
   type ExternalTokenView,
-  type HermesGatewayProbe,
   type McpTrustPolicyView,
   type McpTrustTier,
 } from "../desk";
@@ -55,8 +52,6 @@ import { copySecretWithAutoClear } from "../sync/clipboardGuard";
 import { usePairingCountdown } from "../sync/usePairingCountdown";
 
 type SetupTarget = "local" | "remote";
-
-const EMPTY_PROBES: Readonly<Record<string, HermesGatewayProbe>> = {};
 
 const TRUST_TIER_OPTIONS: readonly {
   readonly id: McpTrustTier;
@@ -126,13 +121,7 @@ export function McpSection() {
   const desk = useDesk();
   const openAgentDrawer = useOpenAgentDrawer();
   const { state: roomUiState, toggleMcpGateway } = useRoomUiState();
-  const homelabHealth = useOptionalHomelabHealth();
-  const fallbackHosts = useMemo<readonly HomelabHost[]>(
-    () => (typeof localStorage !== "undefined" ? readHomelabHosts(localStorage) : []),
-    [],
-  );
-  const homelabHosts = homelabHealth?.hosts ?? fallbackHosts;
-  const homelabProbes = homelabHealth?.hostProbes ?? EMPTY_PROBES;
+  const { hosts: homelabHosts, hostProbes: homelabProbes } = useHomelabHealth();
   const [port, setPort] = useState("14210");
   const [bind, setBind] = useState("");
   const [savedPort, setSavedPort] = useState("14210");

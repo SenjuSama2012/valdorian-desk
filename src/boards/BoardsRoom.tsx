@@ -77,37 +77,78 @@ import {
   type CardDiabloLine,
   type CardEventRecord,
   type ForgejoRefStatus,
-  type PriorityPatch,
-  type PriorityShift,
 } from "../desk";
 import { readDiabloDatePrompt } from "../diabloSync";
 import {
   UNASSIGNED_FILTER_VALUE,
-  adjacentColumnCardId,
   beginColumnRenameCommit,
   buildCardAgentPrompt,
   buildHermesMirrorPrompt,
-  computeDroppedPriority,
-  computeSwimlaneSwap,
   countMarkdownChecklists,
   formatRelativeAgo,
-  readPriority,
   cadenceLabel,
-  cardMatches,
   historyLine,
   parseDateFilterMode,
   pickCardAfterRemoval,
-  sortBoardCards,
   toggleMarkdownCheckboxAtLine,
   type BoardDateFilterMode,
   type BoardSort,
   type BoardSortDir,
 } from "./boardModel";
+import {
+  COLUMN_SORT_OPTIONS,
+  INITIAL_INSPECTOR_STATE,
+  buildViewSearch,
+  canNavigateInspectorCard,
+  cardAssigneesList,
+  closeInspector,
+  collectCrossBoardIdsKey,
+  computeBoardProjection,
+  describeConfirmRequest,
+  encodeCardDragPayload,
+  encodeColumnDragPayload,
+  extractUniqueForgejoRefs,
+  forgejoStatusClasses,
+  formatForgejoStatusLabel,
+  groupBoardsForTransfer,
+  invalidateForgejoRef,
+  localNow,
+  lookupForgejoRefStatus,
+  navigateInspectorAdjacent,
+  openInspectorCard,
+  parseSortAxis,
+  planCardPlacement,
+  pruneArchiveSelection,
+  releaseInFlightForgejoRefs,
+  reloadInspectorFromCard,
+  resolveAssignedAgents,
+  resolveBoardKeyAction,
+  resolveCardSlotDrop,
+  resolveColumnDrop,
+  resolvePostCompletionPanelAction,
+  resolveRecentCards,
+  resolveViewFromSearch,
+  selectInspectorCardId,
+  selectPendingForgejoRefs,
+  setColumnCollapsed,
+  setInspectorModeTransition,
+  shouldPromptQueueForDiablo,
+  sortColumnCards,
+  syncInspectorWithCard,
+  toggleAllArchiveSelection,
+  toggleArchiveSelection,
+  toggleFocusedColumn,
+  validateNewCardDraft,
+  validateReminderLead,
+  type BoardConfirmRequest,
+  type BoardView,
+  type InspectorState,
+} from "./boardController";
 import { AssigneePicker } from "./AssigneePicker";
 import { CardDate, CardTime, PriorityEntry } from "./CardPickers";
 import { useBoardsWorkspace } from "./useBoardsWorkspace";
 
-type BoardView = "active" | "completed" | "archive";
+export { COLUMN_SORT_OPTIONS, sortColumnCards };
 
 const PULSE_META: Record<AgentPulse, { label: string; badgeClass: string; dotClass: string }> = {
   running: {
@@ -136,87 +177,6 @@ const PULSE_META: Record<AgentPulse, { label: string; badgeClass: string; dotCla
     dotClass: "bg-muted-foreground",
   },
 };
-
-function parseCardDragPayload(raw: string): { cardId: number; sourceSwimId: string } | null {
-  if (raw.startsWith("card:")) {
-    const rest = raw.slice(5);
-    const sep = rest.indexOf(":");
-    if (sep < 0) {
-      const cardId = Number(rest);
-      return cardId > 0 ? { cardId, sourceSwimId: "" } : null;
-    }
-    const cardId = Number(rest.slice(0, sep));
-    const sourceSwimId = rest.slice(sep + 1);
-    return cardId > 0 ? { cardId, sourceSwimId } : null;
-  }
-  const cardId = Number(raw);
-  return cardId > 0 ? { cardId, sourceSwimId: "" } : null;
-}
-
-function cardAssigneesList(card: BoardCard): string[] {
-  if (card.assignees.length > 0) {
-    return card.assignees;
-  }
-  return card.assignee ? [card.assignee] : [];
-}
-
-function parseSortAxis(value: string): BoardSort {
-  if (value === "priority" || value === "date" || value === "title") {
-    return value;
-  }
-  return "priority";
-}
-
-function localNow(): string {
-  const date = new Date();
-  const month = String(date.getMonth() + 1).padStart(2, "0");
-  const day = String(date.getDate()).padStart(2, "0");
-  const hour = String(date.getHours()).padStart(2, "0");
-  const minute = String(date.getMinutes()).padStart(2, "0");
-  return `${date.getFullYear()}-${month}-${day} ${hour}:${minute}`;
-}
-
-export const COLUMN_SORT_OPTIONS: readonly { mode: ColumnSortMode; label: string; badge: string }[] = [
-  { mode: "manual", label: "Manual", badge: "" },
-  { mode: "priority_asc", label: "Priority ↑", badge: "P↑" },
-  { mode: "priority_desc", label: "Priority ↓", badge: "P↓" },
-  { mode: "due_asc", label: "Due Date", badge: "Due" },
-  { mode: "title_asc", label: "Title A–Z", badge: "A–Z" },
-];
-
-export function sortColumnCards(cards: readonly BoardCard[], mode: ColumnSortMode): BoardCard[] {
-  const copy = [...cards];
-  if (mode === "manual") {
-    return copy.sort((a, b) => a.position - b.position || a.id - b.id);
-  }
-  if (mode === "priority_asc") {
-    return copy.sort((a, b) => {
-      const pa = a.priority ?? Number.POSITIVE_INFINITY;
-      const pb = b.priority ?? Number.POSITIVE_INFINITY;
-      return pa - pb || a.position - b.position || a.id - b.id;
-    });
-  }
-  if (mode === "priority_desc") {
-    return copy.sort((a, b) => {
-      const pa = a.priority ?? Number.NEGATIVE_INFINITY;
-      const pb = b.priority ?? Number.NEGATIVE_INFINITY;
-      return pb - pa || a.position - b.position || a.id - b.id;
-    });
-  }
-  if (mode === "due_asc") {
-    return copy.sort((a, b) => {
-      const da = a.card_date ? `${a.card_date} ${a.at_time ?? "99:99"}` : "\uffff";
-      const db = b.card_date ? `${b.card_date} ${b.at_time ?? "99:99"}` : "\uffff";
-      return da.localeCompare(db) || a.position - b.position || a.id - b.id;
-    });
-  }
-  return copy.sort(
-    (a, b) =>
-      a.title.localeCompare(b.title, undefined, { sensitivity: "base" }) ||
-      a.position - b.position ||
-      a.id - b.id,
-  );
-}
 
 function ColumnSortPopover({
   columnId,
@@ -318,31 +278,10 @@ function TransferCardPopover({
 }) {
   const desk = useDesk();
   const [open, setOpen] = useState(false);
-  const otherBoards = useMemo(
-    () => boards.filter((b) => b.id !== currentBoardId),
-    [boards, currentBoardId],
+  const { otherBoards, sections: groupedBoards, firstGroupedBoardId } = useMemo(
+    () => groupBoardsForTransfer(boards, groups, currentBoardId),
+    [boards, groups, currentBoardId],
   );
-  const groupedBoards = useMemo(() => {
-    const sortedGroups = [...groups].sort((a, b) => a.position - b.position || a.id - b.id);
-    const knownGroupIds = new Set(sortedGroups.map((g) => g.id));
-    const sections: Array<{ key: string; label: string; boards: BoardRecord[] }> = [];
-    for (const group of sortedGroups) {
-      const members = otherBoards
-        .filter((b) => b.group_id === group.id)
-        .sort((a, b) => a.position - b.position || a.id - b.id);
-      if (members.length > 0) {
-        sections.push({ key: `group:${group.id}`, label: group.name, boards: members });
-      }
-    }
-    const ungrouped = otherBoards
-      .filter((b) => !knownGroupIds.has(b.group_id))
-      .sort((a, b) => a.position - b.position || a.id - b.id);
-    if (ungrouped.length > 0) {
-      sections.push({ key: "ungrouped", label: "Ungrouped", boards: ungrouped });
-    }
-    return sections;
-  }, [groups, otherBoards]);
-  const firstGroupedBoardId = groupedBoards[0]?.boards[0]?.id ?? otherBoards[0]?.id ?? null;
   const [targetBoardId, setTargetBoardId] = useState<number | null>(firstGroupedBoardId);
   const [targetColumns, setTargetColumns] = useState<BoardColumn[]>([]);
   const [targetColumnId, setTargetColumnId] = useState<number | null>(null);
@@ -540,26 +479,6 @@ function TransferCardPopover({
   );
 }
 
-function formatForgejoStatusLabel(status: ForgejoRefStatus): string {
-  if (status.is_pr && status.merged) {
-    return `#${status.number} · Merged`;
-  }
-  if (status.state.toLowerCase() === "closed") {
-    return `#${status.number} · Closed`;
-  }
-  return `#${status.number} · Open`;
-}
-
-function forgejoStatusClasses(status: ForgejoRefStatus): string {
-  if (status.is_pr && status.merged) {
-    return "border-primary/30 bg-primary/15 text-primary hover:bg-primary/25";
-  }
-  if (status.state.toLowerCase() === "closed") {
-    return "border-border bg-muted text-muted-foreground hover:bg-muted/80";
-  }
-  return "border-border bg-accent/70 text-accent-foreground hover:bg-accent";
-}
-
 function ForgejoBadgePill({
   forgejoRef,
   status,
@@ -751,12 +670,9 @@ export function BoardsRoom() {
   );
 
   const [due, setDue] = useState<BoardCard[]>([]);
-  const [view, setView] = useState<BoardView>(() =>
-    new URLSearchParams(location.search).get("archive") === "1" ? "archive" : "active",
-  );
+  const [view, setView] = useState<BoardView>(() => resolveViewFromSearch(location.search));
   useEffect(() => {
-    const urlArchive = new URLSearchParams(location.search).get("archive") === "1";
-    setView(urlArchive ? "archive" : "active");
+    setView(resolveViewFromSearch(location.search));
   }, [location.search]);
   const [titleQuery, setTitleQuery] = useState("");
   const [assigneeFilter, setAssigneeFilter] = useState("");
@@ -768,8 +684,6 @@ export function BoardsRoom() {
   const [swimlanesOpen, setSwimlanesOpen] = useState(false);
   const [focusedColumnId, setFocusedColumnId] = useState<number | null>(null);
   const [draggingCardId, setDraggingCardId] = useState<number | null>(null);
-  const [externalUpdatePending, setExternalUpdatePending] = useState(false);
-  const [askAgentMenuOpen, setAskAgentMenuOpen] = useState(false);
 
   const [dateStyle] = useState<DateStyle>(() => readDateStyle());
   const [military] = useState(() => readMilitaryTime());
@@ -803,8 +717,14 @@ export function BoardsRoom() {
   const [dropColumnId, setDropColumnId] = useState<number | null>(null);
   const [collapsedColumns, setCollapsedColumns] = useState<Record<number, boolean>>({});
 
-  // Card Inspector slide-over
-  const [panelId, setPanelId] = useState<number | null>(null);
+  // Card Inspector slide-over state machine
+  const [inspector, setInspector] = useState<InspectorState>(INITIAL_INSPECTOR_STATE);
+  const panelId = inspector.panelId;
+  const inspectorMode = inspector.mode;
+  const editTitle = inspector.editTitle;
+  const noteDraft = inspector.noteDraft;
+  const externalUpdatePending = inspector.externalUpdatePending;
+  const askAgentMenuOpen = inspector.askAgentMenuOpen;
   const panelIdRef = useRef<number | null>(panelId);
   panelIdRef.current = panelId;
 
@@ -832,12 +752,12 @@ export function BoardsRoom() {
     search: location.search,
     locationState: location.state,
     onBoardSwitched: () => {
-      setPanelId(null);
+      setInspector((current) => closeInspector(current));
       setArchiveChecked([]);
       setDiabloThreads({});
     },
     onDeepLinkCard: (deepCardId) => {
-      setPanelId(deepCardId);
+      setInspector((current) => selectInspectorCardId(current, deepCardId));
       setCursorId(deepCardId);
     },
   });
@@ -845,9 +765,6 @@ export function BoardsRoom() {
   const boardIdRef = useRef<number | null>(boardId);
   boardIdRef.current = boardId;
   const hasBlockingModal = useHasBlockingModal();
-  const [inspectorMode, setInspectorMode] = useState<"preview" | "edit">("preview");
-  const [editTitle, setEditTitle] = useState("");
-  const [noteDraft, setNoteDraft] = useState("");
   const [saving, setSaving] = useState(false);
   const [history, setHistory] = useState<CardEventRecord[]>([]);
   const [diabloThreads, setDiabloThreads] = useState<Record<number, CardDiabloLine[]>>({});
@@ -856,29 +773,11 @@ export function BoardsRoom() {
   const [forgejoStatuses, setForgejoStatuses] = useState<Record<string, ForgejoRefStatus>>({});
   const forgejoRequestedRef = useRef<Set<string>>(new Set());
 
-  const uniqueForgejoRefs = useMemo(() => {
-    if (!cards) {
-      return [];
-    }
-    const refs = new Set<string>();
-    for (const card of cards) {
-      const ref = card.forgejo_ref?.trim();
-      if (ref) {
-        refs.add(ref);
-      }
-    }
-    return Array.from(refs);
-  }, [cards]);
+  const uniqueForgejoRefs = useMemo(() => extractUniqueForgejoRefs(cards), [cards]);
 
   useEffect(() => {
     let cancelled = false;
-    const pendingRefs: string[] = [];
-    for (const ref of uniqueForgejoRefs) {
-      if (!forgejoRequestedRef.current.has(ref)) {
-        forgejoRequestedRef.current.add(ref);
-        pendingRefs.push(ref);
-      }
-    }
+    const pendingRefs = selectPendingForgejoRefs(uniqueForgejoRefs, forgejoRequestedRef.current);
     if (pendingRefs.length === 0) {
       return;
     }
@@ -898,20 +797,12 @@ export function BoardsRoom() {
     }
     return () => {
       cancelled = true;
-      for (const ref of inFlight) {
-        forgejoRequestedRef.current.delete(ref);
-      }
+      releaseInFlightForgejoRefs(forgejoRequestedRef.current, inFlight);
     };
   }, [desk, uniqueForgejoRefs]);
 
   const [queuePromptCard, setQueuePromptCard] = useState<BoardCard | null>(null);
-  const [ask, setAsk] = useState<
-    | { kind: "complete"; card: BoardCard }
-    | { kind: "column"; column: BoardColumn }
-    | { kind: "delete-card"; id: number; title: string }
-    | { kind: "delete-many"; ids: number[] }
-    | null
-  >(null);
+  const [ask, setAsk] = useState<BoardConfirmRequest | null>(null);
 
   const boardNow = useRef<number | null>(null);
   const filterRef = useRef<HTMLInputElement>(null);
@@ -920,15 +811,65 @@ export function BoardsRoom() {
 
   boardNow.current = boardId;
 
-  const sheet = columns.filter((column) => column.board_id === boardId);
   const openCard = [...(cards ?? []), ...archived].find((card) => card.id === panelId) ?? null;
-  const panelDirty =
-    openCard !== null &&
-    (editTitle.trim() !== openCard.title || noteDraft !== (openCard.description ?? ""));
-  const lastSyncedCardIdRef = useRef<number | null>(null);
   const checkboxQueueRef = useRef<Promise<void>>(Promise.resolve());
   const openCardDescRef = useRef<string>("");
   openCardDescRef.current = openCard?.description ?? "";
+
+  const projection = useMemo(
+    () =>
+      computeBoardProjection({
+        boardId,
+        columns,
+        cards,
+        roster,
+        view,
+        titleQuery,
+        dateMode,
+        dateDay,
+        assigneeFilter,
+        sortAxis,
+        sortDirection,
+        columnSortById: roomUi.columnSortById,
+        swimlanesOpen,
+        draggingCardId,
+        focusedColumnId,
+        collapsedColumns,
+        openCard,
+      }),
+    [
+      boardId,
+      columns,
+      cards,
+      roster,
+      view,
+      titleQuery,
+      dateMode,
+      dateDay,
+      assigneeFilter,
+      sortAxis,
+      sortDirection,
+      roomUi.columnSortById,
+      swimlanesOpen,
+      draggingCardId,
+      focusedColumnId,
+      collapsedColumns,
+      openCard,
+    ],
+  );
+  const {
+    sheet,
+    activeCards,
+    completedCards,
+    filteredCompletedCards,
+    rosterBySlug,
+    latestPulseIso,
+    activeFocusedColumnId,
+    swimlaneViews,
+    openColumnCardIds,
+    openColumnIndex,
+    filter,
+  } = projection;
 
   // Load assignee roster (agents + custom people/roles) and keep fresh on store-changed
   const refreshRoster = useCallback(() => {
@@ -945,46 +886,18 @@ export function BoardsRoom() {
     });
   }, [desk, refreshRoster]);
 
-  // Derive focused column on the active board without a state-resetting useEffect
-  const activeFocusedColumnId =
-    focusedColumnId !== null && sheet.some((col) => col.id === focusedColumnId)
-      ? focusedColumnId
-      : null;
-
   // Sync Card Inspector drafts without clobbering active dirty edits on background refresh
   useEffect(() => {
-    if (!openCard) {
-      if (panelId !== null && cards !== null) {
-        pushToast("This card was removed externally.", "info");
-        setPanelId(null);
-        setExternalUpdatePending(false);
-      }
-      lastSyncedCardIdRef.current = null;
-      return;
+    if (!openCard && panelId !== null && cards !== null) {
+      pushToast("This card was removed externally.", "info");
     }
-    const switchedCard = lastSyncedCardIdRef.current !== openCard.id;
-    if (switchedCard) {
-      lastSyncedCardIdRef.current = openCard.id;
-      setEditTitle(openCard.title);
-      setNoteDraft(openCard.description ?? "");
-      setExternalUpdatePending(false);
-      setAskAgentMenuOpen(false);
-      return;
-    }
-    if (inspectorMode === "edit" && panelDirty) {
-      setExternalUpdatePending(true);
-      return;
-    }
-    setEditTitle(openCard.title);
-    setNoteDraft(openCard.description ?? "");
-    setExternalUpdatePending(false);
+    setInspector((current) => syncInspectorWithCard(current, openCard, cards !== null).state);
   }, [openCard?.id, openCard?.title, openCard?.description, panelId, cards, pushToast]);
 
   // Reset to Preview when opening a card; focus title when entering Edit; restore card focus on close
   const closePanel = useCallback(() => {
     const returnId = triggerCardRef.current;
-    setPanelId(null);
-    setInspectorMode("preview");
+    setInspector((current) => closeInspector(current));
     if (returnId !== null) {
       window.setTimeout(() => {
         const el = document.querySelector<HTMLElement>(`[data-card="${returnId}"]`);
@@ -996,7 +909,6 @@ export function BoardsRoom() {
   useEffect(() => {
     if (panelId !== null) {
       triggerCardRef.current = panelId;
-      setInspectorMode("preview");
     }
   }, [panelId]);
 
@@ -1009,7 +921,10 @@ export function BoardsRoom() {
   }, [panelId, inspectorMode]);
 
   // Register overlays on Shell's deterministic Esc dismiss stack
-  const closeAskAgentMenu = useCallback(() => setAskAgentMenuOpen(false), []);
+  const closeAskAgentMenu = useCallback(
+    () => setInspector((current) => ({ ...current, askAgentMenuOpen: false })),
+    [],
+  );
   useDismissLayer("ask-agent-menu", DISMISS_PRIORITY.contextMenu, askAgentMenuOpen, closeAskAgentMenu);
   useDismissLayer("card-inspector", DISMISS_PRIORITY.cardDetailPane, panelId !== null, closePanel);
 
@@ -1074,34 +989,16 @@ export function BoardsRoom() {
 
   function switchView(nextView: BoardView) {
     setView(nextView);
-    const params = new URLSearchParams(location.search);
-    if (nextView === "archive") {
-      params.set("archive", "1");
-    } else {
-      params.delete("archive");
-    }
-    void navigate({ pathname: "/boards", search: `?${params.toString()}` }, { replace: true });
+    void navigate(
+      { pathname: "/boards", search: buildViewSearch(location.search, nextView) },
+      { replace: true },
+    );
   }
 
-  function matches(card: BoardCard): boolean {
-    return cardMatches(card, {
-      title: titleQuery,
-      dateMode,
-      day: dateDay,
-      done: "any",
-      assignee: assigneeFilter || undefined,
-    });
-  }
-
-  const recentBoardIdsKey = useMemo(() => {
-    const ids = new Set<number>();
-    for (const ref of roomUi.recentlyTouchedCards) {
-      if (ref.boardId !== boardId && boardList.some((b) => b.id === ref.boardId)) {
-        ids.add(ref.boardId);
-      }
-    }
-    return [...ids].sort((a, b) => a - b).join(",");
-  }, [roomUi.recentlyTouchedCards, boardId, boardList]);
+  const recentBoardIdsKey = useMemo(
+    () => collectCrossBoardIdsKey(roomUi.recentlyTouchedCards, boardId, boardList),
+    [roomUi.recentlyTouchedCards, boardId, boardList],
+  );
 
   useEffect(() => {
     if (!recentBoardIdsKey) {
@@ -1137,42 +1034,20 @@ export function BoardsRoom() {
     };
   }, [desk, recentBoardIdsKey]);
 
-  const resolvedRecentCards = useMemo(() => {
-    const boardNameById = new Map(boardList.map((b) => [b.id, b.name]));
-    const activeCardsById = new Map((cards ?? []).map((c) => [c.id, c]));
-    const out: { boardId: number; cardId: number; title: string; boardName: string }[] = [];
-    for (const ref of roomUi.recentlyTouchedCards) {
-      const boardName = boardNameById.get(ref.boardId);
-      if (!boardName) {
-        continue;
-      }
-      const card =
-        ref.boardId === boardId
-          ? activeCardsById.get(ref.cardId)
-          : crossBoardCards[ref.boardId]?.find((c) => c.id === ref.cardId);
-      if (!card || card.archived_at !== null) {
-        continue;
-      }
-      out.push({
-        boardId: ref.boardId,
-        cardId: ref.cardId,
-        title: card.title,
-        boardName,
-      });
-    }
-    return out;
-  }, [boardList, boardId, cards, crossBoardCards, roomUi.recentlyTouchedCards]);
-
-  function orderedCards(list: BoardCard[]): BoardCard[] {
-    return sortBoardCards(list, sortAxis, sortDirection);
-  }
+  const resolvedRecentCards = useMemo(
+    () =>
+      resolveRecentCards(
+        roomUi.recentlyTouchedCards,
+        boardList,
+        boardId,
+        cards,
+        crossBoardCards,
+      ),
+    [boardList, boardId, cards, crossBoardCards, roomUi.recentlyTouchedCards],
+  );
 
   function openPanel(card: BoardCard) {
-    setPanelId(card.id);
-    setEditTitle(card.title);
-    setNoteDraft(card.description ?? "");
-    setExternalUpdatePending(false);
-    setAskAgentMenuOpen(false);
+    setInspector((current) => openInspectorCard(current, card));
     touchRecentCard(card.board_id, card.id);
   }
 
@@ -1200,24 +1075,28 @@ export function BoardsRoom() {
 
   async function addCard(columnId: number) {
     if (boardId === null || newCardSubmitting) return;
-    const title = newCardTitle.trim();
-    if (title.length === 0) return;
-    const parsedPriority = readPriority(newCardPriority);
-    if (parsedPriority === undefined) {
-      setError("Priority must be a whole number from 1 to 99.");
+    const draft = validateNewCardDraft({
+      title: newCardTitle,
+      description: newCardDescription,
+      priorityRaw: newCardPriority,
+      assignees: newCardAssignees,
+    });
+    if (!draft.ok) {
+      if (draft.error) {
+        setError(draft.error);
+      }
       return;
     }
-    const cleanDescription = newCardDescription.trim().length > 0 ? newCardDescription.trim() : null;
     setNewCardSubmitting(true);
     setError(null);
     try {
       const next = await desk.addBoardCardWithDetails(
         boardId,
         columnId,
-        title,
-        cleanDescription,
-        parsedPriority,
-        newCardAssignees.length > 0 ? newCardAssignees : null,
+        draft.title,
+        draft.description,
+        draft.priority,
+        draft.assignees,
       );
       setCards(next);
       closeTopCardComposer();
@@ -1244,7 +1123,7 @@ export function BoardsRoom() {
     const trimmed = editTitle.trim();
     if (!openCard) return;
     if (trimmed.length === 0) {
-      setEditTitle(openCard.title);
+      setInspector((current) => ({ ...current, editTitle: openCard.title }));
       return;
     }
     if (trimmed === openCard.title) return;
@@ -1279,48 +1158,60 @@ export function BoardsRoom() {
     targetSwimId: string,
     isAll: boolean,
   ) {
-    const movingCard = (cards ?? []).find((item) => item.id === cardId);
-    if (!movingCard) {
-      return;
-    }
-    const currentAssignees = cardAssigneesList(movingCard);
-    const nextAssignees = isAll
-      ? currentAssignees
-      : computeSwimlaneSwap(currentAssignees, sourceSwimId, targetSwimId);
-
-    const colWithoutDragged = orderedCards(
-      (cards ?? []).filter(
-        (item) =>
-          item.column_id === columnId &&
-          item.completed_at === null &&
-          item.id !== cardId,
-      ),
-    );
-    const prioResult = computeDroppedPriority(
-      colWithoutDragged,
+    const plan = planCardPlacement({
+      cards: cards ?? [],
+      cardId,
+      sourceSwimId,
+      columnId,
       dropIndex,
+      targetSwimId,
+      isAll,
       sortAxis,
       sortDirection,
-      movingCard.priority,
-    );
-    const priorityPatch: PriorityPatch = prioResult ? prioResult.priority : { mode: "keep" };
-    const shiftedPriorities: PriorityShift[] = prioResult ? prioResult.shifted : [];
+    });
+    if (!plan) {
+      return;
+    }
 
     setError(null);
     try {
       setCards(
         await desk.placeBoardCardWithAssignees(
-          cardId,
-          columnId,
-          dropIndex,
-          nextAssignees,
-          priorityPatch,
-          shiftedPriorities,
+          plan.cardId,
+          plan.columnId,
+          plan.dropIndex,
+          plan.assignees,
+          plan.priorityPatch,
+          plan.shiftedPriorities,
         ),
       );
     } catch (err: unknown) {
       setError(errorMessage(err));
     }
+  }
+
+  function handleColumnDrop(
+    raw: string,
+    targetColumnId: number,
+    targetSwimId: string,
+    isAll: boolean,
+  ) {
+    const resolution = resolveColumnDrop(raw, targetColumnId, sheet, targetSwimId, isAll);
+    if (!resolution) {
+      return;
+    }
+    if (resolution.kind === "move-column") {
+      void moveColumn(resolution.movingColumnId, resolution.targetIndex);
+      return;
+    }
+    void placeCardWithDrop(
+      resolution.cardId,
+      resolution.sourceSwimId,
+      resolution.columnId,
+      resolution.dropIndex,
+      resolution.targetSwimId,
+      resolution.isAll,
+    );
   }
 
   async function setCardAssignees(id: number, assignees: string[]) {
@@ -1482,24 +1373,19 @@ export function BoardsRoom() {
           },
         });
       }
-      if (
-        nextAfterComplete !== undefined &&
-        panelIdRef.current === id &&
-        boardIdRef.current === startBoardId
-      ) {
-        const stillVisible = nextCards.some(
-          (item) => item.id === id && item.completed_at === null && matches(item),
-        );
-        if (!stillVisible) {
-          if (
-            nextAfterComplete !== null &&
-            nextCards.some((item) => item.id === nextAfterComplete && item.completed_at === null)
-          ) {
-            setPanelId(nextAfterComplete);
-          } else {
-            closePanel();
-          }
-        }
+      const postAction = resolvePostCompletionPanelAction({
+        completedCardId: id,
+        currentPanelId: panelIdRef.current,
+        startBoardId,
+        currentBoardId: boardIdRef.current,
+        nextAfterComplete,
+        nextCards,
+        filter,
+      });
+      if (postAction.kind === "select") {
+        setInspector((current) => selectInspectorCardId(current, postAction.cardId));
+      } else if (postAction.kind === "close") {
+        closePanel();
       }
     } catch (err: unknown) {
       setError(errorMessage(err));
@@ -1548,7 +1434,7 @@ export function BoardsRoom() {
     try {
       await desk.deleteBoardCard(id);
       setArchived(await desk.listArchivedBoardCards(boardId));
-      setArchiveChecked((current) => current.filter((item) => item !== id));
+      setArchiveChecked((current) => pruneArchiveSelection(current, id));
       if (panelId === id) {
         closePanel();
       }
@@ -1577,9 +1463,9 @@ export function BoardsRoom() {
     try {
       const next = await desk.setBoardCardDate(id, cardDate);
       setCards(next);
-      if (cardDate !== null && readDiabloDatePrompt(localStorage)) {
-        const updated = next.find((item) => item.id === id);
-        if (updated && updated.card_type === "advanced" && updated.diablo_marked_at === null) {
+      const updated = next.find((item) => item.id === id);
+      if (shouldPromptQueueForDiablo(updated, cardDate, readDiabloDatePrompt(localStorage))) {
+        if (updated) {
           setQueuePromptCard(updated);
         }
       }
@@ -1625,14 +1511,14 @@ export function BoardsRoom() {
   }
 
   async function setReminder(id: number, minutes: string) {
-    const lead = minutes.trim().length === 0 ? null : Number(minutes);
-    if (lead !== null && (!Number.isInteger(lead) || lead < 0)) {
-      setError("A reminder lead is zero or more minutes.");
+    const validated = validateReminderLead(minutes);
+    if (!validated.ok) {
+      setError(validated.error);
       return;
     }
     setError(null);
     try {
-      setCards(await desk.setBoardCardReminder(id, lead));
+      setCards(await desk.setBoardCardReminder(id, validated.leadMinutes));
     } catch (err: unknown) {
       setError(errorMessage(err));
     }
@@ -1640,10 +1526,7 @@ export function BoardsRoom() {
 
   async function setForgejoRef(id: number, forgejoRef: string | null) {
     const updated = await desk.setBoardCardForgejoRef(id, forgejoRef);
-    const savedRef = updated.forgejo_ref?.trim();
-    if (savedRef) {
-      forgejoRequestedRef.current.delete(savedRef);
-    }
+    invalidateForgejoRef(forgejoRequestedRef.current, updated.forgejo_ref);
     setCards((current) =>
       current ? current.map((item) => (item.id === updated.id ? updated : item)) : current,
     );
@@ -1726,52 +1609,36 @@ export function BoardsRoom() {
   // Board-local shortcuts (Ctrl+K, ?, Ctrl+Z, and Esc are handled globally by Shell)
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
-      if (isEditableKeyboardEvent(event)) return;
-
-      if (event.key === "/") {
+      const action = resolveBoardKeyAction({
+        key: event.key,
+        ctrlKey: event.ctrlKey,
+        metaKey: event.metaKey,
+        altKey: event.altKey,
+        shiftKey: event.shiftKey,
+        isEditable: isEditableKeyboardEvent(event),
+        panelId,
+        inspectorMode,
+        openColumnCardIds,
+        hasConfirmDialog: ask !== null,
+        hasQueuePrompt: queuePromptCard !== null,
+        hasBlockingModal: hasBlockingModal(),
+      });
+      if (action === "focus-filter") {
         event.preventDefault();
         filterRef.current?.focus();
-        return;
-      }
-      if (
-        (event.key === "e" || event.key === "E") &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.altKey &&
-        panelId !== null &&
-        inspectorMode === "preview"
-      ) {
+      } else if (action === "enter-edit") {
         event.preventDefault();
-        setInspectorMode("edit");
-        return;
-      }
-      if (
-        panelId !== null &&
-        inspectorMode === "preview" &&
-        openColumnCardIds.includes(panelId) &&
-        ask === null &&
-        queuePromptCard === null &&
-        !hasBlockingModal() &&
-        !event.ctrlKey &&
-        !event.metaKey &&
-        !event.altKey &&
-        !event.shiftKey
-      ) {
-        if (event.key === "ArrowLeft" || event.key === "ArrowUp") {
-          event.preventDefault();
-          const prevId = adjacentColumnCardId(openColumnCardIds, panelId, -1);
-          if (prevId !== null) {
-            setPanelId(prevId);
-          }
-          return;
-        }
-        if (event.key === "ArrowRight" || event.key === "ArrowDown") {
-          event.preventDefault();
-          const nextId = adjacentColumnCardId(openColumnCardIds, panelId, 1);
-          if (nextId !== null) {
-            setPanelId(nextId);
-          }
-          return;
+        setInspector((current) => setInspectorModeTransition(current, "edit"));
+      } else if (action === "prev-card" || action === "next-card") {
+        event.preventDefault();
+        const nextId = navigateInspectorAdjacent(
+          inspector,
+          openColumnCardIds,
+          openCard,
+          action === "prev-card" ? -1 : 1,
+        );
+        if (nextId !== null) {
+          setInspector((current) => selectInspectorCardId(current, nextId));
         }
       }
     }
@@ -1779,15 +1646,6 @@ export function BoardsRoom() {
     return () => window.removeEventListener("keydown", onKeyDown);
   });
 
-  function openSlot(columnId: number, targetCardId: number, movingId: number): number {
-    const colCards = orderedCards(
-      (cards ?? []).filter((c) => c.column_id === columnId && c.completed_at === null && c.id !== movingId),
-    );
-    return colCards.findIndex((c) => c.id === targetCardId);
-  }
-
-  const activeCards = (cards ?? []).filter((c) => c.completed_at === null);
-  const completedCards = (cards ?? []).filter((c) => c.completed_at !== null);
   const panelLines = openCard ? (diabloThreads[openCard.id] ?? []) : [];
   const panelLatestDiablo = [...panelLines].reverse().find((l) => l.role !== "user") ?? null;
   const panelQueued = openCard !== null && openCard.diablo_marked_at !== null;
@@ -1795,87 +1653,7 @@ export function BoardsRoom() {
   const panelThinking = openCard !== null && diabloBusy === openCard.id;
   const panelArchived = openCard !== null && openCard.archived_at !== null;
 
-  const rosterBySlug = new Map(roster.map((opt) => [opt.slug.toLowerCase(), opt]));
   const activeBoard = boardList.find((b) => b.id === boardId) ?? null;
-
-  const latestPulseIso = activeCards.reduce<string | null>((latest, card) => {
-    if (!card.pulse_updated_at) {
-      return latest;
-    }
-    if (!latest || card.pulse_updated_at > latest) {
-      return card.pulse_updated_at;
-    }
-    return latest;
-  }, null);
-
-  const dynamicSwimlanes: Array<{ id: string; label: string }> = (() => {
-    const lanes: Array<{ id: string; label: string }> = [{ id: "", label: "Unassigned" }];
-    const seen = new Set<string>([""]);
-    for (const opt of roster) {
-      const slug = opt.slug.toLowerCase();
-      if (!seen.has(slug)) {
-        seen.add(slug);
-        lanes.push({ id: slug, label: opt.display_name });
-      }
-    }
-    for (const card of activeCards) {
-      for (const rawSlug of cardAssigneesList(card)) {
-        const slug = rawSlug.toLowerCase();
-        if (!seen.has(slug)) {
-          seen.add(slug);
-          lanes.push({ id: slug, label: rawSlug });
-        }
-      }
-    }
-    return lanes;
-  })();
-
-  const visibleSwimlanes: Array<{ id: string; label: string }> = swimlanesOpen
-    ? dynamicSwimlanes.filter((swim) => {
-        if (swim.id === "") {
-          return true;
-        }
-        const hasCards = activeCards.some(
-          (card) => matches(card) && cardAssigneesList(card).includes(swim.id),
-        );
-        if (hasCards) {
-          return true;
-        }
-        // Reveal empty roster swimlanes as drop targets only while dragging a card
-        return draggingCardId !== null && rosterBySlug.has(swim.id);
-      })
-    : [{ id: "__all__", label: "" }];
-
-  const openColumnCardIds: number[] = (() => {
-    if (view !== "active" || openCard === null || openCard.archived_at !== null) {
-      return [];
-    }
-    const colCards = activeCards.filter(
-      (card) => card.column_id === openCard.column_id && matches(card),
-    );
-    if (swimlanesOpen) {
-      const ids: number[] = [];
-      const seenIds = new Set<number>();
-      for (const swim of visibleSwimlanes) {
-        const laneCards = orderedCards(
-          colCards.filter((card) =>
-            swim.id === ""
-              ? cardAssigneesList(card).length === 0
-              : cardAssigneesList(card).includes(swim.id),
-          ),
-        );
-        for (const card of laneCards) {
-          if (!seenIds.has(card.id)) {
-            seenIds.add(card.id);
-            ids.push(card.id);
-          }
-        }
-      }
-      return ids;
-    }
-    return orderedCards(colCards).map((card) => card.id);
-  })();
-  const openColumnIndex = openCard !== null ? openColumnCardIds.indexOf(openCard.id) : -1;
 
   const desktopPaneToggle = (
     <button
@@ -2296,9 +2074,7 @@ export function BoardsRoom() {
                   className="rounded border border-border bg-card px-2.5 py-1 hover:bg-accent"
                   disabled={archived.length === 0}
                   onClick={() =>
-                    setArchiveChecked((cur) =>
-                      cur.length === archived.length ? [] : archived.map((c) => c.id),
-                    )
+                    setArchiveChecked((cur) => toggleAllArchiveSelection(cur, archived))
                   }
                 >
                   {archiveChecked.length === archived.length && archived.length > 0
@@ -2337,7 +2113,7 @@ export function BoardsRoom() {
                         onChange={(event) => {
                           const checked = event.currentTarget.checked;
                           setArchiveChecked((cur) =>
-                            checked ? [...cur, card.id] : cur.filter((id) => id !== card.id),
+                            toggleArchiveSelection(cur, card.id, checked),
                           );
                         }}
                       />
@@ -2378,7 +2154,7 @@ export function BoardsRoom() {
               </p>
             ) : (
               <ul className="space-y-2">
-                {orderedCards(completedCards.filter(matches)).map((card) => {
+                {filteredCompletedCards.map((card) => {
                   const col = sheet.find((c) => c.id === card.column_id);
                   return (
                     <li
@@ -2428,16 +2204,7 @@ export function BoardsRoom() {
                 : "flex min-h-0 flex-1 flex-col p-4"
             }
           >
-            {visibleSwimlanes.map((swim) => {
-              const isAll = swim.id === "__all__";
-              const cardInSwim = (card: BoardCard) => {
-                if (isAll) return true;
-                const list = cardAssigneesList(card);
-                return swim.id === "" ? list.length === 0 : list.includes(swim.id);
-              };
-              const swimCount = activeCards.filter(
-                (card) => matches(card) && cardInSwim(card),
-              ).length;
+            {swimlaneViews.map(({ swim, isAll, totalCount: swimCount, columns: projectedColumns }) => {
               return (
                 <section
                   key={swim.id || "unassigned"}
@@ -2472,32 +2239,24 @@ export function BoardsRoom() {
                         </button>
                       </div>
                     ) : null}
-                    {sheet.map((column) => {
-                      const colSortMode: ColumnSortMode =
-                        roomUi.columnSortById[String(column.id)] ?? "manual";
-                      const filteredColumnCards = activeCards.filter(
-                        (card) =>
-                          card.column_id === column.id &&
-                          matches(card) &&
-                          cardInSwim(card),
-                      );
-                      const listed =
-                        colSortMode === "manual"
-                          ? orderedCards(filteredColumnCards)
-                          : sortColumnCards(filteredColumnCards, colSortMode);
-                      const showAdd = isAll || swim.id === "";
-                      const composerKey = `${swim.id}:${column.id}`;
+                    {projectedColumns.map(
+                      ({
+                        column,
+                        sortMode: colSortMode,
+                        cards: listed,
+                        isCollapsed,
+                        isDimmed,
+                        showAdd,
+                        composerKey,
+                      }) => {
                       const composerOpen = showAdd && addingComposerKey === composerKey;
-                      const isCollapsed = collapsedColumns[column.id] === true;
-                      const isDimmed =
-                        activeFocusedColumnId !== null && activeFocusedColumnId !== column.id;
                       if (isCollapsed) {
                         return (
                           <section
                             key={column.id}
                             aria-label={`${column.name} (collapsed)`}
                             className={[
-                              "flex w-11 shrink-0 flex-col items-center gap-2 rounded-[var(--desk-radius)] border border-border bg-card/50 py-2.5 transition-all",
+                              "flex w-11 shrink-0 flex-col items-center gap-2 rounded-[var(--desk-radius)] border border-border bg-card/50 py-2.5 transition-opacity",
                               dropColumnId === column.id ? "ring-2 ring-primary/40" : "",
                               isDimmed ? "opacity-45 hover:opacity-85" : "",
                             ].join(" ")}
@@ -2520,26 +2279,12 @@ export function BoardsRoom() {
                               event.preventDefault();
                               setDropColumnId(null);
                               setDraggingCardId(null);
-                              const raw = event.dataTransfer.getData("text/plain");
-                              if (raw.startsWith("column:")) {
-                                const moving = Number(raw.slice(7));
-                                const index = sheet.findIndex((item) => item.id === column.id);
-                                if (moving > 0 && moving !== column.id && index >= 0) {
-                                  void moveColumn(moving, index);
-                                }
-                                return;
-                              }
-                              const parsed = parseCardDragPayload(raw);
-                              if (parsed) {
-                                void placeCardWithDrop(
-                                  parsed.cardId,
-                                  parsed.sourceSwimId,
-                                  column.id,
-                                  null,
-                                  swim.id,
-                                  isAll,
-                                );
-                              }
+                              handleColumnDrop(
+                                event.dataTransfer.getData("text/plain"),
+                                column.id,
+                                swim.id,
+                                isAll,
+                              );
                             }}
                           >
                             <button
@@ -2548,7 +2293,9 @@ export function BoardsRoom() {
                               title={`Expand ${column.name}`}
                               className="flex flex-col items-center gap-2 text-muted-foreground hover:text-foreground"
                               onClick={() =>
-                                setCollapsedColumns((cur) => ({ ...cur, [column.id]: false }))
+                                setCollapsedColumns((cur) =>
+                                  setColumnCollapsed(cur, column.id, false),
+                                )
                               }
                             >
                               <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
@@ -2570,7 +2317,7 @@ export function BoardsRoom() {
                           key={column.id}
                           aria-label={column.name}
                           className={[
-                            "relative flex w-[296px] shrink-0 flex-col rounded-[var(--desk-radius)] border border-border bg-card/70 p-2.5 transition-all",
+                            "relative flex w-[296px] shrink-0 flex-col rounded-[var(--desk-radius)] border border-border bg-card/70 p-2.5 transition-opacity",
                             isAll ? "max-h-full" : "",
                             hasFactionSkin(paint) ? "faction-framed" : "",
                             dropColumnId === column.id ? "ring-2 ring-primary/40" : "",
@@ -2595,26 +2342,12 @@ export function BoardsRoom() {
                             event.preventDefault();
                             setDropColumnId(null);
                             setDraggingCardId(null);
-                            const raw = event.dataTransfer.getData("text/plain");
-                            if (raw.startsWith("column:")) {
-                              const moving = Number(raw.slice(7));
-                              const index = sheet.findIndex((item) => item.id === column.id);
-                              if (moving > 0 && moving !== column.id && index >= 0) {
-                                void moveColumn(moving, index);
-                              }
-                              return;
-                            }
-                            const parsed = parseCardDragPayload(raw);
-                            if (parsed) {
-                              void placeCardWithDrop(
-                                parsed.cardId,
-                                parsed.sourceSwimId,
-                                column.id,
-                                null,
-                                swim.id,
-                                isAll,
-                              );
-                            }
+                            handleColumnDrop(
+                              event.dataTransfer.getData("text/plain"),
+                              column.id,
+                              swim.id,
+                              isAll,
+                            );
                           }}
                         >
                           <FactionCorners paint={paint} />
@@ -2627,7 +2360,10 @@ export function BoardsRoom() {
                                 return;
                               }
                               event.stopPropagation();
-                              event.dataTransfer.setData("text/plain", `column:${column.id}`);
+                              event.dataTransfer.setData(
+                                "text/plain",
+                                encodeColumnDragPayload(column.id),
+                              );
                               event.dataTransfer.effectAllowed = "move";
                             }}
                           >
@@ -2698,7 +2434,7 @@ export function BoardsRoom() {
                                     : "rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
                                 }
                                 onClick={() =>
-                                  setFocusedColumnId((cur) => (cur === column.id ? null : column.id))
+                                  setFocusedColumnId((cur) => toggleFocusedColumn(cur, column.id))
                                 }
                               >
                                 <Focus size={13} strokeWidth={1.5} aria-hidden="true" />
@@ -2709,7 +2445,9 @@ export function BoardsRoom() {
                                 title={`Collapse ${column.name}`}
                                 className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
                                 onClick={() =>
-                                  setCollapsedColumns((cur) => ({ ...cur, [column.id]: true }))
+                                  setCollapsedColumns((cur) =>
+                                    setColumnCollapsed(cur, column.id, true),
+                                  )
                                 }
                               >
                                 <ChevronLeft size={13} strokeWidth={1.5} aria-hidden="true" />
@@ -2893,6 +2631,7 @@ export function BoardsRoom() {
                                 const pulseMeta = card.agent_pulse
                                   ? PULSE_META[card.agent_pulse]
                                   : null;
+                                const forgejoEntry = lookupForgejoRefStatus(card, forgejoStatuses);
                                 return (
                                   <DeskContextMenuWrapper
                                     key={card.id}
@@ -2922,7 +2661,7 @@ export function BoardsRoom() {
                                       setDraggingCardId(card.id);
                                       event.dataTransfer.setData(
                                         "text/plain",
-                                        `card:${card.id}:${isAll ? "" : swim.id}`,
+                                        encodeCardDragPayload(card.id, swim.id, isAll),
                                       );
                                       event.dataTransfer.effectAllowed = "move";
                                     }}
@@ -2937,19 +2676,24 @@ export function BoardsRoom() {
                                       event.stopPropagation();
                                       setDropColumnId(null);
                                       setDraggingCardId(null);
-                                      const parsed = parseCardDragPayload(raw);
-                                      if (!parsed) {
-                                        return;
-                                      }
-                                      const slot = openSlot(column.id, card.id, parsed.cardId);
-                                      if (slot >= 0) {
+                                      const resolved = resolveCardSlotDrop(
+                                        raw,
+                                        column.id,
+                                        card.id,
+                                        cards ?? [],
+                                        sortAxis,
+                                        sortDirection,
+                                        swim.id,
+                                        isAll,
+                                      );
+                                      if (resolved) {
                                         void placeCardWithDrop(
-                                          parsed.cardId,
-                                          parsed.sourceSwimId,
-                                          column.id,
-                                          slot,
-                                          swim.id,
-                                          isAll,
+                                          resolved.cardId,
+                                          resolved.sourceSwimId,
+                                          resolved.columnId,
+                                          resolved.dropIndex,
+                                          resolved.targetSwimId,
+                                          resolved.isAll,
                                         );
                                       }
                                     }}
@@ -3058,10 +2802,10 @@ export function BoardsRoom() {
                                             Queued
                                           </span>
                                         ) : null}
-                                        {card.forgejo_ref?.trim() ? (
+                                        {forgejoEntry ? (
                                           <ForgejoBadgePill
-                                            forgejoRef={card.forgejo_ref.trim()}
-                                            status={forgejoStatuses[card.forgejo_ref.trim()]}
+                                            forgejoRef={forgejoEntry.ref}
+                                            status={forgejoEntry.status}
                                             onOpenUrl={(url) => {
                                               void desk.openExternalUrl(url);
                                             }}
@@ -3179,17 +2923,21 @@ export function BoardsRoom() {
                       type="button"
                       aria-label="Previous card in column"
                       title={
-                        inspectorMode === "edit" && panelDirty
+                        !canNavigateInspectorCard(inspector, openCard)
                           ? "Save or discard edits before switching cards"
                           : "Previous card (← / ↑)"
                       }
-                      disabled={openColumnIndex <= 0 || (inspectorMode === "edit" && panelDirty)}
+                      disabled={openColumnIndex <= 0 || !canNavigateInspectorCard(inspector, openCard)}
                       className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-35"
                       onClick={() => {
-                        if (inspectorMode === "edit" && panelDirty) return;
-                        const prevId = adjacentColumnCardId(openColumnCardIds, openCard.id, -1);
+                        const prevId = navigateInspectorAdjacent(
+                          inspector,
+                          openColumnCardIds,
+                          openCard,
+                          -1,
+                        );
                         if (prevId !== null) {
-                          setPanelId(prevId);
+                          setInspector((current) => selectInspectorCardId(current, prevId));
                         }
                       }}
                     >
@@ -3202,20 +2950,24 @@ export function BoardsRoom() {
                       type="button"
                       aria-label="Next card in column"
                       title={
-                        inspectorMode === "edit" && panelDirty
+                        !canNavigateInspectorCard(inspector, openCard)
                           ? "Save or discard edits before switching cards"
                           : "Next card (→ / ↓)"
                       }
                       disabled={
                         openColumnIndex >= openColumnCardIds.length - 1 ||
-                        (inspectorMode === "edit" && panelDirty)
+                        !canNavigateInspectorCard(inspector, openCard)
                       }
                       className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-35"
                       onClick={() => {
-                        if (inspectorMode === "edit" && panelDirty) return;
-                        const nextId = adjacentColumnCardId(openColumnCardIds, openCard.id, 1);
+                        const nextId = navigateInspectorAdjacent(
+                          inspector,
+                          openColumnCardIds,
+                          openCard,
+                          1,
+                        );
                         if (nextId !== null) {
-                          setPanelId(nextId);
+                          setInspector((current) => selectInspectorCardId(current, nextId));
                         }
                       }}
                     >
@@ -3263,7 +3015,9 @@ export function BoardsRoom() {
                     type="button"
                     title="Edit card (E)"
                     className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-xs font-medium text-foreground hover:bg-accent"
-                    onClick={() => setInspectorMode("edit")}
+                    onClick={() =>
+                      setInspector((current) => setInspectorModeTransition(current, "edit"))
+                    }
                   >
                     <Pencil size={12} strokeWidth={1.5} aria-hidden="true" />
                     Edit
@@ -3272,7 +3026,9 @@ export function BoardsRoom() {
                   <button
                     type="button"
                     className="inline-flex items-center gap-1 rounded bg-accent px-2.5 py-1 text-xs font-medium text-accent-foreground hover:bg-accent/80"
-                    onClick={() => setInspectorMode("preview")}
+                    onClick={() =>
+                      setInspector((current) => setInspectorModeTransition(current, "preview"))
+                    }
                   >
                     Done
                   </button>
@@ -3296,11 +3052,9 @@ export function BoardsRoom() {
                 <span>Updated externally while editing.</span>
                 <button
                   type="button"
-                  onClick={() => {
-                    setEditTitle(openCard.title);
-                    setNoteDraft(openCard.description ?? "");
-                    setExternalUpdatePending(false);
-                  }}
+                  onClick={() =>
+                    setInspector((current) => reloadInspectorFromCard(current, openCard))
+                  }
                   className="rounded bg-primary px-2 py-0.5 text-[11px] font-medium text-primary-foreground hover:opacity-90"
                 >
                   Reload
@@ -3315,7 +3069,9 @@ export function BoardsRoom() {
                   <div className="flex items-start justify-between gap-2">
                     <h3
                       title="Double-click to edit"
-                      onDoubleClick={() => setInspectorMode("edit")}
+                      onDoubleClick={() =>
+                        setInspector((current) => setInspectorModeTransition(current, "edit"))
+                      }
                       className="min-w-0 flex-1 cursor-text text-base font-semibold leading-snug text-foreground"
                     >
                       {openCard.title}
@@ -3403,15 +3159,18 @@ export function BoardsRoom() {
                         {openCard.remind_minutes}m before
                       </span>
                     ) : null}
-                    {openCard.forgejo_ref?.trim() ? (
-                      <ForgejoBadgePill
-                        forgejoRef={openCard.forgejo_ref.trim()}
-                        status={forgejoStatuses[openCard.forgejo_ref.trim()]}
-                        onOpenUrl={(url) => {
-                          void desk.openExternalUrl(url);
-                        }}
-                      />
-                    ) : null}
+                    {(() => {
+                      const entry = lookupForgejoRefStatus(openCard, forgejoStatuses);
+                      return entry ? (
+                        <ForgejoBadgePill
+                          forgejoRef={entry.ref}
+                          status={entry.status}
+                          onOpenUrl={(url) => {
+                            void desk.openExternalUrl(url);
+                          }}
+                        />
+                      ) : null;
+                    })()}
                   </div>
 
                   {openCard.pulse_note ? (
@@ -3434,7 +3193,7 @@ export function BoardsRoom() {
                       if (event.target instanceof HTMLInputElement) {
                         return;
                       }
-                      setInspectorMode("edit");
+                      setInspector((current) => setInspectorModeTransition(current, "edit"));
                     }}
                     className="space-y-1.5"
                   >
@@ -3449,7 +3208,9 @@ export function BoardsRoom() {
                     ) : (
                       <button
                         type="button"
-                        onClick={() => setInspectorMode("edit")}
+                        onClick={() =>
+                          setInspector((current) => setInspectorModeTransition(current, "edit"))
+                        }
                         className="w-full rounded-[var(--desk-radius)] border border-dashed border-border bg-background/40 px-3 py-4 text-left text-xs text-muted-foreground transition-colors hover:border-primary/50 hover:text-foreground"
                       >
                         No description yet. Click or press <kbd className="rounded border border-border px-1 py-0.5 font-mono text-[10px]">E</kbd> to add notes…
@@ -3486,7 +3247,10 @@ export function BoardsRoom() {
                       <input
                         ref={titleInputRef}
                         value={editTitle}
-                        onChange={(event) => setEditTitle(event.currentTarget.value)}
+                        onChange={(event) => {
+                          const next = event.currentTarget.value;
+                          setInspector((current) => ({ ...current, editTitle: next }));
+                        }}
                         onBlur={() => void saveTitle(openCard.id)}
                         aria-label={`Title for ${openCard.title}`}
                         className="min-w-0 flex-1 rounded border border-border bg-background px-2.5 py-1.5 text-sm font-semibold text-foreground outline-none focus:border-primary"
@@ -3523,7 +3287,10 @@ export function BoardsRoom() {
                       id="inspector-description"
                       value={noteDraft}
                       placeholder="Add notes, acceptance criteria, or links…"
-                      onChange={(event) => setNoteDraft(event.currentTarget.value)}
+                      onChange={(event) => {
+                        const next = event.currentTarget.value;
+                        setInspector((current) => ({ ...current, noteDraft: next }));
+                      }}
                       onBlur={() => void saveDescription(openCard.id)}
                       className="p-2.5 text-xs leading-relaxed"
                     />
@@ -3711,12 +3478,7 @@ export function BoardsRoom() {
               {(() => {
                 const openColName =
                   columns.find((col) => col.id === openCard.column_id)?.name ?? openCard.lane;
-                const assignedAgents = cardAssigneesList(openCard)
-                  .map((slug) => rosterBySlug.get(slug.toLowerCase()))
-                  .filter(
-                    (opt): opt is AssigneeOption =>
-                      opt !== undefined && opt.kind === "agent",
-                  );
+                const assignedAgents = resolveAssignedAgents(openCard, rosterBySlug);
                 if (assignedAgents.length === 1) {
                   const agent = assignedAgents[0];
                   if (!agent) return null;
@@ -3744,7 +3506,12 @@ export function BoardsRoom() {
                         aria-expanded={askAgentMenuOpen}
                         aria-haspopup="menu"
                         className="inline-flex items-center gap-1.5 rounded border border-primary/40 bg-primary/10 px-2.5 py-1.5 font-medium text-primary hover:bg-primary/15"
-                        onClick={() => setAskAgentMenuOpen((prev) => !prev)}
+                        onClick={() =>
+                          setInspector((current) => ({
+                            ...current,
+                            askAgentMenuOpen: !current.askAgentMenuOpen,
+                          }))
+                        }
                       >
                         <Bot size={14} strokeWidth={1.5} aria-hidden="true" />
                         Ask Agent ({assignedAgents.length})
@@ -3761,7 +3528,10 @@ export function BoardsRoom() {
                               role="menuitem"
                               className="flex w-full items-center gap-1.5 rounded px-2 py-1.5 text-left text-xs text-foreground hover:bg-accent"
                               onClick={() => {
-                                setAskAgentMenuOpen(false);
+                                setInspector((current) => ({
+                                  ...current,
+                                  askAgentMenuOpen: false,
+                                }));
                                 openAgentDrawer(
                                   buildCardAgentPrompt(
                                     openCard,
@@ -3872,42 +3642,31 @@ export function BoardsRoom() {
           }}
         />
       ) : null}
-      {ask ? (
-        <ConfirmDialog
-          destructive={ask.kind !== "complete"}
-          title={
-            ask.kind === "complete"
-              ? `Send “${ask.card.title}” to Completed?`
-              : ask.kind === "column"
-                ? `Delete column ${ask.column.name}?`
-                : ask.kind === "delete-many"
-                  ? `Delete ${ask.ids.length} archived card${ask.ids.length === 1 ? "" : "s"}?`
-                  : `Delete “${ask.title}”?`
-          }
-          body={
-            ask.kind === "complete"
-              ? "The card moves to Completed until you reopen or archive it."
-              : ask.kind === "column"
-                ? "Move any cards off this column first."
-                : "This permanently deletes the archived card(s)."
-          }
-          confirmLabel={ask.kind === "complete" ? "Send" : "Delete"}
-          onCancel={() => setAsk(null)}
-          onConfirm={() => {
-            const next = ask;
-            setAsk(null);
-            if (next.kind === "complete") {
-              void setCompleted(next.card.id, true);
-            } else if (next.kind === "column") {
-              void removeColumn(next.column.id);
-            } else if (next.kind === "delete-many") {
-              void removeMany(next.ids);
-            } else {
-              void removeCard(next.id);
-            }
-          }}
-        />
-      ) : null}
+      {ask ? (() => {
+        const copy = describeConfirmRequest(ask);
+        return (
+          <ConfirmDialog
+            destructive={copy.destructive}
+            title={copy.title}
+            body={copy.body}
+            confirmLabel={copy.confirmLabel}
+            onCancel={() => setAsk(null)}
+            onConfirm={() => {
+              const next = ask;
+              setAsk(null);
+              if (next.kind === "complete") {
+                void setCompleted(next.card.id, true);
+              } else if (next.kind === "column") {
+                void removeColumn(next.column.id);
+              } else if (next.kind === "delete-many") {
+                void removeMany(next.ids);
+              } else {
+                void removeCard(next.id);
+              }
+            }}
+          />
+        );
+      })() : null}
     </main>
     </div>
   );
