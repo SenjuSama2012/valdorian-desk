@@ -1,7 +1,20 @@
 import type { DeskHost } from "./client";
 import { createTauriDeskClient } from "./tauriAdapter";
 
-export type { DeskClient, DeskHost } from "./client";
+export { composeDeskClient } from "./client";
+export type {
+  BoardsHost,
+  ConclaveHost,
+  DeskClient,
+  DeskClientSlices,
+  DeskHost,
+  DeskSliceName,
+  FocusHost,
+  LibraryHost,
+  LyceumHost,
+  SyncHost,
+  SystemHost,
+} from "./client";
 export { DeskProvider, useDesk } from "./DeskProvider";
 export { createTauriDeskClient } from "./tauriAdapter";
 export {
