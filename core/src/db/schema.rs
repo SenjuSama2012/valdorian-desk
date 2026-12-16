@@ -498,6 +498,50 @@ impl Store {
                 .map_err(|err| err.to_string())?;
         }
 
+        if version < 40 {
+            self.migrate_v40()?;
+            self.conn
+                .pragma_update(None, "user_version", 40)
+                .map_err(|err| err.to_string())?;
+        }
+
+        Ok(())
+    }
+
+    /// Wave 3: Local-only `hermes_offline_outbox` table, synced `board_cards.forgejo_ref`,
+    /// and `mcp_audit_log.actor` for External MCP Token attribution.
+    pub(crate) fn migrate_v40(&self) -> Result<(), String> {
+        let tx = self
+            .conn
+            .unchecked_transaction()
+            .map_err(|err| err.to_string())?;
+        tx.execute_batch(
+            "
+            CREATE TABLE IF NOT EXISTS hermes_offline_outbox (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                agent_id INTEGER NOT NULL,
+                gateway_origin TEXT NOT NULL,
+                scope_kind TEXT NOT NULL,
+                scope_id TEXT,
+                prompt TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                status TEXT NOT NULL DEFAULT 'queued',
+                last_error TEXT
+            );
+            CREATE INDEX IF NOT EXISTS idx_hermes_offline_outbox_gateway_status
+                ON hermes_offline_outbox(gateway_origin, status, id);
+            ",
+        )
+        .map_err(|err| err.to_string())?;
+        if self.table_exists("board_cards") && !self.column_exists("board_cards", "forgejo_ref") {
+            tx.execute("ALTER TABLE board_cards ADD COLUMN forgejo_ref TEXT", [])
+                .map_err(|err| err.to_string())?;
+        }
+        if self.table_exists("mcp_audit_log") && !self.column_exists("mcp_audit_log", "actor") {
+            tx.execute("ALTER TABLE mcp_audit_log ADD COLUMN actor TEXT", [])
+                .map_err(|err| err.to_string())?;
+        }
+        tx.commit().map_err(|err| err.to_string())?;
         Ok(())
     }
 
@@ -1993,42 +2037,8 @@ impl Store {
             .unwrap_or(false)
     }
 
-    /// Insert the sample book and its note once. Later rows are left alone.
+    /// Fresh databases start cleanly empty (no sample books or placeholder agents).
     pub(super) fn seed_if_empty(&self) -> Result<(), String> {
-        if !self.table_exists("books") {
-            return Ok(());
-        }
-
-        let book_count: i64 = self
-            .conn
-            .query_row("SELECT COUNT(*) FROM books", [], |row| row.get(0))
-            .map_err(|err| err.to_string())?;
-        if book_count == 0 {
-            let tx = self
-                .conn
-                .unchecked_transaction()
-                .map_err(|err| err.to_string())?;
-            tx.execute(
-                "INSERT INTO books (title, author, status, created_at, updated_at)
-                 VALUES (?1, ?2, 'reading', strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-                params![
-                    "How to Read a Book",
-                    "Mortimer J. Adler, Charles Van Doren"
-                ],
-            )
-            .map_err(|err| err.to_string())?;
-            let book_id = tx.last_insert_rowid();
-            tx.execute(
-                "INSERT INTO notes (book_id, content, created_at, updated_at)
-                 VALUES (?1, ?2, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-                params![
-                    book_id,
-                    "Inspectional. The four levels are one ladder: Elementary, Inspectional, Analytical, Syntopical."
-                ],
-            )
-            .map_err(|err| err.to_string())?;
-            tx.commit().map_err(|err| err.to_string())?;
-        }
         Ok(())
     }
 }

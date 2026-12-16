@@ -254,11 +254,23 @@ impl Store {
         args_json: &str,
         outcome: &str,
     ) -> Result<Vec<McpAuditEntry>, String> {
+        self.append_mcp_audit_with_actor(tool_name, args_json, outcome, None)
+    }
+
+    /// Append one MCP audit row with an optional redacted caller actor label and return the log, oldest first.
+    pub fn append_mcp_audit_with_actor(
+        &self,
+        tool_name: &str,
+        args_json: &str,
+        outcome: &str,
+        actor: Option<&str>,
+    ) -> Result<Vec<McpAuditEntry>, String> {
+        let actor = actor.map(str::trim).filter(|s| !s.is_empty());
         self.conn
             .execute(
-                "INSERT INTO mcp_audit_log (tool_name, args_json, outcome, created_at)
-                 VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-                params![tool_name, args_json, outcome],
+                "INSERT INTO mcp_audit_log (tool_name, args_json, outcome, actor, created_at)
+                 VALUES (?1, ?2, ?3, ?4, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                params![tool_name, args_json, outcome, actor],
             )
             .map_err(|err| err.to_string())?;
         self.mcp_audit_entries()
@@ -405,7 +417,7 @@ impl Store {
         let mut statement = self
             .conn
             .prepare(
-                "SELECT id, tool_name, args_json, outcome, created_at
+                "SELECT id, tool_name, args_json, outcome, created_at, actor
                  FROM mcp_audit_log
                  ORDER BY id",
             )
@@ -418,6 +430,7 @@ impl Store {
                     args_json: row.get(2)?,
                     outcome: row.get(3)?,
                     created_at: row.get(4)?,
+                    actor: row.get(5)?,
                 })
             })
             .map_err(|err| err.to_string())?;

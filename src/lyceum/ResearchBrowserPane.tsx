@@ -13,6 +13,7 @@ import {
   Settings,
   X,
 } from "lucide-react";
+import { DockedWebviewErrorBanner } from "@/components/EmbeddedWebviewDock";
 import type { BrowserNavAction, ResearchBrowserMode } from "@/desk";
 import {
   isResearchSearchEngineId,
@@ -35,12 +36,15 @@ export type ResearchBrowserPaneProps = {
   url: string;
   inputUrl: string;
   mode: ResearchBrowserMode | null;
+  dockError?: string | null;
   prefs: ResearchBrowserPrefs;
   canClipToNote: boolean;
   clipDisabledReason?: string;
   dockRef: RefObject<HTMLDivElement | null>;
   onInputChange: (next: string) => void;
   onNavigate: (url: string, forceWindow?: boolean) => void;
+  onOpenExternal?: () => void;
+  onDismissError?: () => void;
   onNavAction: (action: BrowserNavAction) => void;
   onClipToNote: () => void;
   onUpdatePrefs: (next: ResearchBrowserPrefs) => void;
@@ -54,12 +58,15 @@ export function ResearchBrowserPane({
   url,
   inputUrl,
   mode,
+  dockError = null,
   prefs,
   canClipToNote,
   clipDisabledReason,
   dockRef,
   onInputChange,
   onNavigate,
+  onOpenExternal,
+  onDismissError,
   onNavAction,
   onClipToNote,
   onUpdatePrefs,
@@ -477,6 +484,13 @@ export function ResearchBrowserPane({
           </div>
         </div>
       )}
+
+      {/* Docked WebView Error Fallback Banner */}
+      <DockedWebviewErrorBanner
+        error={dockError}
+        onOpenExternal={() => onOpenExternal?.()}
+        onDismiss={() => onDismissError?.()}
+      />
 
       {/* Docked WebView Viewport */}
       <div

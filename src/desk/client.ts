@@ -13,13 +13,19 @@ import type {
   AssigneeOption,
   AudioDevicesSnapshot,
   CreatedAgentToken,
+  CreatedExternalToken,
   DetachAudiobookResult,
   DictationStatusDto,
+  ForgejoBadgeConfigView,
+  ForgejoRefStatus,
   MasteryItem,
   MasteryItemInput,
   MasteryRating,
   McpTrustPolicyView,
   McpTrustTier,
+  OfflineOutboxItem,
+  OfflineOutboxScopeKind,
+  OfflineOutboxStatus,
   BoardAssignee,
   BoardCard,
   BoardColumn,
@@ -171,6 +177,7 @@ export interface DeskClient {
   setBoardCardCadence(id: number, cadence: BoardCard["cadence"]): Promise<BoardCard[]>;
   setBoardCardAssignee(id: number, assignee: BoardCard["assignee"]): Promise<BoardCard[]>;
   setBoardCardPriority(id: number, priority: number | null): Promise<BoardCard[]>;
+  setBoardCardForgejoRef(cardId: number, forgejoRef: string | null): Promise<BoardCard>;
   setBoardCardDiabloMark(id: number, marked: boolean): Promise<BoardCard[]>;
   setBoardCardReminder(id: number, minutes: number | null): Promise<BoardCard[]>;
   dismissBoardCardReminder(id: number): Promise<BoardCard[]>;
@@ -532,6 +539,32 @@ export interface DeskClient {
   mcpTrustSetGlobalTier(tier: McpTrustTier): Promise<McpTrustPolicyView>;
   mcpTrustCreateAgentToken(agentId: number, tier: McpTrustTier): Promise<CreatedAgentToken>;
   mcpTrustRevokeAgentToken(agentId: number): Promise<boolean>;
+  mcpTrustCreateExternalToken(label: string, tier?: McpTrustTier): Promise<CreatedExternalToken>;
+  mcpTrustRevokeExternalToken(id: string): Promise<boolean>;
+  getForgejoBadgeConfig(): Promise<ForgejoBadgeConfigView>;
+  setForgejoBadgeConfig(
+    baseUrl: string,
+    token: string,
+    allowLocalHttp: boolean,
+  ): Promise<ForgejoBadgeConfigView>;
+  clearForgejoBadgeConfig(): Promise<void>;
+  fetchForgejoRefStatus(forgejoRef: string): Promise<ForgejoRefStatus>;
+  enqueueOfflineTurn(
+    agentId: number,
+    scopeKind: OfflineOutboxScopeKind,
+    scopeId: string | null,
+    prompt: string,
+  ): Promise<OfflineOutboxItem>;
+  listOfflineOutbox(): Promise<OfflineOutboxItem[]>;
+  updateOfflineOutboxPrompt(id: number, prompt: string): Promise<OfflineOutboxItem>;
+  claimNextOfflineOutboxItem(gatewayOrigin: string): Promise<OfflineOutboxItem | null>;
+  updateOfflineOutboxStatus(
+    id: number,
+    status: OfflineOutboxStatus,
+    lastError: string | null,
+  ): Promise<OfflineOutboxItem>;
+  deleteOfflineOutboxItem(id: number): Promise<boolean>;
+  openDockedSlotExternal(slot: string, url: string): Promise<void>;
   agentTelemetrySummary(): Promise<AgentTelemetryRow[]>;
   streamCouncilTurn(
     turnId: string,

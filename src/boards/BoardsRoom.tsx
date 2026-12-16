@@ -19,6 +19,8 @@ import {
   Columns3,
   Copy,
   Focus,
+  GitMerge,
+  GitPullRequest,
   Loader2,
   PanelLeft,
   PanelLeftClose,
@@ -74,6 +76,7 @@ import {
   type BoardRecord,
   type CardDiabloLine,
   type CardEventRecord,
+  type ForgejoRefStatus,
   type PriorityPatch,
   type PriorityShift,
 } from "../desk";
@@ -537,6 +540,172 @@ function TransferCardPopover({
   );
 }
 
+function formatForgejoStatusLabel(status: ForgejoRefStatus): string {
+  if (status.is_pr && status.merged) {
+    return `#${status.number} · Merged`;
+  }
+  if (status.state.toLowerCase() === "closed") {
+    return `#${status.number} · Closed`;
+  }
+  return `#${status.number} · Open`;
+}
+
+function forgejoStatusClasses(status: ForgejoRefStatus): string {
+  if (status.is_pr && status.merged) {
+    return "border-primary/30 bg-primary/15 text-primary hover:bg-primary/25";
+  }
+  if (status.state.toLowerCase() === "closed") {
+    return "border-border bg-muted text-muted-foreground hover:bg-muted/80";
+  }
+  return "border-border bg-accent/70 text-accent-foreground hover:bg-accent";
+}
+
+function ForgejoBadgePill({
+  forgejoRef,
+  status,
+  onOpenUrl,
+}: {
+  forgejoRef: string;
+  status: ForgejoRefStatus | undefined;
+  onOpenUrl: (url: string) => void;
+}) {
+  if (status) {
+    const label = formatForgejoStatusLabel(status);
+    return (
+      <button
+        type="button"
+        title={status.title}
+        aria-label={`Open ${forgejoRef}: ${status.title}`}
+        onClick={(event) => {
+          event.stopPropagation();
+          onOpenUrl(status.url);
+        }}
+        className={`inline-flex max-w-[160px] items-center gap-1 rounded border px-1.5 py-0.5 text-[11px] font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${forgejoStatusClasses(status)}`}
+      >
+        {status.is_pr && status.merged ? (
+          <GitMerge size={11} className="shrink-0" aria-hidden="true" />
+        ) : (
+          <GitPullRequest size={11} className="shrink-0" aria-hidden="true" />
+        )}
+        <span className="truncate">{label}</span>
+      </button>
+    );
+  }
+  return (
+    <span
+      title={forgejoRef}
+      className="inline-flex max-w-[160px] items-center gap-1 rounded border border-border/70 bg-muted px-1.5 py-0.5 text-[11px] text-muted-foreground"
+    >
+      <GitPullRequest size={11} className="shrink-0" aria-hidden="true" />
+      <span className="truncate">{forgejoRef}</span>
+    </span>
+  );
+}
+
+function ForgejoRefEditor({
+  cardTitle,
+  initialRef,
+  onSave,
+}: {
+  cardTitle: string;
+  initialRef: string | null;
+  onSave: (nextRef: string | null) => Promise<void>;
+}) {
+  const [draft, setDraft] = useState(initialRef ?? "");
+  const [busy, setBusy] = useState(false);
+  const [validationError, setValidationError] = useState<string | null>(null);
+
+  const normalizedDraft = draft.trim();
+  const normalizedInitial = (initialRef ?? "").trim();
+  const isDirty = normalizedDraft !== normalizedInitial;
+
+  async function commit(nextValue: string | null) {
+    if (busy) return;
+    setBusy(true);
+    setValidationError(null);
+    try {
+      await onSave(nextValue);
+    } catch (err: unknown) {
+      setValidationError(sanitizeDiagnosticsText(errorMessage(err)));
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <div className="space-y-1 border-t border-border pt-2">
+      <label className="block space-y-1">
+        <span className="block font-medium text-muted-foreground">Forgejo Issue / PR</span>
+        <div className="flex items-center gap-1.5">
+          <input
+            type="text"
+            value={draft}
+            disabled={busy}
+            maxLength={140}
+            placeholder="owner/repo#123"
+            aria-label={`Forgejo Issue or PR for ${cardTitle}`}
+            aria-invalid={validationError !== null}
+            onChange={(event) => {
+              setDraft(event.currentTarget.value);
+              if (validationError !== null) {
+                setValidationError(null);
+              }
+            }}
+            onBlur={() => {
+              if (isDirty) {
+                void commit(normalizedDraft.length > 0 ? normalizedDraft : null);
+              }
+            }}
+            onKeyDown={(event) => {
+              if (event.key === "Enter") {
+                event.preventDefault();
+                if (isDirty) {
+                  void commit(normalizedDraft.length > 0 ? normalizedDraft : null);
+                }
+              }
+            }}
+            className="min-w-0 flex-1 rounded border border-border bg-background px-2 py-1 font-mono text-xs text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none disabled:opacity-50"
+          />
+          {isDirty ? (
+            <button
+              type="button"
+              disabled={busy}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => void commit(normalizedDraft.length > 0 ? normalizedDraft : null)}
+              className="shrink-0 rounded bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
+            >
+              {busy ? "Saving…" : "Save"}
+            </button>
+          ) : null}
+          {normalizedInitial.length > 0 || normalizedDraft.length > 0 ? (
+            <button
+              type="button"
+              disabled={busy}
+              onMouseDown={(event) => event.preventDefault()}
+              onClick={() => {
+                setDraft("");
+                setValidationError(null);
+                if (normalizedInitial.length > 0) {
+                  void commit(null);
+                }
+              }}
+              aria-label={`Clear Forgejo reference for ${cardTitle}`}
+              className="shrink-0 rounded border border-border bg-background px-2 py-1 text-[11px] text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+            >
+              Clear
+            </button>
+          ) : null}
+        </div>
+      </label>
+      {validationError ? (
+        <p role="alert" className="text-[11px] text-destructive">
+          {validationError}
+        </p>
+      ) : null}
+    </div>
+  );
+}
+
 export function BoardsRoom() {
   const desk = useDesk();
   const { pushToast } = useDeskToast();
@@ -684,6 +853,56 @@ export function BoardsRoom() {
   const [diabloThreads, setDiabloThreads] = useState<Record<number, CardDiabloLine[]>>({});
   const [dispatchedIds, setDispatchedIds] = useState<Record<number, boolean>>({});
   const [diabloBusy, setDiabloBusy] = useState<number | null>(null);
+  const [forgejoStatuses, setForgejoStatuses] = useState<Record<string, ForgejoRefStatus>>({});
+  const forgejoRequestedRef = useRef<Set<string>>(new Set());
+
+  const uniqueForgejoRefs = useMemo(() => {
+    if (!cards) {
+      return [];
+    }
+    const refs = new Set<string>();
+    for (const card of cards) {
+      const ref = card.forgejo_ref?.trim();
+      if (ref) {
+        refs.add(ref);
+      }
+    }
+    return Array.from(refs);
+  }, [cards]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const pendingRefs: string[] = [];
+    for (const ref of uniqueForgejoRefs) {
+      if (!forgejoRequestedRef.current.has(ref)) {
+        forgejoRequestedRef.current.add(ref);
+        pendingRefs.push(ref);
+      }
+    }
+    if (pendingRefs.length === 0) {
+      return;
+    }
+    const inFlight = new Set(pendingRefs);
+    for (const ref of pendingRefs) {
+      void desk
+        .fetchForgejoRefStatus(ref)
+        .then((status) => {
+          inFlight.delete(ref);
+          if (cancelled) return;
+          setForgejoStatuses((current) => ({ ...current, [ref]: status }));
+        })
+        .catch(() => {
+          inFlight.delete(ref);
+          // Fall back cleanly to plain forgejo_ref pill without noisy toasts.
+        });
+    }
+    return () => {
+      cancelled = true;
+      for (const ref of inFlight) {
+        forgejoRequestedRef.current.delete(ref);
+      }
+    };
+  }, [desk, uniqueForgejoRefs]);
 
   const [queuePromptCard, setQueuePromptCard] = useState<BoardCard | null>(null);
   const [ask, setAsk] = useState<
@@ -1417,6 +1636,17 @@ export function BoardsRoom() {
     } catch (err: unknown) {
       setError(errorMessage(err));
     }
+  }
+
+  async function setForgejoRef(id: number, forgejoRef: string | null) {
+    const updated = await desk.setBoardCardForgejoRef(id, forgejoRef);
+    const savedRef = updated.forgejo_ref?.trim();
+    if (savedRef) {
+      forgejoRequestedRef.current.delete(savedRef);
+    }
+    setCards((current) =>
+      current ? current.map((item) => (item.id === updated.id ? updated : item)) : current,
+    );
   }
 
   async function markForDiablo(id: number, marked: boolean) {
@@ -2763,7 +2993,8 @@ export function BoardsRoom() {
                                     checklistStats.total > 0 ||
                                     (isAll && cardAssignees.length > 0) ||
                                     cardQueued ||
-                                    cardDispatched ? (
+                                    cardDispatched ||
+                                    Boolean(card.forgejo_ref?.trim()) ? (
                                       <div className="mt-2 flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
                                         {card.card_type === "advanced" && card.card_date ? (
                                           <span className="inline-flex items-center gap-1 rounded bg-muted px-1.5 py-0.5">
@@ -2826,6 +3057,15 @@ export function BoardsRoom() {
                                           <span className="rounded bg-muted px-1.5 py-0.5">
                                             Queued
                                           </span>
+                                        ) : null}
+                                        {card.forgejo_ref?.trim() ? (
+                                          <ForgejoBadgePill
+                                            forgejoRef={card.forgejo_ref.trim()}
+                                            status={forgejoStatuses[card.forgejo_ref.trim()]}
+                                            onOpenUrl={(url) => {
+                                              void desk.openExternalUrl(url);
+                                            }}
+                                          />
                                         ) : null}
                                       </div>
                                     ) : null}
@@ -3163,6 +3403,15 @@ export function BoardsRoom() {
                         {openCard.remind_minutes}m before
                       </span>
                     ) : null}
+                    {openCard.forgejo_ref?.trim() ? (
+                      <ForgejoBadgePill
+                        forgejoRef={openCard.forgejo_ref.trim()}
+                        status={forgejoStatuses[openCard.forgejo_ref.trim()]}
+                        onOpenUrl={(url) => {
+                          void desk.openExternalUrl(url);
+                        }}
+                      />
+                    ) : null}
                   </div>
 
                   {openCard.pulse_note ? (
@@ -3385,6 +3634,13 @@ export function BoardsRoom() {
                           {cadenceLabel(openCard.cadence)} — add a date or completing it will just finish.
                         </p>
                       ) : null}
+
+                      <ForgejoRefEditor
+                        key={`${openCard.id}:${openCard.forgejo_ref ?? ""}`}
+                        cardTitle={openCard.title}
+                        initialRef={openCard.forgejo_ref ?? null}
+                        onSave={(nextRef) => setForgejoRef(openCard.id, nextRef)}
+                      />
 
                       <div className="space-y-2 border-t border-border pt-2">
                         <div className="flex flex-wrap items-center gap-2">

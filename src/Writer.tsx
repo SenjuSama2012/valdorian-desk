@@ -673,6 +673,7 @@ export function Writer() {
                 url={research.url}
                 inputUrl={research.inputUrl}
                 mode={research.mode}
+                dockError={research.dockError}
                 prefs={research.prefs}
                 canClipToNote={canClipToNote}
                 clipDisabledReason={clipDisabledReason}
@@ -681,6 +682,8 @@ export function Writer() {
                 onNavigate={(nextUrl, forceWindow) =>
                   void research.openUrl(nextUrl, { forceWindow })
                 }
+                onOpenExternal={() => void research.openExternal()}
+                onDismissError={research.dismissError}
                 onNavAction={research.navAction}
                 onClipToNote={handleClipToNote}
                 onUpdatePrefs={research.updatePrefs}

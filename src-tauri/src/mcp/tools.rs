@@ -930,7 +930,24 @@ pub(crate) struct WriteDone {
     pub(crate) change: Option<StoreChange>,
 }
 
-pub(crate) fn perform(store: &Store, name: &str, args: &Value) -> Result<WriteDone, String> {
+pub(crate) fn perform(
+    store: &Store,
+    name: &str,
+    args: &Value,
+    actor: Option<&str>,
+) -> Result<WriteDone, String> {
+    let (done, audit_payload) = perform_inner(store, name, args)?;
+    if let Some(payload) = audit_payload {
+        audit(store, name, &payload, "ok", actor);
+    }
+    Ok(done)
+}
+
+fn perform_inner(
+    store: &Store,
+    name: &str,
+    args: &Value,
+) -> Result<(WriteDone, Option<String>), String> {
     match name {
         "list_board_groups" => finish_read(&store.list_board_groups()?),
         "list_boards" => finish_read(&store.list_boards()?),
@@ -1487,11 +1504,14 @@ pub(crate) fn perform(store: &Store, name: &str, args: &Value) -> Result<WriteDo
     }
 }
 
-fn finish_read(value: &impl Serialize) -> Result<WriteDone, String> {
-    Ok(WriteDone {
-        text: to_text(value)?,
-        change: None,
-    })
+fn finish_read(value: &impl Serialize) -> Result<(WriteDone, Option<String>), String> {
+    Ok((
+        WriteDone {
+            text: to_text(value)?,
+            change: None,
+        },
+        None,
+    ))
 }
 
 fn finish_mutation(
@@ -1502,17 +1522,19 @@ fn finish_mutation(
     kind: &str,
     id: i64,
     value: &impl Serialize,
-) -> Result<WriteDone, String> {
-    audit(store, tool, &args_json(args), "ok");
-    Ok(WriteDone {
-        text: to_text(value)?,
-        change: Some(StoreChange {
-            domain: domain.to_string(),
-            action: tool.to_string(),
-            ids: vec![id],
-            updated_at: stamp(store, kind, id),
-        }),
-    })
+) -> Result<(WriteDone, Option<String>), String> {
+    Ok((
+        WriteDone {
+            text: to_text(value)?,
+            change: Some(StoreChange {
+                domain: domain.to_string(),
+                action: tool.to_string(),
+                ids: vec![id],
+                updated_at: stamp(store, kind, id),
+            }),
+        },
+        Some(args_json(args)),
+    ))
 }
 
 fn finish_multi_mutation(
@@ -1523,21 +1545,23 @@ fn finish_multi_mutation(
     kind: &str,
     ids: Vec<i64>,
     value: &impl Serialize,
-) -> Result<WriteDone, String> {
-    audit(store, tool, audit_summary_json, "ok");
+) -> Result<(WriteDone, Option<String>), String> {
     let updated_at = ids
         .first()
         .map(|id| stamp(store, kind, *id))
         .unwrap_or_default();
-    Ok(WriteDone {
-        text: to_text(value)?,
-        change: Some(StoreChange {
-            domain: domain.to_string(),
-            action: tool.to_string(),
-            ids,
-            updated_at,
-        }),
-    })
+    Ok((
+        WriteDone {
+            text: to_text(value)?,
+            change: Some(StoreChange {
+                domain: domain.to_string(),
+                action: tool.to_string(),
+                ids,
+                updated_at,
+            }),
+        },
+        Some(audit_summary_json.to_string()),
+    ))
 }
 
 pub(crate) fn prepare_confirm(store: &Store, name: &str, args: &Value) -> Result<ProposalDraft, String> {
@@ -1757,6 +1781,7 @@ fn guarded(
         kind: kind.to_string(),
         target_id: id,
         snapshot: VersionSnapshot::from(guard),
+        actor: None,
     })
 }
 
@@ -1777,7 +1802,13 @@ pub(crate) fn apply_delete_direct(store: &Store, proposal: &Proposal) -> Result<
         other => Err(format!("Cannot approve {other}.")),
     };
     deleted.map_err(ConfirmFail::Message)?;
-    audit(store, &proposal.tool, &proposal.args_json, "approved");
+    audit(
+        store,
+        &proposal.tool,
+        &proposal.args_json,
+        "approved",
+        proposal.actor.as_deref(),
+    );
     Ok(StoreChange {
         domain: proposal.domain.clone(),
         action: proposal.tool.clone(),
@@ -1825,8 +1856,14 @@ pub(crate) fn stamp(store: &Store, kind: &str, id: i64) -> String {
     }
 }
 
-pub(crate) fn audit(store: &Store, tool: &str, args_json: &str, outcome: &str) {
-    if let Err(err) = store.append_mcp_audit(tool, args_json, outcome) {
+pub(crate) fn audit(
+    store: &Store,
+    tool: &str,
+    args_json: &str,
+    outcome: &str,
+    actor: Option<&str>,
+) {
+    if let Err(err) = store.append_mcp_audit_with_actor(tool, args_json, outcome, actor) {
         eprintln!("MCP audit failed for {tool}: {err}");
     }
 }
@@ -1998,7 +2035,7 @@ mod phase8_tests {
         let board = store.list_boards().expect("boards").remove(0);
         let col = store.list_columns(board.id).expect("cols").remove(0);
 
-        let roster_done = perform(&store, "list_assignees", &json!({})).expect("list_assignees");
+        let roster_done = perform(&store, "list_assignees", &json!({}), None).expect("list_assignees");
         assert!(roster_done.text.contains("\"slug\":\"me\""));
 
         let added = perform(
@@ -2012,6 +2049,7 @@ mod phase8_tests {
                 "priority": 2,
                 "assignees": ["me"]
             }),
+            None,
         )
         .expect("add_board_card_with_details");
         let added_json: Value = serde_json::from_str(&added.text).expect("parse card");
@@ -2021,6 +2059,7 @@ mod phase8_tests {
             &store,
             "add_board_card_assignee",
             &json!({"id": card_id, "assignee": "rimuru"}),
+            None,
         )
         .expect("add assignee");
 
@@ -2028,6 +2067,7 @@ mod phase8_tests {
             &store,
             "list_assigned_cards",
             &json!({"assignee": "rimuru", "board_id": board.id}),
+            None,
         )
         .expect("list_assigned_cards");
         assert!(assigned.text.contains("Secret Card Title"));
@@ -2036,6 +2076,7 @@ mod phase8_tests {
             &store,
             "remove_board_card_assignee",
             &json!({"id": card_id, "assignee": "rimuru"}),
+            None,
         )
         .expect("remove assignee");
 
@@ -2052,6 +2093,7 @@ mod phase8_tests {
                 "agent_pulse": "running",
                 "pulse_note": "PRIVATE_PULSE_NOTE"
             }),
+            None,
         )
         .expect("upsert_mirrored_card");
         assert!(upserted.change.is_some());
@@ -2066,6 +2108,7 @@ mod phase8_tests {
                 "tasks": [],
                 "archive_missing": true
             }),
+            None,
         )
         .is_err());
 
@@ -2087,6 +2130,7 @@ mod phase8_tests {
                 "external_source": "hermes",
                 "tasks": too_many
             }),
+            None,
         )
         .is_err());
 
@@ -2126,6 +2170,7 @@ mod phase8_tests {
                 "target_board_id": board_b.id,
                 "target_column_id": col_b.id
             }),
+            None,
         )
         .expect("move_board_card_to_board");
         assert!(outcome.change.is_some());
@@ -2171,6 +2216,7 @@ mod phase8_tests {
                 "at": "09:00",
                 "duration_minutes": 1441
             }),
+            None,
         )
         .is_err());
 
@@ -2184,6 +2230,7 @@ mod phase8_tests {
                 "at": "09:30",
                 "duration_minutes": 90
             }),
+            None,
         )
         .expect("add_calendar_event");
         assert!(added.change.is_some());
@@ -2202,6 +2249,7 @@ mod phase8_tests {
                 "at": "10:00",
                 "duration_minutes": 120
             }),
+            None,
         )
         .expect("update_calendar_event");
         assert!(updated.change.is_some());
@@ -2218,6 +2266,7 @@ mod phase8_tests {
             &store,
             "reorder_focus_lines",
             &json!({"ordered_ids": [f1.id, f1.id]}),
+            None,
         )
         .is_err());
 
@@ -2225,6 +2274,7 @@ mod phase8_tests {
             &store,
             "reorder_focus_lines",
             &json!({"ordered_ids": [f1.id, f3.id, f2.id]}),
+            None,
         )
         .expect("reorder_focus_lines");
         assert!(reordered.change.is_some());
@@ -2280,6 +2330,7 @@ mod phase8_tests {
             &store,
             "create_board_group",
             &json!({ "name": "SECRET_ALPHA_GROUP" }),
+            None,
         )
         .expect("create_board_group");
         assert!(created.change.is_some());
@@ -2291,6 +2342,7 @@ mod phase8_tests {
             &store,
             "rename_board_group",
             &json!({ "id": group_id, "name": "SECRET_BETA_GROUP" }),
+            None,
         )
         .expect("rename_board_group");
         assert!(renamed.change.is_some());
@@ -2301,6 +2353,7 @@ mod phase8_tests {
             &store,
             "move_board_to_group",
             &json!({ "board_id": initial_board.id, "group_id": group_id }),
+            None,
         )
         .expect("move_board_to_group");
         assert!(moved_board.change.is_some());
@@ -2315,6 +2368,7 @@ mod phase8_tests {
             &store,
             "move_board_group",
             &json!({ "id": group_id, "index": 0 }),
+            None,
         )
         .expect("move_board_group");
         assert!(moved_group.change.is_some());

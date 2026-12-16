@@ -144,6 +144,7 @@ export type BoardCard = {
   agent_pulse: AgentPulse | null;
   pulse_note: string | null;
   pulse_updated_at: string | null;
+  forgejo_ref?: string | null;
 };
 
 export type CalendarEvent = {
@@ -778,15 +779,66 @@ export type McpAgentTokenInfo = {
   createdAt: string;
 };
 
+export type ExternalTokenView = {
+  id: string;
+  label: string;
+  tier: McpTrustTier;
+  createdAt: string;
+};
+
 export type McpTrustPolicyView = {
   globalTier: McpTrustTier;
   agentTokens: McpAgentTokenInfo[];
+  externalTokens: ExternalTokenView[];
 };
 
 export type CreatedAgentToken = {
   agentId: number;
   tier: McpTrustTier;
   token: string;
+};
+
+export type CreatedExternalToken = {
+  token: string;
+  record: ExternalTokenView;
+};
+
+export type ForgejoBadgeConfigView = {
+  configured: boolean;
+  base_url: string | null;
+  allow_local_http: boolean;
+};
+
+export type ForgejoRefStatus = {
+  forgejo_ref: string;
+  number: number;
+  title: string;
+  state: string;
+  is_pr: boolean;
+  merged: boolean;
+  url: string;
+  fetched_at: string;
+};
+
+export type OfflineOutboxScopeKind = "agent" | "room" | "scoped";
+
+export type OfflineOutboxStatus = "queued" | "sending" | "failed";
+
+export type OfflineOutboxItem = {
+  id: number;
+  agent_id: number;
+  gateway_origin: string;
+  scope_kind: OfflineOutboxScopeKind;
+  scope_id: string | null;
+  prompt: string;
+  created_at: string;
+  status: OfflineOutboxStatus;
+  last_error: string | null;
+};
+
+export type DockedWebviewErrorEvent = {
+  slot: string;
+  message: string;
 };
 
 export type VoxBellCategory = "agent" | "mcp" | "focus" | "sync" | "system";
@@ -821,6 +873,7 @@ export type DeskHostEvents = {
   "update-progress": UpdateProgressPayload;
   "vox-bell": VoxBellEventPayload;
   "webview-crash-loop": { slot: string };
+  "docked-webview-error": DockedWebviewErrorEvent;
   "crash-captured": CrashReportDto;
   "minimized-to-tray": void;
   "tray-restored": void;

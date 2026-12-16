@@ -23,12 +23,53 @@ macro_rules! card_sql {
             "SELECT c.id, c.column_id, c.title, c.position, c.card_date, c.at_time, c.description, ",
             "c.card_type, c.board_id, b.name, c.completed_at, c.archived_at, c.lane, c.diablo_marked_at, ",
             "c.remind_minutes, c.reminded_at, c.cadence, c.assignee, c.priority, ",
-            "c.assignees_json, c.external_source, c.external_key, c.agent_pulse, c.pulse_note, c.pulse_updated_at ",
+            "c.assignees_json, c.external_source, c.external_key, c.agent_pulse, c.pulse_note, c.pulse_updated_at, ",
+            "c.forgejo_ref ",
             "FROM board_cards c ",
             "JOIN boards b ON b.id = c.board_id ",
             $suffix
         )
     };
+}
+
+fn is_valid_forgejo_segment(seg: &str) -> bool {
+    if seg.is_empty() || seg.len() > 64 {
+        return false;
+    }
+    if seg == "." || seg == ".." || seg.starts_with('.') || seg.ends_with('.') {
+        return false;
+    }
+    seg.bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'.' | b'-'))
+}
+
+/// Validates and canonicalizes a Forgejo issue/PR reference of the form `owner/repo#number`.
+/// `owner` and `repo` must be 1..=64 chars from `[A-Za-z0-9_.-]` (rejecting `.`, `..`, and
+/// leading/trailing `.`), and `number` must be an unsigned integer in `1..=99_999_999` (no `+`).
+pub fn validate_forgejo_ref(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    let Some((repo_part, num_part)) = trimmed.split_once('#') else {
+        return Err("Forgejo ref must be in the form owner/repo#number.".to_string());
+    };
+    let Some((owner, repo)) = repo_part.split_once('/') else {
+        return Err("Forgejo ref must be in the form owner/repo#number.".to_string());
+    };
+    if !is_valid_forgejo_segment(owner) || !is_valid_forgejo_segment(repo) {
+        return Err(
+            "Forgejo owner and repo must be 1-64 chars of [A-Za-z0-9_.-] without leading or trailing dots."
+                .to_string(),
+        );
+    }
+    if num_part.is_empty() || !num_part.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("Forgejo issue/PR number must be digits between 1 and 99999999.".to_string());
+    }
+    let number: u64 = num_part
+        .parse()
+        .map_err(|_| "Forgejo issue/PR number must be between 1 and 99999999.".to_string())?;
+    if !(1..=99_999_999).contains(&number) {
+        return Err("Forgejo issue/PR number must be between 1 and 99999999.".to_string());
+    }
+    Ok(format!("{owner}/{repo}#{number}"))
 }
 
 impl Store {
@@ -576,6 +617,37 @@ impl Store {
                 )
             },
             |next| next.priority.map(|value| value.to_string()),
+        )
+    }
+
+    /// Sets or clears a card's validated Forgejo issue/PR reference (`owner/repo#number`).
+    pub fn set_board_card_forgejo_ref(
+        &self,
+        card_id: i64,
+        forgejo_ref: Option<&str>,
+    ) -> Result<BoardCard, String> {
+        let normalized = match forgejo_ref.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => Some(validate_forgejo_ref(raw)?),
+            None => None,
+        };
+        let current = self.board_card(card_id)?;
+        if current.forgejo_ref == normalized {
+            return Ok(current);
+        }
+        let old = current.forgejo_ref.clone();
+        self.commit_audited_card_update(
+            card_id,
+            "forgejo_ref",
+            old.as_deref(),
+            |conn| {
+                conn.execute(
+                    "UPDATE board_cards
+                     SET forgejo_ref = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                     WHERE id = ?2",
+                    params![normalized, card_id],
+                )
+            },
+            |next| next.forgejo_ref.clone(),
         )
     }
 
@@ -2139,6 +2211,7 @@ fn map_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<BoardCard> {
         agent_pulse: row.get(22)?,
         pulse_note: row.get(23)?,
         pulse_updated_at: row.get(24)?,
+        forgejo_ref: row.get(25)?,
     })
 }
 

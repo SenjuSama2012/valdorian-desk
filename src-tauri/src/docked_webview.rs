@@ -3,7 +3,8 @@
 //! in-place navigation), `strip_userinfo` before every IPC URL event, and zero Tauri IPC
 //! capabilities on external content.
 
-use std::sync::Arc;
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::Serialize;
 use tauri::{
@@ -33,6 +34,60 @@ struct WebviewCrashLoopPayload {
     slot: &'static str,
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct DockedWebviewErrorPayload {
+    slot: String,
+    message: String,
+}
+
+const DOCKED_SLOT_ALLOWLIST: &[&str] = &["lyceum-research", "library-calibre"];
+
+#[derive(Debug, Default)]
+pub(crate) struct DockedWebviewState {
+    visibility: HashMap<String, bool>,
+}
+
+impl DockedWebviewState {
+    pub(crate) fn set_visible(&mut self, slot: &str, visible: bool) {
+        self.visibility.insert(slot.to_string(), visible);
+    }
+
+    pub(crate) fn is_visible(&self, slot: &str) -> bool {
+        self.visibility.get(slot).copied().unwrap_or(false)
+    }
+
+    pub(crate) fn remove(&mut self, slot: &str) {
+        self.visibility.remove(slot);
+    }
+}
+
+fn docked_visibility_state() -> &'static Mutex<DockedWebviewState> {
+    static STATE: OnceLock<Mutex<DockedWebviewState>> = OnceLock::new();
+    STATE.get_or_init(|| Mutex::new(DockedWebviewState::default()))
+}
+
+fn set_tracked_visibility(slot: &str, visible: bool) {
+    let mut state = docked_visibility_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.set_visible(slot, visible);
+}
+
+fn is_tracked_visible(slot: &str) -> bool {
+    let state = docked_visibility_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.is_visible(slot)
+}
+
+fn clear_tracked_visibility(slot: &str) {
+    let mut state = docked_visibility_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.remove(slot);
+}
+
 pub(crate) type NavigationValidator = Arc<dyn Fn(&AppHandle, &Url) -> bool + Send + Sync>;
 pub(crate) type NewWindowRedirect = Arc<dyn Fn(&AppHandle, &Url) -> Option<Url> + Send + Sync>;
 
@@ -52,6 +107,81 @@ pub(crate) fn strip_userinfo(url: &Url) -> String {
     let _ = cleaned.set_username("");
     let _ = cleaned.set_password(None);
     cleaned.as_str().to_string()
+}
+
+pub(crate) fn redact_url_for_log(url: &Url) -> String {
+    let mut cleaned = url.clone();
+    let _ = cleaned.set_username("");
+    let _ = cleaned.set_password(None);
+    cleaned.set_query(None);
+    cleaned.set_fragment(None);
+    cleaned.as_str().to_string()
+}
+
+fn redact_urls_in_message(message: &str) -> String {
+    let mut out = String::with_capacity(message.len());
+    for (idx, token) in message.split_whitespace().enumerate() {
+        if idx > 0 {
+            out.push(' ');
+        }
+        let trimmed = token.trim_start_matches(|c: char| {
+            matches!(c, '(' | '[' | '<' | '"' | '\'')
+        });
+        let candidate = trimmed.trim_end_matches(|c: char| {
+            matches!(c, ')' | ']' | '>' | '"' | '\'' | ',' | ';' | '.')
+        });
+        if candidate.starts_with("http://") || candidate.starts_with("https://") {
+            if let Ok(parsed) = Url::parse(candidate) {
+                let redacted = redact_url_for_log(&parsed);
+                out.push_str(&token.replace(candidate, &redacted));
+                continue;
+            }
+        }
+        out.push_str(token);
+    }
+    out
+}
+
+pub(crate) fn emit_docked_webview_error(app: &AppHandle, slot: &str, message: &str) {
+    let redacted = redact_urls_in_message(message);
+    if let Some(diag) = app.try_state::<crate::diagnostics::DiagnosticsLog>() {
+        diag.record("ERROR", "webview", &format!("{slot}: {redacted}"));
+    }
+    let is_unlocked = app
+        .try_state::<Arc<crate::auth::AppLockState>>()
+        .is_some_and(|l| !l.is_locked());
+    if is_unlocked {
+        let _ = app.emit_to(
+            "main",
+            "desk://docked-webview-error",
+            DockedWebviewErrorPayload {
+                slot: slot.to_string(),
+                message: redacted,
+            },
+        );
+    }
+}
+
+#[allow(dead_code)]
+pub(crate) fn validate_docked_external_url(slot: &str, raw_url: &str) -> Result<String, String> {
+    if !DOCKED_SLOT_ALLOWLIST.contains(&slot) {
+        return Err("Unsupported docked webview slot.".to_string());
+    }
+    let trimmed = raw_url.trim();
+    if trimmed.is_empty() {
+        return Err("URL must not be empty.".to_string());
+    }
+    let parsed = Url::parse(trimmed).map_err(|_| "Invalid URL.".to_string())?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("Only http and https URLs are allowed.".to_string());
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err("URLs with embedded credentials are not allowed.".to_string());
+    }
+    if parsed.host_str().is_none() {
+        return Err("URL must include a host.".to_string());
+    }
+    Ok(strip_userinfo(&parsed))
 }
 
 pub(crate) fn is_allowed_park_url(target: &Url) -> bool {
@@ -114,11 +244,44 @@ pub(crate) fn calibrate_bounds(
     }
 }
 
+pub(crate) fn clamp_bounds_to_container(
+    bounds: Bounds,
+    container: Option<(f64, f64)>,
+) -> Option<Bounds> {
+    if !valid_bounds(bounds) {
+        return None;
+    }
+    let Some((cw, ch)) = container else {
+        return Some(bounds);
+    };
+    if !(cw.is_finite() && ch.is_finite() && cw > 10.0 && ch > 10.0) {
+        return None;
+    }
+    let x = bounds.x.clamp(0.0, cw);
+    let y = bounds.y.clamp(0.0, ch);
+    let max_w = (cw - x).max(0.0);
+    let max_h = (ch - y).max(0.0);
+    let clamped = Bounds {
+        x,
+        y,
+        width: bounds.width.min(max_w),
+        height: bounds.height.min(max_h),
+    };
+    if valid_bounds(clamped) {
+        Some(clamped)
+    } else {
+        None
+    }
+}
+
 fn scale_bounds_to_main_container(
     app: &AppHandle,
     bounds: Bounds,
     viewport: Option<(f64, f64)>,
-) -> Bounds {
+) -> Option<Bounds> {
+    if !valid_bounds(bounds) {
+        return None;
+    }
     let scale_factor = app
         .get_window("main")
         .and_then(|w| w.scale_factor().ok())
@@ -138,7 +301,8 @@ fn scale_bounds_to_main_container(
                 Some((logical.width, logical.height))
             })
         });
-    calibrate_bounds(bounds, container, viewport)
+    let calibrated = calibrate_bounds(bounds, container, viewport);
+    clamp_bounds_to_container(calibrated, container)
 }
 
 #[cfg(target_os = "linux")]
@@ -351,19 +515,25 @@ pub(crate) fn open(
         if let Some(existing_child) = app.get_webview(spec.child_label) {
             let _ = existing_child.hide();
         }
+        set_tracked_visibility(spec.child_label, false);
     } else {
         if let Some(existing) = app.get_webview(spec.child_label) {
-            if valid_bounds(bounds) {
-                let calibrated = scale_bounds_to_main_container(app, bounds, viewport);
+            if let Some(calibrated) = scale_bounds_to_main_container(app, bounds, viewport) {
                 let _ = existing.set_bounds(bounds_to_rect(calibrated));
                 let _ = existing.show();
+                set_tracked_visibility(spec.child_label, true);
                 raise_and_redraw_gtk_webview(&existing);
             }
             let current_url = existing.url().ok();
             if should_navigate_existing(current_url.as_ref(), &parsed) {
-                existing
-                    .navigate(parsed)
-                    .map_err(|_| format!("Could not navigate {}.", spec.display_name))?;
+                if let Err(err) = existing.navigate(parsed) {
+                    emit_docked_webview_error(
+                        app,
+                        spec.child_label,
+                        &format!("Could not navigate {}: {err}", spec.display_name),
+                    );
+                    return Err(format!("Could not navigate {}.", spec.display_name));
+                }
             }
             if let Some(stale_win) = app.get_webview_window(spec.window_label) {
                 let _ = stale_win.close();
@@ -371,9 +541,8 @@ pub(crate) fn open(
             return Ok("embedded".to_string());
         }
 
-        if valid_bounds(bounds) {
+        if let Some(calibrated) = scale_bounds_to_main_container(app, bounds, viewport) {
             if let Some(main_win) = app.get_window("main") {
-                let calibrated = scale_bounds_to_main_container(app, bounds, viewport);
                 let norm = normalize_bounds(calibrated);
                 let nav_handle = app.clone();
                 let validate = Arc::clone(&spec.validate_navigation);
@@ -403,17 +572,28 @@ pub(crate) fn open(
                             }
                             NewWindowResponse::Deny
                         });
-                if let Ok(child_wv) = main_win.add_child(
+                match main_win.add_child(
                     builder,
                     LogicalPosition::new(norm.x, norm.y),
                     LogicalSize::new(norm.width, norm.height),
                 ) {
-                    attach_web_process_recovery(app, &child_wv, spec.child_label);
-                    raise_and_redraw_gtk_webview(&child_wv);
-                    if let Some(stale_win) = app.get_webview_window(spec.window_label) {
-                        let _ = stale_win.close();
+                    Ok(child_wv) => {
+                        let _ = child_wv.show();
+                        set_tracked_visibility(spec.child_label, true);
+                        attach_web_process_recovery(app, &child_wv, spec.child_label);
+                        raise_and_redraw_gtk_webview(&child_wv);
+                        if let Some(stale_win) = app.get_webview_window(spec.window_label) {
+                            let _ = stale_win.close();
+                        }
+                        return Ok("embedded".to_string());
                     }
-                    return Ok("embedded".to_string());
+                    Err(err) => {
+                        emit_docked_webview_error(
+                            app,
+                            spec.child_label,
+                            &format!("Could not create embedded {} view: {err}", spec.display_name),
+                        );
+                    }
                 }
             }
         }
@@ -422,9 +602,14 @@ pub(crate) fn open(
     if let Some(existing_win) = app.get_webview_window(spec.window_label) {
         let _ = existing_win.show();
         let _ = existing_win.set_focus();
-        existing_win
-            .navigate(parsed)
-            .map_err(|_| format!("Could not navigate {} window.", spec.display_name))?;
+        if let Err(err) = existing_win.navigate(parsed) {
+            emit_docked_webview_error(
+                app,
+                spec.child_label,
+                &format!("Could not navigate {} window: {err}", spec.display_name),
+            );
+            return Err(format!("Could not navigate {} window.", spec.display_name));
+        }
         return Ok("window".to_string());
     }
 
@@ -434,7 +619,7 @@ pub(crate) fn open(
     let new_win_handle = app.clone();
     let redirect = spec.on_new_window_redirect.clone();
     let window_label = spec.window_label;
-    let win = WebviewWindowBuilder::new(app, spec.window_label, WebviewUrl::External(parsed))
+    let win = match WebviewWindowBuilder::new(app, spec.window_label, WebviewUrl::External(parsed))
         .title(spec.window_title)
         .inner_size(spec.window_size.0, spec.window_size.1)
         .on_navigation(move |target| {
@@ -458,7 +643,17 @@ pub(crate) fn open(
             NewWindowResponse::Deny
         })
         .build()
-        .map_err(|_| format!("Could not open {} window.", spec.display_name))?;
+    {
+        Ok(win) => win,
+        Err(err) => {
+            emit_docked_webview_error(
+                app,
+                spec.child_label,
+                &format!("Could not open {} window: {err}", spec.display_name),
+            );
+            return Err(format!("Could not open {} window.", spec.display_name));
+        }
+    };
     attach_window_web_process_recovery(app, &win, spec.window_label);
     Ok("window".to_string())
 }
@@ -567,15 +762,17 @@ pub(crate) fn set_bounds(
     let Some(webview) = app.get_webview(child_label) else {
         return Ok(());
     };
-    if !valid_bounds(bounds) {
+    let Some(calibrated) = scale_bounds_to_main_container(app, bounds, viewport) else {
         let _ = webview.hide();
         return Ok(());
-    }
-    let calibrated = scale_bounds_to_main_container(app, bounds, viewport);
+    };
     webview
         .set_bounds(bounds_to_rect(calibrated))
         .map_err(|_| format!("Could not update {display_name} bounds."))?;
-    raise_and_redraw_gtk_webview(&webview);
+    if is_tracked_visible(child_label) {
+        let _ = webview.show();
+        raise_and_redraw_gtk_webview(&webview);
+    }
     Ok(())
 }
 
@@ -585,6 +782,7 @@ pub(crate) fn set_visible(
     display_name: &str,
     visible: bool,
 ) -> Result<(), String> {
+    set_tracked_visibility(child_label, visible);
     let Some(webview) = app.get_webview(child_label) else {
         return Ok(());
     };
@@ -608,6 +806,7 @@ pub fn park(
     display_name: &str,
     clear_page: bool,
 ) -> Result<(), String> {
+    set_tracked_visibility(child_label, false);
     if clear_page {
         if let Some(win) = app.get_webview_window(window_label) {
             let _ = win.close();
@@ -629,6 +828,7 @@ pub fn park(
 }
 
 pub(crate) fn close(app: &AppHandle, child_label: &str, window_label: &str) -> Result<(), String> {
+    clear_tracked_visibility(child_label);
     if let Some(webview) = app.get_webview(child_label) {
         let _ = webview.close();
     }
@@ -817,5 +1017,149 @@ mod tests {
         assert!(super::should_navigate_existing(Some(&page_a), &page_b));
         assert!(super::should_navigate_existing(Some(&blank), &page_a));
         assert!(super::should_navigate_existing(None, &page_a));
+    }
+
+    #[test]
+    fn docked_webview_state_tracks_visibility_per_slot_and_clears_on_remove() {
+        let mut state = super::DockedWebviewState::default();
+        assert!(!state.is_visible("lyceum-research"));
+        assert!(!state.is_visible("library-calibre"));
+
+        state.set_visible("lyceum-research", true);
+        assert!(state.is_visible("lyceum-research"));
+        assert!(!state.is_visible("library-calibre"));
+
+        // Occlusion hides one slot without affecting another
+        state.set_visible("library-calibre", true);
+        state.set_visible("lyceum-research", false);
+        assert!(!state.is_visible("lyceum-research"));
+        assert!(state.is_visible("library-calibre"));
+
+        // Closing removes the slot entry
+        state.remove("library-calibre");
+        assert!(!state.is_visible("library-calibre"));
+    }
+
+    #[test]
+    fn clamp_bounds_to_container_skips_zero_size_and_clamps_to_logical_inner_size() {
+        // Zero-size input rect is skipped
+        assert_eq!(
+            super::clamp_bounds_to_container(
+                Bounds {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 0.0,
+                    height: 0.0,
+                },
+                Some((1280.0, 720.0)),
+            ),
+            None
+        );
+
+        // Zero-size container (e.g. minimized Windows window) is skipped
+        assert_eq!(
+            super::clamp_bounds_to_container(
+                Bounds {
+                    x: 100.0,
+                    y: 40.0,
+                    width: 800.0,
+                    height: 600.0,
+                },
+                Some((0.0, 0.0)),
+            ),
+            None
+        );
+
+        // Overflowing bounds at fractional DPI scale clamp cleanly to logical inner size
+        assert_eq!(
+            super::clamp_bounds_to_container(
+                Bounds {
+                    x: 240.0,
+                    y: 48.0,
+                    width: 1100.0,
+                    height: 700.0,
+                },
+                Some((1280.0, 720.0)),
+            ),
+            Some(Bounds {
+                x: 240.0,
+                y: 48.0,
+                width: 1040.0,
+                height: 672.0,
+            })
+        );
+
+        // Out-of-bounds origin that collapses width below threshold is skipped
+        assert_eq!(
+            super::clamp_bounds_to_container(
+                Bounds {
+                    x: 1275.0,
+                    y: 48.0,
+                    width: 400.0,
+                    height: 300.0,
+                },
+                Some((1280.0, 720.0)),
+            ),
+            None
+        );
+    }
+
+    #[test]
+    fn validate_docked_external_url_enforces_slot_scheme_and_no_userinfo() {
+        assert_eq!(
+            super::validate_docked_external_url(
+                "lyceum-research",
+                "https://docs.example.test/guide?q=1#top"
+            )
+            .expect("valid https url"),
+            "https://docs.example.test/guide?q=1#top"
+        );
+        assert_eq!(
+            super::validate_docked_external_url(
+                "library-calibre",
+                "http://calibre.example.test:8080/books"
+            )
+            .expect("valid http url"),
+            "http://calibre.example.test:8080/books"
+        );
+
+        // Disallowed slot
+        assert!(
+            super::validate_docked_external_url("main", "https://docs.example.test/").is_err()
+        );
+        assert!(
+            super::validate_docked_external_url("unknown-slot", "https://docs.example.test/")
+                .is_err()
+        );
+
+        // Disallowed schemes
+        assert!(
+            super::validate_docked_external_url("lyceum-research", "javascript:alert(1)").is_err()
+        );
+        assert!(
+            super::validate_docked_external_url("lyceum-research", "file:///etc/passwd").is_err()
+        );
+        assert!(super::validate_docked_external_url("lyceum-research", "about:blank").is_err());
+
+        // Embedded userinfo rejected
+        assert!(super::validate_docked_external_url(
+            "lyceum-research",
+            "https://alice:secret@docs.example.test/private"
+        )
+        .is_err());
+        assert!(super::validate_docked_external_url(
+            "library-calibre",
+            "https://alice@calibre.example.test/"
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn redact_urls_in_message_strips_userinfo_query_and_fragment() {
+        let msg = "Failed to open (https://alice:secret@docs.example.test/path?token=xyz#frag).";
+        assert_eq!(
+            super::redact_urls_in_message(msg),
+            "Failed to open (https://docs.example.test/path)."
+        );
     }
 }

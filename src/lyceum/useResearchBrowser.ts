@@ -50,7 +50,7 @@ export function useResearchBrowser({
     setInputUrl(next);
   }, []);
 
-  const { mode, openNow, parkNow } = useEmbeddedWebview({
+  const { mode, dockError, openNow, parkNow, openExternal, dismissError } = useEmbeddedWebview({
     slot: "research",
     url,
     active: open,
@@ -173,10 +173,13 @@ export function useResearchBrowser({
     url,
     inputUrl,
     mode,
+    dockError,
     widthPx,
     dockRef,
     setInputUrl,
     openUrl,
+    openExternal,
+    dismissError,
     close,
     toggle,
     updatePrefs,

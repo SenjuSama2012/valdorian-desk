@@ -1125,10 +1125,10 @@ fn emit_mcp_vox_bell(state: &McpState, caller: &McpCaller, tool_name: &str, deta
     if state.proposals.host().is_locked() {
         return;
     }
-    let actor = match caller.agent_id {
+    let actor = caller.actor_label().unwrap_or_else(|| match caller.agent_id {
         Some(id) => format!("Agent #{id}"),
         None => "MCP".to_string(),
-    };
+    });
     let title = bound_redacted(&format!("{actor} ran {tool_name}"), 240);
     let detail = bound_redacted(detail, 240);
     let mut payload = json!({
@@ -1150,8 +1150,9 @@ fn dispatch(state: &McpState, name: &str, args: &Value, caller: &McpCaller) -> R
         return Err(format!("Unknown tool {name}."));
     };
     check_tool_allowed(caller, name, class, args)?;
+    let actor = caller.actor_label();
     if class == ToolClass::Confirm {
-        let out = state.proposals.propose(name, args)?;
+        let out = state.proposals.propose(name, args, actor.as_deref())?;
         emit_mcp_vox_bell(
             state,
             caller,
@@ -1171,7 +1172,7 @@ fn dispatch(state: &McpState, name: &str, args: &Value, caller: &McpCaller) -> R
     let done = state
         .proposals
         .host()
-        .with_store(|store| perform(store, name, args))?;
+        .with_store(|store| perform(store, name, args, actor.as_deref()))?;
     if let Some(change) = done.change {
         let jump_route = match change.domain.as_str() {
             "boards" => Some("/boards"),

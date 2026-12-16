@@ -1055,6 +1055,163 @@ pub(crate) fn mcp_trust_revoke_agent_token(
     trust.revoke_agent_token(agent_id)
 }
 
+#[tauri::command]
+pub(crate) fn mcp_trust_create_external_token(
+    trust: tauri::State<'_, std::sync::Arc<mcp::McpTrustStore>>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    label: String,
+    tier: Option<mcp::McpTrustTier>,
+) -> Result<mcp::CreatedExternalToken, String> {
+    app_lock.require_unlocked()?;
+    trust.create_external_token(&label, tier)
+}
+
+#[tauri::command]
+pub(crate) fn mcp_trust_revoke_external_token(
+    trust: tauri::State<'_, std::sync::Arc<mcp::McpTrustStore>>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    id: String,
+) -> Result<bool, String> {
+    app_lock.require_unlocked()?;
+    trust.revoke_external_token(&id)
+}
+
+#[tauri::command]
+pub(crate) fn get_forgejo_badge_config(
+    forgejo: tauri::State<'_, std::sync::Arc<crate::forgejo::ForgejoBadgeState>>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<crate::forgejo::ForgejoBadgeConfigView, String> {
+    app_lock.require_unlocked()?;
+    forgejo.get_config_view()
+}
+
+#[tauri::command]
+pub(crate) fn set_forgejo_badge_config(
+    forgejo: tauri::State<'_, std::sync::Arc<crate::forgejo::ForgejoBadgeState>>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    base_url: String,
+    token: String,
+    allow_local_http: bool,
+) -> Result<crate::forgejo::ForgejoBadgeConfigView, String> {
+    app_lock.require_unlocked()?;
+    forgejo.set_config(&base_url, &token, allow_local_http)
+}
+
+#[tauri::command]
+pub(crate) fn clear_forgejo_badge_config(
+    forgejo: tauri::State<'_, std::sync::Arc<crate::forgejo::ForgejoBadgeState>>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<(), String> {
+    app_lock.require_unlocked()?;
+    forgejo.clear_config()
+}
+
+#[tauri::command]
+pub(crate) async fn fetch_forgejo_ref_status(
+    forgejo: tauri::State<'_, std::sync::Arc<crate::forgejo::ForgejoBadgeState>>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    forgejo_ref: String,
+) -> Result<crate::forgejo::ForgejoRefStatus, String> {
+    app_lock.require_unlocked()?;
+    forgejo.fetch_ref_status(&forgejo_ref).await
+}
+
+#[tauri::command]
+pub(crate) fn set_board_card_forgejo_ref(
+    state: tauri::State<'_, HostState>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    card_id: i64,
+    forgejo_ref: Option<String>,
+) -> Result<focus_core::BoardCard, String> {
+    app_lock.require_unlocked()?;
+    let card = state.with_store(|store| {
+        store.set_board_card_forgejo_ref(card_id, forgejo_ref.as_deref())
+    })?;
+    state.notify_sync_write();
+    Ok(card)
+}
+
+#[tauri::command]
+pub(crate) fn enqueue_offline_turn(
+    state: tauri::State<'_, HostState>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    agent_id: i64,
+    scope_kind: String,
+    scope_id: Option<String>,
+    prompt: String,
+) -> Result<focus_core::OfflineOutboxItem, String> {
+    app_lock.require_unlocked()?;
+    state.with_store(|store| {
+        store.enqueue_offline_turn(agent_id, &scope_kind, scope_id.as_deref(), &prompt)
+    })
+}
+
+#[tauri::command]
+pub(crate) fn list_offline_outbox(
+    state: tauri::State<'_, HostState>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<Vec<focus_core::OfflineOutboxItem>, String> {
+    app_lock.require_unlocked()?;
+    state.with_store(|store| store.list_offline_outbox())
+}
+
+#[tauri::command]
+pub(crate) fn update_offline_outbox_prompt(
+    state: tauri::State<'_, HostState>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    id: i64,
+    prompt: String,
+) -> Result<focus_core::OfflineOutboxItem, String> {
+    app_lock.require_unlocked()?;
+    state.with_store(|store| store.update_offline_outbox_prompt(id, &prompt))
+}
+
+#[tauri::command]
+pub(crate) fn claim_next_offline_outbox_item(
+    state: tauri::State<'_, HostState>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    gateway_origin: String,
+) -> Result<Option<focus_core::OfflineOutboxItem>, String> {
+    app_lock.require_unlocked()?;
+    state.with_store(|store| store.claim_next_offline_outbox_item(&gateway_origin))
+}
+
+#[tauri::command]
+pub(crate) fn update_offline_outbox_status(
+    state: tauri::State<'_, HostState>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    id: i64,
+    status: String,
+    last_error: Option<String>,
+) -> Result<focus_core::OfflineOutboxItem, String> {
+    app_lock.require_unlocked()?;
+    state.with_store(|store| store.update_offline_outbox_status(id, &status, last_error.as_deref()))
+}
+
+#[tauri::command]
+pub(crate) fn delete_offline_outbox_item(
+    state: tauri::State<'_, HostState>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    id: i64,
+) -> Result<bool, String> {
+    app_lock.require_unlocked()?;
+    state.with_store(|store| store.delete_offline_outbox_item(id))
+}
+
+#[tauri::command]
+pub(crate) fn open_docked_slot_external(
+    app: tauri::AppHandle,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    slot: String,
+    url: String,
+) -> Result<(), String> {
+    app_lock.require_unlocked()?;
+    let validated = crate::docked_webview::validate_docked_external_url(&slot, &url)?;
+    tauri_plugin_opener::OpenerExt::opener(&app)
+        .open_url(validated, None::<&str>)
+        .map_err(|err| format!("Could not open external browser: {err}"))
+}
+
 const DISABLE_DMABUF_FILENAME: &str = "disable_dmabuf";
 const DICTATION_CANDIDATES: &[&str] = &["superwhisper", "voxtype"];
 const MAX_DICTATION_PATH_DIRS: usize = 64;

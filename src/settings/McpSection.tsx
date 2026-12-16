@@ -34,10 +34,13 @@ import {
   type AgentSummary,
   type AgentTelemetryRow,
   type CreatedAgentToken,
+  type CreatedExternalToken,
+  type ExternalTokenView,
   type HermesGatewayProbe,
   type McpTrustPolicyView,
   type McpTrustTier,
 } from "../desk";
+import { ForgejoBadgeSection } from "./ForgejoBadgeSection";
 import { useRoomUiState } from "../desk/roomUiState";
 import { sanitizeDiagnosticsText } from "../diagnosticsFormat";
 import { listenerErrorMessage } from "../mcpListenerError";
@@ -201,6 +204,17 @@ export function McpSection() {
   const [telemetryLoading, setTelemetryLoading] = useState(false);
   const [confirmRevokeAgentId, setConfirmRevokeAgentId] = useState<number | null>(null);
   const [expandedTokenAgentId, setExpandedTokenAgentId] = useState<number | null>(null);
+
+  // Wave 3 (#213): External Harness MCP Tokens
+  const [externalLabel, setExternalLabel] = useState("");
+  const [externalTier, setExternalTier] = useState<McpTrustTier>("read_only");
+  const [externalBusy, setExternalBusy] = useState(false);
+  const [externalError, setExternalError] = useState<string | null>(null);
+  const [externalNote, setExternalNote] = useState<string | null>(null);
+  const [createdExternalToken, setCreatedExternalToken] = useState<CreatedExternalToken | null>(
+    null,
+  );
+  const [confirmRevokeExternalId, setConfirmRevokeExternalId] = useState<string | null>(null);
 
   const agentGatewayGroups = useMemo<McpAgentGatewayGroup[]>(() => {
     const byHost = new Map<string, AgentSummary[]>();
@@ -515,6 +529,65 @@ export function McpSection() {
     setTrustNote("Per-agent bearer token copied (clipboard auto-clears in 60s).");
     window.setTimeout(() => {
       setCopiedKey((current) => (current === "agent-token-once" ? null : current));
+    }, 2000);
+  }
+
+  async function handleCreateExternalToken() {
+    const trimmed = externalLabel.trim();
+    if (trimmed.length === 0) {
+      setExternalError("Enter a label for the external harness token.");
+      return;
+    }
+    if (trimmed.length > 64) {
+      setExternalError("Token label must be 64 characters or fewer.");
+      return;
+    }
+    setExternalBusy(true);
+    setExternalError(null);
+    setExternalNote(null);
+    try {
+      const created = await desk.mcpTrustCreateExternalToken(trimmed, externalTier);
+      setCreatedExternalToken(created);
+      setExternalLabel("");
+      const refreshed = await desk.mcpTrustGetPolicy();
+      setTrustPolicy(refreshed);
+    } catch (err: unknown) {
+      setExternalError(sanitizeDiagnosticsText(errorMessage(err)));
+    } finally {
+      setExternalBusy(false);
+    }
+  }
+
+  async function handleRevokeExternalToken(rec: ExternalTokenView) {
+    setExternalBusy(true);
+    setExternalError(null);
+    setExternalNote(null);
+    try {
+      await desk.mcpTrustRevokeExternalToken(rec.id);
+      if (createdExternalToken?.record.id === rec.id) {
+        setCreatedExternalToken(null);
+      }
+      const refreshed = await desk.mcpTrustGetPolicy();
+      setTrustPolicy(refreshed);
+      setExternalNote(`Revoked external MCP token "${rec.label}".`);
+    } catch (err: unknown) {
+      setExternalError(sanitizeDiagnosticsText(errorMessage(err)));
+    } finally {
+      setExternalBusy(false);
+    }
+  }
+
+  async function handleCopyCreatedExternalToken() {
+    if (!createdExternalToken) return;
+    const copied = await copySecretWithAutoClear(createdExternalToken.token, 60_000);
+    if (!copied.ok) {
+      setExternalError(copied.error ?? "Could not copy external token.");
+      return;
+    }
+    setCopiedKey("external-token-once");
+    setExternalNote("External MCP token copied (clipboard auto-clears in 60s).");
+    window.setTimeout(() => {
+      setCopiedKey((current) => (current === "external-token-once" ? null : current));
     }, 2000);
   }
 
@@ -1297,6 +1370,222 @@ export function McpSection() {
             </div>
           ) : null}
         </div>
+
+        {/* EXTERNAL HARNESS TOKENS (#213) */}
+        <div className="space-y-3 rounded border border-border/80 bg-background/40 p-4">
+          <div className="flex flex-wrap items-start justify-between gap-2">
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                <KeyRound size={13} className="text-primary" aria-hidden="true" />
+                External Harness Tokens
+              </div>
+              <p className="text-[11px] text-muted-foreground">
+                Issue dedicated copy-once bearer tokens for non-Hermes coding tools (Antigravity,
+                Claude Code, or local scripts). Defaults to Read-Only; only the SHA-256 digest is
+                stored on disk.
+              </p>
+            </div>
+            <span className="rounded-full border border-border bg-card px-2.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+              {trustPolicy?.externalTokens.length ?? 0} active
+            </span>
+          </div>
+
+          <form
+            className="flex flex-wrap items-end gap-2.5"
+            onSubmit={(event) => {
+              event.preventDefault();
+              void handleCreateExternalToken();
+            }}
+          >
+            <label className="min-w-[180px] flex-1 space-y-1">
+              <span className="block text-[11px] font-medium text-foreground">Label</span>
+              <input
+                type="text"
+                maxLength={64}
+                value={externalLabel}
+                disabled={externalBusy}
+                placeholder="Antigravity, Claude Code, or script"
+                onChange={(event) => setExternalLabel(event.currentTarget.value)}
+                className="w-full rounded border border-border bg-card px-2.5 py-1.5 text-xs text-foreground outline-none focus:border-primary disabled:opacity-50"
+              />
+            </label>
+
+            <label className="space-y-1">
+              <span className="block text-[11px] font-medium text-foreground">Trust Tier</span>
+              <select
+                aria-label="External token trust tier"
+                disabled={externalBusy}
+                value={externalTier}
+                onChange={(event) => {
+                  const val = event.currentTarget.value;
+                  if (
+                    val === "standard" ||
+                    val === "boards_calendar_write" ||
+                    val === "read_only"
+                  ) {
+                    setExternalTier(val);
+                  }
+                }}
+                className="rounded border border-border bg-card px-2.5 py-1.5 text-xs text-foreground outline-none focus:border-primary disabled:opacity-50"
+              >
+                {TRUST_TIER_OPTIONS.map((opt) => (
+                  <option key={opt.id} value={opt.id}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+
+            <button
+              type="submit"
+              disabled={externalBusy || externalLabel.trim().length === 0}
+              className="inline-flex items-center gap-1.5 rounded border border-primary bg-primary/15 px-3 py-1.5 text-xs font-medium text-foreground hover:bg-primary/25 disabled:opacity-50"
+            >
+              <KeyRound size={12} aria-hidden="true" />
+              {externalBusy ? "Creating..." : "Create Token"}
+            </button>
+          </form>
+
+          {createdExternalToken ? (
+            <div
+              role="region"
+              aria-label="Copy-once external MCP token"
+              className="space-y-2 rounded border border-amber-500/50 bg-amber-500/10 p-3"
+            >
+              <div className="flex items-start justify-between gap-2">
+                <div className="space-y-0.5">
+                  <div className="text-xs font-semibold text-foreground">
+                    Copy-Once Token for {createdExternalToken.record.label} (
+                    {trustTierLabel(createdExternalToken.record.tier)})
+                  </div>
+                  <p className="text-[11px] text-muted-foreground">
+                    This plaintext bearer token is shown once and never stored. Only its SHA-256
+                    digest is saved on disk. Dismissing this banner clears it permanently.
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  aria-label="Dismiss external token banner"
+                  onClick={() => setCreatedExternalToken(null)}
+                  className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  <X size={13} aria-hidden="true" />
+                </button>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <code className="min-w-0 flex-1 overflow-x-auto rounded border border-border bg-card px-2.5 py-1.5 font-mono text-[11px] text-foreground select-all">
+                  {createdExternalToken.token}
+                </code>
+                <button
+                  type="button"
+                  onClick={() => void handleCopyCreatedExternalToken()}
+                  className="inline-flex shrink-0 items-center gap-1 rounded border border-primary bg-primary/15 px-2.5 py-1.5 text-[11px] font-medium text-foreground hover:bg-primary/25"
+                >
+                  {copiedKey === "external-token-once" ? (
+                    <Check size={12} aria-hidden="true" />
+                  ) : (
+                    <Copy size={12} aria-hidden="true" />
+                  )}
+                  {copiedKey === "external-token-once" ? "Copied (60s)" : "Copy Token"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setCreatedExternalToken(null)}
+                  className="rounded border border-border bg-card px-2.5 py-1.5 text-[11px] font-medium hover:bg-accent"
+                >
+                  Dismiss
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          {externalNote ? (
+            <p
+              role="status"
+              className="rounded border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] text-emerald-700 dark:text-emerald-300"
+            >
+              {externalNote}
+            </p>
+          ) : null}
+          {externalError ? (
+            <p
+              role="alert"
+              className="rounded border border-destructive/40 bg-destructive/10 px-3 py-1.5 text-[11px] text-destructive"
+            >
+              {externalError}
+            </p>
+          ) : null}
+
+          {(trustPolicy?.externalTokens.length ?? 0) === 0 ? (
+            <p className="text-[11px] text-muted-foreground">
+              No external harness tokens issued yet.
+            </p>
+          ) : (
+            <ul className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
+              {(trustPolicy?.externalTokens ?? []).map((rec) => (
+                <li
+                  key={rec.id}
+                  className="flex flex-col justify-between gap-2 rounded-[var(--desk-radius)] border border-border bg-card p-2.5"
+                >
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex items-center justify-between gap-2">
+                      <span
+                        className="truncate text-xs font-medium text-foreground"
+                        title={rec.label}
+                      >
+                        {rec.label}
+                      </span>
+                      <span className="shrink-0 rounded border border-emerald-500/40 bg-emerald-500/10 px-1.5 py-0.5 text-[10px] font-medium text-emerald-700 dark:text-emerald-300">
+                        {trustTierLabel(rec.tier)}
+                      </span>
+                    </div>
+                    <div className="font-mono text-[10px] text-muted-foreground">
+                      Created {rec.createdAt.slice(0, 19).replace("T", " ")} UTC
+                    </div>
+                  </div>
+                  <div className="flex items-center justify-end border-t border-border/50 pt-1.5">
+                    {confirmRevokeExternalId === rec.id ? (
+                      <span className="inline-flex items-center gap-1">
+                        <button
+                          type="button"
+                          disabled={externalBusy}
+                          onClick={() => {
+                            setConfirmRevokeExternalId(null);
+                            void handleRevokeExternalToken(rec);
+                          }}
+                          className="inline-flex items-center gap-1 rounded border border-destructive bg-destructive px-2 py-0.5 text-[10px] font-medium text-destructive-foreground hover:opacity-90 disabled:opacity-50"
+                        >
+                          Confirm?
+                        </button>
+                        <button
+                          type="button"
+                          disabled={externalBusy}
+                          onClick={() => setConfirmRevokeExternalId(null)}
+                          className="rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-accent"
+                        >
+                          Cancel
+                        </button>
+                      </span>
+                    ) : (
+                      <button
+                        type="button"
+                        disabled={externalBusy}
+                        onClick={() => setConfirmRevokeExternalId(rec.id)}
+                        className="inline-flex items-center gap-1 rounded border border-destructive/40 bg-destructive/10 px-2 py-0.5 text-[10px] font-medium text-destructive hover:bg-destructive/20 disabled:opacity-50"
+                      >
+                        <Trash2 size={10} aria-hidden="true" />
+                        Revoke
+                      </button>
+                    )}
+                  </div>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+
+        {/* FORGEJO CARD BADGES (#39) */}
+        <ForgejoBadgeSection />
 
         {/* HOMELAB TOKEN & SESSION TELEMETRY */}
         <div className="rounded border border-border/80 bg-background/40">

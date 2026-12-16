@@ -6,6 +6,7 @@ mod cards;
 mod focus;
 mod mastery;
 mod onboarding;
+mod outbox;
 mod platform;
 mod reader;
 mod schema;
@@ -16,13 +17,14 @@ mod writer;
 pub use agents::{extract_profile_slug_from_url, normalize_agent_identity};
 pub use auth::{LocalAppLockRow, SyncAccountState, is_valid_idle_timeout};
 pub use calendar::validate_calendar_duration;
-pub use cards::{diablo_calendar_body, diablo_calendar_message};
+pub use cards::{diablo_calendar_body, diablo_calendar_message, validate_forgejo_ref};
 pub use mastery::{
     AgentTelemetryRow, FsrsReviewUpdate, MasteryItem, MasteryItemInput, MasteryRating,
     UtcTimestamp, compute_fsrs_review, parse_rfc3339_utc, validate_mastery_fields,
     validate_mastery_source_ref, validate_rfc3339_ts,
 };
 pub use onboarding::OnboardingStateRow;
+pub use outbox::OfflineOutboxItem;
 pub use sync::{
     ApplyOutcome, DecryptedRemoteDelta, OutboxDelta, SyncCursorState, clamp_remote_hlc, next_hlc,
 };
@@ -391,6 +393,7 @@ pub struct BoardCard {
     pub agent_pulse: Option<String>,
     pub pulse_note: Option<String>,
     pub pulse_updated_at: Option<String>,
+    pub forgejo_ref: Option<String>,
 }
 
 struct CardSnapshot {
@@ -411,6 +414,7 @@ struct CardSnapshot {
     assignee: Option<String>,
     assignees_json: Option<String>,
     priority: Option<i64>,
+    forgejo_ref: Option<String>,
 }
 
 /// One turn in a card's Diablo thread. It is not Talk, and it is not another card's thread.
@@ -553,6 +557,7 @@ pub struct McpAuditEntry {
     pub args_json: String,
     pub outcome: String,
     pub created_at: String,
+    pub actor: Option<String>,
 }
 
 /// Version of one row captured before a confirm-gated MCP delete.
@@ -710,7 +715,7 @@ mod tests {
         let books = store.list_books().expect("list books");
         let agents = store.list_agents().expect("list agents");
 
-        assert_eq!(books.len(), 1);
+        assert!(books.is_empty(), "fresh DB must start with zero seeded sample books");
         assert!(agents.is_empty(), "fresh DB must start with zero placeholder agents");
 
         let added = store
@@ -1130,10 +1135,7 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let store = Store::open(&path).expect("open");
         let book = store
-            .list_books()
-            .expect("books")
-            .into_iter()
-            .next()
+            .add_book("How to Read a Book", "Mortimer J. Adler")
             .expect("book");
         let mark = store
             .add_book_highlight(book.id, "new line", "Page 9")
@@ -2218,7 +2220,9 @@ mod tests {
         let path = std::env::temp_dir().join(format!("focus-reader-{}.db", std::process::id()));
         let _ = std::fs::remove_file(&path);
         let store = Store::open(&path).expect("open");
-        let book = store.list_books().expect("books").into_iter().next().expect("book");
+        let book = store
+            .add_book("How to Read a Book", "Mortimer J. Adler")
+            .expect("book");
         assert!(store.add_book_note(book.id, "  ", "Chapter 1").is_err());
         store
             .add_book_note(book.id, "The first level includes the ones under it.", "Chapter 1")
@@ -2911,7 +2915,7 @@ mod tests {
             .conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("user_version");
-        assert_eq!(version, 39);
+        assert!(version >= 39);
         // Idempotent re-run
         store.migrate_v39().expect("idempotent migrate_v39");
 
@@ -3063,6 +3067,424 @@ mod tests {
             .set_agents_env_path_by_origin("http://192.0.2.10:8642", "")
             .expect("clear env path");
         assert_eq!(cleared_count, 2);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn v40_migration_upgrade_from_v39_is_idempotent() {
+        let path = std::env::temp_dir().join(format!(
+            "valdorian-v40-upgrade-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&path).expect("open store");
+        let version: i64 = store
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("user_version");
+        assert_eq!(version, 40);
+        assert!(store.list_books().expect("books").is_empty());
+
+        // Simulate a v39 database by dropping the new table and rolling user_version back to 39,
+        // then reopening to verify idempotent transactional v39 -> v40 upgrade.
+        store
+            .conn
+            .execute_batch(
+                "DROP TABLE IF EXISTS hermes_offline_outbox;
+                 PRAGMA user_version = 39;",
+            )
+            .expect("simulate v39");
+        drop(store);
+
+        let upgraded = Store::open(&path).expect("reopen upgraded store");
+        let upgraded_version: i64 = upgraded
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("upgraded user_version");
+        assert_eq!(upgraded_version, 40);
+        // Re-running migrate_v40 directly must be idempotent.
+        upgraded.migrate_v40().expect("idempotent migrate_v40");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn validate_forgejo_ref_enforces_traversal_safe_grammar() {
+        use super::validate_forgejo_ref;
+        assert_eq!(
+            validate_forgejo_ref("  org-1/repo_name.rs#42  ").expect("valid ref"),
+            "org-1/repo_name.rs#42"
+        );
+        assert_eq!(
+            validate_forgejo_ref("a/b#1").expect("min ref"),
+            "a/b#1"
+        );
+        assert_eq!(
+            validate_forgejo_ref("a/b#99999999").expect("max number"),
+            "a/b#99999999"
+        );
+
+        let seg64 = "a".repeat(64);
+        assert!(validate_forgejo_ref(&format!("{seg64}/{seg64}#7")).is_ok());
+        let seg65 = "a".repeat(65);
+        assert!(validate_forgejo_ref(&format!("{seg65}/repo#7")).is_err());
+        assert!(validate_forgejo_ref(&format!("owner/{seg65}#7")).is_err());
+
+        for bad in [
+            "",
+            "owner/repo",
+            "owner#1",
+            "/repo#1",
+            "owner/#1",
+            "a/b/c#1",
+            "./repo#1",
+            "../repo#1",
+            "owner/..#1",
+            ".owner/repo#1",
+            "owner./repo#1",
+            "owner/.repo#1",
+            "owner/repo.#1",
+            "owner/repo#0",
+            "owner/repo#100000000",
+            "owner/repo#+1",
+            "owner/repo#-5",
+            "owner/repo#1a",
+            "owner/repo#1#2",
+            "owner name/repo#1",
+        ] {
+            assert!(
+                validate_forgejo_ref(bad).is_err(),
+                "expected invalid forgejo_ref to be rejected: {bad:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn board_card_forgejo_ref_crud_and_sync_fail_closed() {
+        use super::{ApplyOutcome, DecryptedRemoteDelta, SyncAccountState};
+        let path = std::env::temp_dir().join(format!(
+            "valdorian-v40-forgejo-card-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&path).expect("open store");
+        store
+            .set_sync_account_state(&SyncAccountState {
+                server_url: "https://sync.example.test".to_string(),
+                account_id: "acct-1".to_string(),
+                username: "tester".to_string(),
+                device_id: "dev-1".to_string(),
+                device_name: "TestBox".to_string(),
+                is_owner: true,
+                totp_enabled: false,
+                using_local_http: false,
+                signed_in_at: "2026-12-15T00:00:00Z".to_string(),
+            })
+            .expect("enable sync");
+        store.backfill_sync_ids("dev-1", true).expect("backfill");
+
+        let board = store.create_board("Factory").expect("board");
+        let cols = store.list_columns(board.id).expect("cols");
+        let card = store
+            .add_board_card(board.id, cols[0].id, "Ship Wave 3")
+            .expect("card");
+        assert_eq!(card.forgejo_ref, None);
+
+        assert!(store
+            .set_board_card_forgejo_ref(card.id, Some("../evil/repo#1"))
+            .is_err());
+
+        let updated = store
+            .set_board_card_forgejo_ref(card.id, Some("  senju/valdorian-desk#39  "))
+            .expect("set forgejo_ref");
+        assert_eq!(
+            updated.forgejo_ref.as_deref(),
+            Some("senju/valdorian-desk#39")
+        );
+
+        // Verify sync outbox captured the forgejo_ref payload.
+        let outbox = store.list_outbox_batch(100).expect("outbox");
+        let card_delta = outbox
+            .iter()
+            .rev()
+            .find(|d| d.entity_type == "board_card" && d.op == "upsert")
+            .expect("board_card delta");
+        let payload: serde_json::Value =
+            serde_json::from_str(card_delta.payload_json.as_deref().expect("payload json"))
+                .expect("parse payload");
+        assert_eq!(
+            payload.get("forgejo_ref").and_then(|v| v.as_str()),
+            Some("senju/valdorian-desk#39")
+        );
+
+        // Fail-closed remote sync delta with invalid forgejo_ref must be rejected.
+        let mut poisoned_payload = payload.clone();
+        poisoned_payload["forgejo_ref"] = serde_json::json!("../escape/repo#1");
+        let poisoned_delta = DecryptedRemoteDelta {
+            delta_id: "delta-poisoned".to_string(),
+            entity_type: "board_card".to_string(),
+            entity_sync_id: card_delta.entity_sync_id.clone(),
+            op: "upsert".to_string(),
+            hlc: "9999999999999:000001:remote".to_string(),
+            base_hlc: None,
+            device_name: "RemoteBox".to_string(),
+            payload: Some(poisoned_payload),
+        };
+        assert!(
+            store.apply_remote_delta(&poisoned_delta).is_err(),
+            "malformed remote forgejo_ref must fail closed"
+        );
+        assert_eq!(
+            store.board_card(card.id).expect("reload").forgejo_ref.as_deref(),
+            Some("senju/valdorian-desk#39")
+        );
+
+        // Valid remote delta updates forgejo_ref cleanly.
+        let mut valid_payload = payload;
+        valid_payload["forgejo_ref"] = serde_json::json!("senju/valdorian-desk#213");
+        let valid_delta = DecryptedRemoteDelta {
+            delta_id: "delta-valid".to_string(),
+            entity_type: "board_card".to_string(),
+            entity_sync_id: card_delta.entity_sync_id.clone(),
+            op: "upsert".to_string(),
+            hlc: "9999999999999:000002:remote".to_string(),
+            base_hlc: None,
+            device_name: "RemoteBox".to_string(),
+            payload: Some(valid_payload),
+        };
+        assert_eq!(
+            store
+                .apply_remote_delta(&valid_delta)
+                .expect("apply valid"),
+            ApplyOutcome::Applied
+        );
+        assert_eq!(
+            store.board_card(card.id).expect("reload 2").forgejo_ref.as_deref(),
+            Some("senju/valdorian-desk#213")
+        );
+
+        // Clearing via empty string or None sets forgejo_ref to None.
+        let cleared = store
+            .set_board_card_forgejo_ref(card.id, Some("   "))
+            .expect("clear with spaces");
+        assert_eq!(cleared.forgejo_ref, None);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn mcp_audit_log_supports_optional_actor() {
+        let path = std::env::temp_dir().join(format!(
+            "valdorian-v40-mcp-actor-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&path).expect("open store");
+
+        let log = store
+            .append_mcp_audit("list_boards", "{}", "ok")
+            .expect("append without actor");
+        assert_eq!(log.len(), 1);
+        assert_eq!(log[0].actor, None);
+
+        let log = store
+            .append_mcp_audit_with_actor(
+                "add_board_card",
+                "{}",
+                "ok",
+                Some("  External: Antigravity  "),
+            )
+            .expect("append with actor");
+        assert_eq!(log.len(), 2);
+        assert_eq!(log[1].actor.as_deref(), Some("External: Antigravity"));
+
+        let log = store
+            .append_mcp_audit_with_actor("list_rooms", "{}", "ok", Some("   "))
+            .expect("append blank actor");
+        assert_eq!(log.len(), 3);
+        assert_eq!(log[2].actor, None);
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn offline_outbox_lifecycle_guards_cap_and_cascades() {
+        let path = std::env::temp_dir().join(format!(
+            "valdorian-v40-outbox-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&path).expect("open store");
+
+        let agent1 = store
+            .insert_agent(
+                "Frey",
+                "Scout",
+                Some("HTTP://192.0.2.10:8642/p/frey/v1"),
+                Some(8642),
+                None,
+                Some("frey"),
+                None,
+            )
+            .expect("insert agent1");
+        let agent2 = store
+            .insert_agent(
+                "CloudBox",
+                "Lead",
+                Some("https://hermes.example.test:8642/v1"),
+                Some(8642),
+                None,
+                None,
+                None,
+            )
+            .expect("insert agent2");
+        let bad_agent = store
+            .insert_agent("NoEndpoint", "Idle", None, None, None, None, None)
+            .expect("insert bad_agent");
+        let room = store.create_room("War Room", "Ops").expect("create room");
+
+        // Fail-closed validation checks
+        assert!(store
+            .enqueue_offline_turn(999_999, "agent", None, "hello")
+            .is_err());
+        assert!(store
+            .enqueue_offline_turn(bad_agent.id, "agent", None, "hello")
+            .is_err());
+        assert!(store
+            .enqueue_offline_turn(agent1.id, "invalid", None, "hello")
+            .is_err());
+        assert!(store
+            .enqueue_offline_turn(agent1.id, "agent", Some("1"), "hello")
+            .is_err());
+        assert!(store
+            .enqueue_offline_turn(agent1.id, "room", None, "hello")
+            .is_err());
+        assert!(store
+            .enqueue_offline_turn(agent1.id, "room", Some("  "), "hello")
+            .is_err());
+        assert!(store
+            .enqueue_offline_turn(agent1.id, "scoped", Some("bad\nid"), "hello")
+            .is_err());
+        let long_scope = "s".repeat(129);
+        assert!(store
+            .enqueue_offline_turn(agent1.id, "scoped", Some(&long_scope), "hello")
+            .is_err());
+        assert!(store
+            .enqueue_offline_turn(agent1.id, "agent", None, "   ")
+            .is_err());
+        let oversized_prompt = "x".repeat(32 * 1024 + 1);
+        assert!(store
+            .enqueue_offline_turn(agent1.id, "agent", None, &oversized_prompt)
+            .is_err());
+
+        // Authoritative gateway_origin normalization
+        let item1 = store
+            .enqueue_offline_turn(agent1.id, "agent", None, "First prompt")
+            .expect("enqueue item1");
+        assert_eq!(item1.gateway_origin, "http://192.0.2.10:8642");
+        assert_eq!(item1.status, "queued");
+        assert_eq!(item1.last_error, None);
+
+        let room_id_str = room.id.to_string();
+        let item2 = store
+            .enqueue_offline_turn(agent2.id, "room", Some(&room_id_str), "Room prompt")
+            .expect("enqueue item2");
+        assert_eq!(item2.gateway_origin, "https://hermes.example.test:8642");
+
+        let listed = store.list_offline_outbox().expect("list");
+        assert_eq!(listed.len(), 2);
+        assert_eq!(listed[0].id, item1.id);
+        assert_eq!(listed[1].id, item2.id);
+
+        // Claim next item for agent1's gateway
+        let claimed = store
+            .claim_next_offline_outbox_item("http://192.0.2.10:8642/v1")
+            .expect("claim")
+            .expect("should claim item1");
+        assert_eq!(claimed.id, item1.id);
+        assert_eq!(claimed.status, "sending");
+        assert!(store
+            .claim_next_offline_outbox_item("http://192.0.2.10:8642")
+            .expect("second claim")
+            .is_none());
+
+        // TOCTOU sending guards
+        assert!(
+            store
+                .update_offline_outbox_prompt(item1.id, "Edited while sending")
+                .is_err(),
+            "cannot edit sending item"
+        );
+        assert!(
+            !store
+                .delete_offline_outbox_item(item1.id)
+                .expect("delete sending returns false"),
+            "cannot delete sending item"
+        );
+
+        // Startup/lock recovery transitions sending -> failed
+        let recovered = store
+            .recover_stale_sending_outbox_items()
+            .expect("recover");
+        assert_eq!(recovered, 1);
+        let after_recover = store
+            .list_offline_outbox()
+            .expect("list after recover")
+            .into_iter()
+            .find(|i| i.id == item1.id)
+            .expect("item1 present");
+        assert_eq!(after_recover.status, "failed");
+        assert_eq!(
+            after_recover.last_error.as_deref(),
+            Some("Interrupted before delivery")
+        );
+
+        // Editing a failed item re-queues it and clears last_error
+        let requeued = store
+            .update_offline_outbox_prompt(item1.id, "Updated prompt")
+            .expect("edit failed item");
+        assert_eq!(requeued.prompt, "Updated prompt");
+        assert_eq!(requeued.status, "queued");
+        assert_eq!(requeued.last_error, None);
+
+        // Status validation & 240-char error cap
+        assert!(store
+            .update_offline_outbox_status(item1.id, "bogus", None)
+            .is_err());
+        let long_err = "e".repeat(300);
+        let failed = store
+            .update_offline_outbox_status(item1.id, "failed", Some(&long_err))
+            .expect("mark failed");
+        assert_eq!(failed.status, "failed");
+        assert_eq!(failed.last_error.as_deref().map(str::len), Some(240));
+
+        // Cascade delete on delete_room removes only matching room items
+        store.delete_room(room.id).expect("delete room");
+        let after_room_del = store.list_offline_outbox().expect("list after room del");
+        assert_eq!(after_room_del.len(), 1);
+        assert_eq!(after_room_del[0].id, item1.id);
+
+        // Cascade delete on delete_agent removes matching agent items
+        store.delete_agent(agent1.id).expect("delete agent1");
+        assert!(store.list_offline_outbox().expect("list after agent del").is_empty());
+
+        // Cap of 50 total rows
+        for i in 0..50 {
+            store
+                .enqueue_offline_turn(agent2.id, "agent", None, &format!("Prompt {i}"))
+                .expect("enqueue within cap");
+        }
+        assert!(
+            store
+                .enqueue_offline_turn(agent2.id, "agent", None, "Prompt 51")
+                .is_err(),
+            "51st outbox item must be rejected"
+        );
+
+        // Deleting one frees a slot
+        let first_id = store.list_offline_outbox().expect("list 50")[0].id;
+        assert!(store.delete_offline_outbox_item(first_id).expect("delete queued"));
+        assert!(!store.delete_offline_outbox_item(first_id).expect("delete missing"));
+        store
+            .enqueue_offline_turn(agent2.id, "agent", None, "Prompt 51 ok")
+            .expect("enqueue after delete");
 
         let _ = std::fs::remove_file(&path);
     }

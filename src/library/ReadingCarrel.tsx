@@ -23,7 +23,11 @@ import {
   SkipForward,
   X,
 } from "lucide-react";
-import { sanitizeWebviewError, useEmbeddedWebview } from "@/components/EmbeddedWebviewDock";
+import {
+  DockedWebviewErrorBanner,
+  sanitizeWebviewError,
+  useEmbeddedWebview,
+} from "@/components/EmbeddedWebviewDock";
 import { useDeskToast } from "@/components/ui/toast";
 import {
   clearCalibreSessionUrl,
@@ -244,8 +248,11 @@ export function ReadingCarrel({
 
   const {
     mode: calibreMode,
+    dockError: calibreDockError,
     openNow: openCalibreNow,
     parkNow: parkCalibreNow,
+    openExternal: openCalibreExternal,
+    dismissError: dismissCalibreError,
   } = useEmbeddedWebview({
     slot: "calibre",
     url: effectiveCalibreUrl,
@@ -654,36 +661,43 @@ export function ReadingCarrel({
             </div>
           ) : null}
           {sourceMode === "calibre" ? (
-            calibreMode === "window" ? (
-              <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
-                <Globe size={24} className="opacity-50" aria-hidden="true" />
-                <p className="font-medium text-foreground">
-                  Calibre-Web is open in a companion Valdorian Desk window.
-                </p>
-                <p className="font-mono text-[11px]">{effectiveCalibreUrl}</p>
-                <p>Use the Adler Study Rail on the right to capture quotes and notes as you read.</p>
-              </div>
-            ) : (
-              <div
-                ref={calibreDockRef}
-                className="relative flex min-h-0 flex-1 flex-col items-center justify-center bg-background/50 p-6 text-center text-xs text-muted-foreground"
-              >
-                {activeCalibreUrl ? (
-                  calibreMode === null ? (
-                    <div className="space-y-1.5">
+            <div className="flex min-h-0 flex-1 flex-col">
+              <DockedWebviewErrorBanner
+                error={calibreDockError}
+                onOpenExternal={() => void openCalibreExternal()}
+                onDismiss={dismissCalibreError}
+              />
+              {calibreMode === "window" ? (
+                <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-center text-xs text-muted-foreground">
+                  <Globe size={24} className="opacity-50" aria-hidden="true" />
+                  <p className="font-medium text-foreground">
+                    Calibre-Web is open in a companion Valdorian Desk window.
+                  </p>
+                  <p className="font-mono text-[11px]">{effectiveCalibreUrl}</p>
+                  <p>Use the Adler Study Rail on the right to capture quotes and notes as you read.</p>
+                </div>
+              ) : (
+                <div
+                  ref={calibreDockRef}
+                  className="relative flex min-h-0 flex-1 flex-col items-center justify-center bg-background/50 p-6 text-center text-xs text-muted-foreground"
+                >
+                  {activeCalibreUrl ? (
+                    calibreMode === null ? (
+                      <div className="space-y-1.5">
+                        <Globe size={22} className="mx-auto opacity-45" aria-hidden="true" />
+                        <p className="font-medium text-foreground">Loading Calibre-Web…</p>
+                        <p className="max-w-md truncate font-mono text-[11px]">{effectiveCalibreUrl}</p>
+                      </div>
+                    ) : null
+                  ) : (
+                    <div className="space-y-2">
                       <Globe size={22} className="mx-auto opacity-45" aria-hidden="true" />
-                      <p className="font-medium text-foreground">Loading Calibre-Web…</p>
-                      <p className="max-w-md truncate font-mono text-[11px]">{effectiveCalibreUrl}</p>
+                      <p>Configure your Calibre-Web URL using the gear button above.</p>
                     </div>
-                  ) : null
-                ) : (
-                  <div className="space-y-2">
-                    <Globe size={22} className="mx-auto opacity-45" aria-hidden="true" />
-                    <p>Configure your Calibre-Web URL using the gear button above.</p>
-                  </div>
-                )}
-              </div>
-            )
+                  )}
+                </div>
+              )}
+            </div>
           ) : activeBook ? (
             <LocalBookViewer
               book={activeBook}
