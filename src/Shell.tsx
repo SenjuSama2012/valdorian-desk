@@ -67,7 +67,7 @@ import {
   hasFactionSkin,
 } from "./faction/FactionSeam";
 import { LookProvider, useLook, wornName } from "./look";
-import { deskRooms, roomByPath } from "./rooms";
+import { deskRooms, roomByPath, roomNavTooltip } from "./rooms";
 import {
   previewZoomFontSize,
   readTextSize,
@@ -239,6 +239,12 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
   const rooms = mainRoomOrder
     .map((id) => deskRooms.find((room) => room.id === id))
     .filter((room) => room !== undefined);
+  const themesRoom = roomByPath("/themes");
+  const themesLabel = wornName(themesRoom.name, themesRoom.seat, paint);
+  const themesTooltip = roomNavTooltip(themesRoom, themesLabel);
+  const settingsRoom = roomByPath("/settings");
+  const settingsLabel = wornName(settingsRoom.name, settingsRoom.seat, paint);
+  const settingsTooltip = roomNavTooltip(settingsRoom, settingsLabel);
 
   const closeAgentDrawer = useCallback(() => {
     setAgentDrawerOpen(false);
@@ -459,13 +465,15 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
               <SidebarMenu>
                 {rooms.map((room) => {
                   const Icon = room.icon;
-                  const name = wornName(room.name, room.seat, paint);
+                  const label = wornName(room.name, room.seat, paint);
+                  const tooltipText = roomNavTooltip(room, label);
                   return (
                     <SidebarMenuItem key={room.id}>
                       <SidebarMenuButton
                         asChild
                         isActive={location.pathname === room.path}
-                        tooltip={name}
+                        tooltip={tooltipText}
+                        title={tooltipText}
                       >
                         <NavLink to={room.path}>
                           {Icon ? (
@@ -476,7 +484,12 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
                               className={hasFactionSkin(paint) ? "text-[var(--desk-ornament)]" : undefined}
                             />
                           ) : null}
-                          <span>{name}</span>
+                          <span className="truncate">{label}</span>
+                          {label !== room.name ? (
+                            <span className="ml-auto shrink-0 text-[10px] font-normal tracking-normal text-muted-foreground/80 group-data-[collapsible=icon]:hidden">
+                              {room.name}
+                            </span>
+                          ) : null}
                         </NavLink>
                       </SidebarMenuButton>
                     </SidebarMenuItem>
@@ -512,18 +525,38 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
               </SidebarMenuButton>
             </SidebarMenuItem>
             <SidebarMenuItem>
-              <SidebarMenuButton asChild isActive={location.pathname === "/themes"} tooltip="Themes">
+              <SidebarMenuButton
+                asChild
+                isActive={location.pathname === "/themes"}
+                tooltip={themesTooltip}
+                title={themesTooltip}
+              >
                 <NavLink to="/themes">
                   <Palette strokeWidth={1.5} />
-                  <span>Themes</span>
+                  <span className="truncate">{themesLabel}</span>
+                  {themesLabel !== themesRoom.name ? (
+                    <span className="ml-auto shrink-0 text-[10px] font-normal tracking-normal text-muted-foreground/80 group-data-[collapsible=icon]:hidden">
+                      {themesRoom.name}
+                    </span>
+                  ) : null}
                 </NavLink>
               </SidebarMenuButton>
             </SidebarMenuItem>
             <SidebarMenuItem>
-              <SidebarMenuButton asChild isActive={location.pathname === "/settings"} tooltip="Settings">
+              <SidebarMenuButton
+                asChild
+                isActive={location.pathname === "/settings"}
+                tooltip={settingsTooltip}
+                title={settingsTooltip}
+              >
                 <NavLink to="/settings">
                   <Settings strokeWidth={1.5} />
-                  <span>Settings</span>
+                  <span className="truncate">{settingsLabel}</span>
+                  {settingsLabel !== settingsRoom.name ? (
+                    <span className="ml-auto shrink-0 text-[10px] font-normal tracking-normal text-muted-foreground/80 group-data-[collapsible=icon]:hidden">
+                      {settingsRoom.name}
+                    </span>
+                  ) : null}
                 </NavLink>
               </SidebarMenuButton>
             </SidebarMenuItem>

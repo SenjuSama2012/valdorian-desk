@@ -60,6 +60,68 @@ export function sameGatewayOrigin(
   return oa !== null && oa === ob;
 }
 
+export function formatHostPort(rawUrl: string): string {
+  try {
+    const parsed = new URL(rawUrl);
+    return parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
+  } catch {
+    return rawUrl;
+  }
+}
+
+export const UNMATCHED_GATEWAY_KEY = "__unmatched__";
+
+export type GatewayAgentGroup<T> = {
+  key: string;
+  label: string;
+  host: HomelabHost | null;
+  hostSubtitle: string | null;
+  agents: T[];
+};
+
+export function groupAgentsByGateway<T extends { endpoint?: string | null }>(
+  agents: readonly T[],
+  hosts: readonly HomelabHost[],
+): GatewayAgentGroup<T>[] {
+  const byHost = new Map<string, T[]>();
+  for (const host of hosts) {
+    byHost.set(host.id, []);
+  }
+  const unmatched: T[] = [];
+  for (const agent of agents) {
+    const matched = hosts.find((host) => sameGatewayOrigin(agent.endpoint, host.hostUrl));
+    if (matched) {
+      byHost.get(matched.id)?.push(agent);
+    } else {
+      unmatched.push(agent);
+    }
+  }
+  const groups: GatewayAgentGroup<T>[] = [];
+  for (const host of hosts) {
+    const list = byHost.get(host.id) ?? [];
+    if (list.length === 0) {
+      continue;
+    }
+    groups.push({
+      key: parseOriginKey(host.hostUrl) ?? host.id,
+      label: host.label,
+      host,
+      hostSubtitle: formatHostPort(host.hostUrl),
+      agents: list,
+    });
+  }
+  if (unmatched.length > 0) {
+    groups.push({
+      key: UNMATCHED_GATEWAY_KEY,
+      label: "Other / Unmatched",
+      host: null,
+      hostSubtitle: null,
+      agents: unmatched,
+    });
+  }
+  return groups;
+}
+
 function normalizeEndpointPath(raw: string | null | undefined): string {
   return (raw ?? "").trim().replace(/\/+$/, "").toLowerCase();
 }

@@ -16,8 +16,8 @@ import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts"
 import { useOptionalHomelabHealth } from "../conclave/homelabHealth";
 import {
   deriveAgentStatus,
+  groupAgentsByGateway,
   readHomelabHosts,
-  sameGatewayOrigin,
   type AgentHealthStatus,
   type HomelabHost,
 } from "../conclave/homelabModel";
@@ -37,6 +37,7 @@ type AssigneePickerProps = {
 type AgentEntry = {
   option: AssigneeOption;
   agent: AgentSummary | null;
+  endpoint: string | null;
   status: AgentHealthStatus;
 };
 
@@ -54,6 +55,19 @@ function statusDotClass(status: AgentHealthStatus): string {
     return "bg-destructive";
   }
   return "bg-muted-foreground/40";
+}
+
+function statusDotLabel(status: AgentHealthStatus): string {
+  if (status === "online") {
+    return "Gateway online";
+  }
+  if (status === "auth") {
+    return "Gateway needs API key";
+  }
+  if (status === "offline") {
+    return "Gateway offline";
+  }
+  return "Gateway status unknown";
 }
 
 export function AssigneePicker({
@@ -147,62 +161,44 @@ export function AssigneePicker({
       byId.set(ag.id, ag);
     }
 
-    const buckets = new Map<string, GatewayAgentGroup>();
-    for (const host of effectiveHosts) {
-      buckets.set(`gw:${host.id}`, {
-        key: `gw:${host.id}`,
-        label: host.label,
-        entries: [],
-      });
-    }
-    const otherBucket: GatewayAgentGroup = {
-      key: "gw:other",
-      label: "Other / Unmatched",
-      entries: [],
-    };
-
-    for (const opt of agents) {
+    const allEntries: AgentEntry[] = agents.map((opt) => {
       const matchedAgent = opt.agent_id !== null ? (byId.get(opt.agent_id) ?? null) : null;
-      const matchedHost = matchedAgent
-        ? (effectiveHosts.find((host) => sameGatewayOrigin(matchedAgent.endpoint, host.hostUrl)) ??
-          null)
-        : null;
-      const gatewayLabel = matchedHost?.label ?? otherBucket.label;
-
-      if (normalizedQuery.length > 0) {
-        const haystack = [
-          opt.display_name,
-          opt.slug,
-          matchedAgent?.profile ?? "",
-          matchedAgent?.role ?? "",
-          gatewayLabel,
-        ]
-          .join(" ")
-          .toLowerCase();
-        if (!haystack.includes(normalizedQuery)) {
-          continue;
-        }
-      }
-
       const status: AgentHealthStatus = matchedAgent
         ? deriveAgentStatus(matchedAgent, effectiveHosts, hostProbes)
         : "unknown";
-      const entry: AgentEntry = { option: opt, agent: matchedAgent, status };
-      if (matchedHost) {
-        buckets.get(`gw:${matchedHost.id}`)?.entries.push(entry);
-      } else {
-        otherBucket.entries.push(entry);
-      }
-    }
+      return {
+        option: opt,
+        agent: matchedAgent,
+        endpoint: matchedAgent?.endpoint ?? null,
+        status,
+      };
+    });
 
+    const grouped = groupAgentsByGateway(allEntries, effectiveHosts);
     const groups: GatewayAgentGroup[] = [];
-    for (const group of buckets.values()) {
-      if (group.entries.length > 0) {
-        groups.push(group);
+    for (const group of grouped) {
+      const matchingEntries =
+        normalizedQuery.length === 0
+          ? group.agents
+          : group.agents.filter(({ option: opt, agent: matchedAgent }) => {
+              const haystack = [
+                opt.display_name,
+                opt.slug,
+                matchedAgent?.profile ?? "",
+                matchedAgent?.role ?? "",
+                group.label,
+              ]
+                .join(" ")
+                .toLowerCase();
+              return haystack.includes(normalizedQuery);
+            });
+      if (matchingEntries.length > 0) {
+        groups.push({
+          key: group.host ? `gw:${group.host.id}` : "gw:other",
+          label: group.label,
+          entries: matchingEntries,
+        });
       }
-    }
-    if (otherBucket.entries.length > 0) {
-      groups.push(otherBucket);
     }
     return groups;
   }, [agents, effectiveHosts, hostProbes, normalizedQuery, registeredAgents]);
@@ -378,6 +374,7 @@ export function AssigneePicker({
                     <div className="grid grid-cols-2 gap-1">
                       {group.entries.map(({ option: opt, agent, status }) => {
                         const active = normalizedSelected.includes(opt.slug.toLowerCase());
+                        const statusLabel = statusDotLabel(status);
                         return (
                           <button
                             key={opt.slug}
@@ -397,8 +394,10 @@ export function AssigneePicker({
                             <span className="flex min-w-0 items-center gap-1.5">
                               <span
                                 className={`h-1.5 w-1.5 shrink-0 rounded-full ${statusDotClass(status)}`}
+                                title={statusLabel}
                                 aria-hidden="true"
                               />
+                              <span className="sr-only">{statusLabel}</span>
                               <span className="truncate font-medium">{opt.display_name}</span>
                             </span>
                             {active ? (

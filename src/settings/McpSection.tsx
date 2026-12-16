@@ -24,8 +24,8 @@ import { agentStatusIndicator } from "../conclave/GatewayAccordionCard";
 import { useOptionalHomelabHealth } from "../conclave/homelabHealth";
 import {
   deriveAgentStatus,
+  groupAgentsByGateway,
   readHomelabHosts,
-  sameGatewayOrigin,
   type HomelabHost,
 } from "../conclave/homelabModel";
 import {
@@ -56,39 +56,7 @@ import { usePairingCountdown } from "../sync/usePairingCountdown";
 
 type SetupTarget = "local" | "remote";
 
-const UNMATCHED_MCP_GATEWAY_KEY = "__unmatched__";
 const EMPTY_PROBES: Readonly<Record<string, HermesGatewayProbe>> = {};
-
-function normalizeGatewayOriginKey(raw: string | null | undefined): string | null {
-  if (!raw || raw.trim().length === 0) {
-    return null;
-  }
-  try {
-    const parsed = new URL(raw.trim());
-    const port =
-      parsed.port ||
-      (parsed.protocol === "https:" ? "443" : parsed.protocol === "http:" ? "80" : "");
-    return `${parsed.protocol.toLowerCase()}//${parsed.hostname.toLowerCase()}:${port}`;
-  } catch {
-    return null;
-  }
-}
-
-function formatHostPort(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    return parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
-  } catch {
-    return rawUrl;
-  }
-}
-
-type McpAgentGatewayGroup = {
-  key: string;
-  label: string;
-  hostSubtitle: string | null;
-  agents: AgentSummary[];
-};
 
 const TRUST_TIER_OPTIONS: readonly {
   readonly id: McpTrustTier;
@@ -216,43 +184,10 @@ export function McpSection() {
   );
   const [confirmRevokeExternalId, setConfirmRevokeExternalId] = useState<string | null>(null);
 
-  const agentGatewayGroups = useMemo<McpAgentGatewayGroup[]>(() => {
-    const byHost = new Map<string, AgentSummary[]>();
-    for (const host of homelabHosts) {
-      byHost.set(host.id, []);
-    }
-    const unmatched: AgentSummary[] = [];
-    for (const agent of registeredAgents) {
-      const matched = homelabHosts.find((host) => sameGatewayOrigin(agent.endpoint, host.hostUrl));
-      if (matched) {
-        byHost.get(matched.id)?.push(agent);
-      } else {
-        unmatched.push(agent);
-      }
-    }
-    const groups: McpAgentGatewayGroup[] = [];
-    for (const host of homelabHosts) {
-      const list = byHost.get(host.id) ?? [];
-      if (list.length === 0) {
-        continue;
-      }
-      groups.push({
-        key: normalizeGatewayOriginKey(host.hostUrl) ?? host.id,
-        label: host.label,
-        hostSubtitle: formatHostPort(host.hostUrl),
-        agents: list,
-      });
-    }
-    if (unmatched.length > 0) {
-      groups.push({
-        key: UNMATCHED_MCP_GATEWAY_KEY,
-        label: "Other / Unmatched",
-        hostSubtitle: null,
-        agents: unmatched,
-      });
-    }
-    return groups;
-  }, [homelabHosts, registeredAgents]);
+  const agentGatewayGroups = useMemo(
+    () => groupAgentsByGateway(registeredAgents, homelabHosts),
+    [homelabHosts, registeredAgents],
+  );
 
   const loadTrustAndTelemetry = useCallback(async () => {
     setTelemetryLoading(true);

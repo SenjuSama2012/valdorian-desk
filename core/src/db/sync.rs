@@ -364,6 +364,24 @@ impl Store {
         Ok(())
     }
 
+    pub fn clear_sync_quarantine_for_entity(&self, entity_sync_id: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "DELETE FROM sync_quarantine WHERE entity_sync_id = ?1",
+                params![entity_sync_id],
+            )
+            .map_err(|_| "Failed to clear sync quarantine record".to_string())?;
+        Ok(())
+    }
+
+    /// Best-effort non-blocking passive SQLite WAL checkpoint (`PRAGMA wal_checkpoint(PASSIVE)`).
+    pub fn checkpoint_wal_passive(&self) -> Result<(), String> {
+        self.conn
+            .execute_batch("PRAGMA wal_checkpoint(PASSIVE);")
+            .map_err(|_| "Failed to run passive WAL checkpoint".to_string())?;
+        Ok(())
+    }
+
     pub fn list_sync_quarantine(&self) -> Result<Vec<SyncQuarantineRecord>, String> {
         let mut stmt = self
             .conn
@@ -912,6 +930,7 @@ impl Store {
         let effective_hlc = clamp_remote_hlc(&delta.hlc);
         let outcome = self.apply_single_delta(delta, &effective_hlc)?;
         if matches!(outcome, ApplyOutcome::Applied | ApplyOutcome::ConflictCopyCreated) {
+            self.clear_sync_quarantine_for_entity(&delta.entity_sync_id)?;
             self.drain_deferred_deltas()?;
         }
         Ok(outcome)
@@ -1000,6 +1019,12 @@ impl Store {
                 let eff = clamp_remote_hlc(&item.hlc);
                 if let Ok(outcome) = self.apply_single_delta(&item, &eff) {
                     if outcome != ApplyOutcome::DeferredMissingParent {
+                        if matches!(
+                            outcome,
+                            ApplyOutcome::Applied | ApplyOutcome::ConflictCopyCreated
+                        ) {
+                            let _ = self.clear_sync_quarantine_for_entity(&item.entity_sync_id);
+                        }
                         let _ = self.conn.execute(
                             "DELETE FROM sync_deferred WHERE delta_id = ?1",
                             params![item.delta_id],

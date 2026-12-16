@@ -3577,4 +3577,170 @@ mod tests {
 
         let _ = std::fs::remove_file(&path);
     }
+
+    #[test]
+    fn board_card_writer_guard_refuses_blank_parent_sync_ids() {
+        use super::sync_codec::{BoardCardPayload, EntityType, SyncCodec, SyncPayload};
+        use crate::db::SyncAccountState;
+
+        let path = std::env::temp_dir().join(format!(
+            "focus-card-writer-guard-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&path).expect("open store");
+
+        // 1. SyncCodec::to_json_string must reject blank/whitespace board_sync_id or column_sync_id.
+        let make_payload = |board_sid: &str, col_sid: &str| {
+            SyncPayload::BoardCard(BoardCardPayload {
+                board_sync_id: board_sid.to_string(),
+                column_sync_id: col_sid.to_string(),
+                title: "Guard Test".to_string(),
+                description: None,
+                position: 0,
+                lane: "default".to_string(),
+                card_date: None,
+                at_time: None,
+                card_type: "simple".to_string(),
+                completed_at: None,
+                archived_at: None,
+                diablo_marked_at: None,
+                cadence: None,
+                assignee: None,
+                assignees: None,
+                external_source: None,
+                external_key: None,
+                agent_pulse: None,
+                pulse_note: None,
+                pulse_updated_at: None,
+                forgejo_ref: None,
+                priority: None,
+                remind_minutes: None,
+                reminded_at: None,
+                created_at: None,
+                updated_at: None,
+            })
+        };
+        for (b_sid, c_sid) in [
+            ("", "col-1"),
+            ("   ", "col-1"),
+            ("board-1", ""),
+            ("board-1", " \t "),
+        ] {
+            let err = SyncCodec::to_json_string(&make_payload(b_sid, c_sid))
+                .expect_err("blank parent sync_id must fail serialization");
+            assert_eq!(
+                err,
+                "Cannot serialize board_card without board_sync_id and column_sync_id"
+            );
+        }
+        assert!(SyncCodec::to_json_string(&make_payload("board-1", "col-1")).is_ok());
+
+        // 2. SyncCodec::encode_row must return Ok(None) when parent board or column sync_id is NULL/blank/whitespace.
+        let board = store.create_board("Guard Board").expect("create board");
+        let cols = store.list_columns(board.id).expect("list columns");
+        let col_id = cols[0].id;
+        let card = store
+            .add_board_card(board.id, col_id, "Card Without Parent Sync ID")
+            .expect("add card");
+
+        // Enable sync so local card mutations attempt to enqueue into sync_outbox.
+        store
+            .set_sync_account_state(&SyncAccountState {
+                server_url: "https://sync.example.invalid".to_string(),
+                using_local_http: false,
+                account_id: "acct-guard".to_string(),
+                username: "guard".to_string(),
+                is_owner: true,
+                totp_enabled: false,
+                device_id: "dev-guard".to_string(),
+                device_name: "GuardRig".to_string(),
+                signed_in_at: "2026-12-16T00:00:00Z".to_string(),
+            })
+            .expect("enable sync");
+
+        for (board_sid, col_sid) in [
+            (None, Some("col-sync-1")),
+            (Some(""), Some("col-sync-1")),
+            (Some("   "), Some("col-sync-1")),
+            (Some("board-sync-1"), None),
+            (Some("board-sync-1"), Some("")),
+            (Some("board-sync-1"), Some("  \t ")),
+        ] {
+            store
+                .conn
+                .execute(
+                    "UPDATE boards SET sync_id = ?1 WHERE id = ?2",
+                    rusqlite::params![board_sid, board.id],
+                )
+                .expect("update board sync_id");
+            store
+                .conn
+                .execute(
+                    "UPDATE board_columns SET sync_id = ?1 WHERE id = ?2",
+                    rusqlite::params![col_sid, col_id],
+                )
+                .expect("update column sync_id");
+
+            let encoded = SyncCodec::encode_row(&store.conn, EntityType::BoardCard, card.id)
+                .expect("encode_row");
+            assert!(
+                encoded.is_none(),
+                "encode_row must refuse board_card when board_sync_id={board_sid:?}, column_sync_id={col_sid:?}"
+            );
+
+            // Mutating the card while sync is active must never enqueue a poison board_card delta into sync_outbox.
+            store
+                .update_board_card(card.id, "Mutated While Missing Parent Sync ID")
+                .expect("update card");
+            let outbox = store.list_outbox_batch(50).expect("list outbox");
+            assert!(
+                !outbox.iter().any(|d| d.entity_type == "board_card"),
+                "poison board_card delta must never enter sync_outbox"
+            );
+        }
+
+        // Once both parent sync_ids are valid, encode_row succeeds and trims cleanly.
+        store
+            .conn
+            .execute(
+                "UPDATE boards SET sync_id = 'board-sync-ok' WHERE id = ?1",
+                rusqlite::params![board.id],
+            )
+            .expect("valid board sync_id");
+        store
+            .conn
+            .execute(
+                "UPDATE board_columns SET sync_id = 'col-sync-ok' WHERE id = ?1",
+                rusqlite::params![col_id],
+            )
+            .expect("valid col sync_id");
+        let encoded = SyncCodec::encode_row(&store.conn, EntityType::BoardCard, card.id)
+            .expect("encode_row valid")
+            .expect("payload present");
+        match encoded {
+            SyncPayload::BoardCard(p) => {
+                assert_eq!(p.board_sync_id, "board-sync-ok");
+                assert_eq!(p.column_sync_id, "col-sync-ok");
+            }
+            other => panic!("expected BoardCard payload, got {other:?}"),
+        }
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn checkpoint_wal_passive_succeeds_cleanly() {
+        let path = std::env::temp_dir().join(format!(
+            "focus-wal-checkpoint-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&path).expect("open store");
+        let _ = store.create_board("WAL Board").expect("create board");
+        store
+            .checkpoint_wal_passive()
+            .expect("passive WAL checkpoint succeeds");
+        let _ = std::fs::remove_file(&path);
+        let _ = std::fs::remove_file(path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(path.with_extension("db-shm"));
+    }
 }

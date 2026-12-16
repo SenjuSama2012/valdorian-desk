@@ -5,6 +5,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use serde::{Deserialize, Serialize};
+#[cfg(target_os = "linux")]
+use tauri::menu::CheckMenuItem;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{App, AppHandle, Emitter, Manager};
@@ -379,6 +381,37 @@ fn should_restore_on_tray_event(event: &TrayIconEvent) -> bool {
     )
 }
 
+#[cfg(target_os = "linux")]
+fn toggle_linux_compat_mode(
+    app_data_dir: &Path,
+    diag: Option<&DiagnosticsLog>,
+) -> Result<bool, String> {
+    let current = crate::commands::system::read_linux_compat_mode(app_data_dir).unwrap_or(false);
+    let next = !current;
+    match crate::commands::system::write_linux_compat_mode(app_data_dir, next) {
+        Ok(applied) => {
+            if let Some(d) = diag {
+                let state_word = if applied { "enabled" } else { "disabled" };
+                d.record(
+                    "INFO",
+                    "tray",
+                    &format!(
+                        "Linux Compatibility Mode (No GPU DMA-BUF) {state_word} from system tray. Restart Valdorian Desk for WebKitGTK to apply the change."
+                    ),
+                );
+            }
+            Ok(applied)
+        }
+        Err(err) => {
+            log_tray_warn(
+                diag,
+                "Could not update Linux Compatibility Mode from system tray.",
+            );
+            Err(err)
+        }
+    }
+}
+
 pub(crate) fn setup_tray(app: &App) {
     let Some(tray_state) = app.try_state::<Arc<TrayState>>() else {
         return;
@@ -387,15 +420,57 @@ pub(crate) fn setup_tray(app: &App) {
         let show_item = MenuItem::with_id(app, "tray_show", "Show Valdorian Desk", true, None::<&str>)?;
         let lock_item = MenuItem::with_id(app, "tray_lock", "Lock Desk", true, None::<&str>)?;
         let quit_item = MenuItem::with_id(app, "tray_quit", "Quit", true, None::<&str>)?;
+
+        #[cfg(target_os = "linux")]
+        let linux_compat_item = {
+            let checked = app
+                .path()
+                .app_data_dir()
+                .ok()
+                .and_then(|dir| crate::commands::system::read_linux_compat_mode(&dir).ok())
+                .unwrap_or(false);
+            CheckMenuItem::with_id(
+                app,
+                "linux_compat_mode",
+                "Linux Compatibility Mode (No GPU DMA-BUF)",
+                true,
+                checked,
+                None::<&str>,
+            )?
+        };
+
+        #[cfg(target_os = "linux")]
+        let menu = Menu::with_items(app, &[&show_item, &lock_item, &linux_compat_item, &quit_item])?;
+        #[cfg(not(target_os = "linux"))]
         let menu = Menu::with_items(app, &[&show_item, &lock_item, &quit_item])?;
+
+        #[cfg(target_os = "linux")]
+        let linux_compat_item_for_event = linux_compat_item.clone();
 
         let mut builder = TrayIconBuilder::with_id("desk-tray")
             .tooltip("Valdorian Desk")
             .menu(&menu)
             .show_menu_on_left_click(false)
-            .on_menu_event(|app_handle, event| match event.id().as_ref() {
+            .on_menu_event(move |app_handle, event| match event.id().as_ref() {
                 "tray_show" => restore_main_window(app_handle),
                 "tray_lock" => handle_tray_lock(app_handle),
+                #[cfg(target_os = "linux")]
+                "linux_compat_mode" => {
+                    if let Ok(dir) = app_handle.path().app_data_dir() {
+                        let diag = app_handle.try_state::<DiagnosticsLog>();
+                        match toggle_linux_compat_mode(&dir, diag.as_deref()) {
+                            Ok(applied) => {
+                                let _ = linux_compat_item_for_event.set_checked(applied);
+                            }
+                            Err(_) => {
+                                let fallback =
+                                    crate::commands::system::read_linux_compat_mode(&dir)
+                                        .unwrap_or(false);
+                                let _ = linux_compat_item_for_event.set_checked(fallback);
+                            }
+                        }
+                    }
+                }
                 "tray_quit" => perform_quit(app_handle),
                 _ => {}
             })
@@ -669,5 +744,29 @@ mod tests {
             rect,
             button: MouseButton::Right,
         }));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn tray_linux_compat_toggle_flips_flag_and_logs_restart_notice() {
+        let dir = unique_temp_dir("linux-compat-toggle");
+        let diag = DiagnosticsLog::open(&dir);
+
+        assert!(!crate::commands::system::read_linux_compat_mode(&dir).expect("initial false"));
+        let enabled = toggle_linux_compat_mode(&dir, Some(&diag)).expect("enable");
+        assert!(enabled);
+        assert!(crate::commands::system::read_linux_compat_mode(&dir).expect("now true"));
+
+        let disabled = toggle_linux_compat_mode(&dir, Some(&diag)).expect("disable");
+        assert!(!disabled);
+        assert!(!crate::commands::system::read_linux_compat_mode(&dir).expect("now false"));
+
+        let entries = diag.tail(10).expect("tail diagnostics");
+        assert_eq!(entries.len(), 2);
+        assert!(entries[0].contains("enabled"));
+        assert!(entries[0].contains("Restart"));
+        assert!(entries[1].contains("disabled"));
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
