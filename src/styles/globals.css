@@ -905,8 +905,80 @@ html.dark {
     radial-gradient(circle at 86% 90%, rgba(56, 189, 248, 0.08), transparent 50%);
 }
 
+/* Scoped Live Preview Stage — re-declares Tailwind semantic aliases locally so hover/focus previews never mutate <html> */
+.theme-preview-scope {
+  --desk-bg: #f6f6f7;
+  --desk-surface: #ffffff;
+  --desk-surface-2: #f0f1f3;
+  --desk-ink: #141518;
+  --desk-ink-soft: #5c606a;
+  --desk-border: rgba(20, 21, 24, 0.11);
+  --desk-accent: #3b5bdb;
+  --desk-accent-soft: rgba(59, 91, 219, 0.12);
+  --desk-accent-ink: #ffffff;
+  --desk-warn: #9a3412;
+  --desk-gradient: radial-gradient(circle at 12% 10%, rgba(59, 91, 219, 0.06), transparent 46%),
+    radial-gradient(circle at 88% 85%, rgba(14, 165, 233, 0.05), transparent 48%);
+  --desk-radius: 0.75rem;
+  --desk-radius-frame: var(--desk-radius);
+  --desk-font-display: "IBM Plex Sans", "Inter", system-ui, sans-serif;
+  --desk-font-ui: "IBM Plex Sans", "Inter", system-ui, sans-serif;
+  --desk-font-mono: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+
+  --background: var(--desk-bg);
+  --foreground: var(--desk-ink);
+  --card: var(--desk-surface);
+  --card-foreground: var(--desk-ink);
+  --popover: var(--desk-surface);
+  --popover-foreground: var(--desk-ink);
+  --primary: var(--desk-accent);
+  --primary-foreground: var(--desk-accent-ink);
+  --secondary: var(--desk-surface-2);
+  --secondary-foreground: var(--desk-ink);
+  --muted: var(--desk-surface-2);
+  --muted-foreground: var(--desk-ink-soft);
+  --accent: var(--desk-accent-soft);
+  --accent-foreground: var(--desk-ink);
+  --border: var(--desk-border);
+  --input: var(--desk-border);
+  --ring: var(--desk-accent);
+  --radius: var(--desk-radius);
+
+  --sidebar: var(--desk-surface);
+  --sidebar-foreground: var(--desk-ink);
+  --sidebar-primary: var(--desk-accent);
+  --sidebar-primary-foreground: var(--desk-accent-ink);
+  --sidebar-accent: var(--desk-accent-soft);
+  --sidebar-accent-foreground: var(--desk-ink);
+  --sidebar-border: var(--desk-border);
+  --sidebar-ring: var(--desk-accent);
+
+  --room: var(--desk-bg);
+  --paper: var(--desk-surface);
+  --ink: var(--desk-ink);
+  --ink-soft: var(--desk-ink-soft);
+  --line: var(--desk-border);
+  --mark: var(--desk-accent);
+}
+
+.theme-preview-scope.dark {
+  --desk-bg: #111215;
+  --desk-surface: #181a1f;
+  --desk-surface-2: #20232a;
+  --desk-ink: #f2f4f8;
+  --desk-ink-soft: #9aa1b0;
+  --desk-border: rgba(255, 255, 255, 0.1);
+  --desk-accent: #6c8cff;
+  --desk-accent-soft: rgba(108, 140, 255, 0.16);
+  --desk-accent-ink: #0c1020;
+  --desk-warn: #fbbf24;
+  --desk-gradient: radial-gradient(circle at 14% 8%, rgba(108, 140, 255, 0.14), transparent 48%),
+    radial-gradient(circle at 86% 90%, rgba(56, 189, 248, 0.08), transparent 50%);
+}
+
 /* Quiet / Standard Palettes */
-html[data-paint="study"] {
+html[data-paint="study"],
+.theme-preview-scope[data-paint="study"] {
   --desk-bg: #e6e1d8;
   --desk-surface: #f7f4ee;
   --desk-surface-2: #eee9df;
@@ -918,7 +990,8 @@ html[data-paint="study"] {
   --desk-accent-ink: #f7f4ee;
   --desk-gradient: linear-gradient(155deg, rgba(255, 252, 245, 0.55) 0%, rgba(214, 204, 188, 0.25) 100%);
 }
-html.dark[data-paint="study"] {
+html.dark[data-paint="study"],
+.theme-preview-scope.dark[data-paint="study"] {
   --desk-bg: #171512;
   --desk-surface: #201d19;
   --desk-surface-2: #28241f;
@@ -931,7 +1004,8 @@ html.dark[data-paint="study"] {
   --desk-gradient: radial-gradient(circle at 18% 12%, rgba(92, 184, 156, 0.12), transparent 52%);
 }
 
-html[data-paint="midnight"] {
+html[data-paint="midnight"],
+.theme-preview-scope[data-paint="midnight"] {
   --desk-bg: #eef1f9;
   --desk-surface: #f9faff;
   --desk-surface-2: #e7ecf8;
@@ -944,7 +1018,8 @@ html[data-paint="midnight"] {
   --desk-gradient: radial-gradient(circle at 10% 10%, rgba(99, 102, 241, 0.15), transparent 45%),
     radial-gradient(circle at 90% 18%, rgba(14, 165, 233, 0.12), transparent 45%);
 }
-html.dark[data-paint="midnight"] {
+html.dark[data-paint="midnight"],
+.theme-preview-scope.dark[data-paint="midnight"] {
   --desk-bg: #0c1020;
   --desk-surface: #131932;
   --desk-surface-2: #1a2242;
@@ -958,7 +1033,8 @@ html.dark[data-paint="midnight"] {
     radial-gradient(circle at 88% 82%, rgba(56, 189, 248, 0.16), transparent 48%);
 }
 
-html[data-paint="emerald"] {
+html[data-paint="emerald"],
+.theme-preview-scope[data-paint="emerald"] {
   --desk-bg: #ecf4f1;
   --desk-surface: #f8fcfa;
   --desk-surface-2: #e2eee9;
@@ -971,7 +1047,8 @@ html[data-paint="emerald"] {
   --desk-gradient: radial-gradient(circle at 15% 15%, rgba(16, 185, 129, 0.14), transparent 48%),
     radial-gradient(circle at 85% 85%, rgba(20, 184, 166, 0.11), transparent 50%);
 }
-html.dark[data-paint="emerald"] {
+html.dark[data-paint="emerald"],
+.theme-preview-scope.dark[data-paint="emerald"] {
   --desk-bg: #0a1714;
   --desk-surface: #11231f;
   --desk-surface-2: #17302a;
@@ -985,35 +1062,258 @@ html.dark[data-paint="emerald"] {
     radial-gradient(circle at 88% 88%, rgba(45, 212, 191, 0.13), transparent 48%);
 }
 
-html[data-paint="amber"] {
-  --desk-bg: #f6f0e8;
+html[data-paint="amber"],
+.theme-preview-scope[data-paint="amber"] {
+  --desk-bg: #f6efe6;
   --desk-surface: #fffcf7;
-  --desk-surface-2: #efe6da;
-  --desk-ink: #231912;
-  --desk-ink-soft: #6e5746;
-  --desk-border: rgba(120, 74, 34, 0.16);
-  --desk-accent: #b45309;
-  --desk-accent-soft: rgba(180, 83, 9, 0.12);
+  --desk-surface-2: #eee4d6;
+  --desk-ink: #221710;
+  --desk-ink-soft: #664f3e;
+  --desk-border: rgba(120, 74, 34, 0.18);
+  --desk-accent: #a64b07;
+  --desk-accent-soft: rgba(166, 75, 7, 0.12);
   --desk-accent-ink: #ffffff;
-  --desk-gradient: radial-gradient(circle at 18% 12%, rgba(245, 158, 11, 0.15), transparent 48%),
-    radial-gradient(circle at 84% 84%, rgba(217, 119, 6, 0.1), transparent 46%);
+  --desk-gradient: radial-gradient(circle at 14% 12%, rgba(245, 158, 11, 0.18), transparent 46%),
+    radial-gradient(circle at 86% 24%, rgba(180, 83, 9, 0.11), transparent 44%),
+    linear-gradient(160deg, rgba(255, 248, 235, 0.6) 0%, rgba(236, 219, 194, 0.32) 100%);
 }
-html.dark[data-paint="amber"] {
-  --desk-bg: #16110d;
-  --desk-surface: #211913;
-  --desk-surface-2: #2b2119;
-  --desk-ink: #faf2e8;
-  --desk-ink-soft: #b9a18c;
-  --desk-border: rgba(245, 158, 11, 0.18);
+html.dark[data-paint="amber"],
+.theme-preview-scope.dark[data-paint="amber"] {
+  --desk-bg: #130e0a;
+  --desk-surface: #1d1510;
+  --desk-surface-2: #281d16;
+  --desk-ink: #fbf2e6;
+  --desk-ink-soft: #bfa58e;
+  --desk-border: rgba(245, 158, 11, 0.20);
   --desk-accent: #f59e0b;
-  --desk-accent-soft: rgba(245, 158, 11, 0.16);
+  --desk-accent-soft: rgba(245, 158, 11, 0.18);
   --desk-accent-ink: #1a1005;
-  --desk-gradient: radial-gradient(circle at 16% 10%, rgba(245, 158, 11, 0.2), transparent 46%),
-    radial-gradient(circle at 86% 85%, rgba(180, 83, 9, 0.15), transparent 50%);
+  --desk-gradient: radial-gradient(circle at 16% 10%, rgba(245, 158, 11, 0.22), transparent 46%),
+    radial-gradient(circle at 84% 86%, rgba(180, 83, 9, 0.20), transparent 50%),
+    radial-gradient(circle at 52% 48%, rgba(120, 53, 15, 0.12), transparent 62%);
+}
+
+/* Modern Minimalism — 7 Curated Multi-Stop Gradient Palettes (reusing --desk-gradient, WCAG AA verified) */
+html[data-paint="nordic-frost"],
+.theme-preview-scope[data-paint="nordic-frost"] {
+  --desk-bg: #eaf1f8;
+  --desk-surface: #f8fbfe;
+  --desk-surface-2: #e0eaf4;
+  --desk-ink: #0f1c2e;
+  --desk-ink-soft: #435a75;
+  --desk-border: rgba(24, 64, 112, 0.14);
+  --desk-accent: #1d4ed8;
+  --desk-accent-soft: rgba(29, 78, 216, 0.12);
+  --desk-accent-ink: #ffffff;
+  --desk-gradient: radial-gradient(circle at 12% 10%, rgba(56, 189, 248, 0.18), transparent 48%),
+    radial-gradient(circle at 88% 18%, rgba(99, 102, 241, 0.11), transparent 46%),
+    linear-gradient(155deg, rgba(240, 249, 255, 0.65) 0%, rgba(219, 234, 254, 0.35) 100%);
+}
+html.dark[data-paint="nordic-frost"],
+.theme-preview-scope.dark[data-paint="nordic-frost"] {
+  --desk-bg: #0b1320;
+  --desk-surface: #121d2f;
+  --desk-surface-2: #19273f;
+  --desk-ink: #ebf4ff;
+  --desk-ink-soft: #96aec9;
+  --desk-border: rgba(125, 211, 252, 0.16);
+  --desk-accent: #60a5fa;
+  --desk-accent-soft: rgba(96, 165, 250, 0.18);
+  --desk-accent-ink: #071224;
+  --desk-gradient: radial-gradient(circle at 14% 12%, rgba(56, 189, 248, 0.22), transparent 46%),
+    radial-gradient(circle at 86% 84%, rgba(59, 130, 246, 0.18), transparent 50%),
+    linear-gradient(160deg, rgba(15, 23, 42, 0.5) 0%, rgba(12, 74, 110, 0.14) 100%);
+}
+
+html[data-paint="warm-linen"],
+.theme-preview-scope[data-paint="warm-linen"] {
+  --desk-bg: #f3ede4;
+  --desk-surface: #fcfaf6;
+  --desk-surface-2: #e9e0d3;
+  --desk-ink: #241c15;
+  --desk-ink-soft: #635344;
+  --desk-border: rgba(112, 78, 52, 0.16);
+  --desk-accent: #9a3412;
+  --desk-accent-soft: rgba(154, 52, 18, 0.12);
+  --desk-accent-ink: #fffaf5;
+  --desk-gradient: radial-gradient(circle at 16% 12%, rgba(234, 179, 8, 0.12), transparent 46%),
+    radial-gradient(circle at 86% 86%, rgba(194, 65, 12, 0.10), transparent 48%),
+    linear-gradient(150deg, rgba(255, 251, 245, 0.65) 0%, rgba(231, 218, 200, 0.35) 100%);
+}
+html.dark[data-paint="warm-linen"],
+.theme-preview-scope.dark[data-paint="warm-linen"] {
+  --desk-bg: #171310;
+  --desk-surface: #221c17;
+  --desk-surface-2: #2d251f;
+  --desk-ink: #f7f0e6;
+  --desk-ink-soft: #baa997;
+  --desk-border: rgba(251, 191, 146, 0.16);
+  --desk-accent: #f28b5a;
+  --desk-accent-soft: rgba(242, 139, 90, 0.17);
+  --desk-accent-ink: #1e0d05;
+  --desk-gradient: radial-gradient(circle at 14% 12%, rgba(234, 88, 12, 0.18), transparent 48%),
+    radial-gradient(circle at 86% 84%, rgba(217, 119, 6, 0.14), transparent 50%),
+    linear-gradient(165deg, rgba(38, 28, 20, 0.45) 0%, rgba(20, 14, 10, 0.25) 100%);
+}
+
+html[data-paint="obsidian-dusk"],
+.theme-preview-scope[data-paint="obsidian-dusk"] {
+  --desk-bg: #efedf6;
+  --desk-surface: #faf9fd;
+  --desk-surface-2: #e4e0ef;
+  --desk-ink: #171326;
+  --desk-ink-soft: #544b6d;
+  --desk-border: rgba(88, 56, 140, 0.15);
+  --desk-accent: #6d28d9;
+  --desk-accent-soft: rgba(109, 40, 217, 0.12);
+  --desk-accent-ink: #ffffff;
+  --desk-gradient: radial-gradient(circle at 12% 10%, rgba(139, 92, 246, 0.16), transparent 46%),
+    radial-gradient(circle at 88% 82%, rgba(217, 70, 239, 0.10), transparent 48%),
+    linear-gradient(155deg, rgba(245, 243, 255, 0.6) 0%, rgba(226, 220, 242, 0.35) 100%);
+}
+html.dark[data-paint="obsidian-dusk"],
+.theme-preview-scope.dark[data-paint="obsidian-dusk"] {
+  --desk-bg: #100d17;
+  --desk-surface: #181424;
+  --desk-surface-2: #221c33;
+  --desk-ink: #f3effc;
+  --desk-ink-soft: #ada1c7;
+  --desk-border: rgba(196, 181, 253, 0.16);
+  --desk-accent: #c084fc;
+  --desk-accent-soft: rgba(192, 132, 252, 0.18);
+  --desk-accent-ink: #170924;
+  --desk-gradient: radial-gradient(circle at 16% 10%, rgba(168, 85, 247, 0.24), transparent 48%),
+    radial-gradient(circle at 86% 88%, rgba(232, 121, 249, 0.14), transparent 50%),
+    linear-gradient(160deg, rgba(24, 16, 40, 0.5) 0%, rgba(14, 10, 24, 0.2) 100%);
+}
+
+html[data-paint="sage-paper"],
+.theme-preview-scope[data-paint="sage-paper"] {
+  --desk-bg: #eaf0eb;
+  --desk-surface: #f8fbf8;
+  --desk-surface-2: #dfe8e1;
+  --desk-ink: #132118;
+  --desk-ink-soft: #485e50;
+  --desk-border: rgba(34, 74, 48, 0.15);
+  --desk-accent: #276749;
+  --desk-accent-soft: rgba(39, 103, 73, 0.12);
+  --desk-accent-ink: #ffffff;
+  --desk-gradient: radial-gradient(circle at 14% 12%, rgba(74, 222, 128, 0.14), transparent 46%),
+    radial-gradient(circle at 86% 84%, rgba(20, 184, 166, 0.11), transparent 48%),
+    linear-gradient(155deg, rgba(246, 252, 247, 0.65) 0%, rgba(220, 234, 224, 0.35) 100%);
+}
+html.dark[data-paint="sage-paper"],
+.theme-preview-scope.dark[data-paint="sage-paper"] {
+  --desk-bg: #0e1611;
+  --desk-surface: #15211a;
+  --desk-surface-2: #1d2d24;
+  --desk-ink: #eaf5ed;
+  --desk-ink-soft: #97b3a0;
+  --desk-border: rgba(134, 239, 172, 0.15);
+  --desk-accent: #6ee7b7;
+  --desk-accent-soft: rgba(110, 231, 183, 0.16);
+  --desk-accent-ink: #071c12;
+  --desk-gradient: radial-gradient(circle at 16% 10%, rgba(52, 211, 153, 0.18), transparent 46%),
+    radial-gradient(circle at 84% 88%, rgba(16, 185, 129, 0.14), transparent 50%),
+    linear-gradient(160deg, rgba(16, 30, 22, 0.5) 0%, rgba(10, 18, 13, 0.2) 100%);
+}
+
+html[data-paint="indigo-studio"],
+.theme-preview-scope[data-paint="indigo-studio"] {
+  --desk-bg: #ebedf8;
+  --desk-surface: #f9fafe;
+  --desk-surface-2: #e0e4f5;
+  --desk-ink: #11152c;
+  --desk-ink-soft: #48517a;
+  --desk-border: rgba(49, 46, 129, 0.15);
+  --desk-accent: #4338ca;
+  --desk-accent-soft: rgba(67, 56, 202, 0.12);
+  --desk-accent-ink: #ffffff;
+  --desk-gradient: radial-gradient(circle at 14% 12%, rgba(99, 102, 241, 0.18), transparent 46%),
+    radial-gradient(circle at 88% 82%, rgba(129, 140, 248, 0.14), transparent 48%),
+    linear-gradient(155deg, rgba(238, 242, 255, 0.65) 0%, rgba(224, 231, 255, 0.35) 100%);
+}
+html.dark[data-paint="indigo-studio"],
+.theme-preview-scope.dark[data-paint="indigo-studio"] {
+  --desk-bg: #0b0e1e;
+  --desk-surface: #12172f;
+  --desk-surface-2: #1a2142;
+  --desk-ink: #edf0ff;
+  --desk-ink-soft: #98a2cc;
+  --desk-border: rgba(165, 180, 252, 0.17);
+  --desk-accent: #818cf8;
+  --desk-accent-soft: rgba(129, 140, 248, 0.18);
+  --desk-accent-ink: #0a0e24;
+  --desk-gradient: radial-gradient(circle at 14% 10%, rgba(99, 102, 241, 0.28), transparent 46%),
+    radial-gradient(circle at 86% 86%, rgba(139, 92, 246, 0.18), transparent 50%),
+    linear-gradient(160deg, rgba(20, 24, 52, 0.5) 0%, rgba(10, 12, 28, 0.2) 100%);
+}
+
+html[data-paint="aurora-mist"],
+.theme-preview-scope[data-paint="aurora-mist"] {
+  --desk-bg: #e8f3f4;
+  --desk-surface: #f7fcfc;
+  --desk-surface-2: #dcebed;
+  --desk-ink: #0d2124;
+  --desk-ink-soft: #406166;
+  --desk-border: rgba(14, 92, 104, 0.15);
+  --desk-accent: #0e7490;
+  --desk-accent-soft: rgba(14, 116, 144, 0.12);
+  --desk-accent-ink: #ffffff;
+  --desk-gradient: radial-gradient(circle at 14% 12%, rgba(34, 211, 238, 0.18), transparent 46%),
+    radial-gradient(circle at 86% 24%, rgba(52, 211, 153, 0.14), transparent 48%),
+    linear-gradient(155deg, rgba(236, 254, 255, 0.65) 0%, rgba(207, 250, 254, 0.3) 100%);
+}
+html.dark[data-paint="aurora-mist"],
+.theme-preview-scope.dark[data-paint="aurora-mist"] {
+  --desk-bg: #081518;
+  --desk-surface: #0f2126;
+  --desk-surface-2: #162e35;
+  --desk-ink: #e8fafb;
+  --desk-ink-soft: #8cb5bd;
+  --desk-border: rgba(103, 232, 249, 0.16);
+  --desk-accent: #22d3ee;
+  --desk-accent-soft: rgba(34, 211, 238, 0.17);
+  --desk-accent-ink: #051b21;
+  --desk-gradient: radial-gradient(circle at 14% 10%, rgba(34, 211, 238, 0.22), transparent 46%),
+    radial-gradient(circle at 84% 84%, rgba(52, 211, 153, 0.18), transparent 50%),
+    linear-gradient(160deg, rgba(8, 51, 68, 0.35) 0%, rgba(6, 24, 30, 0.2) 100%);
+}
+
+html[data-paint="rose-quartz"],
+.theme-preview-scope[data-paint="rose-quartz"] {
+  --desk-bg: #f6edf0;
+  --desk-surface: #fffafb;
+  --desk-surface-2: #eedfe4;
+  --desk-ink: #241319;
+  --desk-ink-soft: #6b4b56;
+  --desk-border: rgba(159, 18, 57, 0.15);
+  --desk-accent: #be123c;
+  --desk-accent-soft: rgba(190, 18, 60, 0.12);
+  --desk-accent-ink: #ffffff;
+  --desk-gradient: radial-gradient(circle at 14% 12%, rgba(244, 63, 94, 0.14), transparent 46%),
+    radial-gradient(circle at 86% 84%, rgba(251, 113, 133, 0.12), transparent 48%),
+    linear-gradient(155deg, rgba(255, 241, 242, 0.65) 0%, rgba(245, 224, 231, 0.35) 100%);
+}
+html.dark[data-paint="rose-quartz"],
+.theme-preview-scope.dark[data-paint="rose-quartz"] {
+  --desk-bg: #170d11;
+  --desk-surface: #22141a;
+  --desk-surface-2: #2e1b23;
+  --desk-ink: #fbedf1;
+  --desk-ink-soft: #c49eab;
+  --desk-border: rgba(251, 113, 133, 0.18);
+  --desk-accent: #fb7185;
+  --desk-accent-soft: rgba(251, 113, 133, 0.17);
+  --desk-accent-ink: #21070d;
+  --desk-gradient: radial-gradient(circle at 14% 10%, rgba(244, 63, 94, 0.22), transparent 46%),
+    radial-gradient(circle at 86% 86%, rgba(190, 18, 60, 0.18), transparent 50%),
+    linear-gradient(160deg, rgba(44, 18, 28, 0.45) 0%, rgba(20, 10, 14, 0.2) 100%);
 }
 
 /* Warhammer 40K Faction Paints (Phase 5 & Phase 14 Four Flagship Full Skins — WCAG AA verified Light & Dark) */
-html[data-paint="custodes"] {
+html[data-paint="custodes"],
+.theme-preview-scope[data-paint="custodes"] {
   --desk-bg: #efe4cc;
   --desk-surface: #faf3e3;
   --desk-surface-2: #e5d6b8;
@@ -1038,7 +1338,8 @@ html[data-paint="custodes"] {
     radial-gradient(ellipse at 50% 0%, rgba(194, 149, 52, 0.20), transparent 62%),
     radial-gradient(ellipse at 100% 100%, rgba(153, 17, 21, 0.12), transparent 56%);
 }
-html.dark[data-paint="custodes"] {
+html.dark[data-paint="custodes"],
+.theme-preview-scope.dark[data-paint="custodes"] {
   --desk-bg: #0e0c09;
   --desk-surface: #17130e;
   --desk-surface-2: #221c14;
@@ -1066,7 +1367,9 @@ html.dark[data-paint="custodes"] {
 
 /* Full-Palette Custodes Shield Host Overrides (Light & Dark — WCAG AA verified) */
 html[data-paint="custodes"][data-subfaction="shadowkeepers"],
-html[data-paint="custodes"][data-host="shadowkeepers"] {
+.theme-preview-scope[data-paint="custodes"][data-subfaction="shadowkeepers"],
+html[data-paint="custodes"][data-host="shadowkeepers"],
+.theme-preview-scope[data-paint="custodes"][data-host="shadowkeepers"] {
   --desk-ornament: #7a5410;
   --desk-ornament-bright: #c29534;
   --desk-ornament-soft: rgba(122, 84, 16, 0.44);
@@ -1075,7 +1378,9 @@ html[data-paint="custodes"][data-host="shadowkeepers"] {
   --desk-cloth-border: #c9a24d;
 }
 html.dark[data-paint="custodes"][data-subfaction="shadowkeepers"],
-html.dark[data-paint="custodes"][data-host="shadowkeepers"] {
+.theme-preview-scope.dark[data-paint="custodes"][data-subfaction="shadowkeepers"],
+html.dark[data-paint="custodes"][data-host="shadowkeepers"],
+.theme-preview-scope.dark[data-paint="custodes"][data-host="shadowkeepers"] {
   --desk-bg: #0c0a09;
   --desk-surface: #151210;
   --desk-surface-2: #1f1a16;
@@ -1091,7 +1396,9 @@ html.dark[data-paint="custodes"][data-host="shadowkeepers"] {
 }
 
 html[data-paint="custodes"][data-subfaction="aquilan-shield"],
-html[data-paint="custodes"][data-host="aquilan-shield"] {
+.theme-preview-scope[data-paint="custodes"][data-subfaction="aquilan-shield"],
+html[data-paint="custodes"][data-host="aquilan-shield"],
+.theme-preview-scope[data-paint="custodes"][data-host="aquilan-shield"] {
   --desk-bg: #eeeaf5;
   --desk-surface: #faf8fe;
   --desk-surface-2: #e2dbf0;
@@ -1110,7 +1417,9 @@ html[data-paint="custodes"][data-host="aquilan-shield"] {
     radial-gradient(ellipse at 88% 92%, rgba(109, 76, 158, 0.18), transparent 56%);
 }
 html.dark[data-paint="custodes"][data-subfaction="aquilan-shield"],
-html.dark[data-paint="custodes"][data-host="aquilan-shield"] {
+.theme-preview-scope.dark[data-paint="custodes"][data-subfaction="aquilan-shield"],
+html.dark[data-paint="custodes"][data-host="aquilan-shield"],
+.theme-preview-scope.dark[data-paint="custodes"][data-host="aquilan-shield"] {
   --desk-bg: #100c17;
   --desk-surface: #191324;
   --desk-surface-2: #241c33;
@@ -1131,7 +1440,9 @@ html.dark[data-paint="custodes"][data-host="aquilan-shield"] {
 }
 
 html[data-paint="custodes"][data-subfaction="solar-watch"],
-html[data-paint="custodes"][data-host="solar-watch"] {
+.theme-preview-scope[data-paint="custodes"][data-subfaction="solar-watch"],
+html[data-paint="custodes"][data-host="solar-watch"],
+.theme-preview-scope[data-paint="custodes"][data-host="solar-watch"] {
   --desk-bg: #f6f1e6;
   --desk-surface: #fffdf7;
   --desk-surface-2: #ede4d1;
@@ -1150,7 +1461,9 @@ html[data-paint="custodes"][data-host="solar-watch"] {
     radial-gradient(ellipse at 85% 95%, rgba(168, 123, 30, 0.14), transparent 54%);
 }
 html.dark[data-paint="custodes"][data-subfaction="solar-watch"],
-html.dark[data-paint="custodes"][data-host="solar-watch"] {
+.theme-preview-scope.dark[data-paint="custodes"][data-subfaction="solar-watch"],
+html.dark[data-paint="custodes"][data-host="solar-watch"],
+.theme-preview-scope.dark[data-paint="custodes"][data-host="solar-watch"] {
   --desk-bg: #15120d;
   --desk-surface: #201b13;
   --desk-surface-2: #2b2419;
@@ -1171,7 +1484,9 @@ html.dark[data-paint="custodes"][data-host="solar-watch"] {
 }
 
 html[data-paint="custodes"][data-subfaction="dread-host"],
-html[data-paint="custodes"][data-host="dread-host"] {
+.theme-preview-scope[data-paint="custodes"][data-subfaction="dread-host"],
+html[data-paint="custodes"][data-host="dread-host"],
+.theme-preview-scope[data-paint="custodes"][data-host="dread-host"] {
   --desk-bg: #ede5da;
   --desk-surface: #f8f3eb;
   --desk-surface-2: #e0d5c6;
@@ -1191,7 +1506,9 @@ html[data-paint="custodes"][data-host="dread-host"] {
     radial-gradient(ellipse at 88% 92%, rgba(138, 28, 25, 0.20), transparent 56%);
 }
 html.dark[data-paint="custodes"][data-subfaction="dread-host"],
-html.dark[data-paint="custodes"][data-host="dread-host"] {
+.theme-preview-scope.dark[data-paint="custodes"][data-subfaction="dread-host"],
+html.dark[data-paint="custodes"][data-host="dread-host"],
+.theme-preview-scope.dark[data-paint="custodes"][data-host="dread-host"] {
   --desk-bg: #0c090a;
   --desk-surface: #181213;
   --desk-surface-2: #241a1c;
@@ -1213,33 +1530,297 @@ html.dark[data-paint="custodes"][data-host="dread-host"] {
     radial-gradient(ellipse at 12% 88%, rgba(158, 92, 22, 0.20), transparent 50%);
 }
 
-html[data-paint="iron-hands"] {
-  --desk-bg: #eceff2;
-  --desk-surface: #f8fafc;
-  --desk-surface-2: #dfe5ec;
-  --desk-ink: #11161c;
-  --desk-ink-soft: #485360;
-  --desk-border: rgba(34, 48, 64, 0.18);
-  --desk-accent: #2f3e4e;
-  --desk-accent-soft: rgba(47, 62, 78, 0.12);
-  --desk-accent-ink: #ffffff;
-  --desk-gradient: radial-gradient(circle at 12% 12%, rgba(71, 85, 105, 0.12), transparent 48%);
+/* Sisters of Silence Full Faction Skin — Somnus Citadel Burnished Bronze & Storm-Steel (WCAG AA verified) */
+html[data-paint="sisters-of-silence"],
+.theme-preview-scope[data-paint="sisters-of-silence"] {
+  --desk-bg: #ebe9e4;
+  --desk-surface: #f8f6f2;
+  --desk-surface-2: #dfdcd5;
+  --desk-ink: #171618;
+  --desk-ink-soft: #4e4c54;
+  --desk-border: rgba(114, 82, 42, 0.32);
+  --desk-accent: #72522a;
+  --desk-accent-soft: rgba(114, 82, 42, 0.13);
+  --desk-accent-ink: #fbf9f5;
+  --desk-ornament: #72522a;
+  --desk-ornament-bright: #b88a4a;
+  --desk-ornament-soft: rgba(114, 82, 42, 0.42);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #3a424e;
+  --desk-cloth-ink: #f8f6f2;
+  --desk-cloth-border: #b88a4a;
+  --desk-backdrop: url("../assets/themes/sisters-of-silence-somnus-light.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(235, 233, 228, 0.84) 0%, rgba(235, 233, 228, 0.70) 60%, rgba(223, 220, 213, 0.44) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 50% 0%, rgba(184, 138, 74, 0.14), transparent 56%),
+    radial-gradient(ellipse at 86% 90%, rgba(92, 108, 128, 0.12), transparent 54%);
 }
-html.dark[data-paint="iron-hands"] {
-  --desk-bg: #0e1115;
-  --desk-surface: #161b22;
-  --desk-surface-2: #1f2630;
+html.dark[data-paint="sisters-of-silence"],
+.theme-preview-scope.dark[data-paint="sisters-of-silence"] {
+  --desk-bg: #0f1114;
+  --desk-surface: #171a1f;
+  --desk-surface-2: #21252c;
+  --desk-ink: #f2efe9;
+  --desk-ink-soft: #b2b5be;
+  --desk-border: rgba(204, 158, 96, 0.30);
+  --desk-accent: #d4a662;
+  --desk-accent-soft: rgba(212, 166, 98, 0.16);
+  --desk-accent-ink: #120e07;
+  --desk-ornament: #cc9e60;
+  --desk-ornament-bright: #e7c288;
+  --desk-ornament-soft: rgba(204, 158, 96, 0.40);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #3d4856;
+  --desk-cloth-ink: #f6f4ef;
+  --desk-cloth-border: #cc9e60;
+  --desk-backdrop: url("../assets/themes/sisters-of-silence-somnus-dark.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(15, 17, 20, 0.78) 0%, rgba(15, 17, 20, 0.62) 60%, rgba(11, 13, 16, 0.34) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 50% 0%, rgba(212, 166, 98, 0.14), transparent 54%),
+    radial-gradient(ellipse at 86% 92%, rgba(71, 85, 105, 0.22), transparent 54%);
+}
+html[data-paint="sisters-of-silence"][data-subfaction="vigilators"],
+.theme-preview-scope[data-paint="sisters-of-silence"][data-subfaction="vigilators"] {
+  --desk-ornament: #72522a;
+  --desk-ornament-bright: #b88a4a;
+  --desk-ornament-soft: rgba(114, 82, 42, 0.42);
+  --desk-cloth: #3a424e;
+  --desk-cloth-ink: #f8f6f2;
+  --desk-cloth-border: #b88a4a;
+}
+html.dark[data-paint="sisters-of-silence"][data-subfaction="vigilators"],
+.theme-preview-scope.dark[data-paint="sisters-of-silence"][data-subfaction="vigilators"] {
+  --desk-ornament: #cc9e60;
+  --desk-ornament-bright: #e7c288;
+  --desk-ornament-soft: rgba(204, 158, 96, 0.40);
+  --desk-cloth: #3d4856;
+  --desk-cloth-ink: #f6f4ef;
+  --desk-cloth-border: #cc9e60;
+}
+html[data-paint="sisters-of-silence"][data-subfaction="prosecutors"],
+.theme-preview-scope[data-paint="sisters-of-silence"][data-subfaction="prosecutors"] {
+  --desk-accent: #3d5266;
+  --desk-accent-soft: rgba(61, 82, 102, 0.12);
+  --desk-accent-ink: #f8fafc;
+  --desk-ornament: #455a6e;
+  --desk-ornament-bright: #8b9eb0;
+  --desk-ornament-soft: rgba(69, 90, 110, 0.40);
+  --desk-cloth: #2e3d4c;
+  --desk-cloth-ink: #f6f8fa;
+  --desk-cloth-border: #8b9eb0;
+}
+html.dark[data-paint="sisters-of-silence"][data-subfaction="prosecutors"],
+.theme-preview-scope.dark[data-paint="sisters-of-silence"][data-subfaction="prosecutors"] {
+  --desk-accent: #a6bdd1;
+  --desk-accent-soft: rgba(166, 189, 209, 0.16);
+  --desk-accent-ink: #0d151e;
+  --desk-ornament: #a6bdd1;
+  --desk-ornament-bright: #cadbe9;
+  --desk-ornament-soft: rgba(166, 189, 209, 0.38);
+  --desk-cloth: #304252;
+  --desk-cloth-ink: #f4f7fa;
+  --desk-cloth-border: #a6bdd1;
+}
+html[data-paint="sisters-of-silence"][data-subfaction="witchseekers"],
+.theme-preview-scope[data-paint="sisters-of-silence"][data-subfaction="witchseekers"] {
+  --desk-accent: #8f4616;
+  --desk-accent-soft: rgba(143, 70, 22, 0.13);
+  --desk-accent-ink: #fffaf5;
+  --desk-ornament: #854418;
+  --desk-ornament-bright: #c46b2b;
+  --desk-ornament-soft: rgba(133, 68, 24, 0.42);
+  --desk-cloth: #6b3412;
+  --desk-cloth-ink: #fff8f2;
+  --desk-cloth-border: #c46b2b;
+}
+html.dark[data-paint="sisters-of-silence"][data-subfaction="witchseekers"],
+.theme-preview-scope.dark[data-paint="sisters-of-silence"][data-subfaction="witchseekers"] {
+  --desk-accent: #e59352;
+  --desk-accent-soft: rgba(229, 147, 82, 0.17);
+  --desk-accent-ink: #1a0d04;
+  --desk-ornament: #e09152;
+  --desk-ornament-bright: #f2b480;
+  --desk-ornament-soft: rgba(224, 145, 82, 0.40);
+  --desk-cloth: #6e3512;
+  --desk-cloth-ink: #fff7f0;
+  --desk-cloth-border: #e09152;
+}
+html[data-paint="sisters-of-silence"][data-subfaction="oblivion-knights"],
+.theme-preview-scope[data-paint="sisters-of-silence"][data-subfaction="oblivion-knights"] {
+  --desk-accent: #633d73;
+  --desk-accent-soft: rgba(99, 61, 115, 0.13);
+  --desk-accent-ink: #fbf8fc;
+  --desk-ornament: #633d73;
+  --desk-ornament-bright: #986bab;
+  --desk-ornament-soft: rgba(99, 61, 115, 0.40);
+  --desk-cloth: #4c2d59;
+  --desk-cloth-ink: #faf6fc;
+  --desk-cloth-border: #b88a4a;
+}
+html.dark[data-paint="sisters-of-silence"][data-subfaction="oblivion-knights"],
+.theme-preview-scope.dark[data-paint="sisters-of-silence"][data-subfaction="oblivion-knights"] {
+  --desk-accent: #c89fd9;
+  --desk-accent-soft: rgba(200, 159, 217, 0.16);
+  --desk-accent-ink: #160c1c;
+  --desk-ornament: #c89fd9;
+  --desk-ornament-bright: #e0c1ec;
+  --desk-ornament-soft: rgba(200, 159, 217, 0.38);
+  --desk-cloth: #4f2f5e;
+  --desk-cloth-ink: #faf6fc;
+  --desk-cloth-border: #cc9e60;
+}
+
+/* Iron Hands Full Faction Skin — Medusa Cold Iron & Bionic Emerald (WCAG AA verified) */
+html[data-paint="iron-hands"],
+.theme-preview-scope[data-paint="iron-hands"] {
+  --desk-bg: #e8ecf0;
+  --desk-surface: #f7f9fb;
+  --desk-surface-2: #dce2e9;
+  --desk-ink: #11161c;
+  --desk-ink-soft: #465260;
+  --desk-border: rgba(34, 52, 68, 0.24);
+  --desk-accent: #146348;
+  --desk-accent-soft: rgba(20, 99, 72, 0.12);
+  --desk-accent-ink: #f5fbf8;
+  --desk-ornament: #2e4052;
+  --desk-ornament-bright: #5c768f;
+  --desk-ornament-soft: rgba(46, 64, 82, 0.38);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #1f2b37;
+  --desk-cloth-ink: #f4f7fa;
+  --desk-cloth-border: #4d7c68;
+  --desk-backdrop: url("../assets/themes/iron-hands-medusa-light.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(232, 236, 240, 0.84) 0%, rgba(232, 236, 240, 0.70) 60%, rgba(220, 226, 233, 0.44) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 14% 12%, rgba(20, 99, 72, 0.10), transparent 52%),
+    radial-gradient(ellipse at 86% 88%, rgba(71, 85, 105, 0.14), transparent 54%);
+}
+html.dark[data-paint="iron-hands"],
+.theme-preview-scope.dark[data-paint="iron-hands"] {
+  --desk-bg: #0c0f13;
+  --desk-surface: #141920;
+  --desk-surface-2: #1d242e;
   --desk-ink: #edf2f7;
   --desk-ink-soft: #9aa8b8;
-  --desk-border: rgba(159, 179, 200, 0.18);
-  --desk-accent: #9fb3c8;
-  --desk-accent-soft: rgba(159, 179, 200, 0.16);
-  --desk-accent-ink: #0d1218;
-  --desk-gradient: radial-gradient(circle at 14% 10%, rgba(159, 179, 200, 0.14), transparent 46%);
+  --desk-border: rgba(148, 173, 198, 0.26);
+  --desk-accent: #4ade9e;
+  --desk-accent-soft: rgba(74, 222, 158, 0.16);
+  --desk-accent-ink: #071912;
+  --desk-ornament: #9fb3c8;
+  --desk-ornament-bright: #c5d6e8;
+  --desk-ornament-soft: rgba(159, 179, 200, 0.38);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #1c2733;
+  --desk-cloth-ink: #edf2f7;
+  --desk-cloth-border: #4ade9e;
+  --desk-backdrop: url("../assets/themes/iron-hands-medusa-dark.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(12, 15, 19, 0.78) 0%, rgba(12, 15, 19, 0.62) 60%, rgba(9, 12, 15, 0.34) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 16% 10%, rgba(74, 222, 158, 0.14), transparent 50%),
+    radial-gradient(ellipse at 86% 90%, rgba(159, 179, 200, 0.14), transparent 52%);
+}
+html[data-paint="iron-hands"][data-subfaction="avernii"],
+.theme-preview-scope[data-paint="iron-hands"][data-subfaction="avernii"] {
+  --desk-ornament: #2e4052;
+  --desk-ornament-bright: #5c768f;
+  --desk-ornament-soft: rgba(46, 64, 82, 0.38);
+  --desk-cloth: #1f2b37;
+  --desk-cloth-ink: #f4f7fa;
+  --desk-cloth-border: #4d7c68;
+}
+html.dark[data-paint="iron-hands"][data-subfaction="avernii"],
+.theme-preview-scope.dark[data-paint="iron-hands"][data-subfaction="avernii"] {
+  --desk-ornament: #9fb3c8;
+  --desk-ornament-bright: #c5d6e8;
+  --desk-ornament-soft: rgba(159, 179, 200, 0.38);
+  --desk-cloth: #1c2733;
+  --desk-cloth-ink: #edf2f7;
+  --desk-cloth-border: #4ade9e;
+}
+html[data-paint="iron-hands"][data-subfaction="raukaan"],
+.theme-preview-scope[data-paint="iron-hands"][data-subfaction="raukaan"] {
+  --desk-accent: #824d1a;
+  --desk-accent-soft: rgba(130, 77, 26, 0.12);
+  --desk-accent-ink: #fffaf5;
+  --desk-ornament: #784b21;
+  --desk-ornament-bright: #b87a42;
+  --desk-ornament-soft: rgba(120, 75, 33, 0.40);
+  --desk-cloth: #4a3019;
+  --desk-cloth-ink: #fbf6f0;
+  --desk-cloth-border: #b87a42;
+}
+html.dark[data-paint="iron-hands"][data-subfaction="raukaan"],
+.theme-preview-scope.dark[data-paint="iron-hands"][data-subfaction="raukaan"] {
+  --desk-accent: #dca068;
+  --desk-accent-soft: rgba(220, 160, 104, 0.16);
+  --desk-accent-ink: #1a1006;
+  --desk-ornament: #d49d6a;
+  --desk-ornament-bright: #ebc094;
+  --desk-ornament-soft: rgba(212, 157, 106, 0.38);
+  --desk-cloth: #4a3019;
+  --desk-cloth-ink: #fbf6f0;
+  --desk-cloth-border: #d49d6a;
+}
+html[data-paint="iron-hands"][data-subfaction="garrsak"],
+.theme-preview-scope[data-paint="iron-hands"][data-subfaction="garrsak"] {
+  --desk-accent: #145a8a;
+  --desk-accent-soft: rgba(20, 90, 138, 0.12);
+  --desk-accent-ink: #f5faff;
+  --desk-ornament: #1d557d;
+  --desk-ornament-bright: #3b82b8;
+  --desk-ornament-soft: rgba(29, 85, 125, 0.38);
+  --desk-cloth: #183a54;
+  --desk-cloth-ink: #f4f9fd;
+  --desk-cloth-border: #60a5fa;
+}
+html.dark[data-paint="iron-hands"][data-subfaction="garrsak"],
+.theme-preview-scope.dark[data-paint="iron-hands"][data-subfaction="garrsak"] {
+  --desk-accent: #60b5f5;
+  --desk-accent-soft: rgba(96, 181, 245, 0.16);
+  --desk-accent-ink: #071624;
+  --desk-ornament: #7ec2f4;
+  --desk-ornament-bright: #b0dbfa;
+  --desk-ornament-soft: rgba(126, 194, 244, 0.38);
+  --desk-cloth: #193b54;
+  --desk-cloth-ink: #f4f9fd;
+  --desk-cloth-border: #7ec2f4;
+}
+html[data-paint="iron-hands"][data-subfaction="kaargul"],
+.theme-preview-scope[data-paint="iron-hands"][data-subfaction="kaargul"] {
+  --desk-accent: #9c1b22;
+  --desk-accent-soft: rgba(156, 27, 34, 0.12);
+  --desk-accent-ink: #fff8f8;
+  --desk-ornament: #822227;
+  --desk-ornament-bright: #c23b42;
+  --desk-ornament-soft: rgba(130, 34, 39, 0.38);
+  --desk-cloth: #5c161a;
+  --desk-cloth-ink: #fff6f6;
+  --desk-cloth-border: #9fb3c8;
+}
+html.dark[data-paint="iron-hands"][data-subfaction="kaargul"],
+.theme-preview-scope.dark[data-paint="iron-hands"][data-subfaction="kaargul"] {
+  --desk-accent: #f06e74;
+  --desk-accent-soft: rgba(240, 110, 116, 0.16);
+  --desk-accent-ink: #1b0607;
+  --desk-ornament: #d68589;
+  --desk-ornament-bright: #f0a8ac;
+  --desk-ornament-soft: rgba(214, 133, 137, 0.38);
+  --desk-cloth: #66191e;
+  --desk-cloth-ink: #fff6f6;
+  --desk-cloth-border: #d68589;
 }
 
 /* Necrons Full Faction Skin — Tomb World Obsidian & Gauss / Sun-Bleached Necrodermis (WCAG AA verified) */
-html[data-paint="necrons"] {
+html[data-paint="necrons"],
+.theme-preview-scope[data-paint="necrons"] {
   --desk-bg: #e7edea;
   --desk-surface: #f4f7f5;
   --desk-surface-2: #d8e2dd;
@@ -1264,7 +1845,8 @@ html[data-paint="necrons"] {
     radial-gradient(ellipse at 18% 0%, rgba(13, 107, 66, 0.12), transparent 54%),
     radial-gradient(ellipse at 92% 96%, rgba(107, 90, 62, 0.12), transparent 50%);
 }
-html.dark[data-paint="necrons"] {
+html.dark[data-paint="necrons"],
+.theme-preview-scope.dark[data-paint="necrons"] {
   --desk-bg: #070b0a;
   --desk-surface: #0e1513;
   --desk-surface-2: #15201c;
@@ -1291,7 +1873,8 @@ html.dark[data-paint="necrons"] {
 }
 
 /* Necron Dynasty Overrides (Light & Dark — WCAG AA verified) */
-html[data-paint="necrons"][data-subfaction="szarekhan"] {
+html[data-paint="necrons"][data-subfaction="szarekhan"],
+.theme-preview-scope[data-paint="necrons"][data-subfaction="szarekhan"] {
   --desk-ornament: #6b5a3e;
   --desk-ornament-bright: #9e8458;
   --desk-ornament-soft: rgba(107, 90, 62, 0.42);
@@ -1299,7 +1882,8 @@ html[data-paint="necrons"][data-subfaction="szarekhan"] {
   --desk-cloth-ink: #f0fdf6;
   --desk-cloth-border: #2be680;
 }
-html.dark[data-paint="necrons"][data-subfaction="szarekhan"] {
+html.dark[data-paint="necrons"][data-subfaction="szarekhan"],
+.theme-preview-scope.dark[data-paint="necrons"][data-subfaction="szarekhan"] {
   --desk-ornament: #c9a86b;
   --desk-ornament-bright: #e3c78e;
   --desk-ornament-soft: rgba(201, 168, 107, 0.40);
@@ -1308,7 +1892,8 @@ html.dark[data-paint="necrons"][data-subfaction="szarekhan"] {
   --desk-cloth-border: #2be680;
 }
 
-html[data-paint="necrons"][data-subfaction="sautekh"] {
+html[data-paint="necrons"][data-subfaction="sautekh"],
+.theme-preview-scope[data-paint="necrons"][data-subfaction="sautekh"] {
   --desk-bg: #e8ecef;
   --desk-surface: #f5f7f9;
   --desk-surface-2: #d9e0e5;
@@ -1328,7 +1913,8 @@ html[data-paint="necrons"][data-subfaction="sautekh"] {
     radial-gradient(ellipse at 18% 0%, rgba(12, 107, 58, 0.12), transparent 54%),
     radial-gradient(ellipse at 88% 92%, rgba(71, 86, 89, 0.12), transparent 50%);
 }
-html.dark[data-paint="necrons"][data-subfaction="sautekh"] {
+html.dark[data-paint="necrons"][data-subfaction="sautekh"],
+.theme-preview-scope.dark[data-paint="necrons"][data-subfaction="sautekh"] {
   --desk-bg: #080b0d;
   --desk-surface: #10161a;
   --desk-surface-2: #182126;
@@ -1349,7 +1935,8 @@ html.dark[data-paint="necrons"][data-subfaction="sautekh"] {
     radial-gradient(ellipse at 90% 95%, rgba(177, 181, 184, 0.10), transparent 50%);
 }
 
-html[data-paint="necrons"][data-subfaction="novokh"] {
+html[data-paint="necrons"][data-subfaction="novokh"],
+.theme-preview-scope[data-paint="necrons"][data-subfaction="novokh"] {
   --desk-bg: #efeae9;
   --desk-surface: #f9f6f5;
   --desk-surface-2: #e2d8d6;
@@ -1369,7 +1956,8 @@ html[data-paint="necrons"][data-subfaction="novokh"] {
     radial-gradient(ellipse at 18% 0%, rgba(143, 24, 34, 0.12), transparent 54%),
     radial-gradient(ellipse at 88% 92%, rgba(94, 74, 71, 0.12), transparent 50%);
 }
-html.dark[data-paint="necrons"][data-subfaction="novokh"] {
+html.dark[data-paint="necrons"][data-subfaction="novokh"],
+.theme-preview-scope.dark[data-paint="necrons"][data-subfaction="novokh"] {
   --desk-bg: #0c0708;
   --desk-surface: #160e10;
   --desk-surface-2: #221518;
@@ -1390,7 +1978,8 @@ html.dark[data-paint="necrons"][data-subfaction="novokh"] {
     radial-gradient(ellipse at 90% 95%, rgba(181, 154, 149, 0.10), transparent 50%);
 }
 
-html[data-paint="necrons"][data-subfaction="nephrekh"] {
+html[data-paint="necrons"][data-subfaction="nephrekh"],
+.theme-preview-scope[data-paint="necrons"][data-subfaction="nephrekh"] {
   --desk-bg: #f0ece2;
   --desk-surface: #faf7f0;
   --desk-surface-2: #e3dccb;
@@ -1410,7 +1999,8 @@ html[data-paint="necrons"][data-subfaction="nephrekh"] {
     radial-gradient(ellipse at 18% 0%, rgba(240, 180, 41, 0.18), transparent 56%),
     radial-gradient(ellipse at 88% 92%, rgba(122, 94, 34, 0.12), transparent 52%);
 }
-html.dark[data-paint="necrons"][data-subfaction="nephrekh"] {
+html.dark[data-paint="necrons"][data-subfaction="nephrekh"],
+.theme-preview-scope.dark[data-paint="necrons"][data-subfaction="nephrekh"] {
   --desk-bg: #0c0a06;
   --desk-surface: #16120b;
   --desk-surface-2: #221c11;
@@ -1432,7 +2022,8 @@ html.dark[data-paint="necrons"][data-subfaction="nephrekh"] {
 }
 
 /* Adeptus Sororitas Full Faction Skin — Cathedrum Obsidian & Stained Rose / Sanctum Alabaster (WCAG AA verified) */
-html[data-paint="sororitas"] {
+html[data-paint="sororitas"],
+.theme-preview-scope[data-paint="sororitas"] {
   --desk-bg: #f5f0ec;
   --desk-surface: #fdfbf9;
   --desk-surface-2: #eae2dc;
@@ -1457,7 +2048,8 @@ html[data-paint="sororitas"] {
     radial-gradient(ellipse at 50% 0%, rgba(153, 17, 21, 0.11), transparent 56%),
     radial-gradient(ellipse at 88% 92%, rgba(184, 139, 46, 0.12), transparent 54%);
 }
-html.dark[data-paint="sororitas"] {
+html.dark[data-paint="sororitas"],
+.theme-preview-scope.dark[data-paint="sororitas"] {
   --desk-bg: #110e10;
   --desk-surface: #1a1518;
   --desk-surface-2: #251e22;
@@ -1484,7 +2076,8 @@ html.dark[data-paint="sororitas"] {
 }
 
 /* Adeptus Sororitas Order Militant Overrides (Light & Dark — WCAG AA verified) */
-html[data-paint="sororitas"][data-subfaction="martyred-lady"] {
+html[data-paint="sororitas"][data-subfaction="martyred-lady"],
+.theme-preview-scope[data-paint="sororitas"][data-subfaction="martyred-lady"] {
   --desk-ornament: #8a651b;
   --desk-ornament-bright: #c49a3f;
   --desk-ornament-soft: rgba(138, 101, 27, 0.42);
@@ -1492,7 +2085,8 @@ html[data-paint="sororitas"][data-subfaction="martyred-lady"] {
   --desk-cloth-ink: #fdf9f6;
   --desk-cloth-border: #b88b2e;
 }
-html.dark[data-paint="sororitas"][data-subfaction="martyred-lady"] {
+html.dark[data-paint="sororitas"][data-subfaction="martyred-lady"],
+.theme-preview-scope.dark[data-paint="sororitas"][data-subfaction="martyred-lady"] {
   --desk-ornament: #ceae65;
   --desk-ornament-bright: #e8cc84;
   --desk-ornament-soft: rgba(206, 174, 101, 0.40);
@@ -1501,7 +2095,8 @@ html.dark[data-paint="sororitas"][data-subfaction="martyred-lady"] {
   --desk-cloth-border: #ceae65;
 }
 
-html[data-paint="sororitas"][data-subfaction="bloody-rose"] {
+html[data-paint="sororitas"][data-subfaction="bloody-rose"],
+.theme-preview-scope[data-paint="sororitas"][data-subfaction="bloody-rose"] {
   --desk-bg: #f6ecea;
   --desk-surface: #fffaf9;
   --desk-surface-2: #ece0dd;
@@ -1521,7 +2116,8 @@ html[data-paint="sororitas"][data-subfaction="bloody-rose"] {
     radial-gradient(ellipse at 50% 0%, rgba(166, 22, 29, 0.14), transparent 56%),
     radial-gradient(ellipse at 88% 92%, rgba(196, 154, 63, 0.12), transparent 54%);
 }
-html.dark[data-paint="sororitas"][data-subfaction="bloody-rose"] {
+html.dark[data-paint="sororitas"][data-subfaction="bloody-rose"],
+.theme-preview-scope.dark[data-paint="sororitas"][data-subfaction="bloody-rose"] {
   --desk-bg: #150b0d;
   --desk-surface: #211114;
   --desk-surface-2: #2d181c;
@@ -1542,7 +2138,8 @@ html.dark[data-paint="sororitas"][data-subfaction="bloody-rose"] {
     radial-gradient(ellipse at 85% 95%, rgba(166, 22, 29, 0.28), transparent 54%);
 }
 
-html[data-paint="sororitas"][data-subfaction="sacred-rose"] {
+html[data-paint="sororitas"][data-subfaction="sacred-rose"],
+.theme-preview-scope[data-paint="sororitas"][data-subfaction="sacred-rose"] {
   --desk-bg: #f2f1f3;
   --desk-surface: #fcfbfc;
   --desk-surface-2: #e5e3e8;
@@ -1562,7 +2159,8 @@ html[data-paint="sororitas"][data-subfaction="sacred-rose"] {
     radial-gradient(ellipse at 50% 0%, rgba(143, 24, 46, 0.09), transparent 56%),
     radial-gradient(ellipse at 88% 92%, rgba(111, 122, 130, 0.10), transparent 54%);
 }
-html.dark[data-paint="sororitas"][data-subfaction="sacred-rose"] {
+html.dark[data-paint="sororitas"][data-subfaction="sacred-rose"],
+.theme-preview-scope.dark[data-paint="sororitas"][data-subfaction="sacred-rose"] {
   --desk-bg: #121216;
   --desk-surface: #1b1b21;
   --desk-surface-2: #25252d;
@@ -1583,7 +2181,8 @@ html.dark[data-paint="sororitas"][data-subfaction="sacred-rose"] {
     radial-gradient(ellipse at 85% 95%, rgba(154, 166, 174, 0.12), transparent 54%);
 }
 
-html[data-paint="sororitas"][data-subfaction="valorous-heart"] {
+html[data-paint="sororitas"][data-subfaction="valorous-heart"],
+.theme-preview-scope[data-paint="sororitas"][data-subfaction="valorous-heart"] {
   --desk-bg: #eeecee;
   --desk-surface: #f9f8f9;
   --desk-surface-2: #e0dce0;
@@ -1603,7 +2202,8 @@ html[data-paint="sororitas"][data-subfaction="valorous-heart"] {
     radial-gradient(ellipse at 50% 0%, rgba(92, 31, 46, 0.10), transparent 56%),
     radial-gradient(ellipse at 88% 92%, rgba(138, 146, 153, 0.12), transparent 54%);
 }
-html.dark[data-paint="sororitas"][data-subfaction="valorous-heart"] {
+html.dark[data-paint="sororitas"][data-subfaction="valorous-heart"],
+.theme-preview-scope.dark[data-paint="sororitas"][data-subfaction="valorous-heart"] {
   --desk-bg: #131215;
   --desk-surface: #1c1a1f;
   --desk-surface-2: #26232a;
@@ -1625,7 +2225,8 @@ html.dark[data-paint="sororitas"][data-subfaction="valorous-heart"] {
 }
 
 /* Dark Angels Full Faction Skin — The Rock Caliban Pine & Bone / Deathwing Vellum (WCAG AA verified) */
-html[data-paint="dark-angels"] {
+html[data-paint="dark-angels"],
+.theme-preview-scope[data-paint="dark-angels"] {
   --desk-bg: #ebe4d4;
   --desk-surface: #f6f1e5;
   --desk-surface-2: #e0d7c3;
@@ -1650,7 +2251,8 @@ html[data-paint="dark-angels"] {
     radial-gradient(ellipse at 50% 0%, rgba(0, 64, 30, 0.10), transparent 56%),
     radial-gradient(ellipse at 90% 92%, rgba(140, 20, 25, 0.08), transparent 52%);
 }
-html.dark[data-paint="dark-angels"] {
+html.dark[data-paint="dark-angels"],
+.theme-preview-scope.dark[data-paint="dark-angels"] {
   --desk-bg: #09100c;
   --desk-surface: #101a14;
   --desk-surface-2: #17251d;
@@ -1677,7 +2279,8 @@ html.dark[data-paint="dark-angels"] {
 }
 
 /* Dark Angels Wing Overrides (Light & Dark — WCAG AA verified) */
-html[data-paint="dark-angels"][data-subfaction="greenwing"] {
+html[data-paint="dark-angels"][data-subfaction="greenwing"],
+.theme-preview-scope[data-paint="dark-angels"][data-subfaction="greenwing"] {
   --desk-ornament: #5c4d32;
   --desk-ornament-bright: #8c754d;
   --desk-ornament-soft: rgba(92, 77, 50, 0.42);
@@ -1685,7 +2288,8 @@ html[data-paint="dark-angels"][data-subfaction="greenwing"] {
   --desk-cloth-ink: #f2ead8;
   --desk-cloth-border: #8c1419;
 }
-html.dark[data-paint="dark-angels"][data-subfaction="greenwing"] {
+html.dark[data-paint="dark-angels"][data-subfaction="greenwing"],
+.theme-preview-scope.dark[data-paint="dark-angels"][data-subfaction="greenwing"] {
   --desk-ornament: #d6cab0;
   --desk-ornament-bright: #efe5cf;
   --desk-ornament-soft: rgba(214, 202, 176, 0.36);
@@ -1694,7 +2298,8 @@ html.dark[data-paint="dark-angels"][data-subfaction="greenwing"] {
   --desk-cloth-border: #cfc1a3;
 }
 
-html[data-paint="dark-angels"][data-subfaction="deathwing"] {
+html[data-paint="dark-angels"][data-subfaction="deathwing"],
+.theme-preview-scope[data-paint="dark-angels"][data-subfaction="deathwing"] {
   --desk-bg: #f0eadb;
   --desk-surface: #f8f4e8;
   --desk-surface-2: #e4dcc8;
@@ -1714,7 +2319,8 @@ html[data-paint="dark-angels"][data-subfaction="deathwing"] {
     radial-gradient(ellipse at 50% 0%, rgba(217, 204, 176, 0.24), transparent 58%),
     radial-gradient(ellipse at 88% 92%, rgba(140, 20, 25, 0.10), transparent 54%);
 }
-html.dark[data-paint="dark-angels"][data-subfaction="deathwing"] {
+html.dark[data-paint="dark-angels"][data-subfaction="deathwing"],
+.theme-preview-scope.dark[data-paint="dark-angels"][data-subfaction="deathwing"] {
   --desk-bg: #0f0d0a;
   --desk-surface: #15130f;
   --desk-surface-2: #201c16;
@@ -1735,7 +2341,8 @@ html.dark[data-paint="dark-angels"][data-subfaction="deathwing"] {
     radial-gradient(ellipse at 88% 92%, rgba(140, 20, 25, 0.22), transparent 54%);
 }
 
-html[data-paint="dark-angels"][data-subfaction="ravenwing"] {
+html[data-paint="dark-angels"][data-subfaction="ravenwing"],
+.theme-preview-scope[data-paint="dark-angels"][data-subfaction="ravenwing"] {
   --desk-bg: #e7eaed;
   --desk-surface: #f4f6f7;
   --desk-surface-2: #dae0e5;
@@ -1755,7 +2362,8 @@ html[data-paint="dark-angels"][data-subfaction="ravenwing"] {
     radial-gradient(ellipse at 50% 0%, rgba(71, 82, 92, 0.12), transparent 56%),
     radial-gradient(ellipse at 88% 92%, rgba(27, 29, 32, 0.08), transparent 54%);
 }
-html.dark[data-paint="dark-angels"][data-subfaction="ravenwing"] {
+html.dark[data-paint="dark-angels"][data-subfaction="ravenwing"],
+.theme-preview-scope.dark[data-paint="dark-angels"][data-subfaction="ravenwing"] {
   --desk-bg: #0b0c0e;
   --desk-surface: #131518;
   --desk-surface-2: #1c2025;
@@ -1776,7 +2384,8 @@ html.dark[data-paint="dark-angels"][data-subfaction="ravenwing"] {
     radial-gradient(ellipse at 88% 92%, rgba(154, 165, 174, 0.12), transparent 54%);
 }
 
-html[data-paint="dark-angels"][data-subfaction="inner-circle"] {
+html[data-paint="dark-angels"][data-subfaction="inner-circle"],
+.theme-preview-scope[data-paint="dark-angels"][data-subfaction="inner-circle"] {
   --desk-bg: #e8e3d6;
   --desk-surface: #f5f0e4;
   --desk-surface-2: #ded7c5;
@@ -1796,7 +2405,8 @@ html[data-paint="dark-angels"][data-subfaction="inner-circle"] {
     radial-gradient(ellipse at 50% 0%, rgba(184, 145, 72, 0.14), transparent 56%),
     radial-gradient(ellipse at 88% 92%, rgba(22, 56, 41, 0.12), transparent 54%);
 }
-html.dark[data-paint="dark-angels"][data-subfaction="inner-circle"] {
+html.dark[data-paint="dark-angels"][data-subfaction="inner-circle"],
+.theme-preview-scope.dark[data-paint="dark-angels"][data-subfaction="inner-circle"] {
   --desk-bg: #080f0c;
   --desk-surface: #0f1713;
   --desk-surface-2: #18231d;
@@ -1818,7 +2428,8 @@ html.dark[data-paint="dark-angels"][data-subfaction="inner-circle"] {
 }
 
 /* Aeldari Full Faction Skin — Webway Obsidian & Craftworld Wraithbone (WCAG AA verified) */
-html[data-paint="aeldari"] {
+html[data-paint="aeldari"],
+.theme-preview-scope[data-paint="aeldari"] {
   --desk-bg: #f3f0e6;
   --desk-surface: #fcfaf3;
   --desk-surface-2: #e6e1d3;
@@ -1843,7 +2454,8 @@ html[data-paint="aeldari"] {
     radial-gradient(ellipse at 18% 0%, rgba(13, 107, 102, 0.10), transparent 56%),
     radial-gradient(ellipse at 86% 90%, rgba(179, 148, 72, 0.12), transparent 54%);
 }
-html.dark[data-paint="aeldari"] {
+html.dark[data-paint="aeldari"],
+.theme-preview-scope.dark[data-paint="aeldari"] {
   --desk-bg: #0b0e14;
   --desk-surface: #131822;
   --desk-surface-2: #1c2331;
@@ -1870,7 +2482,8 @@ html.dark[data-paint="aeldari"] {
 }
 
 /* Aeldari Craftworld Overrides (Light & Dark — WCAG AA verified) */
-html[data-paint="aeldari"][data-subfaction="ulthwe"] {
+html[data-paint="aeldari"][data-subfaction="ulthwe"],
+.theme-preview-scope[data-paint="aeldari"][data-subfaction="ulthwe"] {
   --desk-ornament: #6e5a28;
   --desk-ornament-bright: #b39448;
   --desk-ornament-soft: rgba(110, 90, 40, 0.38);
@@ -1878,7 +2491,8 @@ html[data-paint="aeldari"][data-subfaction="ulthwe"] {
   --desk-cloth-ink: #f5f1e4;
   --desk-cloth-border: #b39448;
 }
-html.dark[data-paint="aeldari"][data-subfaction="ulthwe"] {
+html.dark[data-paint="aeldari"][data-subfaction="ulthwe"],
+.theme-preview-scope.dark[data-paint="aeldari"][data-subfaction="ulthwe"] {
   --desk-ornament: #d4be7a;
   --desk-ornament-bright: #ede0ae;
   --desk-ornament-soft: rgba(212, 190, 122, 0.38);
@@ -1887,7 +2501,8 @@ html.dark[data-paint="aeldari"][data-subfaction="ulthwe"] {
   --desk-cloth-border: #d4be7a;
 }
 
-html[data-paint="aeldari"][data-subfaction="biel-tan"] {
+html[data-paint="aeldari"][data-subfaction="biel-tan"],
+.theme-preview-scope[data-paint="aeldari"][data-subfaction="biel-tan"] {
   --desk-bg: #f1f4ee;
   --desk-surface: #fafcf8;
   --desk-surface-2: #e1e8dd;
@@ -1907,7 +2522,8 @@ html[data-paint="aeldari"][data-subfaction="biel-tan"] {
     radial-gradient(ellipse at 20% 0%, rgba(20, 104, 64, 0.11), transparent 56%),
     radial-gradient(ellipse at 86% 90%, rgba(173, 146, 64, 0.11), transparent 54%);
 }
-html.dark[data-paint="aeldari"][data-subfaction="biel-tan"] {
+html.dark[data-paint="aeldari"][data-subfaction="biel-tan"],
+.theme-preview-scope.dark[data-paint="aeldari"][data-subfaction="biel-tan"] {
   --desk-bg: #09110d;
   --desk-surface: #101c16;
   --desk-surface-2: #182921;
@@ -1928,7 +2544,8 @@ html.dark[data-paint="aeldari"][data-subfaction="biel-tan"] {
     radial-gradient(ellipse at 88% 92%, rgba(210, 190, 120, 0.11), transparent 54%);
 }
 
-html[data-paint="aeldari"][data-subfaction="saim-hann"] {
+html[data-paint="aeldari"][data-subfaction="saim-hann"],
+.theme-preview-scope[data-paint="aeldari"][data-subfaction="saim-hann"] {
   --desk-bg: #f6f1e9;
   --desk-surface: #fdfbf7;
   --desk-surface-2: #eae1d4;
@@ -1948,7 +2565,8 @@ html[data-paint="aeldari"][data-subfaction="saim-hann"] {
     radial-gradient(ellipse at 20% 0%, rgba(153, 17, 21, 0.11), transparent 56%),
     radial-gradient(ellipse at 86% 90%, rgba(194, 155, 68, 0.12), transparent 54%);
 }
-html.dark[data-paint="aeldari"][data-subfaction="saim-hann"] {
+html.dark[data-paint="aeldari"][data-subfaction="saim-hann"],
+.theme-preview-scope.dark[data-paint="aeldari"][data-subfaction="saim-hann"] {
   --desk-bg: #120c0e;
   --desk-surface: #1c1316;
   --desk-surface-2: #281c20;
@@ -1969,7 +2587,8 @@ html.dark[data-paint="aeldari"][data-subfaction="saim-hann"] {
     radial-gradient(ellipse at 88% 92%, rgba(216, 188, 116, 0.12), transparent 54%);
 }
 
-html[data-paint="aeldari"][data-subfaction="alaitoc"] {
+html[data-paint="aeldari"][data-subfaction="alaitoc"],
+.theme-preview-scope[data-paint="aeldari"][data-subfaction="alaitoc"] {
   --desk-bg: #eef1f6;
   --desk-surface: #f8fafd;
   --desk-surface-2: #dfe6f0;
@@ -1989,7 +2608,8 @@ html[data-paint="aeldari"][data-subfaction="alaitoc"] {
     radial-gradient(ellipse at 20% 0%, rgba(33, 78, 130, 0.12), transparent 56%),
     radial-gradient(ellipse at 86% 90%, rgba(196, 158, 62, 0.11), transparent 54%);
 }
-html.dark[data-paint="aeldari"][data-subfaction="alaitoc"] {
+html.dark[data-paint="aeldari"][data-subfaction="alaitoc"],
+.theme-preview-scope.dark[data-paint="aeldari"][data-subfaction="alaitoc"] {
   --desk-bg: #0a0f1a;
   --desk-surface: #121a2b;
   --desk-surface-2: #1b263d;
@@ -2010,34 +2630,153 @@ html.dark[data-paint="aeldari"][data-subfaction="alaitoc"] {
     radial-gradient(ellipse at 88% 92%, rgba(223, 194, 107, 0.12), transparent 54%);
 }
 
-html[data-paint="drukhari"] {
-  --desk-bg: #eef0f5;
+/* Drukhari Full Faction Skin — Commorragh Midnight Obsidian & Venom Jade (WCAG AA verified) */
+html[data-paint="drukhari"],
+.theme-preview-scope[data-paint="drukhari"] {
+  --desk-bg: #eceef4;
   --desk-surface: #f8f9fc;
-  --desk-surface-2: #e3e5ef;
-  --desk-ink: #161221;
-  --desk-ink-soft: #514866;
-  --desk-border: rgba(109, 40, 168, 0.18);
-  --desk-accent: #6d28a8;
-  --desk-accent-soft: rgba(109, 40, 168, 0.11);
-  --desk-accent-ink: #ffffff;
-  --desk-gradient: radial-gradient(circle at 14% 12%, rgba(109, 40, 168, 0.12), transparent 46%);
+  --desk-surface-2: #e0e2ee;
+  --desk-ink: #161121;
+  --desk-ink-soft: #4f4666;
+  --desk-border: rgba(102, 42, 152, 0.28);
+  --desk-accent: #0d6e57;
+  --desk-accent-soft: rgba(13, 110, 87, 0.12);
+  --desk-accent-ink: #f6fdfb;
+  --desk-ornament: #662a98;
+  --desk-ornament-bright: #9c52d4;
+  --desk-ornament-soft: rgba(102, 42, 152, 0.40);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #3b1c57;
+  --desk-cloth-ink: #f8f5fc;
+  --desk-cloth-border: #10b981;
+  --desk-backdrop: url("../assets/themes/drukhari-commorragh-light.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(236, 238, 244, 0.84) 0%, rgba(236, 238, 244, 0.70) 60%, rgba(224, 226, 238, 0.44) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 14% 12%, rgba(102, 42, 152, 0.12), transparent 52%),
+    radial-gradient(ellipse at 86% 88%, rgba(13, 110, 87, 0.12), transparent 54%);
 }
-html.dark[data-paint="drukhari"] {
-  --desk-bg: #100d18;
-  --desk-surface: #191426;
-  --desk-surface-2: #231c35;
-  --desk-ink: #f2ecfa;
-  --desk-ink-soft: #afa1c4;
-  --desk-border: rgba(192, 132, 252, 0.2);
-  --desk-accent: #c084fc;
-  --desk-accent-soft: rgba(192, 132, 252, 0.16);
-  --desk-accent-ink: #140a21;
-  --desk-gradient: radial-gradient(circle at 14% 12%, rgba(192, 132, 252, 0.2), transparent 46%),
-    radial-gradient(circle at 86% 86%, rgba(16, 185, 129, 0.12), transparent 48%);
+html.dark[data-paint="drukhari"],
+.theme-preview-scope.dark[data-paint="drukhari"] {
+  --desk-bg: #0e0b16;
+  --desk-surface: #171224;
+  --desk-surface-2: #211a33;
+  --desk-ink: #f3ecfa;
+  --desk-ink-soft: #b2a3c7;
+  --desk-border: rgba(186, 132, 245, 0.28);
+  --desk-accent: #34d399;
+  --desk-accent-soft: rgba(52, 211, 153, 0.16);
+  --desk-accent-ink: #061c14;
+  --desk-ornament: #c084fc;
+  --desk-ornament-bright: #d8b4fe;
+  --desk-ornament-soft: rgba(192, 132, 252, 0.40);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #3f1c5e;
+  --desk-cloth-ink: #f7f2fc;
+  --desk-cloth-border: #34d399;
+  --desk-backdrop: url("../assets/themes/drukhari-commorragh-dark.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(14, 11, 22, 0.78) 0%, rgba(14, 11, 22, 0.62) 60%, rgba(10, 8, 17, 0.34) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 14% 12%, rgba(192, 132, 252, 0.20), transparent 50%),
+    radial-gradient(ellipse at 86% 88%, rgba(52, 211, 153, 0.14), transparent 52%);
+}
+html[data-paint="drukhari"][data-subfaction="black-heart"],
+.theme-preview-scope[data-paint="drukhari"][data-subfaction="black-heart"] {
+  --desk-ornament: #662a98;
+  --desk-ornament-bright: #9c52d4;
+  --desk-ornament-soft: rgba(102, 42, 152, 0.40);
+  --desk-cloth: #3b1c57;
+  --desk-cloth-ink: #f8f5fc;
+  --desk-cloth-border: #10b981;
+}
+html.dark[data-paint="drukhari"][data-subfaction="black-heart"],
+.theme-preview-scope.dark[data-paint="drukhari"][data-subfaction="black-heart"] {
+  --desk-ornament: #c084fc;
+  --desk-ornament-bright: #d8b4fe;
+  --desk-ornament-soft: rgba(192, 132, 252, 0.40);
+  --desk-cloth: #3f1c5e;
+  --desk-cloth-ink: #f7f2fc;
+  --desk-cloth-border: #34d399;
+}
+html[data-paint="drukhari"][data-subfaction="poisoned-tongue"],
+.theme-preview-scope[data-paint="drukhari"][data-subfaction="poisoned-tongue"] {
+  --desk-accent: #3730a3;
+  --desk-accent-soft: rgba(55, 48, 163, 0.12);
+  --desk-accent-ink: #f7f8ff;
+  --desk-ornament: #3730a3;
+  --desk-ornament-bright: #6366f1;
+  --desk-ornament-soft: rgba(55, 48, 163, 0.40);
+  --desk-cloth: #292478;
+  --desk-cloth-ink: #f5f6ff;
+  --desk-cloth-border: #818cf8;
+}
+html.dark[data-paint="drukhari"][data-subfaction="poisoned-tongue"],
+.theme-preview-scope.dark[data-paint="drukhari"][data-subfaction="poisoned-tongue"] {
+  --desk-accent: #818cf8;
+  --desk-accent-soft: rgba(129, 140, 248, 0.17);
+  --desk-accent-ink: #0b0e24;
+  --desk-ornament: #8e98f8;
+  --desk-ornament-bright: #bac0fc;
+  --desk-ornament-soft: rgba(142, 152, 248, 0.38);
+  --desk-cloth: #2d2782;
+  --desk-cloth-ink: #f5f6ff;
+  --desk-cloth-border: #8e98f8;
+}
+html[data-paint="drukhari"][data-subfaction="flayed-skull"],
+.theme-preview-scope[data-paint="drukhari"][data-subfaction="flayed-skull"] {
+  --desk-accent: #9f1239;
+  --desk-accent-soft: rgba(159, 18, 57, 0.12);
+  --desk-accent-ink: #fff7f9;
+  --desk-ornament: #961638;
+  --desk-ornament-bright: #e11d48;
+  --desk-ornament-soft: rgba(150, 22, 56, 0.40);
+  --desk-cloth: #6e1029;
+  --desk-cloth-ink: #fff5f7;
+  --desk-cloth-border: #fb7185;
+}
+html.dark[data-paint="drukhari"][data-subfaction="flayed-skull"],
+.theme-preview-scope.dark[data-paint="drukhari"][data-subfaction="flayed-skull"] {
+  --desk-accent: #fb7185;
+  --desk-accent-soft: rgba(251, 113, 133, 0.17);
+  --desk-accent-ink: #21070d;
+  --desk-ornament: #f68295;
+  --desk-ornament-bright: #fda4b4;
+  --desk-ornament-soft: rgba(246, 130, 149, 0.38);
+  --desk-cloth: #73122c;
+  --desk-cloth-ink: #fff5f7;
+  --desk-cloth-border: #f68295;
+}
+html[data-paint="drukhari"][data-subfaction="obsidian-rose"],
+.theme-preview-scope[data-paint="drukhari"][data-subfaction="obsidian-rose"] {
+  --desk-accent: #86198f;
+  --desk-accent-soft: rgba(134, 25, 143, 0.12);
+  --desk-accent-ink: #fdf7fe;
+  --desk-ornament: #821b8a;
+  --desk-ornament-bright: #c026d3;
+  --desk-ornament-soft: rgba(130, 27, 138, 0.40);
+  --desk-cloth: #5c1363;
+  --desk-cloth-ink: #fdf5fe;
+  --desk-cloth-border: #e879f9;
+}
+html.dark[data-paint="drukhari"][data-subfaction="obsidian-rose"],
+.theme-preview-scope.dark[data-paint="drukhari"][data-subfaction="obsidian-rose"] {
+  --desk-accent: #e879f9;
+  --desk-accent-soft: rgba(232, 121, 249, 0.17);
+  --desk-accent-ink: #1c0721;
+  --desk-ornament: #e485f2;
+  --desk-ornament-bright: #f2b4fa;
+  --desk-ornament-soft: rgba(228, 133, 242, 0.38);
+  --desk-cloth: #5e1466;
+  --desk-cloth-ink: #fdf5fe;
+  --desk-cloth-border: #e485f2;
 }
 
 /* Black Templars Full Faction Skin — Eternal Crusade Obsidian Plate & Oath-Parchment (WCAG AA verified) */
-html[data-paint="black-templars"] {
+html[data-paint="black-templars"],
+.theme-preview-scope[data-paint="black-templars"] {
   --desk-bg: #ede8dd;
   --desk-surface: #f7f3ea;
   --desk-surface-2: #e1dacb;
@@ -2062,7 +2801,8 @@ html[data-paint="black-templars"] {
     radial-gradient(ellipse at 50% 0%, rgba(71, 82, 89, 0.10), transparent 56%),
     radial-gradient(ellipse at 88% 92%, rgba(153, 17, 21, 0.08), transparent 52%);
 }
-html.dark[data-paint="black-templars"] {
+html.dark[data-paint="black-templars"],
+.theme-preview-scope.dark[data-paint="black-templars"] {
   --desk-bg: #0b0c0e;
   --desk-surface: #131519;
   --desk-surface-2: #1c1f25;
@@ -2089,7 +2829,8 @@ html.dark[data-paint="black-templars"] {
 }
 
 /* Black Templars Crusade Overrides (Light & Dark — WCAG AA verified) */
-html[data-paint="black-templars"][data-subfaction="eternal"] {
+html[data-paint="black-templars"][data-subfaction="eternal"],
+.theme-preview-scope[data-paint="black-templars"][data-subfaction="eternal"] {
   --desk-ornament: #475259;
   --desk-ornament-bright: #66747d;
   --desk-ornament-soft: rgba(71, 82, 89, 0.42);
@@ -2097,7 +2838,8 @@ html[data-paint="black-templars"][data-subfaction="eternal"] {
   --desk-cloth-ink: #f4efe4;
   --desk-cloth-border: #991115;
 }
-html.dark[data-paint="black-templars"][data-subfaction="eternal"] {
+html.dark[data-paint="black-templars"][data-subfaction="eternal"],
+.theme-preview-scope.dark[data-paint="black-templars"][data-subfaction="eternal"] {
   --desk-ornament: #b5bfc6;
   --desk-ornament-bright: #dce3e8;
   --desk-ornament-soft: rgba(181, 191, 198, 0.38);
@@ -2106,7 +2848,8 @@ html.dark[data-paint="black-templars"][data-subfaction="eternal"] {
   --desk-cloth-border: #c4cdd2;
 }
 
-html[data-paint="black-templars"][data-subfaction="armageddon"] {
+html[data-paint="black-templars"][data-subfaction="armageddon"],
+.theme-preview-scope[data-paint="black-templars"][data-subfaction="armageddon"] {
   --desk-bg: #eee7d5;
   --desk-surface: #f8f3e6;
   --desk-surface-2: #e2d7be;
@@ -2126,7 +2869,8 @@ html[data-paint="black-templars"][data-subfaction="armageddon"] {
     radial-gradient(ellipse at 50% 0%, rgba(143, 109, 30, 0.12), transparent 56%),
     radial-gradient(ellipse at 88% 92%, rgba(143, 50, 24, 0.10), transparent 54%);
 }
-html.dark[data-paint="black-templars"][data-subfaction="armageddon"] {
+html.dark[data-paint="black-templars"][data-subfaction="armageddon"],
+.theme-preview-scope.dark[data-paint="black-templars"][data-subfaction="armageddon"] {
   --desk-bg: #0e0c09;
   --desk-surface: #17140f;
   --desk-surface-2: #221d16;
@@ -2147,7 +2891,8 @@ html.dark[data-paint="black-templars"][data-subfaction="armageddon"] {
     radial-gradient(ellipse at 88% 92%, rgba(110, 39, 20, 0.24), transparent 54%);
 }
 
-html[data-paint="black-templars"][data-subfaction="helsreach"] {
+html[data-paint="black-templars"][data-subfaction="helsreach"],
+.theme-preview-scope[data-paint="black-templars"][data-subfaction="helsreach"] {
   --desk-bg: #e7eaec;
   --desk-surface: #f4f6f7;
   --desk-surface-2: #d8dfe3;
@@ -2167,7 +2912,8 @@ html[data-paint="black-templars"][data-subfaction="helsreach"] {
     radial-gradient(ellipse at 50% 0%, rgba(61, 76, 87, 0.12), transparent 56%),
     radial-gradient(ellipse at 88% 92%, rgba(143, 25, 32, 0.09), transparent 54%);
 }
-html.dark[data-paint="black-templars"][data-subfaction="helsreach"] {
+html.dark[data-paint="black-templars"][data-subfaction="helsreach"],
+.theme-preview-scope.dark[data-paint="black-templars"][data-subfaction="helsreach"] {
   --desk-bg: #090c0f;
   --desk-surface: #10151b;
   --desk-surface-2: #182029;
@@ -2188,7 +2934,8 @@ html.dark[data-paint="black-templars"][data-subfaction="helsreach"] {
     radial-gradient(ellipse at 88% 92%, rgba(34, 48, 59, 0.28), transparent 54%);
 }
 
-html[data-paint="black-templars"][data-subfaction="declates"] {
+html[data-paint="black-templars"][data-subfaction="declates"],
+.theme-preview-scope[data-paint="black-templars"][data-subfaction="declates"] {
   --desk-bg: #efe8e6;
   --desk-surface: #f9f4f2;
   --desk-surface-2: #e3d6d3;
@@ -2208,7 +2955,8 @@ html[data-paint="black-templars"][data-subfaction="declates"] {
     radial-gradient(ellipse at 50% 0%, rgba(166, 18, 26, 0.12), transparent 56%),
     radial-gradient(ellipse at 88% 92%, rgba(94, 35, 38, 0.10), transparent 54%);
 }
-html.dark[data-paint="black-templars"][data-subfaction="declates"] {
+html.dark[data-paint="black-templars"][data-subfaction="declates"],
+.theme-preview-scope.dark[data-paint="black-templars"][data-subfaction="declates"] {
   --desk-bg: #0d090a;
   --desk-surface: #171012;
   --desk-surface-2: #23181b;
@@ -2229,34 +2977,153 @@ html.dark[data-paint="black-templars"][data-subfaction="declates"] {
     radial-gradient(ellipse at 88% 92%, rgba(122, 18, 24, 0.26), transparent 54%);
 }
 
-html[data-paint="world-eaters"] {
-  --desk-bg: #f5efe9;
+/* World Eaters Full Faction Skin — Hammered Brass & Crimson Iron (WCAG AA verified) */
+html[data-paint="world-eaters"],
+.theme-preview-scope[data-paint="world-eaters"] {
+  --desk-bg: #f4eee8;
   --desk-surface: #fdfaf6;
-  --desk-surface-2: #ece1d7;
+  --desk-surface-2: #eae0d5;
   --desk-ink: #221210;
-  --desk-ink-soft: #69443e;
-  --desk-border: rgba(168, 28, 28, 0.2);
-  --desk-accent: #a81c1c;
-  --desk-accent-soft: rgba(168, 28, 28, 0.12);
-  --desk-accent-ink: #ffffff;
-  --desk-gradient: radial-gradient(circle at 14% 10%, rgba(168, 28, 28, 0.12), transparent 46%),
-    radial-gradient(circle at 86% 86%, rgba(180, 120, 40, 0.12), transparent 48%);
+  --desk-ink-soft: #64413b;
+  --desk-border: rgba(138, 86, 28, 0.34);
+  --desk-accent: #a61c1c;
+  --desk-accent-soft: rgba(166, 28, 28, 0.13);
+  --desk-accent-ink: #fffaf8;
+  --desk-ornament: #82531c;
+  --desk-ornament-bright: #c48836;
+  --desk-ornament-soft: rgba(130, 83, 28, 0.42);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #821515;
+  --desk-cloth-ink: #fff9f6;
+  --desk-cloth-border: #c48836;
+  --desk-backdrop: url("../assets/themes/world-eaters-pit-light.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(244, 238, 232, 0.84) 0%, rgba(244, 238, 232, 0.70) 60%, rgba(234, 224, 213, 0.44) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 14% 10%, rgba(166, 28, 28, 0.12), transparent 52%),
+    radial-gradient(ellipse at 86% 88%, rgba(196, 136, 54, 0.14), transparent 54%);
 }
-html.dark[data-paint="world-eaters"] {
-  --desk-bg: #160e0d;
-  --desk-surface: #221614;
-  --desk-surface-2: #2d1e1b;
+html.dark[data-paint="world-eaters"],
+.theme-preview-scope.dark[data-paint="world-eaters"] {
+  --desk-bg: #150d0c;
+  --desk-surface: #201412;
+  --desk-surface-2: #2c1c19;
   --desk-ink: #faeae6;
-  --desk-ink-soft: #c49b94;
-  --desk-border: rgba(242, 92, 84, 0.22);
-  --desk-accent: #f25c54;
-  --desk-accent-soft: rgba(242, 92, 84, 0.16);
+  --desk-ink-soft: #c79e97;
+  --desk-border: rgba(217, 159, 78, 0.30);
+  --desk-accent: #f26259;
+  --desk-accent-soft: rgba(242, 98, 89, 0.17);
   --desk-accent-ink: #1c0706;
-  --desk-gradient: radial-gradient(circle at 14% 10%, rgba(242, 92, 84, 0.2), transparent 48%);
+  --desk-ornament: #d99f4e;
+  --desk-ornament-bright: #f0be74;
+  --desk-ornament-soft: rgba(217, 159, 78, 0.40);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #821616;
+  --desk-cloth-ink: #fff8f6;
+  --desk-cloth-border: #d99f4e;
+  --desk-backdrop: url("../assets/themes/world-eaters-pit-dark.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(21, 13, 12, 0.78) 0%, rgba(21, 13, 12, 0.62) 60%, rgba(16, 9, 8, 0.34) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 16% 10%, rgba(242, 98, 89, 0.18), transparent 50%),
+    radial-gradient(ellipse at 86% 90%, rgba(217, 159, 78, 0.16), transparent 52%);
+}
+html[data-paint="world-eaters"][data-subfaction="berzerkers"],
+.theme-preview-scope[data-paint="world-eaters"][data-subfaction="berzerkers"] {
+  --desk-ornament: #82531c;
+  --desk-ornament-bright: #c48836;
+  --desk-ornament-soft: rgba(130, 83, 28, 0.42);
+  --desk-cloth: #821515;
+  --desk-cloth-ink: #fff9f6;
+  --desk-cloth-border: #c48836;
+}
+html.dark[data-paint="world-eaters"][data-subfaction="berzerkers"],
+.theme-preview-scope.dark[data-paint="world-eaters"][data-subfaction="berzerkers"] {
+  --desk-ornament: #d99f4e;
+  --desk-ornament-bright: #f0be74;
+  --desk-ornament-soft: rgba(217, 159, 78, 0.40);
+  --desk-cloth: #821616;
+  --desk-cloth-ink: #fff8f6;
+  --desk-cloth-border: #d99f4e;
+}
+html[data-paint="world-eaters"][data-subfaction="skulltakers"],
+.theme-preview-scope[data-paint="world-eaters"][data-subfaction="skulltakers"] {
+  --desk-accent: #8c480f;
+  --desk-accent-soft: rgba(140, 72, 15, 0.13);
+  --desk-accent-ink: #fffaf5;
+  --desk-ornament: #78481b;
+  --desk-ornament-bright: #b87430;
+  --desk-ornament-soft: rgba(120, 72, 27, 0.42);
+  --desk-cloth: #5c2a12;
+  --desk-cloth-ink: #fff7f0;
+  --desk-cloth-border: #b87430;
+}
+html.dark[data-paint="world-eaters"][data-subfaction="skulltakers"],
+.theme-preview-scope.dark[data-paint="world-eaters"][data-subfaction="skulltakers"] {
+  --desk-accent: #e59c54;
+  --desk-accent-soft: rgba(229, 156, 84, 0.17);
+  --desk-accent-ink: #1a0d04;
+  --desk-ornament: #dba063;
+  --desk-ornament-bright: #f0be88;
+  --desk-ornament-soft: rgba(219, 160, 99, 0.40);
+  --desk-cloth: #612c12;
+  --desk-cloth-ink: #fff7f0;
+  --desk-cloth-border: #dba063;
+}
+html[data-paint="world-eaters"][data-subfaction="gladiator-cadre"],
+.theme-preview-scope[data-paint="world-eaters"][data-subfaction="gladiator-cadre"] {
+  --desk-accent: #1d4ed8;
+  --desk-accent-soft: rgba(29, 78, 216, 0.12);
+  --desk-accent-ink: #f7faff;
+  --desk-ornament: #1e4ca8;
+  --desk-ornament-bright: #3b82f6;
+  --desk-ornament-soft: rgba(30, 76, 168, 0.40);
+  --desk-cloth: #1a3a78;
+  --desk-cloth-ink: #f5f8ff;
+  --desk-cloth-border: #c48836;
+}
+html.dark[data-paint="world-eaters"][data-subfaction="gladiator-cadre"],
+.theme-preview-scope.dark[data-paint="world-eaters"][data-subfaction="gladiator-cadre"] {
+  --desk-accent: #6aa8f8;
+  --desk-accent-soft: rgba(106, 168, 248, 0.17);
+  --desk-accent-ink: #081326;
+  --desk-ornament: #7cb3f8;
+  --desk-ornament-bright: #aecffc;
+  --desk-ornament-soft: rgba(124, 179, 248, 0.38);
+  --desk-cloth: #1d4085;
+  --desk-cloth-ink: #f5f8ff;
+  --desk-cloth-border: #d99f4e;
+}
+html[data-paint="world-eaters"][data-subfaction="red-butchers"],
+.theme-preview-scope[data-paint="world-eaters"][data-subfaction="red-butchers"] {
+  --desk-accent: #8f1414;
+  --desk-accent-soft: rgba(143, 20, 20, 0.13);
+  --desk-accent-ink: #fff7f7;
+  --desk-ornament: #7a2618;
+  --desk-ornament-bright: #b83b28;
+  --desk-ornament-soft: rgba(122, 38, 24, 0.42);
+  --desk-cloth: #5c0f0f;
+  --desk-cloth-ink: #fff6f6;
+  --desk-cloth-border: #c48836;
+}
+html.dark[data-paint="world-eaters"][data-subfaction="red-butchers"],
+.theme-preview-scope.dark[data-paint="world-eaters"][data-subfaction="red-butchers"] {
+  --desk-accent: #f47462;
+  --desk-accent-soft: rgba(244, 116, 98, 0.17);
+  --desk-accent-ink: #1e0705;
+  --desk-ornament: #e88e6e;
+  --desk-ornament-bright: #f7b398;
+  --desk-ornament-soft: rgba(232, 142, 110, 0.40);
+  --desk-cloth: #691111;
+  --desk-cloth-ink: #fff6f6;
+  --desk-cloth-border: #e88e6e;
 }
 
 /* Adeptus Mechanicus Full Faction Skin — Mars Forge-Cathedral & Cogitator Ochre (WCAG AA verified) */
-html[data-paint="mechanicus"] {
+html[data-paint="mechanicus"],
+.theme-preview-scope[data-paint="mechanicus"] {
   --desk-bg: #f2e9dc;
   --desk-surface: #faf4ea;
   --desk-surface-2: #e5d7c3;
@@ -2281,7 +3148,8 @@ html[data-paint="mechanicus"] {
     radial-gradient(ellipse at 20% 0%, rgba(153, 17, 21, 0.10), transparent 56%),
     radial-gradient(ellipse at 86% 90%, rgba(158, 115, 59, 0.12), transparent 54%);
 }
-html.dark[data-paint="mechanicus"] {
+html.dark[data-paint="mechanicus"],
+.theme-preview-scope.dark[data-paint="mechanicus"] {
   --desk-bg: #120d0a;
   --desk-surface: #1c1410;
   --desk-surface-2: #281d17;
@@ -2308,7 +3176,8 @@ html.dark[data-paint="mechanicus"] {
 }
 
 /* Adeptus Mechanicus Forge World Overrides (Light & Dark — WCAG AA verified) */
-html[data-paint="mechanicus"][data-subfaction="mars"] {
+html[data-paint="mechanicus"][data-subfaction="mars"],
+.theme-preview-scope[data-paint="mechanicus"][data-subfaction="mars"] {
   --desk-ornament: #6e4e26;
   --desk-ornament-bright: #9e733b;
   --desk-ornament-soft: rgba(110, 78, 38, 0.42);
@@ -2316,7 +3185,8 @@ html[data-paint="mechanicus"][data-subfaction="mars"] {
   --desk-cloth-ink: #fcf4ed;
   --desk-cloth-border: #c49a5c;
 }
-html.dark[data-paint="mechanicus"][data-subfaction="mars"] {
+html.dark[data-paint="mechanicus"][data-subfaction="mars"],
+.theme-preview-scope.dark[data-paint="mechanicus"][data-subfaction="mars"] {
   --desk-ornament: #c9a46c;
   --desk-ornament-bright: #e3c48f;
   --desk-ornament-soft: rgba(201, 164, 108, 0.40);
@@ -2325,7 +3195,8 @@ html.dark[data-paint="mechanicus"][data-subfaction="mars"] {
   --desk-cloth-border: #d4ae72;
 }
 
-html[data-paint="mechanicus"][data-subfaction="ryza"] {
+html[data-paint="mechanicus"][data-subfaction="ryza"],
+.theme-preview-scope[data-paint="mechanicus"][data-subfaction="ryza"] {
   --desk-bg: #f4ece2;
   --desk-surface: #fbf6ef;
   --desk-surface-2: #e8d9c7;
@@ -2345,7 +3216,8 @@ html[data-paint="mechanicus"][data-subfaction="ryza"] {
     radial-gradient(ellipse at 20% 0%, rgba(181, 66, 9, 0.12), transparent 56%),
     radial-gradient(ellipse at 86% 90%, rgba(163, 112, 48, 0.12), transparent 54%);
 }
-html.dark[data-paint="mechanicus"][data-subfaction="ryza"] {
+html.dark[data-paint="mechanicus"][data-subfaction="ryza"],
+.theme-preview-scope.dark[data-paint="mechanicus"][data-subfaction="ryza"] {
   --desk-bg: #140e0a;
   --desk-surface: #1e150f;
   --desk-surface-2: #2b1f16;
@@ -2366,7 +3238,8 @@ html.dark[data-paint="mechanicus"][data-subfaction="ryza"] {
     radial-gradient(ellipse at 86% 92%, rgba(209, 163, 98, 0.13), transparent 54%);
 }
 
-html[data-paint="mechanicus"][data-subfaction="stygies-viii"] {
+html[data-paint="mechanicus"][data-subfaction="stygies-viii"],
+.theme-preview-scope[data-paint="mechanicus"][data-subfaction="stygies-viii"] {
   --desk-bg: #e9ebec;
   --desk-surface: #f4f6f7;
   --desk-surface-2: #dadfe2;
@@ -2386,7 +3259,8 @@ html[data-paint="mechanicus"][data-subfaction="stygies-viii"] {
     radial-gradient(ellipse at 20% 0%, rgba(42, 105, 97, 0.11), transparent 56%),
     radial-gradient(ellipse at 86% 90%, rgba(153, 17, 21, 0.09), transparent 54%);
 }
-html.dark[data-paint="mechanicus"][data-subfaction="stygies-viii"] {
+html.dark[data-paint="mechanicus"][data-subfaction="stygies-viii"],
+.theme-preview-scope.dark[data-paint="mechanicus"][data-subfaction="stygies-viii"] {
   --desk-bg: #0b0c0e;
   --desk-surface: #141619;
   --desk-surface-2: #1e2227;
@@ -2407,7 +3281,8 @@ html.dark[data-paint="mechanicus"][data-subfaction="stygies-viii"] {
     radial-gradient(ellipse at 86% 92%, rgba(227, 84, 84, 0.14), transparent 54%);
 }
 
-html[data-paint="mechanicus"][data-subfaction="metalica"] {
+html[data-paint="mechanicus"][data-subfaction="metalica"],
+.theme-preview-scope[data-paint="mechanicus"][data-subfaction="metalica"] {
   --desk-bg: #f1efe9;
   --desk-surface: #faf9f5;
   --desk-surface-2: #e3dfd6;
@@ -2427,7 +3302,8 @@ html[data-paint="mechanicus"][data-subfaction="metalica"] {
     radial-gradient(ellipse at 20% 0%, rgba(153, 17, 21, 0.09), transparent 56%),
     radial-gradient(ellipse at 86% 90%, rgba(138, 127, 112, 0.10), transparent 54%);
 }
-html.dark[data-paint="mechanicus"][data-subfaction="metalica"] {
+html.dark[data-paint="mechanicus"][data-subfaction="metalica"],
+.theme-preview-scope.dark[data-paint="mechanicus"][data-subfaction="metalica"] {
   --desk-bg: #141312;
   --desk-surface: #1e1c1a;
   --desk-surface-2: #2a2724;
@@ -2448,33 +3324,153 @@ html.dark[data-paint="mechanicus"][data-subfaction="metalica"] {
     radial-gradient(ellipse at 86% 92%, rgba(201, 191, 178, 0.11), transparent 54%);
 }
 
-html[data-paint="dark-mechanicum"] {
-  --desk-bg: #f1edf3;
-  --desk-surface: #faf8fb;
-  --desk-surface-2: #e5dde9;
-  --desk-ink: #1b1220;
-  --desk-ink-soft: #5c4763;
-  --desk-border: rgba(140, 36, 99, 0.2);
-  --desk-accent: #8c2463;
-  --desk-accent-soft: rgba(140, 36, 99, 0.12);
-  --desk-accent-ink: #ffffff;
-  --desk-gradient: radial-gradient(circle at 14% 10%, rgba(140, 36, 99, 0.13), transparent 46%);
+/* Dark Mechanicum Full Faction Skin — Scrapcode Rust & Warp Copper (WCAG AA verified) */
+html[data-paint="dark-mechanicum"],
+.theme-preview-scope[data-paint="dark-mechanicum"] {
+  --desk-bg: #f0ecf0;
+  --desk-surface: #faf8fa;
+  --desk-surface-2: #e4dce4;
+  --desk-ink: #1b131d;
+  --desk-ink-soft: #59465c;
+  --desk-border: rgba(145, 76, 28, 0.30);
+  --desk-accent: #914c1c;
+  --desk-accent-soft: rgba(145, 76, 28, 0.13);
+  --desk-accent-ink: #fffaf5;
+  --desk-ornament: #85461b;
+  --desk-ornament-bright: #c46e2f;
+  --desk-ornament-soft: rgba(133, 70, 27, 0.42);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #4c223e;
+  --desk-cloth-ink: #fbf6fa;
+  --desk-cloth-border: #c46e2f;
+  --desk-backdrop: url("../assets/themes/dark-mechanicum-forge-light.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(240, 236, 240, 0.84) 0%, rgba(240, 236, 240, 0.70) 60%, rgba(228, 220, 228, 0.44) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 14% 12%, rgba(145, 76, 28, 0.12), transparent 52%),
+    radial-gradient(ellipse at 86% 88%, rgba(120, 42, 92, 0.12), transparent 54%);
 }
-html.dark[data-paint="dark-mechanicum"] {
-  --desk-bg: #120c14;
-  --desk-surface: #1c1320;
-  --desk-surface-2: #271b2d;
+html.dark[data-paint="dark-mechanicum"],
+.theme-preview-scope.dark[data-paint="dark-mechanicum"] {
+  --desk-bg: #110c12;
+  --desk-surface: #1b131d;
+  --desk-surface-2: #261b29;
   --desk-ink: #f5ebf7;
-  --desk-ink-soft: #b89ec0;
-  --desk-border: rgba(232, 121, 185, 0.22);
-  --desk-accent: #e879b9;
-  --desk-accent-soft: rgba(232, 121, 185, 0.16);
-  --desk-accent-ink: #1a0714;
-  --desk-gradient: radial-gradient(circle at 14% 10%, rgba(232, 121, 185, 0.18), transparent 48%);
+  --desk-ink-soft: #baa0bf;
+  --desk-border: rgba(224, 140, 74, 0.28);
+  --desk-accent: #eb934c;
+  --desk-accent-soft: rgba(235, 147, 76, 0.17);
+  --desk-accent-ink: #1a0c04;
+  --desk-ornament: #e09152;
+  --desk-ornament-bright: #f4b782;
+  --desk-ornament-soft: rgba(224, 145, 82, 0.40);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #522042;
+  --desk-cloth-ink: #fbf4fa;
+  --desk-cloth-border: #e09152;
+  --desk-backdrop: url("../assets/themes/dark-mechanicum-forge-dark.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(17, 12, 18, 0.78) 0%, rgba(17, 12, 18, 0.62) 60%, rgba(12, 8, 13, 0.34) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 14% 10%, rgba(235, 147, 76, 0.18), transparent 50%),
+    radial-gradient(ellipse at 86% 88%, rgba(192, 68, 152, 0.16), transparent 52%);
+}
+html[data-paint="dark-mechanicum"][data-subfaction="xana-ii"],
+.theme-preview-scope[data-paint="dark-mechanicum"][data-subfaction="xana-ii"] {
+  --desk-ornament: #85461b;
+  --desk-ornament-bright: #c46e2f;
+  --desk-ornament-soft: rgba(133, 70, 27, 0.42);
+  --desk-cloth: #4c223e;
+  --desk-cloth-ink: #fbf6fa;
+  --desk-cloth-border: #c46e2f;
+}
+html.dark[data-paint="dark-mechanicum"][data-subfaction="xana-ii"],
+.theme-preview-scope.dark[data-paint="dark-mechanicum"][data-subfaction="xana-ii"] {
+  --desk-ornament: #e09152;
+  --desk-ornament-bright: #f4b782;
+  --desk-ornament-soft: rgba(224, 145, 82, 0.40);
+  --desk-cloth: #522042;
+  --desk-cloth-ink: #fbf4fa;
+  --desk-cloth-border: #e09152;
+}
+html[data-paint="dark-mechanicum"][data-subfaction="sarum"],
+.theme-preview-scope[data-paint="dark-mechanicum"][data-subfaction="sarum"] {
+  --desk-accent: #9c1c1c;
+  --desk-accent-soft: rgba(156, 28, 28, 0.13);
+  --desk-accent-ink: #fff8f8;
+  --desk-ornament: #8c2222;
+  --desk-ornament-bright: #cc3a3a;
+  --desk-ornament-soft: rgba(140, 34, 34, 0.40);
+  --desk-cloth: #661616;
+  --desk-cloth-ink: #fff6f6;
+  --desk-cloth-border: #c46e2f;
+}
+html.dark[data-paint="dark-mechanicum"][data-subfaction="sarum"],
+.theme-preview-scope.dark[data-paint="dark-mechanicum"][data-subfaction="sarum"] {
+  --desk-accent: #f26c68;
+  --desk-accent-soft: rgba(242, 108, 104, 0.17);
+  --desk-accent-ink: #1c0606;
+  --desk-ornament: #eb7e7a;
+  --desk-ornament-bright: #f8a9a6;
+  --desk-ornament-soft: rgba(235, 126, 122, 0.40);
+  --desk-cloth: #6e1818;
+  --desk-cloth-ink: #fff6f6;
+  --desk-cloth-border: #eb7e7a;
+}
+html[data-paint="dark-mechanicum"][data-subfaction="cyclothrathe"],
+.theme-preview-scope[data-paint="dark-mechanicum"][data-subfaction="cyclothrathe"] {
+  --desk-accent: #82227a;
+  --desk-accent-soft: rgba(130, 34, 122, 0.13);
+  --desk-accent-ink: #fdf7fc;
+  --desk-ornament: #7a2273;
+  --desk-ornament-bright: #b83db0;
+  --desk-ornament-soft: rgba(122, 34, 115, 0.40);
+  --desk-cloth: #541850;
+  --desk-cloth-ink: #fdf5fc;
+  --desk-cloth-border: #d975d2;
+}
+html.dark[data-paint="dark-mechanicum"][data-subfaction="cyclothrathe"],
+.theme-preview-scope.dark[data-paint="dark-mechanicum"][data-subfaction="cyclothrathe"] {
+  --desk-accent: #e47ede;
+  --desk-accent-soft: rgba(228, 126, 222, 0.17);
+  --desk-accent-ink: #1c071b;
+  --desk-ornament: #df86da;
+  --desk-ornament-bright: #f2b5ee;
+  --desk-ornament-soft: rgba(223, 134, 218, 0.40);
+  --desk-cloth: #5c1a57;
+  --desk-cloth-ink: #fdf5fc;
+  --desk-cloth-border: #df86da;
+}
+html[data-paint="dark-mechanicum"][data-subfaction="infernus"],
+.theme-preview-scope[data-paint="dark-mechanicum"][data-subfaction="infernus"] {
+  --desk-accent: #0f6b50;
+  --desk-accent-soft: rgba(15, 107, 80, 0.13);
+  --desk-accent-ink: #f5fcf9;
+  --desk-ornament: #14664e;
+  --desk-ornament-bright: #28a682;
+  --desk-ornament-soft: rgba(20, 102, 78, 0.40);
+  --desk-cloth: #124c3b;
+  --desk-cloth-ink: #f5fcf9;
+  --desk-cloth-border: #34d399;
+}
+html.dark[data-paint="dark-mechanicum"][data-subfaction="infernus"],
+.theme-preview-scope.dark[data-paint="dark-mechanicum"][data-subfaction="infernus"] {
+  --desk-accent: #3ed9a6;
+  --desk-accent-soft: rgba(62, 217, 166, 0.17);
+  --desk-accent-ink: #061b14;
+  --desk-ornament: #55d9ad;
+  --desk-ornament-bright: #8eeaca;
+  --desk-ornament-soft: rgba(85, 217, 173, 0.40);
+  --desk-cloth: #145240;
+  --desk-cloth-ink: #f5fcf9;
+  --desk-cloth-border: #55d9ad;
 }
 
 /* Blood Angels Full Faction Skin — Arx Angelicum Sanguine Velvet & Baalite Marble (WCAG AA verified) */
-html[data-paint="blood-angels"] {
+html[data-paint="blood-angels"],
+.theme-preview-scope[data-paint="blood-angels"] {
   --desk-bg: #f7f1ec;
   --desk-surface: #fffcf9;
   --desk-surface-2: #ede2d9;
@@ -2499,7 +3495,8 @@ html[data-paint="blood-angels"] {
     radial-gradient(ellipse at 50% 0%, rgba(153, 17, 21, 0.10), transparent 56%),
     radial-gradient(ellipse at 86% 90%, rgba(206, 174, 101, 0.14), transparent 54%);
 }
-html.dark[data-paint="blood-angels"] {
+html.dark[data-paint="blood-angels"],
+.theme-preview-scope.dark[data-paint="blood-angels"] {
   --desk-bg: #130a0c;
   --desk-surface: #1d1013;
   --desk-surface-2: #2a171b;
@@ -2526,7 +3523,8 @@ html.dark[data-paint="blood-angels"] {
 }
 
 /* Blood Angels Host of Baal Overrides (Light & Dark — WCAG AA verified) */
-html[data-paint="blood-angels"][data-subfaction="baal-host"] {
+html[data-paint="blood-angels"][data-subfaction="baal-host"],
+.theme-preview-scope[data-paint="blood-angels"][data-subfaction="baal-host"] {
   --desk-ornament: #825e18;
   --desk-ornament-bright: #ceae65;
   --desk-ornament-soft: rgba(130, 94, 24, 0.42);
@@ -2534,7 +3532,8 @@ html[data-paint="blood-angels"][data-subfaction="baal-host"] {
   --desk-cloth-ink: #fffaf6;
   --desk-cloth-border: #ceae65;
 }
-html.dark[data-paint="blood-angels"][data-subfaction="baal-host"] {
+html.dark[data-paint="blood-angels"][data-subfaction="baal-host"],
+.theme-preview-scope.dark[data-paint="blood-angels"][data-subfaction="baal-host"] {
   --desk-ornament: #ceae65;
   --desk-ornament-bright: #ecd08b;
   --desk-ornament-soft: rgba(206, 174, 101, 0.40);
@@ -2543,7 +3542,8 @@ html.dark[data-paint="blood-angels"][data-subfaction="baal-host"] {
   --desk-cloth-border: #ceae65;
 }
 
-html[data-paint="blood-angels"][data-subfaction="sanguinary-guard"] {
+html[data-paint="blood-angels"][data-subfaction="sanguinary-guard"],
+.theme-preview-scope[data-paint="blood-angels"][data-subfaction="sanguinary-guard"] {
   --desk-bg: #f8f3e6;
   --desk-surface: #fffdf7;
   --desk-surface-2: #eee5ce;
@@ -2563,7 +3563,8 @@ html[data-paint="blood-angels"][data-subfaction="sanguinary-guard"] {
     radial-gradient(ellipse at 50% 0%, rgba(206, 174, 101, 0.16), transparent 56%),
     radial-gradient(ellipse at 86% 90%, rgba(153, 17, 21, 0.08), transparent 54%);
 }
-html.dark[data-paint="blood-angels"][data-subfaction="sanguinary-guard"] {
+html.dark[data-paint="blood-angels"][data-subfaction="sanguinary-guard"],
+.theme-preview-scope.dark[data-paint="blood-angels"][data-subfaction="sanguinary-guard"] {
   --desk-bg: #141009;
   --desk-surface: #1f190e;
   --desk-surface-2: #2c2314;
@@ -2584,7 +3585,8 @@ html.dark[data-paint="blood-angels"][data-subfaction="sanguinary-guard"] {
     radial-gradient(ellipse at 86% 92%, rgba(153, 17, 21, 0.20), transparent 54%);
 }
 
-html[data-paint="blood-angels"][data-subfaction="death-company"] {
+html[data-paint="blood-angels"][data-subfaction="death-company"],
+.theme-preview-scope[data-paint="blood-angels"][data-subfaction="death-company"] {
   --desk-bg: #f3f1f0;
   --desk-surface: #fcfbfa;
   --desk-surface-2: #e6e2e0;
@@ -2604,7 +3606,8 @@ html[data-paint="blood-angels"][data-subfaction="death-company"] {
     radial-gradient(ellipse at 50% 0%, rgba(156, 18, 24, 0.10), transparent 56%),
     radial-gradient(ellipse at 86% 90%, rgba(35, 31, 32, 0.08), transparent 54%);
 }
-html.dark[data-paint="blood-angels"][data-subfaction="death-company"] {
+html.dark[data-paint="blood-angels"][data-subfaction="death-company"],
+.theme-preview-scope.dark[data-paint="blood-angels"][data-subfaction="death-company"] {
   --desk-bg: #0d0c0d;
   --desk-surface: #171516;
   --desk-surface-2: #231f20;
@@ -2625,7 +3628,8 @@ html.dark[data-paint="blood-angels"][data-subfaction="death-company"] {
     radial-gradient(ellipse at 86% 92%, rgba(143, 17, 22, 0.24), transparent 54%);
 }
 
-html[data-paint="blood-angels"][data-subfaction="flesh-tearers"] {
+html[data-paint="blood-angels"][data-subfaction="flesh-tearers"],
+.theme-preview-scope[data-paint="blood-angels"][data-subfaction="flesh-tearers"] {
   --desk-bg: #f2eeec;
   --desk-surface: #fbf9f8;
   --desk-surface-2: #e4ddd9;
@@ -2645,7 +3649,8 @@ html[data-paint="blood-angels"][data-subfaction="flesh-tearers"] {
     radial-gradient(ellipse at 50% 0%, rgba(122, 11, 14, 0.11), transparent 56%),
     radial-gradient(ellipse at 86% 90%, rgba(163, 108, 72, 0.11), transparent 54%);
 }
-html.dark[data-paint="blood-angels"][data-subfaction="flesh-tearers"] {
+html.dark[data-paint="blood-angels"][data-subfaction="flesh-tearers"],
+.theme-preview-scope.dark[data-paint="blood-angels"][data-subfaction="flesh-tearers"] {
   --desk-bg: #110b0b;
   --desk-surface: #1b1212;
   --desk-surface-2: #281a1a;
@@ -2666,19 +3671,166 @@ html.dark[data-paint="blood-angels"][data-subfaction="flesh-tearers"] {
     radial-gradient(ellipse at 86% 92%, rgba(120, 9, 12, 0.26), transparent 54%);
 }
 
+/* Thousand Sons Full Faction Skin — Prospero Lapis Lazuli & Arcane Brass (WCAG AA verified) */
+html[data-paint="thousand-sons"],
+.theme-preview-scope[data-paint="thousand-sons"] {
+  --desk-bg: #eaeff5;
+  --desk-surface: #f7fafd;
+  --desk-surface-2: #dde5f0;
+  --desk-ink: #101829;
+  --desk-ink-soft: #435370;
+  --desk-border: rgba(130, 94, 24, 0.32);
+  --desk-accent: #0c5d8a;
+  --desk-accent-soft: rgba(12, 93, 138, 0.13);
+  --desk-accent-ink: #f6fbff;
+  --desk-ornament: #7d5918;
+  --desk-ornament-bright: #c99b3e;
+  --desk-ornament-soft: rgba(125, 89, 24, 0.42);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #143f6b;
+  --desk-cloth-ink: #f6faff;
+  --desk-cloth-border: #c99b3e;
+  --desk-backdrop: url("../assets/themes/thousand-sons-prospero-light.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(234, 239, 245, 0.84) 0%, rgba(234, 239, 245, 0.70) 60%, rgba(221, 229, 240, 0.44) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 14% 12%, rgba(12, 93, 138, 0.12), transparent 52%),
+    radial-gradient(ellipse at 86% 88%, rgba(201, 155, 62, 0.14), transparent 54%);
+}
+html.dark[data-paint="thousand-sons"],
+.theme-preview-scope.dark[data-paint="thousand-sons"] {
+  --desk-bg: #0a101b;
+  --desk-surface: #111a2b;
+  --desk-surface-2: #19263d;
+  --desk-ink: #edf4fc;
+  --desk-ink-soft: #9bb1cc;
+  --desk-border: rgba(214, 173, 86, 0.30);
+  --desk-accent: #38bdf8;
+  --desk-accent-soft: rgba(56, 189, 248, 0.17);
+  --desk-accent-ink: #061724;
+  --desk-ornament: #d6ad56;
+  --desk-ornament-bright: #f0cf82;
+  --desk-ornament-soft: rgba(214, 173, 86, 0.40);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #144370;
+  --desk-cloth-ink: #f5faff;
+  --desk-cloth-border: #d6ad56;
+  --desk-backdrop: url("../assets/themes/thousand-sons-prospero-dark.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(10, 16, 27, 0.78) 0%, rgba(10, 16, 27, 0.62) 60%, rgba(7, 12, 21, 0.34) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 14% 10%, rgba(56, 189, 248, 0.18), transparent 50%),
+    radial-gradient(ellipse at 86% 88%, rgba(214, 173, 86, 0.16), transparent 52%);
+}
+html[data-paint="thousand-sons"][data-subfaction="time"],
+.theme-preview-scope[data-paint="thousand-sons"][data-subfaction="time"] {
+  --desk-ornament: #7d5918;
+  --desk-ornament-bright: #c99b3e;
+  --desk-ornament-soft: rgba(125, 89, 24, 0.42);
+  --desk-cloth: #143f6b;
+  --desk-cloth-ink: #f6faff;
+  --desk-cloth-border: #c99b3e;
+}
+html.dark[data-paint="thousand-sons"][data-subfaction="time"],
+.theme-preview-scope.dark[data-paint="thousand-sons"][data-subfaction="time"] {
+  --desk-ornament: #d6ad56;
+  --desk-ornament-bright: #f0cf82;
+  --desk-ornament-soft: rgba(214, 173, 86, 0.40);
+  --desk-cloth: #144370;
+  --desk-cloth-ink: #f5faff;
+  --desk-cloth-border: #d6ad56;
+}
+html[data-paint="thousand-sons"][data-subfaction="magic"],
+.theme-preview-scope[data-paint="thousand-sons"][data-subfaction="magic"] {
+  --desk-accent: #5b21b6;
+  --desk-accent-soft: rgba(91, 33, 182, 0.13);
+  --desk-accent-ink: #faf8ff;
+  --desk-ornament: #5b21b6;
+  --desk-ornament-bright: #8b5cf6;
+  --desk-ornament-soft: rgba(91, 33, 182, 0.40);
+  --desk-cloth: #421985;
+  --desk-cloth-ink: #faf7ff;
+  --desk-cloth-border: #c99b3e;
+}
+html.dark[data-paint="thousand-sons"][data-subfaction="magic"],
+.theme-preview-scope.dark[data-paint="thousand-sons"][data-subfaction="magic"] {
+  --desk-accent: #a78bfa;
+  --desk-accent-soft: rgba(167, 139, 250, 0.18);
+  --desk-accent-ink: #120826;
+  --desk-ornament: #b398fa;
+  --desk-ornament-bright: #d4c4fc;
+  --desk-ornament-soft: rgba(179, 152, 250, 0.40);
+  --desk-cloth: #461b8c;
+  --desk-cloth-ink: #faf7ff;
+  --desk-cloth-border: #d6ad56;
+}
+html[data-paint="thousand-sons"][data-subfaction="knowledge"],
+.theme-preview-scope[data-paint="thousand-sons"][data-subfaction="knowledge"] {
+  --desk-accent: #0f6b63;
+  --desk-accent-soft: rgba(15, 107, 99, 0.13);
+  --desk-accent-ink: #f5fcfb;
+  --desk-ornament: #0f665e;
+  --desk-ornament-bright: #14b8a6;
+  --desk-ornament-soft: rgba(15, 102, 94, 0.40);
+  --desk-cloth: #0d4f49;
+  --desk-cloth-ink: #f5fcfb;
+  --desk-cloth-border: #c99b3e;
+}
+html.dark[data-paint="thousand-sons"][data-subfaction="knowledge"],
+.theme-preview-scope.dark[data-paint="thousand-sons"][data-subfaction="knowledge"] {
+  --desk-accent: #2dd4bf;
+  --desk-accent-soft: rgba(45, 212, 191, 0.17);
+  --desk-accent-ink: #061c1a;
+  --desk-ornament: #4dd8c6;
+  --desk-ornament-bright: #8ceae0;
+  --desk-ornament-soft: rgba(77, 216, 198, 0.40);
+  --desk-cloth: #0f5750;
+  --desk-cloth-ink: #f5fcfb;
+  --desk-cloth-border: #d6ad56;
+}
+html[data-paint="thousand-sons"][data-subfaction="duplicity"],
+.theme-preview-scope[data-paint="thousand-sons"][data-subfaction="duplicity"] {
+  --desk-accent: #96161b;
+  --desk-accent-soft: rgba(150, 22, 27, 0.13);
+  --desk-accent-ink: #fff8f8;
+  --desk-ornament: #8a1d22;
+  --desk-ornament-bright: #c43037;
+  --desk-ornament-soft: rgba(138, 29, 34, 0.40);
+  --desk-cloth: #6e1317;
+  --desk-cloth-ink: #fff7f7;
+  --desk-cloth-border: #c99b3e;
+}
+html.dark[data-paint="thousand-sons"][data-subfaction="duplicity"],
+.theme-preview-scope.dark[data-paint="thousand-sons"][data-subfaction="duplicity"] {
+  --desk-accent: #f06d72;
+  --desk-accent-soft: rgba(240, 109, 114, 0.17);
+  --desk-accent-ink: #1d0607;
+  --desk-ornament: #e88488;
+  --desk-ornament-bright: #f7b0b3;
+  --desk-ornament-soft: rgba(232, 132, 136, 0.40);
+  --desk-cloth: #751519;
+  --desk-cloth-ink: #fff7f7;
+  --desk-cloth-border: #d6ad56;
+}
+
 /* Structural Skins */
-html[data-skin="command-studio"] {
+html[data-skin="command-studio"],
+.theme-preview-scope[data-skin="command-studio"] {
   --desk-radius: 0.75rem;
   --desk-radius-frame: var(--desk-radius);
   --desk-font-display: "IBM Plex Sans", "Inter", system-ui, sans-serif;
 }
 
-html[data-skin="atelier"] {
+html[data-skin="atelier"],
+.theme-preview-scope[data-skin="atelier"] {
   --desk-radius: 3px;
   --desk-font-display: "IBM Plex Serif", "Source Serif 4", Georgia, serif;
 }
 
-html[data-skin="monolith"] {
+html[data-skin="monolith"],
+.theme-preview-scope[data-skin="monolith"] {
   --desk-radius: 0px;
   --desk-font-display: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
 }
@@ -2706,72 +3858,137 @@ html[data-skin="monolith"] .shell-room {
    Phase 14: Flagship Faction CSS Metamorphosis (placed AFTER data-skin)
    Specificity (0, 2, 1) guarantees data-skin never overrides flagship geometry
    ============================================================================ */
-html[data-faction-skin="true"][data-paint="custodes"] {
+html[data-faction-skin="true"][data-paint="custodes"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="custodes"] {
   --desk-radius: 3px;
   --desk-radius-frame: 3px;
   --desk-font-display-faction: "Cinzel", "Cormorant Garamond", Georgia, serif;
   --desk-font-editorial-faction: "Cormorant Garamond", Georgia, serif;
 }
 
-html[data-faction-skin="true"][data-paint="necrons"] {
+html[data-faction-skin="true"][data-paint="necrons"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="necrons"] {
   --desk-radius: 0px;
   --desk-radius-frame: 0px;
   --desk-font-display-faction: "IBM Plex Mono", "IBM Plex Sans", ui-monospace, system-ui, sans-serif;
   --desk-font-editorial-faction: "IBM Plex Sans", system-ui, sans-serif;
 }
 
-html[data-faction-skin="true"][data-paint="sororitas"] {
+html[data-faction-skin="true"][data-paint="sororitas"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="sororitas"] {
   --desk-radius: 5px;
   --desk-radius-frame: 6px 6px 2px 2px;
   --desk-font-display-faction: "Cormorant Garamond", Georgia, serif;
   --desk-font-editorial-faction: "Cormorant Garamond", Georgia, serif;
 }
 
-html[data-faction-skin="true"][data-paint="dark-angels"] {
+html[data-faction-skin="true"][data-paint="dark-angels"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="dark-angels"] {
   --desk-radius: 2px;
   --desk-radius-frame: 2px;
   --desk-font-display-faction: "Cormorant Garamond", Georgia, serif;
   --desk-font-editorial-faction: "Cormorant Garamond", Georgia, serif;
 }
 
-html[data-faction-skin="true"][data-paint="mechanicus"] {
+html[data-faction-skin="true"][data-paint="mechanicus"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="mechanicus"] {
   --desk-radius: 2px;
   --desk-radius-frame: 2px;
   --desk-font-display-faction: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
   --desk-font-editorial-faction: "IBM Plex Sans", system-ui, sans-serif;
 }
 
-html[data-faction-skin="true"][data-paint="black-templars"] {
+html[data-faction-skin="true"][data-paint="black-templars"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="black-templars"] {
   --desk-radius: 1px;
   --desk-radius-frame: 1px;
   --desk-font-display-faction: "Cinzel", "Cormorant Garamond", Georgia, serif;
   --desk-font-editorial-faction: "Cormorant Garamond", Georgia, serif;
 }
 
-html[data-faction-skin="true"][data-paint="aeldari"] {
+html[data-faction-skin="true"][data-paint="aeldari"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="aeldari"] {
   --desk-radius: 8px;
   --desk-radius-frame: 14px 14px 8px 8px;
   --desk-font-display-faction: "Cormorant Garamond", Georgia, serif;
   --desk-font-editorial-faction: "Cormorant Garamond", Georgia, serif;
 }
 
-html[data-faction-skin="true"][data-paint="blood-angels"] {
+html[data-faction-skin="true"][data-paint="blood-angels"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="blood-angels"] {
   --desk-radius: 4px;
   --desk-radius-frame: 5px 5px 3px 3px;
   --desk-font-display-faction: "Cormorant Garamond", Georgia, serif;
   --desk-font-editorial-faction: "Cormorant Garamond", Georgia, serif;
 }
 
+html[data-faction-skin="true"][data-paint="sisters-of-silence"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="sisters-of-silence"] {
+  --desk-radius: 3px;
+  --desk-radius-frame: 3px;
+  --desk-font-display-faction: "Cinzel", "Cormorant Garamond", Georgia, serif;
+  --desk-font-editorial-faction: "Cormorant Garamond", Georgia, serif;
+}
+
+html[data-faction-skin="true"][data-paint="iron-hands"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="iron-hands"] {
+  --desk-radius: 1px;
+  --desk-radius-frame: 1px;
+  --desk-font-display-faction: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --desk-font-editorial-faction: "IBM Plex Sans", system-ui, sans-serif;
+}
+
+html[data-faction-skin="true"][data-paint="drukhari"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="drukhari"] {
+  --desk-radius: 2px;
+  --desk-radius-frame: 4px 2px 4px 2px;
+  --desk-font-display-faction: "Cormorant Garamond", Georgia, serif;
+  --desk-font-editorial-faction: "Cormorant Garamond", Georgia, serif;
+}
+
+html[data-faction-skin="true"][data-paint="world-eaters"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="world-eaters"] {
+  --desk-radius: 2px;
+  --desk-radius-frame: 2px;
+  --desk-font-display-faction: "Cinzel", "IBM Plex Sans", Georgia, serif;
+  --desk-font-editorial-faction: "IBM Plex Sans", system-ui, sans-serif;
+}
+
+html[data-faction-skin="true"][data-paint="dark-mechanicum"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="dark-mechanicum"] {
+  --desk-radius: 1px;
+  --desk-radius-frame: 1px;
+  --desk-font-display-faction: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --desk-font-editorial-faction: "IBM Plex Sans", system-ui, sans-serif;
+}
+
+html[data-faction-skin="true"][data-paint="thousand-sons"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="thousand-sons"] {
+  --desk-radius: 4px;
+  --desk-radius-frame: 6px 6px 3px 3px;
+  --desk-font-display-faction: "Cinzel", "Cormorant Garamond", Georgia, serif;
+  --desk-font-editorial-faction: "Cormorant Garamond", Georgia, serif;
+}
+
 /* Shared Flagship Shell, Chrome, Frames, Status Bar & Custom Controls (#73) */
-html[data-faction-skin="true"] .desk-shell {
+html[data-faction-skin="true"] .desk-shell,
+.theme-preview-scope[data-faction-skin="true"] .desk-preview-shell {
   background-image: var(--desk-gradient), var(--desk-backdrop-scrim), var(--desk-backdrop);
   background-size: cover, cover, cover;
   background-position: center, center, center;
   background-repeat: no-repeat;
   box-shadow: inset 0 0 60px rgba(0, 0, 0, 0.16);
 }
-html.dark[data-faction-skin="true"] .desk-shell {
+html.dark[data-faction-skin="true"] .desk-shell,
+.theme-preview-scope.dark[data-faction-skin="true"] .desk-preview-shell {
   box-shadow: inset 0 0 96px rgba(0, 0, 0, 0.72);
+}
+
+.theme-preview-scope .desk-preview-shell {
+  background-color: var(--desk-bg);
+  background-image: var(--desk-gradient);
+  color: var(--desk-ink);
+  font-family: var(--desk-font-ui);
 }
 
 html[data-faction-skin="true"] [data-sidebar="sidebar"] {
@@ -4442,6 +5659,24 @@ html[data-faction-skin="true"][data-paint="blood-angels"] [data-slot="sidebar"]:
 .focus-celebrate {
   border-color: var(--desk-gold, var(--success, var(--desk-accent))) !important;
   animation: focus-celebrate-pulse 600ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html[data-faction-motion="off"] .focus-celebrate,
+html[data-faction-motion="off"] .desk-marquee-track,
+html[data-faction-motion="off"][data-faction-skin="true"] [data-slot="sidebar"]:not([data-collapsible="icon"]) [data-slot="sidebar-menu-button"][data-active="true"]::before {
+  animation: none !important;
+}
+html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell article,
+html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell [data-card],
+html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell [data-card-id],
+html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell button,
+html[data-faction-motion="off"][data-faction-skin="true"][data-paint] [data-slot="sidebar-menu-button"] {
+  transition: none !important;
+}
+html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell article:hover,
+html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell [data-card]:hover,
+html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell [data-card-id]:hover {
+  transform: none !important;
 }
 
 @media (prefers-reduced-motion: reduce) {

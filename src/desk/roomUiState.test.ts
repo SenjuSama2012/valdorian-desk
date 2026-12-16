@@ -20,6 +20,7 @@ import {
   setResearchSearchEngine,
   setTrayHintDismissed,
   setUltrawideStudio,
+  setFactionMotion,
   stepAppZoom,
   toggleCollapsedKey,
   type RecentCardRef,
@@ -99,6 +100,7 @@ describe("roomUiState prototype-pollution & schema hardening", () => {
       trayHintDismissed: false,
       appZoom: APP_ZOOM_DEFAULT,
       ultrawideStudio: false,
+      factionMotion: true,
       pdfTwoPageSpread: null,
       preferredAudioSinkName: null,
       browserPreferredMode: {},
@@ -224,6 +226,8 @@ describe("roomUiState prototype-pollution & schema hardening", () => {
 
     expect(setUltrawideStudio(true).ultrawideStudio).toBe(true);
     expect(setUltrawideStudio(false).ultrawideStudio).toBe(false);
+    expect(setFactionMotion(false).factionMotion).toBe(false);
+    expect(setFactionMotion(true).factionMotion).toBe(true);
 
     expect(setPdfTwoPageSpread(true).pdfTwoPageSpread).toBe(true);
     expect(setPdfTwoPageSpread(null).pdfTwoPageSpread).toBeNull();

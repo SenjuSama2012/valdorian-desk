@@ -151,7 +151,7 @@ function resolveHexToken(
 const css = readFileSync(new URL("./styles/globals.css", import.meta.url), "utf8");
 const parsedRules = parseCssRules(css);
 
-describe("WCAG AA contrast across all 8 flagship factions x 4 sub-factions x Light & Dark (64 combos / 512 pairs)", () => {
+describe("WCAG AA contrast across all 14 flagship factions x 4 sub-factions x Light & Dark (112 combos / 896 pairs)", () => {
   for (const manifest of FACTION_SKIN_MANIFESTS.values()) {
     for (const subFaction of manifest.subFactions) {
       for (const dark of [false, true]) {
@@ -195,7 +195,7 @@ describe("WCAG AA contrast across all 8 flagship factions x 4 sub-factions x Lig
           expect(ornament).toBeDefined();
           expect(gold).toBe(ornament);
 
-          // 8 required WCAG AA pairs per combo (64 combos x 8 = 512 pairs)
+          // 8 required WCAG AA pairs per combo (112 combos x 8 = 896 pairs)
           expect(contrastRatio(ink ?? "", bg ?? "")).toBeGreaterThanOrEqual(4.5);
           expect(contrastRatio(ink ?? "", surface ?? "")).toBeGreaterThanOrEqual(4.5);
           expect(contrastRatio(inkSoft ?? "", surface ?? "")).toBeGreaterThanOrEqual(4.5);
@@ -241,14 +241,18 @@ describe("WCAG AA contrast across Custodes legacy [data-host] selector parity", 
   }
 });
 
-describe("WCAG AA contrast across all 17 paints (Light & Dark)", () => {
+describe("WCAG AA contrast across all 26 paints (Light & Dark)", () => {
   const allPaints = [
     ...standardPaints.map((p) => p.id),
     ...factionPaints.map((p) => p.id),
   ];
 
-  test("registers all 17 paints (5 standard + 12 faction)", () => {
-    expect(allPaints).toHaveLength(17);
+  test("registers all 26 paints (12 Modern Minimalism + 14 Warhammer 40K)", () => {
+    expect(standardPaints).toHaveLength(12);
+    expect(factionPaints).toHaveLength(14);
+    expect(allPaints).toHaveLength(26);
+    expect(factionPaints[0]?.id).toBe("custodes");
+    expect(factionPaints[1]?.id).toBe("sisters-of-silence");
   });
 
   for (const paintId of allPaints) {

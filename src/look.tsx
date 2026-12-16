@@ -6,15 +6,36 @@ import {
   resolveSubFaction,
 } from "./faction/registry";
 
-export const quietPaintIds = ["quiet", "neutral", "study", "midnight", "emerald", "amber"] as const;
+export const quietPaintIds = [
+  "quiet",
+  "neutral",
+  "study",
+  "midnight",
+  "emerald",
+  "amber",
+  "nordic-frost",
+  "warm-linen",
+  "obsidian-dusk",
+  "sage-paper",
+  "indigo-studio",
+  "aurora-mist",
+  "rose-quartz",
+] as const;
 export type QuietPaintId = (typeof quietPaintIds)[number];
 
 export const standardPaints = [
-  { id: "neutral", label: "Neutral", gist: "Clean balanced workspace." },
-  { id: "study", label: "Study Warm", gist: "Warm paper and calm stone." },
-  { id: "midnight", label: "Midnight Indigo", gist: "Cool slate with subtle indigo glow." },
-  { id: "emerald", label: "Emerald Dusk", gist: "Deep forest tint with teal accent." },
-  { id: "amber", label: "Obsidian Amber", gist: "Warm bronze ink and amber accent." },
+  { id: "neutral", label: "Neutral", gist: "Clean balanced studio workspace." },
+  { id: "study", label: "Study Warm", gist: "Warm rag paper and calm archival stone." },
+  { id: "midnight", label: "Midnight Indigo", gist: "Cool nocturnal slate with subtle indigo glow." },
+  { id: "emerald", label: "Emerald Dusk", gist: "Deep forest glass with crisp teal accents." },
+  { id: "amber", label: "Obsidian Amber Velvet", gist: "Smoked obsidian bronze with warm velvet-amber glow." },
+  { id: "nordic-frost", label: "Nordic Frost", gist: "Glacial mist gradient with crisp fjord cobalt." },
+  { id: "warm-linen", label: "Warm Linen", gist: "Sun-washed cream linen with terracotta ink." },
+  { id: "obsidian-dusk", label: "Obsidian Dusk", gist: "Deep charcoal horizon with twilight orchid bloom." },
+  { id: "sage-paper", label: "Sage Paper", gist: "Botanical vellum gradient with quiet eucalyptus." },
+  { id: "indigo-studio", label: "Indigo Studio", gist: "Atelier cobalt-indigo wash with luminous violet rim." },
+  { id: "aurora-mist", label: "Aurora Mist", gist: "Northern sky teal-to-emerald ambient veil." },
+  { id: "rose-quartz", label: "Rose Quartz", gist: "Mineral blush porcelain with deep garnet ink." },
 ] as const;
 
 export const factionPaints = [
@@ -25,6 +46,14 @@ export const factionPaints = [
     flagship: true,
     fullSkin: true,
     swatch: "#c89b3c",
+  },
+  {
+    id: "sisters-of-silence",
+    label: "Sisters of Silence",
+    gist: "Somnus Citadel burnished bronze, storm-steel obsidian, and null-veil stillness.",
+    flagship: false,
+    fullSkin: true,
+    swatch: "#b88a4a",
   },
   {
     id: "necrons",
@@ -53,10 +82,10 @@ export const factionPaints = [
   {
     id: "iron-hands",
     label: "Iron Hands",
-    gist: "Forged Medusa steel, gunmetal slate, and cold iron discipline.",
+    gist: "Forged Medusa black-iron, gunmetal slate, and bionic emerald discipline.",
     flagship: false,
-    fullSkin: false,
-    swatch: "#64748b",
+    fullSkin: true,
+    swatch: "#34d399",
   },
   {
     id: "aeldari",
@@ -69,10 +98,10 @@ export const factionPaints = [
   {
     id: "drukhari",
     label: "Drukhari",
-    gist: "Commorragh obsidian, Kabal amethyst, and venom highlights.",
+    gist: "Commorragh obsidian spires, Kabal amethyst, and razor venom jade.",
     flagship: false,
-    fullSkin: false,
-    swatch: "#a855f7",
+    fullSkin: true,
+    swatch: "#10b981",
   },
   {
     id: "black-templars",
@@ -85,9 +114,9 @@ export const factionPaints = [
   {
     id: "world-eaters",
     label: "World Eaters",
-    gist: "Brass, warhost crimson, and pre-heresy ivory.",
+    gist: "Hammered battle-brass, warhost crimson iron, and pre-heresy bone.",
     flagship: false,
-    fullSkin: false,
+    fullSkin: true,
     swatch: "#dc2626",
   },
   {
@@ -101,10 +130,10 @@ export const factionPaints = [
   {
     id: "dark-mechanicum",
     label: "Dark Mechanicum",
-    gist: "Schism void, warp magenta, and scrapcode copper.",
+    gist: "Schism hell-forge iron, oxidized warp copper, and scrapcode glow.",
     flagship: false,
-    fullSkin: false,
-    swatch: "#c026d3",
+    fullSkin: true,
+    swatch: "#d97706",
   },
   {
     id: "blood-angels",
@@ -113,6 +142,14 @@ export const factionPaints = [
     flagship: false,
     fullSkin: true,
     swatch: "#991115",
+  },
+  {
+    id: "thousand-sons",
+    label: "Thousand Sons",
+    gist: "Prospero lapis lazuli, arcane astrolabe brass, and astral turquoise.",
+    flagship: false,
+    fullSkin: true,
+    swatch: "#0284c7",
   },
 ] as const satisfies ReadonlyArray<{
   id: FactionPaintId;
@@ -181,6 +218,7 @@ export const shieldHostOptions = [
 
 export type FactionPaintId =
   | "custodes"
+  | "sisters-of-silence"
   | "iron-hands"
   | "necrons"
   | "aeldari"
@@ -191,7 +229,8 @@ export type FactionPaintId =
   | "dark-mechanicum"
   | "sororitas"
   | "dark-angels"
-  | "blood-angels";
+  | "blood-angels"
+  | "thousand-sons";
 
 export type PaintId = QuietPaintId | FactionPaintId;
 
@@ -199,6 +238,7 @@ export type PaletteId =
   | "retributor"
   | "dusk"
   | "black-gold"
+  | "sisters-of-silence"
   | "iron-hands"
   | "necrons"
   | "aeldari"
@@ -209,7 +249,8 @@ export type PaletteId =
   | "dark-mechanicum"
   | "sororitas"
   | "dark-angels"
-  | "blood-angels";
+  | "blood-angels"
+  | "thousand-sons";
 
 export const PAINT_STORAGE_KEY = "desk-paint";
 export const SKIN_STORAGE_KEY = "desk-skin";
@@ -218,14 +259,24 @@ export const SUBFACTION_STORAGE_KEY = "desk-subfactions";
 export const EPIGRAPH_STORAGE_KEY = "desk-faction-epigraph";
 
 export function isQuietPaint(paint: PaintId): paint is QuietPaintId {
-  return (
-    paint === "quiet" ||
-    paint === "neutral" ||
-    paint === "study" ||
-    paint === "midnight" ||
-    paint === "emerald" ||
-    paint === "amber"
-  );
+  switch (paint) {
+    case "quiet":
+    case "neutral":
+    case "study":
+    case "midnight":
+    case "emerald":
+    case "amber":
+    case "nordic-frost":
+    case "warm-linen":
+    case "obsidian-dusk":
+    case "sage-paper":
+    case "indigo-studio":
+    case "aurora-mist":
+    case "rose-quartz":
+      return true;
+    default:
+      return false;
+  }
 }
 
 export function isLivePaint(id: string): id is PaintId {
@@ -236,7 +287,15 @@ export function isLivePaint(id: string): id is PaintId {
     case "midnight":
     case "emerald":
     case "amber":
+    case "nordic-frost":
+    case "warm-linen":
+    case "obsidian-dusk":
+    case "sage-paper":
+    case "indigo-studio":
+    case "aurora-mist":
+    case "rose-quartz":
     case "custodes":
+    case "sisters-of-silence":
     case "iron-hands":
     case "necrons":
     case "aeldari":
@@ -248,6 +307,7 @@ export function isLivePaint(id: string): id is PaintId {
     case "sororitas":
     case "dark-angels":
     case "blood-angels":
+    case "thousand-sons":
       return true;
     default:
       return false;

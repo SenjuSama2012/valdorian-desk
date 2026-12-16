@@ -166,6 +166,7 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
   const { state: roomUiState } = useRoomUiState();
   const appZoom = roomUiState.appZoom;
   const ultrawideStudio = roomUiState.ultrawideStudio;
+  const factionMotion = roomUiState.factionMotion;
   const location = useLocation();
   const navigate = useNavigate();
   const { paint } = useLook();
@@ -391,6 +392,15 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
   useEffect(() => {
     document.documentElement.dataset.deskLayout = ultrawideStudio ? "ultrawide" : "standard";
   }, [ultrawideStudio]);
+
+  // Apply opt-in Faction Motion toggle attribute on root element (#69/#292)
+  useEffect(() => {
+    if (factionMotion) {
+      delete document.documentElement.dataset.factionMotion;
+    } else {
+      document.documentElement.dataset.factionMotion = "off";
+    }
+  }, [factionMotion]);
 
   // Load pending crash report on mount and subscribe to live crash-captured events
   useEffect(() => {

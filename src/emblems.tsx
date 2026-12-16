@@ -146,6 +146,27 @@ export function BloodAngelsDrop({ className }: EmblemProps) {
   );
 }
 
+/** Sisters of Silence — Null Eclipse & Greatblade */
+export function SistersOfSilenceBlade({ className }: EmblemProps) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="6.5" />
+      <path d="M12 2.5 V21.5" />
+      <path d="M7.5 16.5 L16.5 7.5" />
+    </svg>
+  );
+}
+
+/** Thousand Sons — Prospero Astral Star */
+export function ThousandSonsStar({ className }: EmblemProps) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="12" cy="12" r="7" />
+      <path d="M12 2.5 L14 9 L20.5 7 L15.5 12 L20.5 17 L14 15 L12 21.5 L10 15 L3.5 17 L8.5 12 L3.5 7 L10 9 Z" />
+    </svg>
+  );
+}
+
 /**
  * Monochrome `--mark`-tinted faction emblem.
  * Returns null in Quiet/Standard palettes (zero iconography in Quiet mode).
@@ -163,6 +184,8 @@ export function FactionEmblem({
   switch (paint) {
     case "custodes":
       return <Eagle className={className} />;
+    case "sisters-of-silence":
+      return <SistersOfSilenceBlade className={className} />;
     case "iron-hands":
       return <IronGauntlet className={className} />;
     case "necrons":
@@ -185,5 +208,7 @@ export function FactionEmblem({
       return <DarkAngelsSword className={className} />;
     case "blood-angels":
       return <BloodAngelsDrop className={className} />;
+    case "thousand-sons":
+      return <ThousandSonsStar className={className} />;
   }
 }

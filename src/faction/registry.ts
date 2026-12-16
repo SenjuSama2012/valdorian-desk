@@ -9,6 +9,12 @@ import { mechanicusManifest } from "./packs/mechanicus";
 import { blackTemplarsManifest } from "./packs/blackTemplars";
 import { aeldariManifest } from "./packs/aeldari";
 import { bloodAngelsManifest } from "./packs/bloodAngels";
+import { sistersOfSilenceManifest } from "./packs/sistersOfSilence";
+import { ironHandsManifest } from "./packs/ironHands";
+import { drukhariManifest } from "./packs/drukhari";
+import { worldEatersManifest } from "./packs/worldEaters";
+import { darkMechanicumManifest } from "./packs/darkMechanicum";
+import { thousandSonsManifest } from "./packs/thousandSons";
 
 export type FactionSubFaction = {
   readonly id: string;
@@ -21,31 +27,49 @@ export type FactionGeometryProfile = {
   readonly radius: string;
   readonly bookmarkShape:
     | "forked-pennant"
+    | "null-pennant"
     | "gauss-conduit"
     | "lancet-ribbon"
     | "hooded-tabard"
     | "cogitator-tape"
     | "iron-oath-banner"
     | "spiritstone-ribbon"
-    | "crimson-stole";
+    | "crimson-stole"
+    | "bionic-plate"
+    | "splinter-blade"
+    | "chain-tassel"
+    | "scrapcode-ribbon"
+    | "scarab-cartouche";
   readonly sealShape:
     | "wax-medallion"
+    | "silent-brooch"
     | "hex-engram"
     | "reliquary-shield"
     | "octagonal-oath"
     | "brass-cog"
     | "maltese-iron-seal"
     | "spiritstone-cabochon"
-    | "blood-drop-chalice";
+    | "blood-drop-chalice"
+    | "iron-hex-rivet"
+    | "obsidian-shard"
+    | "brass-fang"
+    | "fractured-cog"
+    | "prospero-sigil";
   readonly motionProfile:
     | "ceremonial"
+    | "null-stillness"
     | "phase-snap"
     | "liturgical"
     | "vigilant"
     | "stepper-detent"
     | "crusade-snap"
     | "webway-glide"
-    | "elegiac";
+    | "elegiac"
+    | "piston-lock"
+    | "razor-dart"
+    | "chain-strike"
+    | "warp-jitter"
+    | "astral-drift";
 };
 
 export type FactionSkinManifest = {
@@ -74,25 +98,37 @@ export const FACTION_SKIN_MANIFESTS: ReadonlyMap<FactionPaintId, FactionSkinMani
   FactionSkinManifest
 >([
   ["custodes", custodesManifest],
+  ["sisters-of-silence", sistersOfSilenceManifest],
   ["necrons", necronsManifest],
   ["sororitas", sororitasManifest],
   ["dark-angels", darkAngelsManifest],
+  ["iron-hands", ironHandsManifest],
   ["mechanicus", mechanicusManifest],
   ["black-templars", blackTemplarsManifest],
   ["aeldari", aeldariManifest],
+  ["drukhari", drukhariManifest],
+  ["world-eaters", worldEatersManifest],
+  ["dark-mechanicum", darkMechanicumManifest],
   ["blood-angels", bloodAngelsManifest],
+  ["thousand-sons", thousandSonsManifest],
 ]);
 
 export function getFactionManifest(paint: PaintId): FactionSkinManifest | null {
   switch (paint) {
     case "custodes":
+    case "sisters-of-silence":
     case "necrons":
     case "sororitas":
     case "dark-angels":
+    case "iron-hands":
     case "mechanicus":
     case "black-templars":
     case "aeldari":
+    case "drukhari":
+    case "world-eaters":
+    case "dark-mechanicum":
     case "blood-angels":
+    case "thousand-sons":
       return FACTION_SKIN_MANIFESTS.get(paint) ?? null;
     default:
       return null;

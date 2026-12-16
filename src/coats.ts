@@ -24,6 +24,15 @@ const coats = {
     chat: "Conclave",
     calendar: "Chronarium",
   },
+  "sisters-of-silence": {
+    home: "Somnus",
+    focus: "Vow",
+    boards: "Cadre",
+    "writing-desk": "Lex",
+    library: "Archive",
+    chat: "Null",
+    calendar: "Vigil",
+  },
   "iron-hands": {
     home: "Medusa",
     focus: "Gorgon",
@@ -122,6 +131,15 @@ const coats = {
     library: "Scrolls",
     chat: "Chorus",
     calendar: "Vesper",
+  },
+  "thousand-sons": {
+    home: "Prospero",
+    focus: "Enumerations",
+    boards: "Cult",
+    "writing-desk": "Grimoire",
+    library: "Athenaeum-Tizca",
+    chat: "Corvidae",
+    calendar: "Astrolabe",
   },
 } as const satisfies Record<Painted, Record<CoatSeat, string>>;
 

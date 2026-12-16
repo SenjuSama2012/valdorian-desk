@@ -69,6 +69,7 @@ export interface RoomUiState {
   trayHintDismissed: boolean;
   appZoom: number;
   ultrawideStudio: boolean;
+  factionMotion: boolean;
   pdfTwoPageSpread: boolean | null;
   preferredAudioSinkName: string | null;
   browserPreferredMode: Partial<Record<BrowserSlotKey, BrowserPreferredMode>>;
@@ -244,6 +245,7 @@ export function createDefaultRoomUiState(): RoomUiState {
     trayHintDismissed: false,
     appZoom: APP_ZOOM_DEFAULT,
     ultrawideStudio: false,
+    factionMotion: true,
     pdfTwoPageSpread: null,
     preferredAudioSinkName: null,
     browserPreferredMode: {},
@@ -327,6 +329,7 @@ export function sanitizeRoomUiState(raw: unknown): RoomUiState {
 
   const rawChatSort = getOwn("chatAgentSort");
   const rawUltrawide = getOwn("ultrawideStudio");
+  const rawFactionMotion = getOwn("factionMotion");
   const rawPdfSpread = getOwn("pdfTwoPageSpread");
   const rawSearchEngine = getOwn("researchSearchEngine");
   const rawTrayHintDismissed = getOwn("trayHintDismissed");
@@ -343,6 +346,7 @@ export function sanitizeRoomUiState(raw: unknown): RoomUiState {
     trayHintDismissed: typeof rawTrayHintDismissed === "boolean" ? rawTrayHintDismissed : false,
     appZoom: clampAppZoom(getOwn("appZoom")),
     ultrawideStudio: typeof rawUltrawide === "boolean" ? rawUltrawide : false,
+    factionMotion: typeof rawFactionMotion === "boolean" ? rawFactionMotion : true,
     pdfTwoPageSpread: typeof rawPdfSpread === "boolean" ? rawPdfSpread : null,
     preferredAudioSinkName: sanitizeAudioSinkName(getOwn("preferredAudioSinkName")),
     browserPreferredMode: parseBrowserPreferredMode(getOwn("browserPreferredMode")),
@@ -507,6 +511,13 @@ export function setUltrawideStudio(enabled: boolean): RoomUiState {
   return updateRoomUiState((prev) => ({
     ...prev,
     ultrawideStudio: Boolean(enabled),
+  }));
+}
+
+export function setFactionMotion(enabled: boolean): RoomUiState {
+  return updateRoomUiState((prev) => ({
+    ...prev,
+    factionMotion: Boolean(enabled),
   }));
 }
 
