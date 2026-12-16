@@ -16,20 +16,20 @@ export interface NightlyHighlight {
 
 export const NIGHTLY_IN_PROGRESS: NightlyHighlight | null = {
   targetVersion: "0.12.0",
-  headline: "Hermes Onboarding Polish, Model & Effort Picker, System Tray & Four New Flagship Skins",
+  headline:
+    "Multi-Wave Overhaul: 14 Full 40K Flagships, Modern Minimalism, Offline Outbox, Forgejo Badges & UX Polish",
   summary:
-    "Makes connecting Hermes gateways and agents effortless with collapsible Gateway Accordions, tolerant multi-slug imports, live Model & Reasoning Effort controls, Close to System Tray, centered theme-matched delete dialogs, and app-wide Text Size scaling—alongside four new flagship Warhammer 40K skins.",
+    "Brings compact agent card grids, an inline Model & Effort dock beside Send, a redesigned Themes Room with 14 full Warhammer 40K flagship skins, 12 Modern Minimalism palettes, and a live hover-preview stage—plus Offline Outbox auto-drain, External MCP Tokens, Forgejo Card Badges, rooms-first Ctrl+K, and Windows fixes.",
   items: [
-    "Collapsible Hermes Gateway Accordions & Inline Editing: gateways and agents in Settings are now organized per gateway with inline editing (no more jumping to the top), ↑/↓ reordering, duplicate agent protection, and collapsed advanced MCP sections.",
-    "Smoother Gateway Key & Multi-Slug Agent Onboarding: paste full agent replies, fenced blocks, bullets, or profile URLs into one inline chip queue with zero popups, auto-clean pasted API_SERVER_KEY lines with a shared Get Key helper, and get clear 1-click stamp instructions when a named profile has no key yet.",
-    "Hermes Model & Reasoning Effort Popover: pick discovered or custom/pinned models (shared across agents) and set Reasoning Effort (Auto, Low, Medium, High, XHigh) right from Chat and the Agent Drawer.",
-    "Close to System Tray: closing the window now keeps Desk running quietly in your system tray so Desk MCP stays live (with Show, Lock Desk, Quit, and Ctrl+Q, plus a Preferences toggle).",
-    "Centered Delete Confirmation & App-Wide Text Size: delete confirmations now pop up centered in your viewport matching your active theme, and Settings → Text Size (Small / Default / Large) now scales the entire app including the sidebar.",
-    "Four New Full Flagship Faction Skins: switch to Adeptus Mechanicus, Black Templars, Aeldari, or Blood Angels in Themes for bespoke Light & Dark painterly backdrops, unique panel geometry, custom room icons, 4 sub-factions each, and 20 rotational decrees per faction.",
-    "Painterly Necrons Backdrop Overhaul & Engraved Home Decree Plaque: oil-painted Tomb Hall / Necropolis artwork, centered Decree Plaque with one-click cycle, distraction-free Calibre-Web bar, and smoother EPUB reading.",
+    "14 Full Flagship Warhammer 40K Skins: adds Sisters of Silence (right beside Adeptus Custodes), Iron Hands, Drukhari, World Eaters, Dark Mechanicum, and Thousand Sons—each with bespoke Light & Dark oil-painted backdrops, custom SVGs, 4 sub-factions, and 20 rotational decrees.",
+    "Modern Minimalism (12 Palettes) & Live Mini-Desk Preview Stage: Themes Room is now organized into clean collection tabs with a sticky Live Preview Stage so hovering or focusing any palette, faction, sub-faction, or skin previews it live before you click—plus an opt-in Faction Motion toggle.",
+    "Compact 3–4 Column Agent Card Grids & Inline Model Dock: Gateway Accordions, per-gateway Desk MCP tokens, and Board assignee pickers now use compact grid cards, and the Model & Reasoning Effort picker now sits right beside the Send button with curated Hermes provider presets.",
+    "Offline Outbox & Unified Sync + Mesh Health Pill: when a Hermes gateway is offline or sleeping, queue your prompt with 1 click (edit, retry, or cancel inline) and Desk automatically delivers it with a Vox Bell notice when the gateway returns online—all visible inside the enhanced Sync & Mesh Health status pill.",
+    "External MCP Tokens & Forgejo Card Badges: create named Read-Only-by-default bearer tokens for external coding harnesses (with 60s auto-clear copy), link Board cards to Forgejo issues/PRs for live clickable status pills, and jump to any room first in Ctrl+K with chord hints.",
+    "Focus, Boards & Everyday Polish: singing-bowl Focus chime, live PipeWire volume sliding, grouped Graduate-to-Boards dropdown, 1-click Plan Day with Agent, System Tray double-click restore, clearer Settings typography, and Windows WebView2/phantom-terminal fixes.",
   ],
   technicalNote:
-    "Adds SQLite v39 (agents.reasoning_effort, agents.position), canonical normalize_agent_identity duplicate guard, Profile Key Gap root-200/profile-401 detection, Tauri v2 tray-icon with pre-show idle_timeout_secs AppLock enforcement, portaled ConfirmDialog, root rem scaling, and 8 flagship Faction Skin Manifests (Forgejo #104, #121).",
+    "Lands SQLite v39 & v40 (hermes_offline_outbox, board_cards.forgejo_ref, mcp_audit_log.actor), 12 stripped WebP backdrops, 112 WCAG AA-verified flagship sub-faction combos (896 pairs) & 26 total paints, External MCP Tokens (SHA-256 constant-time), GuardedResolver Forgejo badge client (0600 O_NOFOLLOW, 5-min TTL <=256), and Windows windows_subsystem + WebView2 visibility/fallback (Forgejo #121, #128, #132, #137).",
 };
 
 const LAST_SEEN_VERSION_KEY = "desk-last-seen-version";
