@@ -5,7 +5,7 @@ use std::pin::Pin;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex as StdMutex};
 
-use focus_core::{DecryptedRemoteDelta, Store, SyncOp};
+use focus_core::{ApplyOutcome, DecryptedRemoteDelta, Store, SyncOp, SyncQuarantineRecord};
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex as AsyncMutex, Notify};
 
@@ -139,6 +139,29 @@ fn format_held_notice(rejected_types: &[String]) -> String {
     )
 }
 
+fn format_quarantined_notice(records: &[SyncQuarantineRecord]) -> Option<String> {
+    let count = records.len();
+    if count == 0 {
+        return None;
+    }
+    let mut unique_ids: Vec<&str> = Vec::new();
+    for rec in records {
+        if !unique_ids.contains(&rec.entity_sync_id.as_str()) {
+            unique_ids.push(rec.entity_sync_id.as_str());
+        }
+    }
+    let shown: Vec<&str> = unique_ids.iter().copied().take(3).collect();
+    let id_summary = if unique_ids.len() > 3 {
+        format!("{}, and {} more", shown.join(", "), unique_ids.len() - 3)
+    } else {
+        shown.join(", ")
+    };
+    let noun = if count == 1 { "record" } else { "records" };
+    Some(format!(
+        "Skipped {count} unreadable older sync {noun} ({id_summary}). Newer updates and all other items synced."
+    ))
+}
+
 async fn read_bounded_error_body(mut resp: reqwest::Response) -> Vec<u8> {
     let mut buf = Vec::new();
     while let Ok(Some(chunk)) = resp.chunk().await {
@@ -190,6 +213,8 @@ pub enum PutKeyCheckOutcome {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PullDeltaItem {
+    #[serde(default)]
+    pub seq: i64,
     pub delta_id: String,
     pub entity_type: String,
     pub entity_sync_id: String,
@@ -503,6 +528,8 @@ pub struct SyncStatusDto {
     pub last_error: Option<String>,
     pub held_entity_types: Vec<String>,
     pub held_notice: Option<String>,
+    pub quarantined_count: usize,
+    pub quarantined_notice: Option<String>,
     pub account_bytes: Option<u64>,
     pub quota_bytes: Option<u64>,
 }
@@ -608,6 +635,9 @@ impl SyncEngineState {
         let acct = store.get_sync_account_state().ok().flatten();
         let cursor = store.get_sync_cursor().ok();
         let pending = store.count_outbox().unwrap_or(0);
+        let quarantined = store.list_sync_quarantine().unwrap_or_default();
+        let quarantined_count = quarantined.len();
+        let quarantined_notice = format_quarantined_notice(&quarantined);
         let key_loaded = acct
             .as_ref()
             .and_then(|a| self.load_key_if_present(&a.account_id))
@@ -626,6 +656,8 @@ impl SyncEngineState {
                 .map(|r| r.held_entity_types.clone())
                 .unwrap_or_default(),
             held_notice: g.as_ref().and_then(|r| r.held_notice.clone()),
+            quarantined_count,
+            quarantined_notice,
             account_bytes: g.as_ref().and_then(|r| r.account_bytes),
             quota_bytes: g.as_ref().and_then(|r| r.quota_bytes),
         }
@@ -889,11 +921,23 @@ impl SyncEngineState {
                                 .to_string(),
                         );
                     }
+                    let mut outcome = ApplyOutcome::Applied;
                     with_store(&mut |store| {
                         check_epoch()?;
-                        let _ = store.apply_remote_delta(&decrypted)?;
+                        outcome = store.apply_remote_delta(&decrypted)?;
+                        if let ApplyOutcome::Quarantined { ref field_path } = outcome {
+                            store.record_sync_quarantine(
+                                item.seq,
+                                &item.entity_type,
+                                &item.entity_sync_id,
+                                field_path,
+                            )?;
+                        }
                         Ok(())
                     })?;
+                    if matches!(outcome, ApplyOutcome::Quarantined { .. }) {
+                        continue;
+                    }
                     if decrypted.hlc > last_hlc {
                         last_hlc = decrypted.hlc;
                     }
@@ -1304,6 +1348,25 @@ pub(crate) mod test_doubles {
                 g.push_ack_override = ids;
             }
         }
+
+        pub(crate) fn inject_raw_delta(
+            &self,
+            account_id: &str,
+            device_id: &str,
+            mut item: PullDeltaItem,
+        ) -> i64 {
+            let mut g = self.data.lock().expect("server lock");
+            g.next_seq += 1;
+            let seq = g.next_seq;
+            item.seq = seq;
+            g.deltas.push(StoredDelta {
+                seq,
+                account_id: account_id.to_string(),
+                device_id: device_id.to_string(),
+                item,
+            });
+            seq
+        }
     }
 
     impl crate::auth::SyncAuthPort for InMemorySyncServer {
@@ -1546,6 +1609,7 @@ pub(crate) mod test_doubles {
                         account_id: acct.clone(),
                         device_id: dev.clone(),
                         item: PullDeltaItem {
+                            seq,
                             delta_id: item.delta_id,
                             entity_type: item.entity_type,
                             entity_sync_id: item.entity_sync_id,
@@ -2118,5 +2182,414 @@ mod tests {
             .await
             .expect_err("bogus accepted_ids must abort");
         assert!(err_bogus.contains("did not acknowledge"));
+    }
+
+    fn encrypt_test_pull_delta(
+        dek: &[u8; 32],
+        account_id: &str,
+        delta_id: &str,
+        entity_type: &str,
+        entity_sync_id: &str,
+        op: &str,
+        hlc: &str,
+        payload: serde_json::Value,
+    ) -> PullDeltaItem {
+        let envelope = serde_json::json!({
+            "schema_v": 1,
+            "delta_id": delta_id,
+            "entity_type": entity_type,
+            "entity_sync_id": entity_sync_id,
+            "op": op,
+            "hlc": hlc,
+            "base_hlc": serde_json::Value::Null,
+            "device_name": "PeerLaptop",
+            "payload": payload,
+        });
+        let pt = serde_json::to_vec(&envelope).expect("serialize envelope");
+        let aad = delta_aad(account_id, delta_id, entity_type, entity_sync_id, op, hlc);
+        let (nonce_b64, ciphertext_b64) = encrypt_delta(dek, &aad, &pt).expect("encrypt");
+        PullDeltaItem {
+            seq: 0,
+            delta_id: delta_id.to_string(),
+            entity_type: entity_type.to_string(),
+            entity_sync_id: entity_sync_id.to_string(),
+            op: op.to_string(),
+            hlc: hlc.to_string(),
+            nonce_b64,
+            ciphertext_b64,
+        }
+    }
+
+    #[tokio::test]
+    async fn pull_quarantines_decode_failed_card_applies_rest_and_advances_cursor() {
+        let dir = temp_dir_for("pull-quarantine-decode");
+        let store = StdMutex::new(Store::open(&dir.join("focus.db")).expect("open"));
+        setup_account(&store.lock().expect("lock"), "acct-pq", "dev-local");
+
+        let server = Arc::new(InMemorySyncServer::new());
+        server.register_token("tok-local", "acct-pq", "dev-local");
+
+        let auth = AuthClientState::new();
+        auth.set_session_tokens("acct-pq", "dev-local", "tok-local".to_string(), String::new(), 3600);
+
+        let vault = Arc::new(InMemoryKeyVault::new());
+        let engine = SyncEngineState::with_ports(server.clone(), vault.clone());
+        engine
+            .generate_recovery_key(&auth, "https://sync.example.invalid", false, "acct-pq", "dev-local")
+            .await
+            .expect("key");
+        let key = vault.load_key("acct-pq").expect("loaded key");
+        let dek = key.derive_sync_dek("acct-pq").expect("dek");
+
+        // Inject board_group + board + column + 1 bad board_card (title: null) + 1 valid board_card from peer
+        let group_sid = "group-pq-1";
+        let board_sid = "board-pq-1";
+        let col_sid = "col-pq-1";
+        let bad_card_sid = "c7f3eb25-9c9f-4116-a382-df5be4a568a6";
+        let good_card_sid = "good-card-pq-2";
+
+        server.inject_raw_delta(
+            "acct-pq",
+            "dev-peer",
+            encrypt_test_pull_delta(
+                &dek,
+                "acct-pq",
+                "d-group-1",
+                "board_group",
+                group_sid,
+                "upsert",
+                "1765320000000:000001:dev-peer",
+                serde_json::json!({ "name": "Ops Group", "position": 0 }),
+            ),
+        );
+        server.inject_raw_delta(
+            "acct-pq",
+            "dev-peer",
+            encrypt_test_pull_delta(
+                &dek,
+                "acct-pq",
+                "d-board-1",
+                "board",
+                board_sid,
+                "upsert",
+                "1765320000001:000001:dev-peer",
+                serde_json::json!({ "name": "Ops Board", "group_sync_id": group_sid, "position": 0 }),
+            ),
+        );
+        server.inject_raw_delta(
+            "acct-pq",
+            "dev-peer",
+            encrypt_test_pull_delta(
+                &dek,
+                "acct-pq",
+                "d-col-1",
+                "board_column",
+                col_sid,
+                "upsert",
+                "1765320000002:000001:dev-peer",
+                serde_json::json!({ "board_sync_id": board_sid, "name": "Todo", "position": 0 }),
+            ),
+        );
+        let bad_seq = server.inject_raw_delta(
+            "acct-pq",
+            "dev-peer",
+            encrypt_test_pull_delta(
+                &dek,
+                "acct-pq",
+                "d-bad-card",
+                "board_card",
+                bad_card_sid,
+                "upsert",
+                "1765320000003:000001:dev-peer",
+                serde_json::json!({
+                    "board_sync_id": board_sid,
+                    "column_sync_id": col_sid,
+                    "title": serde_json::Value::Null,
+                    "description": "DO_NOT_LEAK_THIS_BODY",
+                    "lane": "default"
+                }),
+            ),
+        );
+        let good_seq = server.inject_raw_delta(
+            "acct-pq",
+            "dev-peer",
+            encrypt_test_pull_delta(
+                &dek,
+                "acct-pq",
+                "d-good-card",
+                "board_card",
+                good_card_sid,
+                "upsert",
+                "1765320000004:000001:dev-peer",
+                serde_json::json!({
+                    "board_sync_id": board_sid,
+                    "column_sync_id": col_sid,
+                    "title": "Healthy Card",
+                    "lane": "default"
+                }),
+            ),
+        );
+
+        let changed = engine
+            .run_sync_cycle(
+                &auth,
+                &|f| {
+                    let g = store.lock().map_err(|_| "lock".to_string())?;
+                    f(&g)
+                },
+                &dir,
+                true,
+            )
+            .await
+            .expect("sync cycle must succeed despite 1 bad card");
+        assert!(changed);
+
+        let s = store.lock().expect("lock");
+        // Cursor advanced past both bad_seq and good_seq
+        let cursor = s.get_sync_cursor().expect("cursor");
+        assert_eq!(cursor.last_pulled_seq, good_seq);
+
+        // Healthy card applied cleanly
+        let boards = s.list_boards().expect("boards");
+        let ops_board = boards.iter().find(|b| b.name == "Ops Board").expect("ops board");
+        let cards = s.list_board_cards(ops_board.id).expect("cards");
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].title, "Healthy Card");
+
+        // Quarantine recorded exactly 1 entry with metadata only (no payload body)
+        let q = s.list_sync_quarantine().expect("quarantine");
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].seq, bad_seq);
+        assert_eq!(q[0].entity_type, "board_card");
+        assert_eq!(q[0].entity_sync_id, bad_card_sid);
+        assert_eq!(q[0].field_path, "board_card.title");
+
+        // snapshot_status reports count and entity_sync_id without leaking user text
+        let status = engine.snapshot_status(&s);
+        assert_eq!(status.quarantined_count, 1);
+        let notice = status.quarantined_notice.as_deref().expect("quarantined_notice");
+        assert!(notice.contains("Skipped 1 unreadable older sync record"));
+        assert!(notice.contains(bad_card_sid));
+        assert!(!notice.contains("DO_NOT_LEAK_THIS_BODY"));
+    }
+
+    #[tokio::test]
+    async fn pull_aead_decrypt_failure_still_halts_without_advancing_cursor() {
+        let dir = temp_dir_for("pull-aead-halt");
+        let store = StdMutex::new(Store::open(&dir.join("focus.db")).expect("open"));
+        setup_account(&store.lock().expect("lock"), "acct-aead", "dev-local");
+
+        let server = Arc::new(InMemorySyncServer::new());
+        server.register_token("tok-aead", "acct-aead", "dev-local");
+
+        let auth = AuthClientState::new();
+        auth.set_session_tokens("acct-aead", "dev-local", "tok-aead".to_string(), String::new(), 3600);
+
+        let vault = Arc::new(InMemoryKeyVault::new());
+        let engine = SyncEngineState::with_ports(server.clone(), vault.clone());
+        engine
+            .generate_recovery_key(&auth, "https://sync.example.invalid", false, "acct-aead", "dev-local")
+            .await
+            .expect("key");
+
+        // Encrypt with a DIFFERENT recovery key so AEAD decrypt fails
+        let wrong_key = SyncRecoveryKey::generate().expect("wrong key");
+        let wrong_dek = wrong_key.derive_sync_dek("acct-aead").expect("wrong dek");
+        server.inject_raw_delta(
+            "acct-aead",
+            "dev-peer",
+            encrypt_test_pull_delta(
+                &wrong_dek,
+                "acct-aead",
+                "d-tampered",
+                "board",
+                "board-tampered-1",
+                "upsert",
+                "1765320000001:000001:dev-peer",
+                serde_json::json!({ "name": "Tampered", "position": 0 }),
+            ),
+        );
+
+        let err = engine
+            .run_sync_cycle(
+                &auth,
+                &|f| {
+                    let g = store.lock().map_err(|_| "lock".to_string())?;
+                    f(&g)
+                },
+                &dir,
+                true,
+            )
+            .await
+            .expect_err("AEAD decrypt failure must fail closed");
+        assert!(!err.is_empty());
+
+        let s = store.lock().expect("lock");
+        assert_eq!(
+            s.get_sync_cursor().expect("cursor").last_pulled_seq,
+            0,
+            "AEAD failure must NOT advance last_pulled_seq"
+        );
+        assert!(
+            s.list_sync_quarantine().expect("quarantine").is_empty(),
+            "AEAD failure must NOT be quarantined as a decode error"
+        );
+    }
+
+    #[tokio::test]
+    async fn pull_later_valid_upsert_of_quarantined_entity_still_applies() {
+        let dir = temp_dir_for("pull-later-valid");
+        let store = StdMutex::new(Store::open(&dir.join("focus.db")).expect("open"));
+        setup_account(&store.lock().expect("lock"), "acct-lv", "dev-local");
+
+        let server = Arc::new(InMemorySyncServer::new());
+        server.register_token("tok-lv", "acct-lv", "dev-local");
+
+        let auth = AuthClientState::new();
+        auth.set_session_tokens("acct-lv", "dev-local", "tok-lv".to_string(), String::new(), 3600);
+
+        let vault = Arc::new(InMemoryKeyVault::new());
+        let engine = SyncEngineState::with_ports(server.clone(), vault.clone());
+        engine
+            .generate_recovery_key(&auth, "https://sync.example.invalid", false, "acct-lv", "dev-local")
+            .await
+            .expect("key");
+        let key = vault.load_key("acct-lv").expect("loaded key");
+        let dek = key.derive_sync_dek("acct-lv").expect("dek");
+
+        let group_sid = "group-lv-1";
+        let board_sid = "board-lv-1";
+        let col_sid = "col-lv-1";
+        let target_card_sid = "c7f3eb25-9c9f-4116-a382-df5be4a568a6";
+
+        // Cycle 1: board_group + board + column + broken older version of target_card_sid (lane: null)
+        server.inject_raw_delta(
+            "acct-lv",
+            "dev-peer",
+            encrypt_test_pull_delta(
+                &dek,
+                "acct-lv",
+                "d-lv-group",
+                "board_group",
+                group_sid,
+                "upsert",
+                "1765320000000:000001:dev-peer",
+                serde_json::json!({ "name": "Recovery Group", "position": 0 }),
+            ),
+        );
+        server.inject_raw_delta(
+            "acct-lv",
+            "dev-peer",
+            encrypt_test_pull_delta(
+                &dek,
+                "acct-lv",
+                "d-lv-board",
+                "board",
+                board_sid,
+                "upsert",
+                "1765320000001:000001:dev-peer",
+                serde_json::json!({ "name": "Recovery Board", "group_sync_id": group_sid, "position": 0 }),
+            ),
+        );
+        server.inject_raw_delta(
+            "acct-lv",
+            "dev-peer",
+            encrypt_test_pull_delta(
+                &dek,
+                "acct-lv",
+                "d-lv-col",
+                "board_column",
+                col_sid,
+                "upsert",
+                "1765320000002:000001:dev-peer",
+                serde_json::json!({ "board_sync_id": board_sid, "name": "Backlog", "position": 0 }),
+            ),
+        );
+        let bad_seq = server.inject_raw_delta(
+            "acct-lv",
+            "dev-peer",
+            encrypt_test_pull_delta(
+                &dek,
+                "acct-lv",
+                "d-lv-card-old-bad",
+                "board_card",
+                target_card_sid,
+                "upsert",
+                "1765320000003:000001:dev-peer",
+                serde_json::json!({
+                    "board_sync_id": board_sid,
+                    "column_sync_id": col_sid,
+                    "title": "Old Broken Version",
+                    "lane": serde_json::Value::Null
+                }),
+            ),
+        );
+
+        engine
+            .run_sync_cycle(
+                &auth,
+                &|f| {
+                    let g = store.lock().map_err(|_| "lock".to_string())?;
+                    f(&g)
+                },
+                &dir,
+                true,
+            )
+            .await
+            .expect("cycle 1 succeeds");
+
+        {
+            let s = store.lock().expect("lock");
+            assert_eq!(s.get_sync_cursor().expect("cursor").last_pulled_seq, bad_seq);
+            let q = s.list_sync_quarantine().expect("quarantine");
+            assert_eq!(q.len(), 1);
+            assert_eq!(q[0].entity_sync_id, target_card_sid);
+            assert_eq!(q[0].field_path, "board_card.lane");
+        }
+
+        // Cycle 2: later valid upsert of the SAME entity_sync_id arrives and applies cleanly!
+        let good_seq = server.inject_raw_delta(
+            "acct-lv",
+            "dev-peer",
+            encrypt_test_pull_delta(
+                &dek,
+                "acct-lv",
+                "d-lv-card-new-good",
+                "board_card",
+                target_card_sid,
+                "upsert",
+                "1765320000010:000001:dev-peer",
+                serde_json::json!({
+                    "board_sync_id": board_sid,
+                    "column_sync_id": col_sid,
+                    "title": "Recovered Card Title",
+                    "lane": "default"
+                }),
+            ),
+        );
+
+        engine
+            .run_sync_cycle(
+                &auth,
+                &|f| {
+                    let g = store.lock().map_err(|_| "lock".to_string())?;
+                    f(&g)
+                },
+                &dir,
+                false,
+            )
+            .await
+            .expect("cycle 2 succeeds");
+
+        let s = store.lock().expect("lock");
+        assert_eq!(s.get_sync_cursor().expect("cursor").last_pulled_seq, good_seq);
+        let boards = s.list_boards().expect("boards");
+        let rec_board = boards
+            .iter()
+            .find(|b| b.name == "Recovery Board")
+            .expect("recovery board");
+        let cards = s.list_board_cards(rec_board.id).expect("cards");
+        assert_eq!(cards.len(), 1);
+        assert_eq!(cards[0].title, "Recovered Card Title");
     }
 }

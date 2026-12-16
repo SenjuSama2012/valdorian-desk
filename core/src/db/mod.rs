@@ -26,7 +26,8 @@ pub use mastery::{
 pub use onboarding::OnboardingStateRow;
 pub use outbox::OfflineOutboxItem;
 pub use sync::{
-    ApplyOutcome, DecryptedRemoteDelta, OutboxDelta, SyncCursorState, clamp_remote_hlc, next_hlc,
+    ApplyOutcome, DecryptedRemoteDelta, OutboxDelta, SyncCursorState, SyncQuarantineRecord,
+    clamp_remote_hlc, next_hlc,
 };
 pub use sync_codec::{
     BoardAssigneePayload, BoardTemplatePayload, EntityType, MasteryItemPayload, SyncCodec, SyncOp,
@@ -3082,7 +3083,7 @@ mod tests {
             .conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("user_version");
-        assert_eq!(version, 40);
+        assert!(version >= 40);
         assert!(store.list_books().expect("books").is_empty());
 
         // Simulate a v39 database by dropping the new table and rolling user_version back to 39,
@@ -3101,7 +3102,7 @@ mod tests {
             .conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("upgraded user_version");
-        assert_eq!(upgraded_version, 40);
+        assert!(upgraded_version >= 40);
         // Re-running migrate_v40 directly must be idempotent.
         upgraded.migrate_v40().expect("idempotent migrate_v40");
 
@@ -3485,6 +3486,94 @@ mod tests {
         store
             .enqueue_offline_turn(agent2.id, "agent", None, "Prompt 51 ok")
             .expect("enqueue after delete");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn v41_sync_quarantine_table_and_sanitized_decode_field_paths() {
+        use super::{ApplyOutcome, DecryptedRemoteDelta};
+        let path = std::env::temp_dir().join(format!(
+            "valdorian-v41-sync-quarantine-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&path).expect("open store");
+        let version: i64 = store
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("user_version");
+        assert!(version >= 41);
+        store.migrate_v41().expect("idempotent migrate_v41");
+
+        // Null `title` on a board_card returns Quarantined with sanitized field path (no user text).
+        let null_title = DecryptedRemoteDelta {
+            delta_id: "d-null-title".to_string(),
+            entity_type: "board_card".to_string(),
+            entity_sync_id: "c7f3eb25-9c9f-4116-a382-df5be4a568a6".to_string(),
+            op: "upsert".to_string(),
+            hlc: "1765320001000:000001:peer".to_string(),
+            base_hlc: None,
+            device_name: "OldLaptop".to_string(),
+            payload: Some(serde_json::json!({
+                "board_sync_id": "b-1",
+                "column_sync_id": "c-1",
+                "title": null,
+                "description": "SUPER_SECRET_USER_BODY",
+                "lane": "default"
+            })),
+        };
+        let outcome = store.apply_remote_delta(&null_title).expect("quarantined");
+        assert_eq!(
+            outcome,
+            ApplyOutcome::Quarantined {
+                field_path: "board_card.title".to_string(),
+            }
+        );
+
+        // Null `lane` on a board_card returns Quarantined with board_card.lane.
+        let null_lane = DecryptedRemoteDelta {
+            delta_id: "d-null-lane".to_string(),
+            entity_type: "board_card".to_string(),
+            entity_sync_id: "c7f3eb25-9c9f-4116-a382-df5be4a568a6".to_string(),
+            op: "upsert".to_string(),
+            hlc: "1765320002000:000001:peer".to_string(),
+            base_hlc: None,
+            device_name: "OldLaptop".to_string(),
+            payload: Some(serde_json::json!({
+                "board_sync_id": "b-1",
+                "column_sync_id": "c-1",
+                "title": "Secret Card Title",
+                "lane": null
+            })),
+        };
+        let outcome_lane = store.apply_remote_delta(&null_lane).expect("quarantined");
+        assert_eq!(
+            outcome_lane,
+            ApplyOutcome::Quarantined {
+                field_path: "board_card.lane".to_string(),
+            }
+        );
+
+        // Record & list quarantine metadata (no payload body column exists).
+        store
+            .record_sync_quarantine(
+                42,
+                "board_card",
+                "c7f3eb25-9c9f-4116-a382-df5be4a568a6",
+                "board_card.title",
+            )
+            .expect("record quarantine");
+        let rows = store.list_sync_quarantine().expect("list quarantine");
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].seq, 42);
+        assert_eq!(rows[0].entity_type, "board_card");
+        assert_eq!(rows[0].entity_sync_id, "c7f3eb25-9c9f-4116-a382-df5be4a568a6");
+        assert_eq!(rows[0].field_path, "board_card.title");
+        assert!(!rows[0].quarantined_at.is_empty());
+
+        // clear_sync_state removes quarantine records on sign-out/switch.
+        store.clear_sync_state().expect("clear sync state");
+        assert!(store.list_sync_quarantine().expect("empty after clear").is_empty());
 
         let _ = std::fs::remove_file(&path);
     }

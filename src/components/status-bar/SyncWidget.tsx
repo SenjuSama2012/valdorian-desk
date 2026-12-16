@@ -63,6 +63,14 @@ function resolveHeldNotice(status: SyncStatusDto | null): string | null {
   return typeof notice === "string" && notice.trim().length > 0 ? notice.trim() : null;
 }
 
+function resolveQuarantinedNotice(status: SyncStatusDto | null): string | null {
+  if (!status || status.last_error) {
+    return null;
+  }
+  const notice = status?.quarantined_notice;
+  return typeof notice === "string" && notice.trim().length > 0 ? notice.trim() : null;
+}
+
 function resolveSyncPulseState(status: SyncStatusDto | null, busy: boolean): SyncPulseState {
   if (!status || !status.enabled) {
     return "offline";
@@ -193,6 +201,7 @@ export function SyncWidget({
   const isEnabled = status !== null && status.enabled;
   const pulseState = resolveSyncPulseState(status, busy);
   const heldNotice = resolveHeldNotice(status);
+  const quarantinedNotice = resolveQuarantinedNotice(status);
   const offlineQueuedCount = offlineOutbox.filter((item) => item.status === "queued").length;
   const offlineFailedCount = offlineOutbox.filter((item) => item.status === "failed").length;
   const syncPendingCount = status?.pending_outbox_count ?? 0;
@@ -203,7 +212,7 @@ export function SyncWidget({
         ref={setTriggerRef}
         type="button"
         draggable
-        title={heldNotice ?? undefined}
+        title={heldNotice ?? quarantinedNotice ?? undefined}
         data-drop-edge={dropEdge ?? undefined}
         data-sync-pulse={pulseState}
         className={`desk-status-widget${
@@ -317,6 +326,14 @@ export function SyncWidget({
               className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[11px] leading-snug text-amber-800 dark:text-amber-300"
             >
               {heldNotice}
+            </p>
+          ) : null}
+          {quarantinedNotice ? (
+            <p
+              role="status"
+              className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[11px] leading-snug text-amber-800 dark:text-amber-300"
+            >
+              {quarantinedNotice}
             </p>
           ) : null}
           {status?.last_error ? (

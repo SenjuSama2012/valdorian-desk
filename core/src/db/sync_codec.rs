@@ -772,6 +772,217 @@ pub enum SyncPayload {
     MasteryItem(MasteryItemPayload),
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DecodePayloadError {
+    /// Serde JSON deserialization failed (e.g., legacy null on a non-null field or wrong JSON type).
+    /// `field_path` is strictly sanitized (static entity/field names or serde category, never user text).
+    Serde { field_path: String },
+    /// Post-deserialization semantic validation failed (fail-closed).
+    Validation(String),
+}
+
+#[derive(Clone, Copy)]
+enum FieldKind {
+    RequiredString,
+    DefaultString,
+    OptionalString,
+    RequiredI64,
+    DefaultI64,
+    OptionalI64,
+    RequiredF64,
+    DefaultBool,
+    RequiredStringArray,
+    OptionalStringArray,
+}
+
+fn entity_field_schema(entity_type: EntityType) -> &'static [(&'static str, FieldKind)] {
+    use FieldKind::*;
+    match entity_type {
+        EntityType::BoardGroup => &[
+            ("name", RequiredString),
+            ("position", DefaultI64),
+            ("created_at", OptionalString),
+            ("updated_at", OptionalString),
+        ],
+        EntityType::BoardTemplate => &[
+            ("name", RequiredString),
+            ("columns", RequiredStringArray),
+            ("created_at", OptionalString),
+            ("updated_at", OptionalString),
+        ],
+        EntityType::BoardAssignee => &[
+            ("slug", RequiredString),
+            ("display_name", RequiredString),
+            ("kind", DefaultString),
+            ("created_at", OptionalString),
+            ("updated_at", OptionalString),
+        ],
+        EntityType::Board => &[
+            ("name", RequiredString),
+            ("group_sync_id", OptionalString),
+            ("position", DefaultI64),
+            ("created_at", OptionalString),
+            ("updated_at", OptionalString),
+        ],
+        EntityType::BoardColumn => &[
+            ("board_sync_id", RequiredString),
+            ("name", RequiredString),
+            ("position", DefaultI64),
+            ("created_at", OptionalString),
+            ("updated_at", OptionalString),
+        ],
+        EntityType::BoardCard => &[
+            ("board_sync_id", RequiredString),
+            ("column_sync_id", RequiredString),
+            ("title", DefaultString),
+            ("description", OptionalString),
+            ("position", DefaultI64),
+            ("lane", DefaultString),
+            ("card_date", OptionalString),
+            ("at_time", OptionalString),
+            ("card_type", DefaultString),
+            ("completed_at", OptionalString),
+            ("archived_at", OptionalString),
+            ("diablo_marked_at", OptionalString),
+            ("cadence", OptionalString),
+            ("assignee", OptionalString),
+            ("assignees", OptionalStringArray),
+            ("external_source", OptionalString),
+            ("external_key", OptionalString),
+            ("agent_pulse", OptionalString),
+            ("pulse_note", OptionalString),
+            ("pulse_updated_at", OptionalString),
+            ("forgejo_ref", OptionalString),
+            ("remind_minutes", OptionalI64),
+            ("reminded_at", OptionalString),
+            ("created_at", OptionalString),
+            ("updated_at", OptionalString),
+        ],
+        EntityType::BoardCardEvent => &[
+            ("card_sync_id", RequiredString),
+            ("at", DefaultString),
+            ("field", DefaultString),
+            ("old_value", OptionalString),
+            ("new_value", OptionalString),
+            ("actor", DefaultString),
+        ],
+        EntityType::CardDiabloLine => &[
+            ("card_sync_id", RequiredString),
+            ("role", DefaultString),
+            ("content", DefaultString),
+        ],
+        EntityType::CalendarEvent => &[
+            ("day", DefaultString),
+            ("kind", DefaultString),
+            ("text", DefaultString),
+            ("at_time", OptionalString),
+            ("duration_minutes", OptionalI64),
+            ("created_at", OptionalString),
+            ("updated_at", OptionalString),
+        ],
+        EntityType::FocusSitting => &[
+            ("pinned_card_sync_id", OptionalString),
+            ("body", DefaultString),
+            ("updated_at", OptionalString),
+        ],
+        EntityType::FocusLine => &[
+            ("text", DefaultString),
+            ("done", DefaultBool),
+            ("position", DefaultI64),
+            ("created_at", OptionalString),
+            ("updated_at", OptionalString),
+        ],
+        EntityType::Draft => &[
+            ("title", DefaultString),
+            ("body", DefaultString),
+            ("folder", OptionalString),
+            ("tags_json", OptionalString),
+            ("created_at", OptionalString),
+            ("updated_at", OptionalString),
+        ],
+        EntityType::Book => &[
+            ("title", DefaultString),
+            ("author", DefaultString),
+            ("status", DefaultString),
+            ("source_kind", DefaultString),
+            ("source_url", DefaultString),
+            ("created_at", OptionalString),
+            ("updated_at", OptionalString),
+        ],
+        EntityType::Note => &[
+            ("book_sync_id", RequiredString),
+            ("content", DefaultString),
+            ("location", DefaultString),
+            ("created_at", OptionalString),
+            ("updated_at", OptionalString),
+        ],
+        EntityType::Highlight => &[
+            ("book_sync_id", RequiredString),
+            ("note_sync_id", OptionalString),
+            ("text", DefaultString),
+            ("location", DefaultString),
+            ("created_at", OptionalString),
+            ("updated_at", OptionalString),
+        ],
+        EntityType::MasteryItem => &[
+            ("title", RequiredString),
+            ("prompt", RequiredString),
+            ("reference_answer", DefaultString),
+            ("source_ref", DefaultString),
+            ("rung", RequiredI64),
+            ("stability", RequiredF64),
+            ("difficulty", RequiredF64),
+            ("reps", RequiredI64),
+            ("lapses", RequiredI64),
+            ("due_at", RequiredString),
+            ("last_reviewed_at", OptionalString),
+            ("created_at", RequiredString),
+            ("updated_at", RequiredString),
+        ],
+    }
+}
+
+/// Identifies the offending sanitized field path for a serde payload decode error without
+/// ever exposing decrypted user text or field values.
+pub fn diagnose_decode_field_path(
+    entity_type: EntityType,
+    value: &Value,
+    err: &serde_json::Error,
+) -> String {
+    let prefix = entity_type.as_str();
+    let Some(obj) = value.as_object() else {
+        return format!("{prefix}.$root");
+    };
+    for &(field, kind) in entity_field_schema(entity_type) {
+        let valid = match (obj.get(field), kind) {
+            (None, FieldKind::RequiredString | FieldKind::RequiredI64 | FieldKind::RequiredF64 | FieldKind::RequiredStringArray) => false,
+            (None, _) => true,
+            (Some(v), FieldKind::RequiredString | FieldKind::DefaultString) => v.is_string(),
+            (Some(v), FieldKind::OptionalString) => v.is_null() || v.is_string(),
+            (Some(v), FieldKind::RequiredI64 | FieldKind::DefaultI64) => v.as_i64().is_some(),
+            (Some(v), FieldKind::OptionalI64) => v.is_null() || v.as_i64().is_some(),
+            (Some(v), FieldKind::RequiredF64) => v.as_f64().is_some(),
+            (Some(v), FieldKind::DefaultBool) => v.is_boolean(),
+            (Some(v), FieldKind::RequiredStringArray) => {
+                v.as_array().is_some_and(|arr| arr.iter().all(Value::is_string))
+            }
+            (Some(v), FieldKind::OptionalStringArray) => {
+                v.is_null() || v.as_array().is_some_and(|arr| arr.iter().all(Value::is_string))
+            }
+        };
+        if !valid {
+            return format!("{prefix}.{field}");
+        }
+    }
+    let category = match err.classify() {
+        serde_json::error::Category::Io => "io",
+        serde_json::error::Category::Syntax => "syntax",
+        serde_json::error::Category::Data => "data",
+        serde_json::error::Category::Eof => "eof",
+    };
+    format!("{prefix}.<decode:{category}>")
+}
+
 pub struct SyncCodec;
 
 impl SyncCodec {
@@ -797,63 +1008,80 @@ impl SyncCodec {
         res.map_err(|_| "Failed to serialize sync payload".to_string())
     }
 
-    pub fn decode_payload(entity_type: EntityType, value: &Value) -> Result<SyncPayload, String> {
+    pub fn decode_payload_detailed(
+        entity_type: EntityType,
+        value: &Value,
+    ) -> Result<SyncPayload, DecodePayloadError> {
+        let map_serde = |err: serde_json::Error| DecodePayloadError::Serde {
+            field_path: diagnose_decode_field_path(entity_type, value, &err),
+        };
         match entity_type {
             EntityType::BoardGroup => serde_json::from_value(value.clone())
                 .map(SyncPayload::BoardGroup)
-                .map_err(|_| "Invalid board_group sync payload".to_string()),
+                .map_err(map_serde),
             EntityType::BoardTemplate => serde_json::from_value(value.clone())
                 .map(SyncPayload::BoardTemplate)
-                .map_err(|_| "Invalid board_template sync payload".to_string()),
+                .map_err(map_serde),
             EntityType::BoardAssignee => serde_json::from_value(value.clone())
                 .map(SyncPayload::BoardAssignee)
-                .map_err(|_| "Invalid board_assignee sync payload".to_string()),
+                .map_err(map_serde),
             EntityType::Board => serde_json::from_value(value.clone())
                 .map(SyncPayload::Board)
-                .map_err(|_| "Invalid board sync payload".to_string()),
+                .map_err(map_serde),
             EntityType::BoardColumn => serde_json::from_value(value.clone())
                 .map(SyncPayload::BoardColumn)
-                .map_err(|_| "Invalid board_column sync payload".to_string()),
+                .map_err(map_serde),
             EntityType::BoardCard => serde_json::from_value(value.clone())
                 .map(SyncPayload::BoardCard)
-                .map_err(|_| "Invalid board_card sync payload".to_string()),
+                .map_err(map_serde),
             EntityType::BoardCardEvent => serde_json::from_value(value.clone())
                 .map(SyncPayload::BoardCardEvent)
-                .map_err(|_| "Invalid board_card_event sync payload".to_string()),
+                .map_err(map_serde),
             EntityType::CardDiabloLine => serde_json::from_value(value.clone())
                 .map(SyncPayload::CardDiabloLine)
-                .map_err(|_| "Invalid card_diablo_line sync payload".to_string()),
+                .map_err(map_serde),
             EntityType::CalendarEvent => {
-                let raw: CalendarEventPayload = serde_json::from_value(value.clone())
-                    .map_err(|_| "Invalid calendar_event sync payload".to_string())?;
+                let raw: CalendarEventPayload =
+                    serde_json::from_value(value.clone()).map_err(map_serde)?;
                 super::calendar::validate_calendar_duration(raw.duration_minutes)
-                    .map_err(|_| "Invalid calendar_event duration_minutes".to_string())?;
+                    .map_err(|_| DecodePayloadError::Validation("Invalid calendar_event duration_minutes".to_string()))?;
                 Ok(SyncPayload::CalendarEvent(raw))
             }
             EntityType::FocusSitting => serde_json::from_value(value.clone())
                 .map(SyncPayload::FocusSitting)
-                .map_err(|_| "Invalid focus_sitting sync payload".to_string()),
+                .map_err(map_serde),
             EntityType::FocusLine => serde_json::from_value(value.clone())
                 .map(SyncPayload::FocusLine)
-                .map_err(|_| "Invalid focus_line sync payload".to_string()),
+                .map_err(map_serde),
             EntityType::Draft => serde_json::from_value(value.clone())
                 .map(SyncPayload::Draft)
-                .map_err(|_| "Invalid draft sync payload".to_string()),
+                .map_err(map_serde),
             EntityType::Book => serde_json::from_value(value.clone())
                 .map(SyncPayload::Book)
-                .map_err(|_| "Invalid book sync payload".to_string()),
+                .map_err(map_serde),
             EntityType::Note => serde_json::from_value(value.clone())
                 .map(SyncPayload::Note)
-                .map_err(|_| "Invalid note sync payload".to_string()),
+                .map_err(map_serde),
             EntityType::Highlight => serde_json::from_value(value.clone())
                 .map(SyncPayload::Highlight)
-                .map_err(|_| "Invalid highlight sync payload".to_string()),
+                .map_err(map_serde),
             EntityType::MasteryItem => {
-                let raw: MasteryItemPayload = serde_json::from_value(value.clone())
-                    .map_err(|_| "Invalid mastery_item sync payload".to_string())?;
-                validate_mastery_payload(&raw).map(SyncPayload::MasteryItem)
+                let raw: MasteryItemPayload =
+                    serde_json::from_value(value.clone()).map_err(map_serde)?;
+                validate_mastery_payload(&raw)
+                    .map(SyncPayload::MasteryItem)
+                    .map_err(DecodePayloadError::Validation)
             }
         }
+    }
+
+    pub fn decode_payload(entity_type: EntityType, value: &Value) -> Result<SyncPayload, String> {
+        Self::decode_payload_detailed(entity_type, value).map_err(|err| match err {
+            DecodePayloadError::Serde { field_path } => {
+                format!("Invalid {} sync payload ({field_path})", entity_type.as_str())
+            }
+            DecodePayloadError::Validation(msg) => msg,
+        })
     }
 
     /// Reads one local SQLite row and encodes it into a typed `SyncPayload`.

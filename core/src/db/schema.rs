@@ -505,6 +505,37 @@ impl Store {
                 .map_err(|err| err.to_string())?;
         }
 
+        let version: i64 = self
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .map_err(|err| err.to_string())?;
+
+        if version < 41 {
+            self.migrate_v41()?;
+            self.conn
+                .pragma_update(None, "user_version", 41)
+                .map_err(|err| err.to_string())?;
+        }
+
+        Ok(())
+    }
+
+    /// Local-only `sync_quarantine` table for decode-failed decrypted sync deltas (never stores payload body).
+    pub(crate) fn migrate_v41(&self) -> Result<(), String> {
+        self.conn
+            .execute_batch(
+                "
+                CREATE TABLE IF NOT EXISTS sync_quarantine (
+                    seq INTEGER NOT NULL,
+                    entity_type TEXT NOT NULL,
+                    entity_sync_id TEXT NOT NULL,
+                    field_path TEXT NOT NULL,
+                    quarantined_at TEXT NOT NULL,
+                    PRIMARY KEY (seq, entity_sync_id)
+                );
+                ",
+            )
+            .map_err(|err| err.to_string())?;
         Ok(())
     }
 

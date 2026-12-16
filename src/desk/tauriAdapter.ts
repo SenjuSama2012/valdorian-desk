@@ -1102,8 +1102,14 @@ export function createTauriDeskClient(): DeskHost {
       bus.emit("auth-updated", undefined);
       return res;
     },
-    authTotpDisable: async (currentPassword, code) => {
-      const res = await invoke<AuthStatusDto>("auth_totp_disable", { currentPassword, code });
+    authTotpDisable: async (currentPassword, code, typedConfirmation) => {
+      const trimmedCode = code.trim();
+      const trimmedConfirm = typedConfirmation?.trim() ?? "";
+      const res = await invoke<AuthStatusDto>("auth_totp_disable", {
+        currentPassword,
+        code: trimmedCode.length > 0 ? trimmedCode : null,
+        typedConfirmation: trimmedConfirm.length > 0 ? trimmedConfirm : null,
+      });
       bus.emit("auth-updated", undefined);
       return res;
     },

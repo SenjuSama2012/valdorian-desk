@@ -685,6 +685,8 @@ export type SyncStatusDto = {
   quota_bytes: number | null;
   held_entity_types?: string[];
   held_notice?: string | null;
+  quarantined_count?: number;
+  quarantined_notice?: string | null;
 };
 
 export type OnboardingStateDto = {
