@@ -993,7 +993,15 @@ impl SyncCodec {
             SyncPayload::BoardAssignee(p) => serde_json::to_string(p),
             SyncPayload::Board(p) => serde_json::to_string(p),
             SyncPayload::BoardColumn(p) => serde_json::to_string(p),
-            SyncPayload::BoardCard(p) => serde_json::to_string(p),
+            SyncPayload::BoardCard(p) => {
+                if p.board_sync_id.trim().is_empty() || p.column_sync_id.trim().is_empty() {
+                    return Err(
+                        "Cannot serialize board_card without board_sync_id and column_sync_id"
+                            .to_string(),
+                    );
+                }
+                serde_json::to_string(p)
+            }
             SyncPayload::BoardCardEvent(p) => serde_json::to_string(p),
             SyncPayload::CardDiabloLine(p) => serde_json::to_string(p),
             SyncPayload::CalendarEvent(p) => serde_json::to_string(p),
@@ -1230,7 +1238,9 @@ impl SyncCodec {
                          WHERE k.id = ?1
                            AND k.deleted_at IS NULL
                            AND b.deleted_at IS NULL
-                           AND c.deleted_at IS NULL",
+                           AND c.deleted_at IS NULL
+                           AND b.sync_id IS NOT NULL
+                           AND c.sync_id IS NOT NULL",
                         params![row_id],
                         |r| {
                             let board_sid: Option<String> = r.get(0)?;
@@ -1289,8 +1299,13 @@ impl SyncCodec {
                 let Some((Some(board_sync_id), Some(column_sync_id), mut payload)) = row else {
                     return Ok(None);
                 };
-                payload.board_sync_id = board_sync_id;
-                payload.column_sync_id = column_sync_id;
+                let board_sync_id = board_sync_id.trim();
+                let column_sync_id = column_sync_id.trim();
+                if board_sync_id.is_empty() || column_sync_id.is_empty() {
+                    return Ok(None);
+                }
+                payload.board_sync_id = board_sync_id.to_string();
+                payload.column_sync_id = column_sync_id.to_string();
                 Ok(Some(SyncPayload::BoardCard(payload)))
             }
 

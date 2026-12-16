@@ -17,6 +17,7 @@ export type DeskRoom = {
   name: string;
   seat: CoatSeat | null;
   gist: string;
+  description: string;
   door: boolean;
   widget: boolean;
   word: boolean;
@@ -30,6 +31,7 @@ export const deskRooms: readonly DeskRoom[] = [
     name: "Home",
     seat: "home",
     gist: "The dashboard.",
+    description: "Dashboard overview of today's focus, due cards, recent drafts, and quick links.",
     door: false,
     widget: false,
     word: false,
@@ -41,6 +43,7 @@ export const deskRooms: readonly DeskRoom[] = [
     name: "Focus",
     seat: "focus",
     gist: "What is on the sheet.",
+    description: "Daily focus checklist, pinned task, Pomodoro timer, and ambient soundscapes.",
     door: true,
     widget: true,
     word: false,
@@ -52,6 +55,7 @@ export const deskRooms: readonly DeskRoom[] = [
     name: "Boards",
     seat: "boards",
     gist: "The kanban.",
+    description: "Kanban task boards with columns, co-assignees, due dates, and activity history.",
     door: true,
     widget: true,
     word: false,
@@ -63,6 +67,7 @@ export const deskRooms: readonly DeskRoom[] = [
     name: "Lyceum",
     seat: "writing-desk",
     gist: "The writing desk.",
+    description: "Distraction-free writing desk for notes, drafts, and linked research.",
     door: true,
     widget: false,
     word: false,
@@ -74,6 +79,7 @@ export const deskRooms: readonly DeskRoom[] = [
     name: "Library",
     seat: "library",
     gist: "Notes and highlights.",
+    description: "Bookshelf for reading notes, highlights, and searchable study references.",
     door: true,
     widget: false,
     word: false,
@@ -85,6 +91,7 @@ export const deskRooms: readonly DeskRoom[] = [
     name: "Chat",
     seat: "chat",
     gist: "One conversation at a time.",
+    description: "Direct conversations and rooms with your connected AI agents.",
     door: true,
     widget: false,
     word: false,
@@ -96,6 +103,7 @@ export const deskRooms: readonly DeskRoom[] = [
     name: "Calendar",
     seat: "calendar",
     gist: "A short look at the month.",
+    description: "Monthly schedule of dated board cards, recurring tasks, and calendar events.",
     door: false,
     widget: true,
     word: false,
@@ -107,6 +115,7 @@ export const deskRooms: readonly DeskRoom[] = [
     name: "Settings",
     seat: null,
     gist: "Text size and what comes after.",
+    description: "App preferences, text size, sync, local lock, and system diagnostics.",
     door: false,
     widget: false,
     word: false,
@@ -118,6 +127,7 @@ export const deskRooms: readonly DeskRoom[] = [
     name: "Themes",
     seat: null,
     gist: "The two switches.",
+    description: "Switch between light/dark mode and customize desk visual coats.",
     door: false,
     widget: false,
     word: true,
@@ -127,4 +137,11 @@ export const deskRooms: readonly DeskRoom[] = [
 
 export function roomByPath(pathname: string): DeskRoom {
   return deskRooms.find((room) => room.path === pathname) ?? deskRooms[0];
+}
+
+export function roomNavTooltip(room: DeskRoom, wornLabel: string): string {
+  if (wornLabel !== room.name) {
+    return `${wornLabel} (${room.name}) — ${room.description}`;
+  }
+  return `${room.name} — ${room.description}`;
 }

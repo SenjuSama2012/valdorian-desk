@@ -958,6 +958,9 @@ impl SyncEngineState {
             with_store(&mut |store| {
                 check_epoch()?;
                 let _ = store.finalize_deferred_deltas()?;
+                if changed {
+                    let _ = store.checkpoint_wal_passive();
+                }
                 Ok(())
             })?;
 
@@ -2545,6 +2548,9 @@ mod tests {
             assert_eq!(q.len(), 1);
             assert_eq!(q[0].entity_sync_id, target_card_sid);
             assert_eq!(q[0].field_path, "board_card.lane");
+            let status_before = engine.snapshot_status(&s);
+            assert_eq!(status_before.quarantined_count, 1);
+            assert!(status_before.quarantined_notice.is_some());
         }
 
         // Cycle 2: later valid upsert of the SAME entity_sync_id arrives and applies cleanly!
@@ -2581,15 +2587,88 @@ mod tests {
             .await
             .expect("cycle 2 succeeds");
 
+        {
+            let s = store.lock().expect("lock");
+            assert_eq!(s.get_sync_cursor().expect("cursor").last_pulled_seq, good_seq);
+            let boards = s.list_boards().expect("boards");
+            let rec_board = boards
+                .iter()
+                .find(|b| b.name == "Recovery Board")
+                .expect("recovery board");
+            let cards = s.list_board_cards(rec_board.id).expect("cards");
+            assert_eq!(cards.len(), 1);
+            assert_eq!(cards[0].title, "Recovered Card Title");
+
+            // Superseded quarantine row for target_card_sid is automatically cleared!
+            assert!(
+                s.list_sync_quarantine().expect("quarantine").is_empty(),
+                "quarantine row must auto-clear once a later valid upsert applies"
+            );
+            let status_after = engine.snapshot_status(&s);
+            assert_eq!(status_after.quarantined_count, 0);
+            assert!(status_after.quarantined_notice.is_none());
+        }
+
+        // Cycle 3: an unreplaced broken card keeps its quarantine warning even while other valid cards apply.
+        let unreplaced_card_sid = "11111111-2222-4333-8444-555555555555";
+        server.inject_raw_delta(
+            "acct-lv",
+            "dev-peer",
+            encrypt_test_pull_delta(
+                &dek,
+                "acct-lv",
+                "d-lv-other-bad",
+                "board_card",
+                unreplaced_card_sid,
+                "upsert",
+                "1765320000020:000001:dev-peer",
+                serde_json::json!({
+                    "board_sync_id": board_sid,
+                    "column_sync_id": col_sid,
+                    "title": serde_json::Value::Null,
+                    "lane": "default"
+                }),
+            ),
+        );
+        server.inject_raw_delta(
+            "acct-lv",
+            "dev-peer",
+            encrypt_test_pull_delta(
+                &dek,
+                "acct-lv",
+                "d-lv-unrelated-good",
+                "board_card",
+                "66666666-7777-4888-8999-aaaaaaaaaaaa",
+                "upsert",
+                "1765320000021:000001:dev-peer",
+                serde_json::json!({
+                    "board_sync_id": board_sid,
+                    "column_sync_id": col_sid,
+                    "title": "Healthy Neighbor Card",
+                    "lane": "default"
+                }),
+            ),
+        );
+
+        engine
+            .run_sync_cycle(
+                &auth,
+                &|f| {
+                    let g = store.lock().map_err(|_| "lock".to_string())?;
+                    f(&g)
+                },
+                &dir,
+                false,
+            )
+            .await
+            .expect("cycle 3 succeeds");
+
         let s = store.lock().expect("lock");
-        assert_eq!(s.get_sync_cursor().expect("cursor").last_pulled_seq, good_seq);
-        let boards = s.list_boards().expect("boards");
-        let rec_board = boards
-            .iter()
-            .find(|b| b.name == "Recovery Board")
-            .expect("recovery board");
-        let cards = s.list_board_cards(rec_board.id).expect("cards");
-        assert_eq!(cards.len(), 1);
-        assert_eq!(cards[0].title, "Recovered Card Title");
+        let q = s.list_sync_quarantine().expect("quarantine");
+        assert_eq!(q.len(), 1);
+        assert_eq!(q[0].entity_sync_id, unreplaced_card_sid);
+        let status_final = engine.snapshot_status(&s);
+        assert_eq!(status_final.quarantined_count, 1);
+        assert!(status_final.quarantined_notice.is_some());
     }
 }

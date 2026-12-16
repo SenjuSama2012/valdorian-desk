@@ -17,33 +17,18 @@ import {
   XCircle,
 } from "lucide-react";
 import type { AgentSummary, HermesGatewayProbe } from "../desk";
-import type { ReasoningEffort } from "../desk/types";
 import { GatewayKeyHelper } from "./GatewayKeyHelper";
 import {
   classifyProbeError,
   deriveAgentStatus,
+  formatHostPort,
   partitionGatewayDiscoveries,
   type AgentHealthStatus,
   type GatewayDiscoveryItem,
   type HomelabHost,
 } from "./homelabModel";
+import { formatEffortLabel } from "./ModelSwitcher";
 import { MultiSlugImporter, type BatchSlugResult } from "./MultiSlugImporter";
-
-const EFFORT_LABELS: Record<ReasoningEffort, string> = {
-  low: "Low",
-  medium: "Medium",
-  high: "High",
-  xhigh: "XHigh",
-};
-
-function formatHostPort(rawUrl: string): string {
-  try {
-    const parsed = new URL(rawUrl);
-    return parsed.port ? `${parsed.hostname}:${parsed.port}` : parsed.hostname;
-  } catch {
-    return rawUrl;
-  }
-}
 
 function agentProfileRouteLabel(agent: AgentSummary): string {
   const slug = (agent.profile ?? "").trim();
@@ -112,7 +97,7 @@ export function AgentCardGrid({
           const isEditingThis = editingAgentId === agent.id;
           const modelLabel = agent.model?.trim() || "hermes-agent";
           const effortLabel = agent.reasoning_effort
-            ? EFFORT_LABELS[agent.reasoning_effort]
+            ? formatEffortLabel(agent.reasoning_effort)
             : null;
           const modelPillText = effortLabel ? `${modelLabel} · ${effortLabel}` : modelLabel;
 
