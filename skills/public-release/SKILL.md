@@ -5,6 +5,14 @@ description: Stack-agnostic playbook for sanitizing a private/Forgejo repo, publ
 
 # Public Release & Clean-History Publishing
 
+Two publishing shapes. Pick from the repo, not from habit.
+
+- A public repo whose history was already cleaned is a push mirror. Do not cut a fresh-history snapshot of it.
+- A private repo whose history was never gutted still uses the snapshot below when it is opened to the public.
+
+The sanitizing steps stay. They are how a private repo becomes public without a leak.
+
+
 Stack-agnostic workflow for taking any repository developed on a private Forgejo instance (or local machine) and publishing it cleanly to a public GitHub repository without exposing private git history, homelab endpoints, or credentials.
 
 ## When to Run

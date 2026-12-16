@@ -25,6 +25,8 @@ Detect the target host using the same rule as `skills/commit-push-pr/SKILL.md`:
    * If both exist and `docs/agents/issue-tracker.md` does not name one, default to **`forgejo`**.
 3. If neither Forgejo nor GitHub is configured, stop and tell the user to run `skills/setup-matt-pocock-skills/SKILL.md` (or add a `forgejo`/`origin` remote).
 
+If a `forgejo` remote exists, a GitHub issue is copied to a Forgejo issue that links the GitHub item. Do not open a GitHub branch for it.
+
 **Optional user filters (apply server-side when possible):**
 * `"only follow-ups"` → labels `goldfish-followup,review-followup`
 * `"only bugs"` → label `bug`

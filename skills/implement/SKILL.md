@@ -15,13 +15,19 @@ Call the Skill tool with "typescript-best-practices" when the work touches TypeS
 
 Call the Skill tool with "react-best-practices" when the work touches React.
 
-Call the Skill tool with "security-standards" when the work touches a security-sensitive surface (HTTP/URLs/redirects, auth/sessions/crypto/secrets, file I/O/symlinks/archives, untrusted HTML/Markdown/webviews, AI/MCP tools, CI workflows, containers, or dependency lockfiles/manifests).
+Call the Skill tool with "ui-ux-best-practices" and "ui-ux-standards" when the work touches user-facing UI files (and pass repo-root `DESIGN.md` as context when present).
 
-A change touches Rust when it includes a `.rs` file or `Cargo.toml`, TypeScript when it includes a `.ts`, `.tsx`, or `.jsx` file, and React when it includes a `.jsx` or `.tsx` file. A `.tsx` or `.jsx` file touches both TypeScript and React.
+Call the Skill tool with "motion-best-practices" when the work touches any UI file or `.ts`/`.js` file that contains or imports motion/GPU primitives (`@keyframes`, `transition`, `animation`, `will-change`, `view-transition`, `motion`, `framer-motion`, `gsap`, `lenis`, `@paper-design/shaders`, `three`, `ogl`, `requestAnimationFrame`, `.animate(`, `startViewTransition`, or `<canvas>`).
+
+Call the Skill tool with "security-standards" when the work touches a security-sensitive surface (HTTP/URLs/redirects, auth/sessions/crypto/secrets, file I/O/symlinks/archives, untrusted HTML/Markdown/webviews, AI/MCP tools, `vite.config.*`, `tauri.conf.json`, `capabilities/*.json`, CI workflows, containers, or dependency lockfiles/manifests).
+
+Call the Skill tool with "database-standards" when the work touches schemas, migrations, caches, sync logs, outbox/queues, backup/restore, or persisted serialization (`*.sql`, `migrations/`, `prisma/`, `drizzle/`, `schema.*`, or files touching SQLite, PostgreSQL, Redis, outbox/sync workers, or persisted `serde`/ORM models), loading `database/idiomatic-database.md` + only the matching `sqlite-`/`pg-`/`redis-`/`sync-` rules.
+
+A change touches Rust when it includes a `.rs` file or `Cargo.toml`, TypeScript when it includes a `.ts`, `.tsx`, or `.jsx` file, React when it includes a `.jsx` or `.tsx` file, and user-facing UI when it includes `.html`, `.htm`, `.css`, `.scss`, `.jsx`, `.tsx`, `.vue`, `.svelte`, `.qml`, `.ui`, `page.html`, `DESIGN.md`, `vite.config.*`, or `tauri.conf.json`. A `.tsx` or `.jsx` file touches TypeScript, React, and UI/UX.
 
 Enforce config-first defaults and redaction hygiene (zero hardcoded private IPs, personal domains, concrete OS home paths, or raw secret/error leaks in source, tests, or logs). When adding or updating dependencies in lockfiles/manifests, verify package names against the official registry (slopsquatting guard), run the stack's dependency audit (`cargo audit`, `bun audit`/`npm audit`, `pip-audit`, or `govulncheck`) alongside tests, and record the audit command and result in the commit message or PR Evidence.
 
-Run typechecking regularly, single test files regularly, and the full test suite once at the end. Invoke local pinned toolchain binaries (e.g., `./node_modules/typescript/bin/tsc`, `./node_modules/.bin/...`) instead of floating `bunx`/`npx`, ensure `check`/`typecheck` scripts compile source files directly, and pair hand-authored `.d.ts` declarations with runtime shape tests.
+Run typechecking regularly, single test files regularly, and the full test suite once at the end. When `scripts/ui-slop-check.mjs` exists and the work touches user-facing UI files, run `node scripts/ui-slop-check.mjs` pre-commit (and record the result in the commit message or PR Evidence). When `scripts/db-hygiene-check.mjs` exists and the work touches persistence/migration/cache/sync files, run `node scripts/db-hygiene-check.mjs` pre-commit (and record the command and result in the commit message or PR Evidence). Invoke local pinned toolchain binaries (e.g., `./node_modules/typescript/bin/tsc`, `./node_modules/.bin/...`) instead of floating `bunx`/`npx`, ensure `check`/`typecheck` scripts compile source files directly, and pair hand-authored `.d.ts` declarations with runtime shape tests.
 
 **Stay focused on the feature (anti-churn):** If you spot an unrelated or pre-existing bug outside the current ticket's scope, do **not** derail into fixing it — file a `review-followup` issue on Forgejo or GitHub using the 7-section agent-ready template in `skills/code-review/SKILL.md` (Step 6) and keep shipping the feature.
 

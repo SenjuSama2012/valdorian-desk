@@ -5,11 +5,16 @@ description: Stack-agnostic UI/UX standards rubric for Touchpoint 1 UI Surface C
 
 # UI/UX Standards Rubric
 
-Stack-agnostic quality bar for user-facing interfaces (web HTML/CSS/React/Vue/Svelte, Qt/QML, native UI). Apply during Touchpoint 1 (`grill-with-docs` / Pre-Goldfish Buildable Spec Check) when authoring a **UI Surface Contract**, and during `code-review`'s Standards axis whenever a diff modifies user-facing UI files. *(For Electron/Tauri/WebKit desktop-specific OS quirks, also load `skills/desktop-os-nuances/SKILL.md`.)*
+Stack-agnostic severity rubric for user-facing interfaces (web HTML/CSS/React/Vue/Svelte, Qt/QML, native UI). Apply during Touchpoint 1 (`grill-with-docs` / Pre-Goldfish Buildable Spec Check) when authoring a **UI Surface Contract** alongside `DESIGN.md` (`skills/creative-ui-design/SKILL.md`), and during `code-review`'s Standards axis whenever a diff modifies user-facing UI files. *(For Electron/Tauri/WebKit desktop-specific OS quirks, also load `skills/desktop-os-nuances/SKILL.md`.)*
 
 ## Hard Failures (Fix in Single Review Pass)
 
 Any of the following is a **Hard Standard Violation** and must be fixed before merge:
+
+- **Hard No-Go Pack Breaches:**
+  - Any breach of the 9 Hard No-Go bans in `skills/ui-ux-best-practices/SKILL.md` (always active on UI diffs; includes deterministic `scripts/ui-slop-check.mjs` failures when the script exists).
+  - Any breach of the 6 Hard No-Go bans in `skills/motion-best-practices/SKILL.md` (active whenever motion/GPU triggers match).
+  *(Do not duplicate those ban lists here; `code-review` loads and pastes the active pack's Hard No-Go bans directly from its `SKILL.md`.)*
 
 1. **Missing Interactive State Coverage**
    - Silent dead clicks or controls wired to no-op handlers.
@@ -24,15 +29,17 @@ Any of the following is a **Hard Standard Violation** and must be fixed before m
    - Interactive elements that cannot be focused or activated by keyboard (`Tab`, `Enter`/`Space`).
    - Modals or overlays missing `role="dialog"` / `aria-modal="true"`, missing initial focus on an explicit action on open, missing backdrop click + `Esc` cancel without mutating state, trapping focus irreversibly, or failing to return focus on close.
    - Keyboard shortcuts hijacking typing inside `<input>`, `<textarea>`, `<select>`, or Shadow DOM inputs.
-4. **Severe Overflow & Clipping**
+4. **Severe Overflow, Clipping & Unverified Production Assets**
    - Primary controls clipped off-screen or unreachable on narrow viewports (`<= 640px`).
    - **Portal fixed modals:** Always portal fixed modals (`role="dialog"`) to `document.body` with `max-h-[85vh]` and an internal scrollable body so ancestor `overflow-hidden`, `transform`, or `backdrop-filter` never clips headers or actions.
    - Unintended horizontal page scroll caused by fixed-width containers without `overflow-x: auto` or wrapping.
+   - **Production static-server asset/font check:** For frontend changes touching assets, fonts, or build config, missing commit evidence verifying the built `dist/` bundle served from a plain static HTTP server (confirming referenced assets/fonts exist in `dist/` and web fonts report `FontFace.status === "loaded"`).
 
 ## Non-Blocking Polish (File as `review-followup`)
 
 Do **not** derail feature work or trigger a second review loop for these; file concise `review-followup` issues instead:
 
-1. **Visual Hierarchy & Spacing Refinements** — subtle density tuning, alignment tweaks, card rhythm, or typography scale polish.
-2. **Micro-Copy & Labeling Polish** — clearer helper text, empty-state phrasing, or secondary button labels.
-3. **Secondary Responsive Ergonomics** — nice-to-have tablet breakpoint layouts or animation/transition refinements.
+1. **Visual Drift Against `DESIGN.md` & Anti-Slop Craft** — subtle drift from locked `DESIGN.md` tokens/archetype character, nested cards-in-cards, `tabular-nums` alignment, concentric corner radii (`craft-typography-concentric-radii.md`), or `text-wrap: balance`.
+2. **Visual Hierarchy & Spacing Refinements** — subtle density tuning, alignment tweaks, card rhythm, or typography scale polish.
+3. **Micro-Copy & Labeling Polish** — clearer helper text, empty-state phrasing, or secondary button labels.
+4. **Secondary Responsive Ergonomics** — nice-to-have tablet breakpoint layouts or animation/transition refinements.

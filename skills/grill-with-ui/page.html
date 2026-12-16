@@ -275,6 +275,85 @@
     border-radius: 10px;
     padding: 16px;
   }
+  #auth-gate {
+    position: fixed;
+    inset: 0;
+    z-index: 1000;
+    background: rgba(0, 0, 0, 0.55);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 20px;
+  }
+  #auth-gate[hidden] { display: none; }
+  .auth-card {
+    width: min(460px, 100%);
+    max-height: 85vh;
+    max-height: 85dvh;
+    overflow-y: auto;
+    background: var(--panel);
+    border: 1px solid var(--rule);
+    border-radius: 10px;
+    padding: 22px 24px;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.22);
+  }
+  .auth-card h2 {
+    font-size: 22px;
+    margin: 0 0 8px;
+  }
+  .auth-hint {
+    margin: 0 0 14px;
+    font-size: 13.5px;
+    color: var(--ink-2);
+  }
+  .auth-hint code {
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 12px;
+    padding: 1px 5px;
+    border-radius: 4px;
+    background: var(--bg);
+    border: 1px solid var(--rule);
+    color: var(--ink);
+    word-break: break-all;
+  }
+  .auth-label {
+    display: block;
+    font-size: 13px;
+    font-weight: 500;
+    margin-bottom: 6px;
+    color: var(--ink);
+  }
+  .auth-field-row {
+    display: flex;
+    gap: 8px;
+    align-items: stretch;
+  }
+  .auth-input {
+    flex: 1;
+    min-width: 0;
+    font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    font-size: 14px;
+    padding: 8px 10px;
+    border: 1px solid var(--rule);
+    border-radius: 8px;
+    background: var(--bg);
+    color: var(--ink);
+  }
+  .auth-error {
+    margin: 10px 0 0;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--careful-line);
+    background: var(--warn-soft);
+    color: var(--careful);
+    font-size: 13px;
+  }
+  .auth-error[hidden] { display: none; }
+  .auth-actions {
+    display: flex;
+    justify-content: flex-end;
+    margin-top: 14px;
+  }
 </style>
 </head>
 <body>
@@ -328,6 +407,21 @@
     <div id="modal-preview-host"></div>
     <pre id="modal-preview-source" class="preview-source" hidden></pre>
   </div>
+</div>
+<div id="auth-gate" role="dialog" aria-modal="true" aria-labelledby="auth-title" hidden>
+  <form id="auth-form" class="auth-card" novalidate>
+    <h2 id="auth-title">Unlock Grill session</h2>
+    <p class="auth-hint">Paste the session key from <code>node skills/grill-with-ui/server.mjs token --session &lt;dir&gt; --copy</code>. The key stays in this tab and is sent only in the request header.</p>
+    <label class="auth-label" for="auth-token">Session key</label>
+    <div class="auth-field-row">
+      <input id="auth-token" class="auth-input" type="password" autocomplete="off" spellcheck="false" autocapitalize="off" placeholder="Paste session key" />
+      <button type="button" id="auth-reveal" aria-pressed="false" aria-label="Show session key">Show</button>
+    </div>
+    <p id="auth-error" class="auth-error" role="alert" aria-live="assertive" hidden></p>
+    <div class="auth-actions">
+      <button type="submit" id="auth-submit" class="primary">Unlock</button>
+    </div>
+  </form>
 </div>
 <footer>
   <span id="staged">Nothing staged.</span>
@@ -460,9 +554,10 @@
   function renderStatus() {
     var pending = pendingCount();
     var working = (S && S.agent && S.agent.status === "working") || pending > 0;
-    var dot = '<span class="dot' + (gone ? " gone" : (working ? " working" : "")) + '"></span>';
+    var dot = '<span class="dot' + (gone ? " gone" : ((working || authRequired) ? " working" : "")) + '"></span>';
     var text = "connecting";
     if (gone) text = "server gone";
+    else if (authRequired) text = "Locked · enter session key";
     else if (S && S.agent) {
       if (S.agent.status === "working") text = "Agent working";
       else if (pending > 0) text = "Sent · waiting on agent (" + pending + " queued)";
@@ -777,7 +872,7 @@
       $("staged").textContent = "Nothing staged. Pick an option or write in the discussion.";
     }
     $("send-err").textContent = sendError;
-    $("send").disabled = !n || working || gone || inFlight;
+    $("send").disabled = !n || working || gone || inFlight || authRequired;
   }
 
   function render() {
@@ -949,21 +1044,138 @@
   });
 
   var tokenStorageKey = "grill_token:" + window.location.origin;
-  var authPrompted = false;
+  var authRequired = false;
+  var authError = "";
+  var authSubmitting = false;
+  var authHasFocused = false;
+  var authReturnFocus = null;
 
   function getSessionToken() {
     try { return sessionStorage.getItem(tokenStorageKey) || ""; } catch (e) { return ""; }
   }
 
-  function requestSessionToken() {
-    if (authPrompted) return;
-    authPrompted = true;
-    var entered = window.prompt("Enter Grill session token (run: node skills/grill-with-ui/server.mjs token --session <dir> --copy):");
-    if (entered && entered.trim()) {
-      try { sessionStorage.setItem(tokenStorageKey, entered.trim()); } catch (e) {}
-      authPrompted = false;
+  function setSessionToken(tok) {
+    try { sessionStorage.setItem(tokenStorageKey, tok); } catch (e) {}
+  }
+
+  function clearSessionToken() {
+    try { sessionStorage.removeItem(tokenStorageKey); } catch (e) {}
+  }
+
+  function setReveal(showing) {
+    var input = $("auth-token");
+    var btn = $("auth-reveal");
+    input.type = showing ? "text" : "password";
+    btn.setAttribute("aria-pressed", showing ? "true" : "false");
+    btn.setAttribute("aria-label", showing ? "Hide session key" : "Show session key");
+    btn.textContent = showing ? "Hide" : "Show";
+  }
+
+  function renderAuthGate() {
+    var gate = $("auth-gate");
+    var errEl = $("auth-error");
+    var submitBtn = $("auth-submit");
+    var input = $("auth-token");
+    gate.hidden = !authRequired;
+    if (authError) {
+      errEl.textContent = authError;
+      errEl.hidden = false;
+    } else {
+      errEl.textContent = "";
+      errEl.hidden = true;
+    }
+    submitBtn.disabled = authSubmitting;
+    submitBtn.textContent = authSubmitting ? "Checking..." : "Unlock";
+    if (authRequired && !authHasFocused) {
+      authHasFocused = true;
+      input.focus();
     }
   }
+
+  function openAuthGate(message) {
+    if (!authRequired) {
+      var active = document.activeElement;
+      var gate = $("auth-gate");
+      if (active && active !== document.body && (!gate || !gate.contains || !gate.contains(active))) {
+        authReturnFocus = active;
+      } else {
+        authReturnFocus = null;
+      }
+    }
+    authRequired = true;
+    if (typeof message === "string" && message) {
+      authError = message;
+    }
+    renderAuthGate();
+  }
+
+  function closeAuthGate() {
+    var restore = authReturnFocus;
+    authRequired = false;
+    authError = "";
+    authSubmitting = false;
+    authHasFocused = false;
+    authReturnFocus = null;
+    $("auth-token").value = "";
+    setReveal(false);
+    renderAuthGate();
+    if (restore && typeof restore.focus === "function") {
+      try { restore.focus(); } catch (e) {}
+    }
+  }
+
+  $("auth-reveal").addEventListener("click", function () {
+    setReveal($("auth-token").type !== "text");
+    $("auth-token").focus();
+  });
+
+  $("auth-form").addEventListener("submit", async function (e) {
+    e.preventDefault();
+    if (authSubmitting) return;
+    var input = $("auth-token");
+    var entered = input.value.trim();
+    if (!entered) {
+      authError = "Enter or paste the session key before unlocking.";
+      renderAuthGate();
+      input.focus();
+      return;
+    }
+    authSubmitting = true;
+    authError = "";
+    renderAuthGate();
+    try {
+      var res = await fetch("/state", {
+        cache: "no-store",
+        headers: { "x-grill-token": entered },
+      });
+      if (res.status === 401) {
+        clearSessionToken();
+        authSubmitting = false;
+        authError = "Session key was rejected. Paste a valid key and try again.";
+        renderAuthGate();
+        input.focus();
+        if (typeof input.select === "function") input.select();
+        return;
+      }
+      if (!res.ok) {
+        throw new Error("Server returned HTTP " + res.status);
+      }
+      var text = await res.text();
+      var parsed = JSON.parse(text);
+      setSessionToken(entered);
+      lastOk = Date.now();
+      gone = false;
+      sendError = "";
+      closeAuthGate();
+      lastStateJson = text;
+      S = parsed;
+      render();
+    } catch (err) {
+      authSubmitting = false;
+      authError = "Could not reach the Grill server (" + (err && err.message ? err.message : "network error") + "). Try again.";
+      renderAuthGate();
+    }
+  });
 
   function authHeaders(extra) {
     var h = extra ? Object.assign({}, extra) : {};
@@ -973,7 +1185,7 @@
   }
 
   $("send").onclick = async function () {
-    if (inFlight) return;
+    if (inFlight || authRequired) return;
     var sentKeys = Object.keys(staged);
     var sentSnapshot = {};
     var actions = sentKeys.map(function (k) { sentSnapshot[k] = staged[k]; return staged[k]; });
@@ -988,8 +1200,9 @@
         body: JSON.stringify({ actions: actions }),
       });
       if (res.status === 401) {
-        requestSessionToken();
-        throw new Error("unauthorized — enter session token and retry");
+        clearSessionToken();
+        openAuthGate("Session key was rejected or expired. Paste the current key and retry Send.");
+        throw new Error("unauthorized — enter session key and retry");
       }
       var body = await res.json();
       if (!res.ok || !body.ok) throw new Error(body.error || "send failed");
@@ -1006,11 +1219,25 @@
   };
 
   async function poll() {
+    if (authRequired) {
+      setTimeout(poll, 1000);
+      return;
+    }
+    var sentToken = getSessionToken();
     try {
       var res = await fetch("/state", { cache: "no-store", headers: authHeaders() });
       if (res.status === 401) {
-        requestSessionToken();
-        throw new Error("401");
+        lastOk = Date.now();
+        gone = false;
+        if (sentToken) {
+          clearSessionToken();
+          openAuthGate("Session key was rejected. Paste a valid key and try again.");
+        } else {
+          openAuthGate("");
+        }
+        render();
+        setTimeout(poll, 1000);
+        return;
       }
       if (!res.ok) throw new Error(String(res.status));
       var text = await res.text();

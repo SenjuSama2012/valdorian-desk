@@ -13,7 +13,7 @@ Inspect `docs/agents/issue-tracker.md` (if present) and `git remote -v`:
 
 1. **Forgejo:** Use when `docs/agents/issue-tracker.md` specifies Forgejo, or a `forgejo` git remote exists. Target remote: **`forgejo`**.
 2. **GitHub:** Use when `docs/agents/issue-tracker.md` specifies GitHub, or no `forgejo` remote exists and `origin` points at `github.com`. Target remote: **`origin`**.
-3. If both `forgejo` and a GitHub `origin` exist and `docs/agents/issue-tracker.md` does not name one, default to **`forgejo`** (or ask if ambiguous).
+3. If a `forgejo` remote exists, the target is **`forgejo`**. Do not push a `github` remote, and do not ask which remote to use. GitHub remains the target only when no `forgejo` remote exists and `origin` points at `github.com`.
 
 ## 2. Pre-Flight Checks
 

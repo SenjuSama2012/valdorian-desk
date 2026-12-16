@@ -69,3 +69,4 @@ Using container-level `#[serde(default)]` makes every field optional to deserial
 
 - [serde-skip-empty](serde-skip-empty.md) - omit None/empty values during serialization
 - [api-default-impl](api-default-impl.md) - implement `Default` for sensible defaults
+- For persisted/synced records that must distinguish explicit JSON `null` from missing fields (`double_option` / `DefaultOnNull`), follow `skills/database-standards/database/rules/sync-serde-schema-backup.md`.

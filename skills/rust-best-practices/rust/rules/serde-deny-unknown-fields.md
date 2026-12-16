@@ -72,3 +72,4 @@ fn main() {
 
 - [serde-flatten](serde-flatten.md) - inline nested structs or collect extra keys (incompatible with deny_unknown_fields)
 - [api-parse-dont-validate](api-parse-dont-validate.md) - parse into validated types at boundaries
+- For versioned persisted/synced wire records (where unknown fields must be tolerated across schema versions), follow `skills/database-standards/database/rules/sync-serde-schema-backup.md`.
