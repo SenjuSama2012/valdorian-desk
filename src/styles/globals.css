@@ -624,25 +624,7 @@
     animation-direction: reverse;
   }
 
-  html[data-faction-motion="off"] .focus-celebrate,
-html[data-faction-motion="off"] .desk-marquee-track,
-html[data-faction-motion="off"][data-faction-skin="true"] [data-slot="sidebar"]:not([data-collapsible="icon"]) [data-slot="sidebar-menu-button"][data-active="true"]::before {
-  animation: none !important;
-}
-html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell article,
-html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell [data-card],
-html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell [data-card-id],
-html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell button,
-html[data-faction-motion="off"][data-faction-skin="true"][data-paint] [data-slot="sidebar-menu-button"] {
-  transition: none !important;
-}
-html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell article:hover,
-html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell [data-card]:hover,
-html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell [data-card-id]:hover {
-  transform: none !important;
-}
-
-@media (prefers-reduced-motion: reduce) {
+  @media (prefers-reduced-motion: reduce) {
     animation: none;
     background-image: none;
     -webkit-text-fill-color: currentColor;
@@ -686,24 +668,6 @@ html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shel
 
 /* Kept for backwards compatibility. Unlayered, so it still wins over other
    utilities on a plain .shimmer element. Variants are handled in the utility. */
-html[data-faction-motion="off"] .focus-celebrate,
-html[data-faction-motion="off"] .desk-marquee-track,
-html[data-faction-motion="off"][data-faction-skin="true"] [data-slot="sidebar"]:not([data-collapsible="icon"]) [data-slot="sidebar-menu-button"][data-active="true"]::before {
-  animation: none !important;
-}
-html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell article,
-html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell [data-card],
-html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell [data-card-id],
-html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell button,
-html[data-faction-motion="off"][data-faction-skin="true"][data-paint] [data-slot="sidebar-menu-button"] {
-  transition: none !important;
-}
-html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell article:hover,
-html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell [data-card]:hover,
-html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell [data-card-id]:hover {
-  transform: none !important;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .shimmer {
     animation: none;

@@ -228,6 +228,7 @@ export function Themes() {
               variant={!previewDark ? "secondary" : "ghost"}
               className="h-6 gap-1 px-2 text-[11px]"
               aria-label="Preview Light mode"
+              aria-pressed={!previewDark}
               onClick={() => setStageModeOverride(stageModeOverride === "light" ? null : "light")}
             >
               <Sun className="h-3 w-3" aria-hidden="true" />
@@ -239,6 +240,7 @@ export function Themes() {
               variant={previewDark ? "secondary" : "ghost"}
               className="h-6 gap-1 px-2 text-[11px]"
               aria-label="Preview Dark mode"
+              aria-pressed={previewDark}
               onClick={() => setStageModeOverride(stageModeOverride === "dark" ? null : "dark")}
             >
               <Moon className="h-3 w-3" aria-hidden="true" />
@@ -348,6 +350,9 @@ export function Themes() {
                   </span>
                   <span className="inline-flex items-center rounded-[var(--desk-radius)] border border-border bg-card/90 px-2 py-1 text-[11px] font-medium text-foreground">
                     Secondary
+                  </span>
+                  <span className="inline-flex items-center rounded-[var(--desk-radius)] border border-[var(--desk-warn)]/40 bg-[var(--desk-warn)]/12 px-2 py-1 text-[11px] font-medium text-[var(--desk-warn)]">
+                    Danger
                   </span>
                 </div>
               </div>

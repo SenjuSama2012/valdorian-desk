@@ -195,7 +195,7 @@ describe("WCAG AA contrast across all 14 flagship factions x 4 sub-factions x Li
           expect(ornament).toBeDefined();
           expect(gold).toBe(ornament);
 
-          // 8 required WCAG AA pairs per combo (64 combos x 8 = 512 pairs)
+          // 8 required WCAG AA pairs per combo (112 combos x 8 = 896 pairs)
           expect(contrastRatio(ink ?? "", bg ?? "")).toBeGreaterThanOrEqual(4.5);
           expect(contrastRatio(ink ?? "", surface ?? "")).toBeGreaterThanOrEqual(4.5);
           expect(contrastRatio(inkSoft ?? "", surface ?? "")).toBeGreaterThanOrEqual(4.5);
