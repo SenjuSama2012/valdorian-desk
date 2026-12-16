@@ -170,6 +170,10 @@ export function HomelabHealthProvider({ children }: { children: ReactNode }) {
               throw new Error("Unsupported offline outbox scope.");
             }
 
+            // Transition off 'sending' first so deleteOfflineOutboxItem's TOCTOU guard permits deletion.
+            await desk
+              .updateOfflineOutboxStatus(claimed.id, "failed", null)
+              .catch(() => undefined);
             await desk.deleteOfflineOutboxItem(claimed.id).catch(() => undefined);
             deliveredCount += 1;
             lastAgentName = agent.name;

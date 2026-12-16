@@ -162,7 +162,6 @@ pub(crate) fn emit_docked_webview_error(app: &AppHandle, slot: &str, message: &s
     }
 }
 
-#[allow(dead_code)]
 pub(crate) fn validate_docked_external_url(slot: &str, raw_url: &str) -> Result<String, String> {
     if !DOCKED_SLOT_ALLOWLIST.contains(&slot) {
         return Err("Unsupported docked webview slot.".to_string());
