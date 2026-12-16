@@ -119,6 +119,7 @@ export type HomelabHealthContextValue = HomelabHealthSnapshot & HomelabHealthAct
 export type HomelabHealthStore = HomelabHealthActions & {
   getSnapshot: () => HomelabHealthSnapshot;
   subscribe: (listener: () => void) => () => void;
+  activate: () => void;
   dispose: () => void;
 };
 
@@ -515,9 +516,11 @@ export function createHomelabHealthStore(options: {
         listeners.delete(listener);
       };
     },
+    activate: () => {
+      disposed = false;
+    },
     dispose: () => {
       disposed = true;
-      listeners.clear();
     },
     addHost,
     updateHost,
@@ -587,6 +590,7 @@ export function HomelabHealthProvider({
   );
 
   useEffect(() => {
+    store.activate();
     return () => {
       store.dispose();
     };

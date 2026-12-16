@@ -219,6 +219,36 @@ describe("createHomelabHealthStore", () => {
     expect(bellTitles).toEqual(["Offline turn delivered"]);
     store.dispose();
   });
+
+  test("StrictMode remount (dispose -> activate) preserves subscribers and resumes probe updates", async () => {
+    const desk = createPreviewDeskClient();
+    const storage = makeMemoryStorage();
+    const store = createHomelabHealthStore({ desk, storage });
+    let notifications = 0;
+    const unsubscribe = store.subscribe(() => {
+      notifications += 1;
+    });
+
+    // Simulate React.StrictMode dev mount -> cleanup -> remount on same memoized store.
+    store.activate();
+    store.dispose();
+    store.activate();
+
+    const added = store.addHost({
+      label: "StrictMode Host",
+      hostUrl: "http://198.51.100.42:8642",
+      envPath: "",
+    });
+    expect(notifications).toBeGreaterThan(0);
+
+    const beforeProbe = notifications;
+    await store.probeHost(added);
+    expect(notifications).toBeGreaterThan(beforeProbe);
+    expect(store.getSnapshot().hostProbes[added.id]).toBeDefined();
+
+    unsubscribe();
+    store.dispose();
+  });
 });
 
 describe("HomelabHealthProvider & useHomelabHealth", () => {
