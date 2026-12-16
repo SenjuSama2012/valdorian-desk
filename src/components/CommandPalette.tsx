@@ -7,6 +7,7 @@ import {
   Command,
   FileText,
   Kanban,
+  Palette,
   Plus,
   Search,
   Sparkles,
@@ -33,8 +34,13 @@ import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { FactionCorners, FactionSeal, hasFactionSkin } from "@/faction/FactionSeam";
 import { isProceduralAmbientId, useAmbientSound } from "@/focus/ambientAudio";
 import { useFocusTimerControls } from "@/focus/focusTimer";
-import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
-import { useLook } from "@/look";
+import {
+  CHORD_NAV_ROUTES,
+  DISMISS_PRIORITY,
+  useDismissLayer,
+} from "@/hooks/use-global-shortcuts";
+import { useLook, wornName, type PaintId } from "@/look";
+import { deskRooms, type DeskRoom } from "@/rooms";
 
 type CommandPaletteProps = {
   open: boolean;
@@ -43,16 +49,71 @@ type CommandPaletteProps = {
   onLockNow?: () => void;
 };
 
-type PaletteItem = {
+export type PaletteItemKind =
+  | "room"
+  | "action"
+  | "card"
+  | "note"
+  | "draft"
+  | "book"
+  | "calendar"
+  | "agent";
+
+export type PaletteItem = {
   id: string;
-  kind: "action" | "card" | "note" | "draft" | "book" | "calendar" | "agent";
+  kind: PaletteItemKind;
   title: string;
   subtitle: string;
   searchText: string;
+  chord?: string;
+  roomId?: string;
   run: () => void | Promise<void>;
 };
 
-function fuzzyScore(haystack: string, needle: string): number {
+export const ROOM_SCORE_BOOST = 35;
+
+export function chordForRoomPath(
+  path: string,
+  routes: Readonly<Record<string, string>> = CHORD_NAV_ROUTES,
+): string | undefined {
+  for (const [key, routePath] of Object.entries(routes)) {
+    if (routePath === path) {
+      return `g ${key}`;
+    }
+  }
+  return undefined;
+}
+
+export function buildRoomPaletteItems(
+  paint: PaintId,
+  onSelectRoom: (path: string) => void,
+  rooms: readonly DeskRoom[] = deskRooms,
+  routes: Readonly<Record<string, string>> = CHORD_NAV_ROUTES,
+): PaletteItem[] {
+  return rooms.map((room) => {
+    const coatName = wornName(room.name, room.seat, paint);
+    const title = coatName !== room.name ? `${coatName} (${room.name})` : room.name;
+    const chord = chordForRoomPath(room.path, routes);
+    const searchParts = [room.name, coatName, room.id, room.path, room.gist];
+    if (chord) {
+      searchParts.push(chord);
+    }
+    return {
+      id: `room-${room.id}`,
+      kind: "room",
+      roomId: room.id,
+      title,
+      subtitle: `Room · ${room.gist}`,
+      searchText: searchParts.join(" "),
+      chord,
+      run: () => {
+        onSelectRoom(room.path);
+      },
+    };
+  });
+}
+
+export function fuzzyScore(haystack: string, needle: string): number {
   const h = haystack.toLowerCase();
   const n = needle.toLowerCase().trim();
   if (!n) {
@@ -75,6 +136,43 @@ function fuzzyScore(haystack: string, needle: string): number {
     pos = found + 1;
   }
   return score;
+}
+
+export function scorePaletteItem(item: PaletteItem, query: string): number {
+  const base = fuzzyScore(`${item.title} ${item.searchText}`, query);
+  if (base <= 0) {
+    return 0;
+  }
+  return item.kind === "room" ? base + ROOM_SCORE_BOOST : base;
+}
+
+export function rankPaletteItems(params: {
+  query: string;
+  roomItems: readonly PaletteItem[];
+  slashActions: readonly PaletteItem[];
+  indexedItems: readonly PaletteItem[];
+}): { items: PaletteItem[]; topScore: number } {
+  const trimmed = params.query.trim();
+  if (!trimmed) {
+    return {
+      items: [
+        ...params.roomItems,
+        ...params.slashActions.slice(0, 6),
+        ...params.indexedItems.slice(0, 12),
+      ],
+      topScore: 0,
+    };
+  }
+  const pool = [...params.roomItems, ...params.slashActions, ...params.indexedItems];
+  const scored = pool
+    .map((item) => ({ item, score: scorePaletteItem(item, trimmed) }))
+    .filter((entry) => entry.score > 0)
+    .sort((a, b) => b.score - a.score)
+    .slice(0, 24);
+  return {
+    items: scored.map((entry) => entry.item),
+    topScore: scored[0]?.score ?? 0,
+  };
 }
 
 export function CommandPalette({
@@ -143,6 +241,19 @@ export function CommandPalette({
       pushToast(`Workspace mode: ${mode.name}`, "info");
     },
     [ambient, navigate, onClose, onOpenAgentDrawer, pushToast, voxBell],
+  );
+
+  const selectRoom = useCallback(
+    (path: string) => {
+      onClose();
+      void navigate(path);
+    },
+    [navigate, onClose],
+  );
+
+  const roomItems = useMemo(
+    () => buildRoomPaletteItems(paint, selectRoom),
+    [paint, selectRoom],
   );
 
   const slashActions = useMemo<PaletteItem[]>(() => {
@@ -493,16 +604,15 @@ export function CommandPalette({
         .sort((a, b) => b.score - a.score)
         .map((entry) => entry.item);
     }
+    const { items, topScore } = rankPaletteItems({
+      query: trimmed,
+      roomItems,
+      slashActions,
+      indexedItems,
+    });
     if (!trimmed) {
-      return [...slashActions.slice(0, 6), ...indexedItems.slice(0, 12)];
+      return items;
     }
-    const pool = [...slashActions, ...indexedItems];
-    const scored = pool
-      .map((item) => ({ item, score: fuzzyScore(`${item.title} ${item.searchText}`, trimmed) }))
-      .filter((entry) => entry.score > 0)
-      .sort((a, b) => b.score - a.score)
-      .slice(0, 24);
-    const items = scored.map((entry) => entry.item);
 
     if (naturalCalendarIntent) {
       const resolvedDay = naturalCalendarIntent.date ?? isoDate(new Date());
@@ -514,7 +624,7 @@ export function CommandPalette({
         searchText: trimmed,
         run: () => submitCalendarEventCapture(naturalCalendarIntent),
       };
-      const hasHighScoreMatch = (scored[0]?.score ?? 0) >= 50;
+      const hasHighScoreMatch = topScore >= 50;
       const hasExplicitCalOrTime =
         /^cal:\s*/i.test(trimmed) || naturalCalendarIntent.time !== null;
       if (!hasHighScoreMatch || hasExplicitCalOrTime) {
@@ -529,6 +639,7 @@ export function CommandPalette({
     isActionMode,
     isCaptureMode,
     naturalCalendarIntent,
+    roomItems,
     slashActions,
     submitCalendarEventCapture,
     trimmed,
@@ -575,21 +686,26 @@ export function CommandPalette({
     return null;
   }
 
-  function iconForKind(kind: PaletteItem["kind"]) {
-    switch (kind) {
+  function iconForItem(item: PaletteItem) {
+    if (item.kind === "room") {
+      const room = deskRooms.find((r) => r.id === item.roomId);
+      const RoomIcon = room?.icon ?? Palette;
+      return <RoomIcon size={14} className="shrink-0 text-primary" aria-hidden="true" />;
+    }
+    switch (item.kind) {
       case "action":
-        return <Sparkles size={14} className="text-primary" aria-hidden="true" />;
+        return <Sparkles size={14} className="shrink-0 text-primary" aria-hidden="true" />;
       case "card":
-        return <Kanban size={14} className="text-sky-500" aria-hidden="true" />;
+        return <Kanban size={14} className="shrink-0 text-sky-500" aria-hidden="true" />;
       case "note":
       case "draft":
-        return <FileText size={14} className="text-amber-500" aria-hidden="true" />;
+        return <FileText size={14} className="shrink-0 text-amber-500" aria-hidden="true" />;
       case "book":
-        return <BookOpen size={14} className="text-emerald-500" aria-hidden="true" />;
+        return <BookOpen size={14} className="shrink-0 text-emerald-500" aria-hidden="true" />;
       case "calendar":
-        return <CalendarIcon size={14} className="text-violet-500" aria-hidden="true" />;
+        return <CalendarIcon size={14} className="shrink-0 text-violet-500" aria-hidden="true" />;
       case "agent":
-        return <Bot size={14} className="text-rose-500" aria-hidden="true" />;
+        return <Bot size={14} className="shrink-0 text-rose-500" aria-hidden="true" />;
     }
   }
 
@@ -667,7 +783,7 @@ export function CommandPalette({
                 }
               }
             }}
-            placeholder='Search cards, notes, books · type a date/time to schedule · ">" actions · "+" capture'
+            placeholder='Jump to a room, search cards/notes/books · ">" actions · "+" capture'
             className="w-full bg-transparent text-sm text-foreground outline-none placeholder:text-muted-foreground"
           />
           <button
@@ -767,7 +883,7 @@ export function CommandPalette({
           </div>
         ) : (
           <div className="max-h-80 overflow-y-auto p-1.5">
-            {loading && indexedItems.length === 0 ? (
+            {loading && visibleItems.length === 0 ? (
               <p className="px-3 py-4 text-center text-xs text-muted-foreground">
                 Indexing desk...
               </p>
@@ -794,11 +910,16 @@ export function CommandPalette({
                             : "text-foreground hover:bg-accent/50"
                         }`}
                       >
-                        {iconForKind(item.kind)}
+                        {iconForItem(item)}
                         <span className="min-w-0 flex-1 truncate font-medium">{item.title}</span>
                         <span className="max-w-[45%] shrink-0 truncate text-[11px] text-muted-foreground">
                           {item.subtitle}
                         </span>
+                        {item.chord ? (
+                          <kbd className="shrink-0 rounded border border-border/70 bg-muted px-1.5 py-0.5 font-mono text-[10px] text-muted-foreground">
+                            {item.chord}
+                          </kbd>
+                        ) : null}
                       </button>
                     </li>
                   );

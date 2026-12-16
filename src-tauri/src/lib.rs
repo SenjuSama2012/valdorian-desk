@@ -5,6 +5,7 @@ mod commands;
 mod coordinator;
 mod diagnostics;
 mod docked_webview;
+mod forgejo;
 mod hermes;
 mod host_ops;
 mod library_adler;
@@ -261,8 +262,15 @@ pub fn run() -> Result<(), tauri::Error> {
             let focus_notify = sync_state.focus_notifier();
             let adler_store = Arc::new(library_adler::LibraryAdlerStore::open(&dir, Some(&diag)));
             let mcp_trust = Arc::new(mcp::McpTrustStore::open(&dir, Some(&diag)));
+            let forgejo_badges = Arc::new(forgejo::ForgejoBadgeState::new(dir.clone()));
             let tray_file = tray::read_tray_settings(&dir, Some(&diag));
             let tray_state = Arc::new(tray::TrayState::new(tray_file.close_to_tray));
+            // Startup recovery: never silently double-send interrupted 'sending' outbox rows (#64).
+            if let Ok(recovered) = state.with_store_bypass_lock(|s| s.recover_stale_sending_outbox_items()) {
+                if recovered > 0 {
+                    diag.record("INFO", "outbox", &format!("Recovered {recovered} interrupted offline outbox item(s) to failed."));
+                }
+            }
             let state = state
                 .with_app_lock(app_lock.clone())
                 .with_sync_notify(write_notify.clone())
@@ -285,6 +293,7 @@ pub fn run() -> Result<(), tauri::Error> {
             app.manage(vaults::VaultRegistry::open(&dir));
             app.manage(vault_watcher::VaultWatcherState::new());
             app.manage(adler_store);
+            app.manage(forgejo_badges);
             app.manage(tray_state);
 
             // Spawn background E2EE sync loop (2s write debounce + 30s poll + window focus)
@@ -648,6 +657,20 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::system::mcp_trust_set_global_tier,
             commands::system::mcp_trust_create_agent_token,
             commands::system::mcp_trust_revoke_agent_token,
+            commands::system::mcp_trust_create_external_token,
+            commands::system::mcp_trust_revoke_external_token,
+            commands::system::get_forgejo_badge_config,
+            commands::system::set_forgejo_badge_config,
+            commands::system::clear_forgejo_badge_config,
+            commands::system::fetch_forgejo_ref_status,
+            commands::system::set_board_card_forgejo_ref,
+            commands::system::enqueue_offline_turn,
+            commands::system::list_offline_outbox,
+            commands::system::update_offline_outbox_prompt,
+            commands::system::claim_next_offline_outbox_item,
+            commands::system::update_offline_outbox_status,
+            commands::system::delete_offline_outbox_item,
+            commands::system::open_docked_slot_external,
             commands::conclave::agent_telemetry_summary,
             commands::conclave::stream_council_turn,
             commands::conclave::set_agent_model_and_effort,

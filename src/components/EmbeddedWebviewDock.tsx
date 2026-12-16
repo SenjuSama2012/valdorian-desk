@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type RefObject } from "react";
+import { AlertTriangle, ExternalLink, X } from "lucide-react";
 import { useDeskToast } from "@/components/ui/toast";
 import { errorMessage, useDesk, type DeskHost, type ResearchBrowserMode } from "@/desk";
 import {
@@ -11,6 +12,11 @@ import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { useWebviewOcclusionCount } from "@/hooks/use-global-shortcuts";
 
 export type EmbeddedWebviewSlot = "research" | "calibre";
+export type BackendDockedWebviewSlot = "lyceum-research" | "library-calibre";
+
+export function toBackendDockedSlot(slot: EmbeddedWebviewSlot): BackendDockedWebviewSlot {
+  return slot === "research" ? "lyceum-research" : "library-calibre";
+}
 
 export type UseEmbeddedWebviewOptions = {
   slot: EmbeddedWebviewSlot;
@@ -23,10 +29,58 @@ export type UseEmbeddedWebviewOptions = {
 
 export type UseEmbeddedWebviewResult = {
   mode: ResearchBrowserMode | null;
+  dockError: string | null;
   openNow: (url: string, forceWindow?: boolean) => Promise<void>;
   parkNow: (clearPage: boolean) => Promise<void>;
   closeNow: () => Promise<void>;
+  openExternal: () => Promise<void>;
+  dismissError: () => void;
 };
+
+export type DockedWebviewErrorBannerProps = {
+  error: string | null;
+  onOpenExternal: () => void;
+  onDismiss: () => void;
+};
+
+export function DockedWebviewErrorBanner({
+  error,
+  onOpenExternal,
+  onDismiss,
+}: DockedWebviewErrorBannerProps) {
+  if (!error) {
+    return null;
+  }
+  return (
+    <div
+      role="alert"
+      className="flex flex-wrap items-center justify-between gap-2 border-b border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-foreground"
+    >
+      <div className="flex min-w-0 flex-1 items-center gap-2">
+        <AlertTriangle size={14} className="shrink-0 text-destructive" aria-hidden="true" />
+        <span className="min-w-0 break-words text-destructive">{error}</span>
+      </div>
+      <div className="flex shrink-0 items-center gap-1.5">
+        <button
+          type="button"
+          onClick={onOpenExternal}
+          className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] font-medium text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <ExternalLink size={11} aria-hidden="true" />
+          Open in External Browser
+        </button>
+        <button
+          type="button"
+          onClick={onDismiss}
+          aria-label="Dismiss browser error"
+          className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        >
+          <X size={12} aria-hidden="true" />
+        </button>
+      </div>
+    </div>
+  );
+}
 
 const URL_CREDENTIALS_OR_QUERY_RE = /\b(https?:\/\/)([^\s/]*@)?([^\s/?#]+)([^\s?#]*)(\?[^\s#]*)?(#[^\s]*)?/gi;
 
@@ -270,9 +324,13 @@ export function useEmbeddedWebview({
   const appZoom = roomUiState.appZoom;
   const occlusionCount = useWebviewOcclusionCount();
   const [mode, setMode] = useState<ResearchBrowserMode | null>(null);
+  const [dockError, setDockError] = useState<string | null>(null);
 
   const occlusionCountRef = useRef(occlusionCount);
   occlusionCountRef.current = occlusionCount;
+
+  const urlRef = useRef(url);
+  urlRef.current = url;
 
   const onUrlChangeRef = useRef(onUrlChange);
   onUrlChangeRef.current = onUrlChange;
@@ -311,8 +369,16 @@ export function useEmbeddedWebview({
       slot,
       getRect,
       getOcclusionCount: () => occlusionCountRef.current,
-      onModeChange: setMode,
-      onError: (msg) => pushToastRef.current(msg, "error"),
+      onModeChange: (nextMode) => {
+        setMode(nextMode);
+        if (nextMode !== null) {
+          setDockError(null);
+        }
+      },
+      onError: (msg) => {
+        setDockError(msg);
+        pushToastRef.current(msg, "error");
+      },
     });
   }
 
@@ -416,9 +482,21 @@ export function useEmbeddedWebview({
     return host.subscribe(topic, (payload) => {
       const next = payload.url;
       if (typeof next === "string" && next.length > 0) {
+        setDockError(null);
         controllerRef.current?.syncExternalUrl(next);
         onUrlChangeRef.current?.(next);
       }
+    });
+  }, [slot, host]);
+
+  // Subscribe to Rust docked-webview-error events matching this dock slot
+  useEffect(() => {
+    const expectedSlot = toBackendDockedSlot(slot);
+    return host.subscribe("docked-webview-error", (payload) => {
+      if (payload.slot !== expectedSlot) {
+        return;
+      }
+      setDockError(sanitizeWebviewError(payload.message));
     });
   }, [slot, host]);
 
@@ -428,6 +506,7 @@ export function useEmbeddedWebview({
       if (!ctrl) {
         return;
       }
+      setDockError(null);
       const preferred = readRoomUiState().browserPreferredMode[slot];
       const resolvedForceWindow =
         forceWindow !== undefined
@@ -457,5 +536,30 @@ export function useEmbeddedWebview({
     await ctrl.close();
   }, []);
 
-  return { mode, openNow, parkNow, closeNow };
+  const dismissError = useCallback(() => {
+    setDockError(null);
+  }, []);
+
+  const openExternal = useCallback(async () => {
+    const candidate =
+      normalizeSafeHttpUrl(urlRef.current) ??
+      controllerRef.current?.getLastOpenedUrl() ??
+      null;
+    if (!candidate) {
+      const msg = "Only valid http:// or https:// URLs can be opened in an external browser.";
+      setDockError(msg);
+      pushToastRef.current(msg, "error");
+      return;
+    }
+    try {
+      await host.openDockedSlotExternal(toBackendDockedSlot(slot), candidate);
+      setDockError(null);
+    } catch (err: unknown) {
+      const msg = sanitizeWebviewError(errorMessage(err));
+      setDockError(msg);
+      pushToastRef.current(msg, "error");
+    }
+  }, [host, slot]);
+
+  return { mode, dockError, openNow, parkNow, closeNow, openExternal, dismissError };
 }

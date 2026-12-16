@@ -529,6 +529,8 @@ pub struct BoardCardPayload {
     pub pulse_note: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pulse_updated_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub forgejo_ref: Option<String>,
     #[serde(default, deserialize_with = "deserialize_card_priority")]
     pub priority: Option<i64>,
     #[serde(default)]
@@ -993,7 +995,7 @@ impl SyncCodec {
                                 k.diablo_marked_at, k.cadence, k.assignee, k.priority,
                                 k.remind_minutes, k.reminded_at, k.created_at, k.updated_at,
                                 k.assignees_json, k.external_source, k.external_key,
-                                k.agent_pulse, k.pulse_note, k.pulse_updated_at
+                                k.agent_pulse, k.pulse_note, k.pulse_updated_at, k.forgejo_ref
                          FROM board_cards k
                          JOIN boards b ON b.id = k.board_id
                          JOIN board_columns c ON c.id = k.column_id
@@ -1044,6 +1046,7 @@ impl SyncCodec {
                                     agent_pulse: r.get(22)?,
                                     pulse_note: r.get(23)?,
                                     pulse_updated_at: r.get(24)?,
+                                    forgejo_ref: r.get(25)?,
                                     priority: raw_priority.filter(|p| (1..=99).contains(p)),
                                     remind_minutes: r.get(15)?,
                                     reminded_at: r.get(16)?,

@@ -641,9 +641,10 @@ impl Store {
                         "INSERT INTO board_cards (
                             lane, title, position, board_id, column_id, card_date, at_time, description,
                             card_type, completed_at, archived_at, diablo_marked_at, remind_minutes,
-                            reminded_at, cadence, assignee, assignees_json, priority, created_at, updated_at
+                            reminded_at, cadence, assignee, assignees_json, priority, forgejo_ref,
+                            created_at, updated_at
                          ) VALUES (
-                            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+                            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
                             strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
                          )",
                         params![
@@ -665,6 +666,7 @@ impl Store {
                             card.assignee,
                             card.assignees_json,
                             card.priority,
+                            card.forgejo_ref,
                         ],
                     )
                     .map_err(|err| err.to_string())?;
@@ -710,7 +712,7 @@ impl Store {
             .prepare(
                 "SELECT column_id, lane, title, position, card_date, at_time, description, card_type,
                         completed_at, archived_at, diablo_marked_at, remind_minutes, reminded_at,
-                        cadence, assignee, assignees_json, priority
+                        cadence, assignee, assignees_json, priority, forgejo_ref
                  FROM board_cards WHERE board_id = ?1 AND deleted_at IS NULL ORDER BY position, id",
             )
             .map_err(|err| err.to_string())?;
@@ -734,6 +736,7 @@ impl Store {
                     assignee: row.get(14)?,
                     assignees_json: row.get(15)?,
                     priority: row.get(16)?,
+                    forgejo_ref: row.get(17)?,
                 })
             })
             .map_err(|err| err.to_string())?;

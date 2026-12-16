@@ -768,6 +768,10 @@ pub(crate) fn perform_lock_now(app: &AppHandle) -> Result<(), String> {
     if let Some(adler) = host.adler() {
         adler.clear_detach_undo();
     }
+    if let Some(forgejo) = app.try_state::<std::sync::Arc<crate::forgejo::ForgejoBadgeState>>() {
+        forgejo.purge_cache();
+    }
+    let _ = host.with_store_bypass_lock(|s| s.recover_stale_sending_outbox_items());
     if let Some(watcher) = app.try_state::<crate::vault_watcher::VaultWatcherState>() {
         watcher.stop();
     }

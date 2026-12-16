@@ -113,6 +113,7 @@ pub(crate) struct ProposalDraft {
     pub(crate) kind: String,
     pub(crate) target_id: i64,
     pub(crate) snapshot: VersionSnapshot,
+    pub(crate) actor: Option<String>,
 }
 
 #[derive(Clone)]
@@ -127,6 +128,7 @@ pub(crate) struct Proposal {
     pub(crate) created: SystemTime,
     pub(crate) snapshot: VersionSnapshot,
     pub(crate) phase: ProposalPhase,
+    pub(crate) actor: Option<String>,
 }
 
 pub(crate) struct ProposalQueue {
@@ -170,6 +172,7 @@ impl ProposalQueue {
                 created,
                 snapshot: draft.snapshot,
                 phase: ProposalPhase::Pending,
+                actor: draft.actor,
             },
         );
         self.evict_settled_over_cap();
@@ -351,24 +354,31 @@ impl ProposalEngine {
         self.with_queue(|q| Ok(q.status_json(id, now)))
     }
 
-    pub(crate) fn propose(&self, name: &str, args: &Value) -> Result<String, String> {
-        let draft = self.host.with_store(|store| prepare_confirm(store, name, args))?;
+    pub(crate) fn propose(
+        &self,
+        name: &str,
+        args: &Value,
+        actor: Option<&str>,
+    ) -> Result<String, String> {
+        let mut draft = self.host.with_store(|store| prepare_confirm(store, name, args))?;
+        draft.actor = actor.map(str::to_string);
         let summary = draft.summary.clone();
         let args_json = draft.args_json.clone();
         let now = self.now();
         let id = self.with_queue(|queue| queue.push(draft, now))?;
         let _ = self.host.with_store(|store| {
-            audit(store, name, &args_json, "pending");
+            audit(store, name, &args_json, "pending", actor);
             Ok(())
         });
-        self.events.emit(
-            APPROVAL_REQUESTED,
-            &json!({
-                "proposalId": id,
-                "summary": summary,
-                "tool": name,
-            }),
-        );
+        let mut payload = json!({
+            "proposalId": id,
+            "summary": summary,
+            "tool": name,
+        });
+        if let Some(actor_label) = actor {
+            payload["actor"] = Value::String(actor_label.to_string());
+        }
+        self.events.emit(APPROVAL_REQUESTED, &payload);
         to_text(&proposal_body("pending_approval", &id, &summary))
     }
 
@@ -419,7 +429,13 @@ impl ProposalEngine {
                 proposal.target_id,
                 |store| recheck(store, &proposal),
                 |store| {
-                    audit(store, &proposal.tool, &proposal.args_json, "approved");
+                    audit(
+                        store,
+                        &proposal.tool,
+                        &proposal.args_json,
+                        "approved",
+                        proposal.actor.as_deref(),
+                    );
                     Ok(make_change(&proposal))
                 },
             ),
@@ -427,7 +443,13 @@ impl ProposalEngine {
                 proposal.target_id,
                 |store| recheck(store, &proposal),
                 |store| {
-                    audit(store, &proposal.tool, &proposal.args_json, "approved");
+                    audit(
+                        store,
+                        &proposal.tool,
+                        &proposal.args_json,
+                        "approved",
+                        proposal.actor.as_deref(),
+                    );
                     Ok(make_change(&proposal))
                 },
             ),
@@ -435,7 +457,13 @@ impl ProposalEngine {
                 proposal.target_id,
                 |store| recheck(store, &proposal),
                 |store| {
-                    audit(store, &proposal.tool, &proposal.args_json, "approved");
+                    audit(
+                        store,
+                        &proposal.tool,
+                        &proposal.args_json,
+                        "approved",
+                        proposal.actor.as_deref(),
+                    );
                     Ok(make_change(&proposal))
                 },
             ),
@@ -444,7 +472,13 @@ impl ProposalEngine {
                 gateway,
                 |store| recheck(store, &proposal),
                 |store| {
-                    audit(store, &proposal.tool, &proposal.args_json, "approved");
+                    audit(
+                        store,
+                        &proposal.tool,
+                        &proposal.args_json,
+                        "approved",
+                        proposal.actor.as_deref(),
+                    );
                     Ok(make_change(&proposal))
                 },
             ),
@@ -453,7 +487,13 @@ impl ProposalEngine {
                 gateway,
                 |store| recheck(store, &proposal),
                 |store| {
-                    audit(store, &proposal.tool, &proposal.args_json, "approved");
+                    audit(
+                        store,
+                        &proposal.tool,
+                        &proposal.args_json,
+                        "approved",
+                        proposal.actor.as_deref(),
+                    );
                     Ok(make_change(&proposal))
                 },
             ),
@@ -484,7 +524,13 @@ impl ProposalEngine {
                 let updated_at = self
                     .host
                     .with_store(|store| {
-                        audit(store, &proposal.tool, &proposal.args_json, "approved");
+                        audit(
+                            store,
+                            &proposal.tool,
+                            &proposal.args_json,
+                            "approved",
+                            proposal.actor.as_deref(),
+                        );
                         Ok(stamp(store, &proposal.kind, proposal.target_id))
                     })
                     .unwrap_or_default();
@@ -505,7 +551,13 @@ impl ProposalEngine {
     pub(crate) fn deny(&self, id: &str) -> Result<Value, String> {
         let proposal = self.begin(id)?;
         let _ = self.host.with_store(|store| {
-            audit(store, &proposal.tool, &proposal.args_json, "denied");
+            audit(
+                store,
+                &proposal.tool,
+                &proposal.args_json,
+                "denied",
+                proposal.actor.as_deref(),
+            );
             Ok(())
         });
         self.with_queue(|queue| queue.finish(&proposal.id, ProposalPhase::Denied))?;

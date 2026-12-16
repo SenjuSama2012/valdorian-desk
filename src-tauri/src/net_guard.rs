@@ -140,9 +140,18 @@ pub fn validate_sync_server_url(raw: &str, allow_local_http: bool) -> Result<(St
 }
 
 /// Custom `reqwest::dns::Resolve` enforcing `validate_resolved_ip` on every DNS result (anti-DNS-rebinding).
-struct GuardedResolver {
+pub(crate) struct GuardedResolver {
     is_https: bool,
     allow_local_http: bool,
+}
+
+impl GuardedResolver {
+    pub(crate) fn new(is_https: bool, allow_local_http: bool) -> Self {
+        Self {
+            is_https,
+            allow_local_http,
+        }
+    }
 }
 
 impl Resolve for GuardedResolver {
@@ -211,21 +220,28 @@ impl Resolve for HermesDnsResolver {
 }
 
 /// Builds a hardened `reqwest::Client` with `redirect::Policy::none()`, `.no_proxy()`,
+/// the requested `timeout`, and DNS-rebinding IP validation via `GuardedResolver`.
+pub(crate) fn build_guarded_client_with_timeout(
+    is_https: bool,
+    allow_local_http: bool,
+    timeout: Duration,
+) -> Result<reqwest::Client, String> {
+    let resolver = Arc::new(GuardedResolver::new(is_https, allow_local_http));
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .timeout(timeout)
+        .dns_resolver(resolver)
+        .build()
+        .map_err(|_| "Failed to construct hardened HTTP client".to_string())
+}
+
+/// Builds a hardened `reqwest::Client` with `redirect::Policy::none()`, `.no_proxy()`,
 /// 15s timeout, and DNS-rebinding IP validation.
 pub fn build_guarded_client(server_url: &str, allow_local_http: bool) -> Result<reqwest::Client, String> {
     let (normalized, is_local_http) = validate_sync_server_url(server_url, allow_local_http)?;
     let is_https = !is_local_http && normalized.starts_with("https://");
-    let resolver = Arc::new(GuardedResolver {
-        is_https,
-        allow_local_http,
-    });
-    reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy()
-        .timeout(Duration::from_secs(15))
-        .dns_resolver(resolver)
-        .build()
-        .map_err(|_| "Failed to construct hardened HTTP client".to_string())
+    build_guarded_client_with_timeout(is_https, allow_local_http, Duration::from_secs(15))
 }
 
 #[cfg(test)]

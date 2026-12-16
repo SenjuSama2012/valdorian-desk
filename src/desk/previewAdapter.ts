@@ -22,13 +22,19 @@ import type {
   ChatThread,
   CrashReportDto,
   DraftRecord,
+  ExternalTokenView,
   FocusLineRecord,
   FocusSitting,
+  ForgejoBadgeConfigView,
+  ForgejoRefStatus,
   LaneId,
   MasteryItem,
   McpAgentTokenInfo,
   McpTrustTier,
   MountedVault,
+  OfflineOutboxItem,
+  OfflineOutboxScopeKind,
+  OfflineOutboxStatus,
   ReaderBook,
   ReaderHighlight,
   ReaderNote,
@@ -50,6 +56,217 @@ const PREVIEW_NIGHTLY_URL =
   "https://github.com/SenjuSama2012/valdorian-desk/releases/download/nightly/nightly.json";
 const NETBIRD_RANGE_ERROR =
   "Mesh VPN bind address must be inside the RFC 6598 range (Tailscale / NetBird).";
+const MAX_EXTERNAL_TOKENS = 64;
+const MAX_EXTERNAL_LABEL_CHARS = 64;
+const MAX_FORGEJO_TOKEN_BYTES = 4096;
+const MAX_OFFLINE_OUTBOX_ROWS = 50;
+const MAX_OFFLINE_OUTBOX_PROMPT_BYTES = 32 * 1024;
+const MAX_OFFLINE_OUTBOX_SCOPE_ID_CHARS = 128;
+const MAX_OFFLINE_OUTBOX_ERROR_CHARS = 240;
+const DOCKED_SLOT_ALLOWLIST: ReadonlySet<string> = new Set([
+  "lyceum-research",
+  "library-calibre",
+]);
+
+function hasControlChars(text: string): boolean {
+  for (let i = 0; i < text.length; i += 1) {
+    const code = text.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f || (code >= 0x80 && code <= 0x9f)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function validatePreviewExternalLabel(raw: string): string {
+  if (hasControlChars(raw)) {
+    throw new Error("External token label cannot contain control characters or newlines.");
+  }
+  const trimmed = raw.trim();
+  const len = Array.from(trimmed).length;
+  if (len === 0 || len > MAX_EXTERNAL_LABEL_CHARS) {
+    throw new Error(
+      `External token label must be between 1 and ${MAX_EXTERNAL_LABEL_CHARS} characters.`,
+    );
+  }
+  return trimmed;
+}
+
+function isValidForgejoSegment(seg: string): boolean {
+  if (
+    seg.length === 0 ||
+    seg.length > 64 ||
+    seg === "." ||
+    seg === ".." ||
+    seg.startsWith(".") ||
+    seg.endsWith(".")
+  ) {
+    return false;
+  }
+  return /^[A-Za-z0-9_.-]+$/.test(seg);
+}
+
+function validatePreviewForgejoRef(raw: string): string {
+  const trimmed = raw.trim();
+  const hashIdx = trimmed.indexOf("#");
+  if (hashIdx === -1) {
+    throw new Error("Forgejo ref must be in the form owner/repo#number.");
+  }
+  const repoPart = trimmed.slice(0, hashIdx);
+  const numPart = trimmed.slice(hashIdx + 1);
+  const slashIdx = repoPart.indexOf("/");
+  if (slashIdx === -1 || repoPart.indexOf("/", slashIdx + 1) !== -1) {
+    throw new Error("Forgejo ref must be in the form owner/repo#number.");
+  }
+  const owner = repoPart.slice(0, slashIdx);
+  const repo = repoPart.slice(slashIdx + 1);
+  if (!isValidForgejoSegment(owner) || !isValidForgejoSegment(repo)) {
+    throw new Error(
+      "Forgejo owner and repo must be 1-64 chars of [A-Za-z0-9_.-] without leading or trailing dots.",
+    );
+  }
+  if (!/^[0-9]+$/.test(numPart)) {
+    throw new Error("Forgejo issue/PR number must be digits between 1 and 99999999.");
+  }
+  const num = Number(numPart);
+  if (!Number.isSafeInteger(num) || num < 1 || num > 99_999_999) {
+    throw new Error("Forgejo issue/PR number must be between 1 and 99999999.");
+  }
+  return `${owner}/${repo}#${num}`;
+}
+
+function validatePreviewForgejoBaseUrl(raw: string, allowLocalHttp: boolean): string {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    throw new Error("Forgejo base URL is required.");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("Invalid Forgejo base URL.");
+  }
+  if (parsed.protocol !== "https:" && parsed.protocol !== "http:") {
+    throw new Error("Forgejo base URL must use https:// or http://.");
+  }
+  if (parsed.protocol === "http:" && !allowLocalHttp) {
+    throw new Error(
+      "Forgejo base URL must use https:// unless local/mesh HTTP is explicitly enabled.",
+    );
+  }
+  if (parsed.username.length > 0 || parsed.password.length > 0) {
+    throw new Error("Forgejo base URL must not contain credentials.");
+  }
+  if (parsed.search.length > 0 || parsed.hash.length > 0) {
+    throw new Error("Forgejo base URL must not contain query parameters or fragments.");
+  }
+  if (parsed.hostname.length === 0) {
+    throw new Error("Forgejo base URL is missing a host.");
+  }
+  if (parsed.hostname.endsWith(".")) {
+    throw new Error("Trailing-dot hostnames are not allowed.");
+  }
+  return parsed.toString().replace(/\/+$/, "");
+}
+
+function validatePreviewForgejoToken(raw: string): string {
+  if (hasControlChars(raw)) {
+    throw new Error("Forgejo token must not contain control characters or newlines.");
+  }
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    throw new Error("Forgejo token is required.");
+  }
+  if (new TextEncoder().encode(trimmed).byteLength > MAX_FORGEJO_TOKEN_BYTES) {
+    throw new Error("Forgejo token exceeds maximum allowed length.");
+  }
+  return trimmed;
+}
+
+function normalizePreviewGatewayOrigin(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length === 0) {
+    throw new Error("Gateway endpoint is missing.");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("Gateway endpoint is not a valid URL.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Gateway endpoint must use http or https.");
+  }
+  if (parsed.hostname.length === 0 || parsed.origin === "null") {
+    throw new Error("Gateway endpoint must include a host.");
+  }
+  return parsed.origin;
+}
+
+function validatePreviewOutboxPrompt(prompt: string): string {
+  if (prompt.trim().length === 0) {
+    throw new Error("Offline outbox prompt cannot be empty.");
+  }
+  if (new TextEncoder().encode(prompt).byteLength > MAX_OFFLINE_OUTBOX_PROMPT_BYTES) {
+    throw new Error("Offline outbox prompt exceeds 32 KiB limit.");
+  }
+  return prompt;
+}
+
+function validatePreviewOutboxScope(
+  scopeKind: OfflineOutboxScopeKind,
+  scopeId: string | null,
+): { scopeKind: OfflineOutboxScopeKind; scopeId: string | null } {
+  if (scopeKind === "agent") {
+    if (scopeId !== null) {
+      throw new Error("scope_id must be omitted when scope_kind is 'agent'.");
+    }
+    return { scopeKind: "agent", scopeId: null };
+  }
+  if (scopeKind === "room" || scopeKind === "scoped") {
+    if (scopeId === null) {
+      throw new Error(`scope_id is required when scope_kind is '${scopeKind}'.`);
+    }
+    const trimmed = scopeId.trim();
+    if (trimmed.length === 0) {
+      throw new Error(`scope_id cannot be empty when scope_kind is '${scopeKind}'.`);
+    }
+    if (Array.from(trimmed).length > MAX_OFFLINE_OUTBOX_SCOPE_ID_CHARS) {
+      throw new Error("scope_id must be 128 characters or fewer.");
+    }
+    if (hasControlChars(trimmed)) {
+      throw new Error("scope_id cannot contain control characters.");
+    }
+    return { scopeKind, scopeId: trimmed };
+  }
+  throw new Error("scope_kind must be 'agent', 'room', or 'scoped'.");
+}
+
+function validatePreviewDockedExternalUrl(slot: string, rawUrl: string): string {
+  if (!DOCKED_SLOT_ALLOWLIST.has(slot)) {
+    throw new Error("Unsupported docked webview slot.");
+  }
+  const trimmed = rawUrl.trim();
+  if (trimmed.length === 0) {
+    throw new Error("URL must not be empty.");
+  }
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new Error("Invalid URL.");
+  }
+  if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+    throw new Error("Only http and https URLs are allowed.");
+  }
+  if (parsed.username.length > 0 || parsed.password.length > 0) {
+    throw new Error("URLs with embedded credentials are not allowed.");
+  }
+  if (parsed.hostname.length === 0) {
+    throw new Error("URL must include a host.");
+  }
+  return parsed.toString();
+}
 
 function previewNetbirdBind(value: string | null): string | null {
   if (value === null) {
@@ -113,6 +330,12 @@ export function createPreviewDeskClient(): DeskHost {
   let nextMasteryId = 1;
   let mcpGlobalTier: McpTrustTier = "standard";
   let mcpAgentTokens: McpAgentTokenInfo[] = [];
+  let mcpExternalTokens: ExternalTokenView[] = [];
+  let nextExternalTokenSeq = 1;
+  let previewForgejoConfig: { baseUrl: string; token: string; allowLocalHttp: boolean } | null =
+    null;
+  let previewOfflineOutbox: OfflineOutboxItem[] = [];
+  let nextOutboxId = 1;
   let detachedAudiobookUndo: { token: string; bookId: number; audiobook: BookAudiobookState } | null = null;
   const emitStoreChanged = (domain: string, action: string, ids: readonly (string | number)[] = []) => {
     bus.emit("store-changed", {
@@ -1197,6 +1420,21 @@ export function createPreviewDeskClient(): DeskHost {
       const next = priority !== null && priority >= 1 && priority <= 99 ? priority : null;
       cards = cards.map((item) => (item.id === id ? { ...item, priority: next } : item));
       return listBoardCardsSync(card?.board_id ?? 1);
+    },
+
+    async setBoardCardForgejoRef(cardId, forgejoRef) {
+      const existing = cards.find((item) => item.id === cardId);
+      if (!existing) {
+        throw new Error(`No board card with id ${cardId}`);
+      }
+      const nextRef =
+        forgejoRef === null || forgejoRef.trim().length === 0
+          ? null
+          : validatePreviewForgejoRef(forgejoRef);
+      const updated: BoardCard = { ...existing, forgejo_ref: nextRef };
+      cards = cards.map((item) => (item.id === cardId ? updated : item));
+      emitStoreChanged("boards", "card-updated", [cardId]);
+      return { ...updated };
     },
 
     async setBoardCardDiabloMark(id, marked) {
@@ -3282,6 +3520,7 @@ export function createPreviewDeskClient(): DeskHost {
       return {
         globalTier: mcpGlobalTier,
         agentTokens: mcpAgentTokens.map((entry) => ({ ...entry })),
+        externalTokens: mcpExternalTokens.map((entry) => ({ ...entry })),
       };
     },
     async mcpTrustSetGlobalTier(tier) {
@@ -3289,6 +3528,7 @@ export function createPreviewDeskClient(): DeskHost {
       return {
         globalTier: mcpGlobalTier,
         agentTokens: mcpAgentTokens.map((entry) => ({ ...entry })),
+        externalTokens: mcpExternalTokens.map((entry) => ({ ...entry })),
       };
     },
     async mcpTrustCreateAgentToken(agentId, tier) {
@@ -3311,6 +3551,183 @@ export function createPreviewDeskClient(): DeskHost {
       const before = mcpAgentTokens.length;
       mcpAgentTokens = mcpAgentTokens.filter((entry) => entry.agentId !== agentId);
       return mcpAgentTokens.length < before;
+    },
+    async mcpTrustCreateExternalToken(label, tier) {
+      const cleanLabel = validatePreviewExternalLabel(label);
+      if (mcpExternalTokens.length >= MAX_EXTERNAL_TOKENS) {
+        throw new Error(`Maximum of ${MAX_EXTERNAL_TOKENS} external MCP tokens reached.`);
+      }
+      const resolvedTier: McpTrustTier = tier ?? "read_only";
+      const seq = nextExternalTokenSeq++;
+      const hexSeq = seq.toString(16).padStart(12, "0");
+      const id = `00000000-0000-4000-8000-${hexSeq}`;
+      const record: ExternalTokenView = {
+        id,
+        label: cleanLabel,
+        tier: resolvedTier,
+        createdAt: new Date().toISOString(),
+      };
+      mcpExternalTokens = [...mcpExternalTokens, record];
+      const token = `previewext${seq.toString(16).padStart(54, "0")}`;
+      return {
+        token,
+        record: { ...record },
+      };
+    },
+    async mcpTrustRevokeExternalToken(id) {
+      const before = mcpExternalTokens.length;
+      mcpExternalTokens = mcpExternalTokens.filter((entry) => entry.id !== id);
+      return mcpExternalTokens.length < before;
+    },
+    async getForgejoBadgeConfig(): Promise<ForgejoBadgeConfigView> {
+      if (!previewForgejoConfig) {
+        return { configured: false, base_url: null, allow_local_http: false };
+      }
+      return {
+        configured: true,
+        base_url: previewForgejoConfig.baseUrl,
+        allow_local_http: previewForgejoConfig.allowLocalHttp,
+      };
+    },
+    async setForgejoBadgeConfig(baseUrl, token, allowLocalHttp): Promise<ForgejoBadgeConfigView> {
+      const normalizedUrl = validatePreviewForgejoBaseUrl(baseUrl, allowLocalHttp);
+      const cleanToken = validatePreviewForgejoToken(token);
+      previewForgejoConfig = {
+        baseUrl: normalizedUrl,
+        token: cleanToken,
+        allowLocalHttp,
+      };
+      return {
+        configured: true,
+        base_url: normalizedUrl,
+        allow_local_http: allowLocalHttp,
+      };
+    },
+    async clearForgejoBadgeConfig() {
+      previewForgejoConfig = null;
+    },
+    async fetchForgejoRefStatus(forgejoRef): Promise<ForgejoRefStatus> {
+      const canonical = validatePreviewForgejoRef(forgejoRef);
+      if (!previewForgejoConfig) {
+        throw new Error("Forgejo badges are not configured.");
+      }
+      const [repoPart = "", numPart = "0"] = canonical.split("#");
+      const [owner = "", repo = ""] = repoPart.split("/");
+      const number = Number(numPart);
+      return {
+        forgejo_ref: canonical,
+        number,
+        title: `Preview issue #${number}`,
+        state: "open",
+        is_pr: false,
+        merged: false,
+        url: `${previewForgejoConfig.baseUrl}/${owner}/${repo}/issues/${number}`,
+        fetched_at: new Date().toISOString(),
+      };
+    },
+    async enqueueOfflineTurn(agentId, scopeKind, scopeId, prompt) {
+      const scope = validatePreviewOutboxScope(scopeKind, scopeId);
+      const validPrompt = validatePreviewOutboxPrompt(prompt);
+      const agent = agents.find((a) => a.id === agentId);
+      if (!agent) {
+        throw new Error(`No agent with id ${agentId}`);
+      }
+      if (!agent.endpoint) {
+        throw new Error(`Agent ${agentId} does not have a valid gateway endpoint.`);
+      }
+      const gatewayOrigin = normalizePreviewGatewayOrigin(agent.endpoint);
+      if (previewOfflineOutbox.length >= MAX_OFFLINE_OUTBOX_ROWS) {
+        throw new Error(`Offline outbox is full (maximum ${MAX_OFFLINE_OUTBOX_ROWS} items).`);
+      }
+      const item: OfflineOutboxItem = {
+        id: nextOutboxId++,
+        agent_id: agentId,
+        gateway_origin: gatewayOrigin,
+        scope_kind: scope.scopeKind,
+        scope_id: scope.scopeId,
+        prompt: validPrompt,
+        created_at: new Date().toISOString(),
+        status: "queued",
+        last_error: null,
+      };
+      previewOfflineOutbox = [...previewOfflineOutbox, item];
+      return { ...item };
+    },
+    async listOfflineOutbox() {
+      return previewOfflineOutbox
+        .slice()
+        .sort((a, b) => a.id - b.id)
+        .map((item) => ({ ...item }));
+    },
+    async updateOfflineOutboxPrompt(id, prompt) {
+      const validPrompt = validatePreviewOutboxPrompt(prompt);
+      const existing = previewOfflineOutbox.find((item) => item.id === id);
+      if (!existing) {
+        throw new Error(`No offline outbox item with id ${id}`);
+      }
+      if (existing.status === "sending") {
+        throw new Error("Cannot edit an offline outbox item while it is sending.");
+      }
+      const updated: OfflineOutboxItem = {
+        ...existing,
+        prompt: validPrompt,
+        status: existing.status === "failed" ? "queued" : existing.status,
+        last_error: existing.status === "failed" ? null : existing.last_error,
+      };
+      previewOfflineOutbox = previewOfflineOutbox.map((item) => (item.id === id ? updated : item));
+      return { ...updated };
+    },
+    async claimNextOfflineOutboxItem(gatewayOrigin) {
+      const normalized = normalizePreviewGatewayOrigin(gatewayOrigin);
+      const next = previewOfflineOutbox
+        .slice()
+        .sort((a, b) => a.id - b.id)
+        .find((item) => item.gateway_origin === normalized && item.status === "queued");
+      if (!next) {
+        return null;
+      }
+      const claimed: OfflineOutboxItem = { ...next, status: "sending" };
+      previewOfflineOutbox = previewOfflineOutbox.map((item) =>
+        item.id === next.id ? claimed : item,
+      );
+      return { ...claimed };
+    },
+    async updateOfflineOutboxStatus(id, status, lastError) {
+      const validStatus: OfflineOutboxStatus =
+        status === "queued" || status === "sending" || status === "failed"
+          ? status
+          : (() => {
+              throw new Error(
+                "Offline outbox status must be 'queued', 'sending', or 'failed'.",
+              );
+            })();
+      const existing = previewOfflineOutbox.find((item) => item.id === id);
+      if (!existing) {
+        throw new Error(`No offline outbox item with id ${id}`);
+      }
+      const trimmedErr = lastError?.trim() ?? "";
+      const sanitizedErr =
+        trimmedErr.length > 0
+          ? Array.from(trimmedErr).slice(0, MAX_OFFLINE_OUTBOX_ERROR_CHARS).join("")
+          : null;
+      const updated: OfflineOutboxItem = {
+        ...existing,
+        status: validStatus,
+        last_error: sanitizedErr,
+      };
+      previewOfflineOutbox = previewOfflineOutbox.map((item) => (item.id === id ? updated : item));
+      return { ...updated };
+    },
+    async deleteOfflineOutboxItem(id) {
+      const existing = previewOfflineOutbox.find((item) => item.id === id);
+      if (!existing || existing.status === "sending") {
+        return false;
+      }
+      previewOfflineOutbox = previewOfflineOutbox.filter((item) => item.id !== id);
+      return true;
+    },
+    async openDockedSlotExternal(slot, url) {
+      validatePreviewDockedExternalUrl(slot, url);
     },
     async agentTelemetrySummary() {
       const rows: AgentTelemetryRow[] = [];

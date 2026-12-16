@@ -9,13 +9,27 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
-import { ArrowDown, Search, Send, Square, X } from "lucide-react";
+import { ArrowDown, Check, CloudOff, Pencil, RotateCcw, Search, Send, Square, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { DeskContextMenuWrapper, type DeskContextAction } from "@/components/ui/context-menu";
 import { useDeskToast } from "@/components/ui/toast";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
-import { errorMessage, useDesk } from "@/desk";
+import {
+  errorMessage,
+  useDesk,
+  type AgentSummary,
+  type OfflineOutboxItem,
+  type OfflineOutboxScopeKind,
+} from "@/desk";
+import {
+  isNetworkOrUnreachableError,
+  normalizeGatewayOrigin,
+  notifyOfflineOutboxChanged,
+  OFFLINE_OUTBOX_CHANGED_EVENT,
+  useOptionalHomelabHealth,
+} from "./homelabHealth";
+import { deriveAgentStatus } from "./homelabModel";
 import { BoardDropPicker } from "./BoardDropPicker";
 import { ChatMessageBody } from "./ChatMessageBody";
 import {
@@ -163,6 +177,7 @@ export function ConversationThread({
 }: ConversationThreadProps) {
   const desk = useDesk();
   const { pushToast } = useDeskToast();
+  const homelabHealth = useOptionalHomelabHealth();
   const instanceId = useId();
   const dismissIds = useMemo(() => buildConversationDismissIds(instanceId), [instanceId]);
 
@@ -213,6 +228,17 @@ export function ConversationThread({
     item: TranscriptItem;
   } | null>(null);
   const [prevTargetKey, setPrevTargetKey] = useState<string | null>(targetKey);
+  const [agents, setAgents] = useState<AgentSummary[]>([]);
+  const [roomPrimaryAgentId, setRoomPrimaryAgentId] = useState<number | null>(null);
+  const [offlineOutboxItems, setOfflineOutboxItems] = useState<OfflineOutboxItem[]>([]);
+  const [outboxBusyId, setOutboxBusyId] = useState<number | null>(null);
+  const [enqueueingOffline, setEnqueueingOffline] = useState(false);
+  const [editingOutboxId, setEditingOutboxId] = useState<number | null>(null);
+  const [editingOutboxText, setEditingOutboxText] = useState("");
+  const [lastFailedPrompt, setLastFailedPrompt] = useState<{
+    targetKey: string;
+    prompt: string;
+  } | null>(null);
 
   const composerRef = useRef<HTMLTextAreaElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
@@ -250,6 +276,9 @@ export function ConversationThread({
     setPromptHistory(INITIAL_PROMPT_HISTORY);
     setInternalError(null);
     setSlashIndex(0);
+    setEditingOutboxId(null);
+    setEditingOutboxText("");
+    setLastFailedPrompt(null);
     if (optimisticItem && optimisticItem.targetKey !== targetKey) {
       setOptimisticItem(null);
     }
@@ -297,6 +326,61 @@ export function ConversationThread({
       searchInputRef.current?.focus();
     }
   }, [searchOpen]);
+
+  const refreshOfflineOutbox = useCallback(() => {
+    void desk
+      .listOfflineOutbox()
+      .then((rows) => setOfflineOutboxItems(rows))
+      .catch(() => undefined);
+  }, [desk]);
+
+  const refreshAgents = useCallback(() => {
+    void desk
+      .listAgents()
+      .then((rows) => setAgents(rows))
+      .catch(() => undefined);
+  }, [desk]);
+
+  useEffect(() => {
+    refreshOfflineOutbox();
+    refreshAgents();
+    const unsubStore = desk.subscribe("store-changed", () => {
+      refreshOfflineOutbox();
+      refreshAgents();
+    });
+    const onOutboxChanged = () => {
+      refreshOfflineOutbox();
+    };
+    window.addEventListener(OFFLINE_OUTBOX_CHANGED_EVENT, onOutboxChanged);
+    return () => {
+      unsubStore();
+      window.removeEventListener(OFFLINE_OUTBOX_CHANGED_EVENT, onOutboxChanged);
+    };
+  }, [desk, refreshOfflineOutbox, refreshAgents]);
+
+  const roomTargetId = target?.kind === "room" ? target.id : null;
+  useEffect(() => {
+    if (roomTargetId === null || agentId !== null) {
+      setRoomPrimaryAgentId(null);
+      return;
+    }
+    let cancelled = false;
+    void desk
+      .roomAgentIds(roomTargetId)
+      .then((ids) => {
+        if (!cancelled) {
+          setRoomPrimaryAgentId(ids[0] ?? null);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRoomPrimaryAgentId(null);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [desk, roomTargetId, agentId]);
 
   // Instance-scoped Esc dismiss layers: search (275) > activeTurnStop (250), boardDropPicker (400).
   const closeSearch = useCallback(() => {
@@ -367,6 +451,92 @@ export function ConversationThread({
   const rawError = internalError ?? externalError ?? activeTurn?.error ?? null;
   const displayError = rawError ? sanitizeDiagnosticsText(rawError) : null;
 
+  const outboxScope = useMemo<{
+    scopeKind: OfflineOutboxScopeKind;
+    scopeId: string | null;
+  } | null>(() => {
+    if (!target) {
+      return null;
+    }
+    if (target.kind === "agent") {
+      return { scopeKind: "agent", scopeId: null };
+    }
+    if (target.kind === "room") {
+      return { scopeKind: "room", scopeId: String(target.id) };
+    }
+    if (target.kind === "drawer") {
+      return { scopeKind: "scoped", scopeId: String(target.id) };
+    }
+    return null;
+  }, [target]);
+
+  const effectiveAgentId =
+    agentId ??
+    (target?.kind === "agent"
+      ? target.id
+      : target?.kind === "room"
+        ? roomPrimaryAgentId
+        : null);
+
+  const activeAgent = useMemo(
+    () =>
+      effectiveAgentId !== null
+        ? (agents.find((candidate) => candidate.id === effectiveAgentId) ?? null)
+        : null,
+    [agents, effectiveAgentId],
+  );
+
+  const gatewayOffline = useMemo(() => {
+    if (!activeAgent || !homelabHealth) {
+      return false;
+    }
+    return deriveAgentStatus(activeAgent, homelabHealth.hosts, homelabHealth.hostProbes) === "offline";
+  }, [activeAgent, homelabHealth]);
+
+  const sendFailedOffline = isNetworkOrUnreachableError(rawError);
+
+  const scopedOutboxItems = useMemo(() => {
+    if (!target) {
+      return [];
+    }
+    return offlineOutboxItems.filter((item) => {
+      if (target.kind === "agent") {
+        const activeId = agentId ?? target.id;
+        return item.scope_kind === "agent" && item.agent_id === activeId;
+      }
+      if (target.kind === "room") {
+        return item.scope_kind === "room" && item.scope_id === String(target.id);
+      }
+      if (target.kind === "drawer") {
+        return item.scope_kind === "scoped" && item.scope_id === String(target.id);
+      }
+      return false;
+    });
+  }, [offlineOutboxItems, target, agentId]);
+
+  const canQueueOffline = !readOnly && outboxScope !== null && effectiveAgentId !== null;
+  const queueablePrompt =
+    draft.trim().length > 0
+      ? draft.trim()
+      : lastFailedPrompt && lastFailedPrompt.targetKey === targetKey
+        ? lastFailedPrompt.prompt
+        : "";
+
+  const isGatewayOriginOnline = useCallback(
+    (origin: string): boolean => {
+      if (!homelabHealth) {
+        return false;
+      }
+      return homelabHealth.hosts.some((host) => {
+        if (normalizeGatewayOrigin(host.hostUrl) !== origin) {
+          return false;
+        }
+        return homelabHealth.hostProbes[host.id]?.ok === true;
+      });
+    },
+    [homelabHealth],
+  );
+
   const clearAllErrors = useCallback(() => {
     setInternalError(null);
     onClearError?.();
@@ -374,6 +544,122 @@ export function ConversationThread({
       clearTurnError();
     }
   }, [onClearError, targetKey, clearTurnError]);
+
+  const handleQueueOfflineOutbox = useCallback(async () => {
+    if (!canQueueOffline || !outboxScope || effectiveAgentId === null || enqueueingOffline) {
+      return;
+    }
+    const promptToQueue = queueablePrompt.trim();
+    if (promptToQueue.length === 0) {
+      return;
+    }
+    setEnqueueingOffline(true);
+    try {
+      const hadDraft = draftRef.current.trim().length > 0;
+      await desk.enqueueOfflineTurn(
+        effectiveAgentId,
+        outboxScope.scopeKind,
+        outboxScope.scopeId,
+        promptToQueue,
+      );
+      if (hadDraft) {
+        updateDraft("");
+        composerPlugin?.onDraftChange?.("", 0);
+      }
+      setLastFailedPrompt(null);
+      clearAllErrors();
+      refreshOfflineOutbox();
+      notifyOfflineOutboxChanged();
+      pushToast("Queued in Offline Outbox. Will auto-send when the gateway reconnects.", "info");
+    } catch (err: unknown) {
+      setInternalError(sanitizeDiagnosticsText(errorMessage(err)) || "Could not queue offline turn.");
+    } finally {
+      setEnqueueingOffline(false);
+    }
+  }, [
+    canQueueOffline,
+    outboxScope,
+    effectiveAgentId,
+    enqueueingOffline,
+    queueablePrompt,
+    desk,
+    updateDraft,
+    composerPlugin,
+    clearAllErrors,
+    refreshOfflineOutbox,
+    pushToast,
+  ]);
+
+  const handleSaveOutboxEdit = useCallback(
+    async (item: OfflineOutboxItem, nextPrompt: string) => {
+      const trimmed = nextPrompt.trim();
+      if (trimmed.length === 0 || item.status === "sending") {
+        setEditingOutboxId(null);
+        return;
+      }
+      setOutboxBusyId(item.id);
+      try {
+        const updated = await desk.updateOfflineOutboxPrompt(item.id, trimmed);
+        setEditingOutboxId(null);
+        setEditingOutboxText("");
+        refreshOfflineOutbox();
+        notifyOfflineOutboxChanged();
+        if (updated.status === "queued" && isGatewayOriginOnline(updated.gateway_origin)) {
+          void homelabHealth?.drainOutboxForOrigin(updated.gateway_origin);
+        }
+      } catch (err: unknown) {
+        setInternalError(sanitizeDiagnosticsText(errorMessage(err)) || "Could not update outbox item.");
+      } finally {
+        setOutboxBusyId(null);
+      }
+    },
+    [desk, refreshOfflineOutbox, isGatewayOriginOnline, homelabHealth],
+  );
+
+  const handleRetryOutboxItem = useCallback(
+    async (item: OfflineOutboxItem) => {
+      if (item.status !== "failed") {
+        return;
+      }
+      setOutboxBusyId(item.id);
+      try {
+        await desk.updateOfflineOutboxStatus(item.id, "queued", null);
+        refreshOfflineOutbox();
+        notifyOfflineOutboxChanged();
+        if (isGatewayOriginOnline(item.gateway_origin)) {
+          void homelabHealth?.drainOutboxForOrigin(item.gateway_origin);
+        }
+      } catch (err: unknown) {
+        setInternalError(sanitizeDiagnosticsText(errorMessage(err)) || "Could not re-queue item.");
+      } finally {
+        setOutboxBusyId(null);
+      }
+    },
+    [desk, refreshOfflineOutbox, isGatewayOriginOnline, homelabHealth],
+  );
+
+  const handleCancelOutboxItem = useCallback(
+    async (item: OfflineOutboxItem) => {
+      if (item.status === "sending") {
+        return;
+      }
+      setOutboxBusyId(item.id);
+      try {
+        await desk.deleteOfflineOutboxItem(item.id);
+        if (editingOutboxId === item.id) {
+          setEditingOutboxId(null);
+          setEditingOutboxText("");
+        }
+        refreshOfflineOutbox();
+        notifyOfflineOutboxChanged();
+      } catch (err: unknown) {
+        setInternalError(sanitizeDiagnosticsText(errorMessage(err)) || "Could not cancel outbox item.");
+      } finally {
+        setOutboxBusyId(null);
+      }
+    },
+    [desk, editingOutboxId, refreshOfflineOutbox],
+  );
 
   const resolvedLinkClick = useCallback(
     (href: string, event: ReactMouseEvent<HTMLAnchorElement>) => {
@@ -469,6 +755,12 @@ export function ConversationThread({
         setOptimisticItem((current) =>
           current && current.item.id === optimisticId ? null : current,
         );
+      }
+
+      if (!outcome.ok) {
+        setLastFailedPrompt({ targetKey: sendTargetKey, prompt: trimmed });
+      } else {
+        setLastFailedPrompt(null);
       }
 
       const restored = computeSendFailureDraftRestore({
@@ -576,6 +868,17 @@ export function ConversationThread({
         >
           <span className="break-words">{displayError}</span>
           <div className="flex shrink-0 items-center gap-1.5">
+            {canQueueOffline && sendFailedOffline && queueablePrompt.length > 0 ? (
+              <button
+                type="button"
+                disabled={enqueueingOffline}
+                onClick={() => void handleQueueOfflineOutbox()}
+                className="inline-flex items-center gap-1 rounded-[var(--desk-radius)] border border-amber-500/40 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-900 transition-colors hover:bg-amber-500/25 disabled:opacity-50 dark:text-amber-200"
+              >
+                <CloudOff size={11} aria-hidden="true" />
+                <span>{enqueueingOffline ? "Queueing…" : "Queue in Offline Outbox"}</span>
+              </button>
+            ) : null}
             {errorAction}
             <button
               type="button"
@@ -850,6 +1153,170 @@ export function ConversationThread({
               onRemove={(id) => removeQueuedPrompt(id)}
               onStopAndClearQueue={handleStopAndClearQueue}
             />
+          ) : null}
+
+          {/* Proactive Offline Gateway Notice + 1-click Queue */}
+          {canQueueOffline && gatewayOffline ? (
+            <div
+              role="status"
+              className="mb-1.5 flex flex-wrap items-center justify-between gap-2 rounded-[var(--desk-radius)] border border-amber-500/40 bg-amber-500/10 px-2.5 py-1.5 text-[11px] text-amber-900 dark:text-amber-200"
+            >
+              <span className="inline-flex items-center gap-1.5 font-medium">
+                <CloudOff size={12} className="shrink-0" aria-hidden="true" />
+                <span>Gateway offline — prompts can be queued to auto-send on reconnect.</span>
+              </span>
+              <button
+                type="button"
+                disabled={enqueueingOffline || queueablePrompt.length === 0}
+                onClick={() => void handleQueueOfflineOutbox()}
+                className="inline-flex shrink-0 items-center gap-1 rounded-[var(--desk-radius)] border border-amber-500/50 bg-background/80 px-2 py-0.5 text-[11px] font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-45"
+              >
+                <CloudOff size={11} aria-hidden="true" />
+                <span>{enqueueingOffline ? "Queueing…" : "Queue in Offline Outbox"}</span>
+              </button>
+            </div>
+          ) : null}
+
+          {/* Inline Offline Outbox Items for this conversation scope */}
+          {scopedOutboxItems.length > 0 ? (
+            <div
+              className="mb-1.5 space-y-1 rounded-[var(--desk-radius)] border border-border/80 bg-muted/40 p-2"
+              aria-label="Offline Outbox"
+            >
+              <div className="flex items-center justify-between gap-2 text-[10px] text-muted-foreground">
+                <span className="inline-flex items-center gap-1.5 font-medium">
+                  <CloudOff size={10} aria-hidden="true" />
+                  <span>
+                    Offline Outbox ({scopedOutboxItems.length}) · Auto-sends when gateway is online
+                  </span>
+                </span>
+              </div>
+              <div className="flex flex-col gap-1">
+                {scopedOutboxItems.map((item) => {
+                  const isEditing = editingOutboxId === item.id;
+                  const isSending = item.status === "sending";
+                  const isFailed = item.status === "failed";
+                  const rowBusy = outboxBusyId === item.id;
+                  const badgeClass = isSending
+                    ? "border-sky-500/40 bg-sky-500/15 text-sky-800 dark:text-sky-200"
+                    : isFailed
+                      ? "border-destructive/40 bg-destructive/15 text-destructive"
+                      : "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-200";
+                  const badgeLabel = isSending ? "Sending…" : isFailed ? "Failed" : "Queued";
+                  const cleanError = item.last_error
+                    ? sanitizeDiagnosticsText(item.last_error)
+                    : null;
+
+                  if (isEditing) {
+                    return (
+                      <div key={item.id} className="flex items-center gap-1">
+                        <input
+                          type="text"
+                          aria-label="Edit offline outbox prompt"
+                          value={editingOutboxText}
+                          autoFocus
+                          disabled={rowBusy}
+                          onChange={(event) => setEditingOutboxText(event.currentTarget.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter") {
+                              event.preventDefault();
+                              void handleSaveOutboxEdit(item, editingOutboxText);
+                            } else if (event.key === "Escape") {
+                              event.preventDefault();
+                              setEditingOutboxId(null);
+                              setEditingOutboxText("");
+                            }
+                          }}
+                          className="min-w-0 flex-1 rounded border border-primary bg-background px-2 py-0.5 text-[11px] text-foreground outline-none"
+                        />
+                        <button
+                          type="button"
+                          aria-label="Save offline outbox prompt"
+                          disabled={rowBusy || editingOutboxText.trim().length === 0}
+                          onClick={() => void handleSaveOutboxEdit(item, editingOutboxText)}
+                          className="rounded p-1 text-primary hover:bg-accent disabled:opacity-40"
+                        >
+                          <Check size={11} aria-hidden="true" />
+                        </button>
+                        <button
+                          type="button"
+                          aria-label="Cancel editing offline outbox prompt"
+                          disabled={rowBusy}
+                          onClick={() => {
+                            setEditingOutboxId(null);
+                            setEditingOutboxText("");
+                          }}
+                          className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+                        >
+                          <X size={11} aria-hidden="true" />
+                        </button>
+                      </div>
+                    );
+                  }
+
+                  return (
+                    <div
+                      key={item.id}
+                      className="flex flex-col gap-1 rounded border border-border/70 bg-background/80 px-2 py-1 text-[11px] text-foreground"
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+                          <span
+                            className={`inline-flex shrink-0 items-center rounded border px-1.5 py-0.5 text-[9px] font-semibold uppercase tracking-wide ${badgeClass}`}
+                          >
+                            {badgeLabel}
+                          </span>
+                          <span className="min-w-0 flex-1 truncate">{item.prompt}</span>
+                        </div>
+                        <div className="flex shrink-0 items-center gap-0.5">
+                          {isFailed ? (
+                            <button
+                              type="button"
+                              title="Retry offline turn"
+                              aria-label="Retry offline turn"
+                              disabled={rowBusy}
+                              onClick={() => void handleRetryOutboxItem(item)}
+                              className="inline-flex items-center gap-0.5 rounded px-1 py-0.5 text-[10px] font-medium text-primary hover:bg-accent disabled:opacity-40"
+                            >
+                              <RotateCcw size={10} aria-hidden="true" />
+                              <span>Retry</span>
+                            </button>
+                          ) : null}
+                          <button
+                            type="button"
+                            title="Edit offline prompt"
+                            aria-label="Edit offline prompt"
+                            disabled={isSending || rowBusy}
+                            onClick={() => {
+                              setEditingOutboxId(item.id);
+                              setEditingOutboxText(item.prompt);
+                            }}
+                            className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
+                          >
+                            <Pencil size={10} aria-hidden="true" />
+                          </button>
+                          <button
+                            type="button"
+                            title="Cancel offline prompt"
+                            aria-label="Cancel offline prompt"
+                            disabled={isSending || rowBusy}
+                            onClick={() => void handleCancelOutboxItem(item)}
+                            className="rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-destructive disabled:opacity-40"
+                          >
+                            <X size={11} aria-hidden="true" />
+                          </button>
+                        </div>
+                      </div>
+                      {isFailed && cleanError ? (
+                        <p className="truncate text-[10px] text-destructive" title={cleanError}>
+                          {cleanError}
+                        </p>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            </div>
           ) : null}
 
           {composerPlugin?.banner ?? null}

@@ -782,11 +782,7 @@ fn resolve_player_identity(bus: &str) -> String {
 #[cfg(target_os = "linux")]
 pub fn media_status(preferred_bus: Option<&str>) -> MediaStatusSnapshot {
     let Ok(list_out) = run_busctl(&["list", "--no-legend", "--acquired"]) else {
-        return MediaStatusSnapshot {
-            supported: false,
-            active_bus: None,
-            players: Vec::new(),
-        };
+        return unsupported_media_status();
     };
 
     let mut buses = parse_busctl_player_list(&list_out);
@@ -858,8 +854,7 @@ pub fn media_control(bus_name: &str, action: &str) -> Result<MediaStatusSnapshot
     Ok(media_status(Some(bus_name)))
 }
 
-#[cfg(not(target_os = "linux"))]
-pub fn media_status(_preferred_bus: Option<&str>) -> MediaStatusSnapshot {
+fn unsupported_media_status() -> MediaStatusSnapshot {
     MediaStatusSnapshot {
         supported: false,
         active_bus: None,
@@ -867,9 +862,19 @@ pub fn media_status(_preferred_bus: Option<&str>) -> MediaStatusSnapshot {
     }
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
+fn unsupported_media_control() -> Result<MediaStatusSnapshot, String> {
+    Ok(unsupported_media_status())
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn media_status(_preferred_bus: Option<&str>) -> MediaStatusSnapshot {
+    unsupported_media_status()
+}
+
 #[cfg(not(target_os = "linux"))]
 pub fn media_control(_bus_name: &str, _action: &str) -> Result<MediaStatusSnapshot, String> {
-    Err("System media control is currently supported on Linux (MPRIS2).".to_string())
+    unsupported_media_control()
 }
 
 #[cfg(test)]
@@ -1180,5 +1185,21 @@ Video
         let capped = parse_wpctl_audio_devices(&huge);
         assert_eq!(capped.len(), 64);
         assert_eq!(capped[0].name.chars().count(), 128);
+    }
+
+    #[test]
+    fn unsupported_media_control_returns_ok_with_supported_false() {
+        let snapshot =
+            super::unsupported_media_control().expect("unsupported media_control is a no-op");
+        assert!(!snapshot.supported);
+        assert!(snapshot.active_bus.is_none());
+        assert!(snapshot.players.is_empty());
+
+        #[cfg(not(target_os = "linux"))]
+        {
+            let direct = super::media_control("org.mpris.MediaPlayer2.spotify", "play-pause")
+                .expect("non-linux media_control is a no-op");
+            assert_eq!(direct, snapshot);
+        }
     }
 }

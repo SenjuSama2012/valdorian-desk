@@ -9,6 +9,7 @@ import {
   parseAgentStreamPayload,
   parseAuthUpdatedPayload,
   parseCrashReportPayload,
+  parseDockedWebviewErrorPayload,
   parseMcpApprovalPayload,
   parseMcpListenerErrorPayload,
   parseNavigatePayload,
@@ -35,10 +36,14 @@ import type {
   AssigneeOption,
   AudioDevicesSnapshot,
   CreatedAgentToken,
+  CreatedExternalToken,
   DetachAudiobookResult,
   DictationStatusDto,
+  ForgejoBadgeConfigView,
+  ForgejoRefStatus,
   MasteryItem,
   McpTrustPolicyView,
+  OfflineOutboxItem,
   BoardAssignee,
   BoardCard,
   BoardColumn,
@@ -266,6 +271,13 @@ export function createTauriDeskClient(): DeskHost {
           const parsed = parseWebviewCrashLoopPayload(event.payload);
           if (parsed) {
             bus.emit("webview-crash-loop", parsed);
+          }
+        });
+      case "docked-webview-error":
+        return listen<unknown>("desk://docked-webview-error", (event) => {
+          const parsed = parseDockedWebviewErrorPayload(event.payload);
+          if (parsed) {
+            bus.emit("docked-webview-error", parsed);
           }
         });
       case "crash-captured":
@@ -540,6 +552,8 @@ export function createTauriDeskClient(): DeskHost {
       invoke<BoardCard[]>("set_board_card_assignee", { id, assignee }),
     setBoardCardPriority: (id, priority) =>
       invoke<BoardCard[]>("set_board_card_priority", { id, priority }),
+    setBoardCardForgejoRef: (cardId, forgejoRef) =>
+      invoke<BoardCard>("set_board_card_forgejo_ref", { cardId, forgejoRef }),
     setBoardCardDiabloMark: (id, marked) =>
       invoke<BoardCard[]>("set_board_card_diablo_mark", { id, marked }),
     setBoardCardReminder: (id, minutes) =>
@@ -995,6 +1009,40 @@ export function createTauriDeskClient(): DeskHost {
       invoke<CreatedAgentToken>("mcp_trust_create_agent_token", { agentId, tier }),
     mcpTrustRevokeAgentToken: (agentId) =>
       invoke<boolean>("mcp_trust_revoke_agent_token", { agentId }),
+    mcpTrustCreateExternalToken: (label, tier) =>
+      invoke<CreatedExternalToken>("mcp_trust_create_external_token", {
+        label,
+        tier: tier ?? null,
+      }),
+    mcpTrustRevokeExternalToken: (id) =>
+      invoke<boolean>("mcp_trust_revoke_external_token", { id }),
+    getForgejoBadgeConfig: () => invoke<ForgejoBadgeConfigView>("get_forgejo_badge_config"),
+    setForgejoBadgeConfig: (baseUrl, token, allowLocalHttp) =>
+      invoke<ForgejoBadgeConfigView>("set_forgejo_badge_config", {
+        baseUrl,
+        token,
+        allowLocalHttp,
+      }),
+    clearForgejoBadgeConfig: () => invoke<void>("clear_forgejo_badge_config"),
+    fetchForgejoRefStatus: (forgejoRef) =>
+      invoke<ForgejoRefStatus>("fetch_forgejo_ref_status", { forgejoRef }),
+    enqueueOfflineTurn: (agentId, scopeKind, scopeId, prompt) =>
+      invoke<OfflineOutboxItem>("enqueue_offline_turn", {
+        agentId,
+        scopeKind,
+        scopeId,
+        prompt,
+      }),
+    listOfflineOutbox: () => invoke<OfflineOutboxItem[]>("list_offline_outbox"),
+    updateOfflineOutboxPrompt: (id, prompt) =>
+      invoke<OfflineOutboxItem>("update_offline_outbox_prompt", { id, prompt }),
+    claimNextOfflineOutboxItem: (gatewayOrigin) =>
+      invoke<OfflineOutboxItem | null>("claim_next_offline_outbox_item", { gatewayOrigin }),
+    updateOfflineOutboxStatus: (id, status, lastError) =>
+      invoke<OfflineOutboxItem>("update_offline_outbox_status", { id, status, lastError }),
+    deleteOfflineOutboxItem: (id) => invoke<boolean>("delete_offline_outbox_item", { id }),
+    openDockedSlotExternal: (slot, url) =>
+      invoke<void>("open_docked_slot_external", { slot, url }),
     agentTelemetrySummary: () => invoke<AgentTelemetryRow[]>("agent_telemetry_summary"),
     streamCouncilTurn: (turnId, sessionId, agentId, roleLens, prompt, onEvent) =>
       withEvents<void>(

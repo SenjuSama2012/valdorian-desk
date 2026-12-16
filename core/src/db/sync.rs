@@ -8,6 +8,7 @@ use serde_json::Value;
 use uuid::Uuid;
 
 use super::Store;
+use super::cards::validate_forgejo_ref;
 use super::sync_codec::{
     BoardAssigneePayload, BoardCardEventPayload, BoardCardPayload, BoardColumnPayload,
     BoardGroupPayload, BoardPayload, BoardTemplatePayload, BookPayload,
@@ -1590,6 +1591,10 @@ impl Store {
             p.pulse_note.as_deref(),
             p.pulse_updated_at.as_deref(),
         )?;
+        let forgejo_ref = match p.forgejo_ref.as_deref() {
+            Some(raw) => Some(validate_forgejo_ref(raw)?),
+            None => None,
+        };
         let priority = p.priority.filter(|v| (1..=99).contains(v));
         let now = utc_now_rfc3339(&self.conn);
         let created_at = non_empty_ts(p.created_at.as_deref(), &now);
@@ -1605,9 +1610,9 @@ impl Store {
                          cadence = ?13, assignee = ?14, assignees_json = ?15, lane = ?16,
                          remind_minutes = ?17, reminded_at = ?18,
                          external_source = ?19, external_key = ?20, agent_pulse = ?21,
-                         pulse_note = ?22, pulse_updated_at = ?23,
-                         updated_at = ?24, sync_hlc = ?25, deleted_at = NULL
-                     WHERE id = ?26",
+                         pulse_note = ?22, pulse_updated_at = ?23, forgejo_ref = ?24,
+                         updated_at = ?25, sync_hlc = ?26, deleted_at = NULL
+                     WHERE id = ?27",
                     params![
                         bid,
                         cid,
@@ -1632,6 +1637,7 @@ impl Store {
                         mirror.agent_pulse,
                         mirror.pulse_note,
                         mirror.pulse_updated_at,
+                        forgejo_ref,
                         updated_at,
                         hlc,
                         id
@@ -1647,8 +1653,8 @@ impl Store {
                         completed_at, archived_at, diablo_marked_at,
                         cadence, assignee, assignees_json, lane, remind_minutes, reminded_at,
                         external_source, external_key, agent_pulse, pulse_note, pulse_updated_at,
-                        created_at, updated_at, sync_id, sync_hlc
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)",
+                        forgejo_ref, created_at, updated_at, sync_id, sync_hlc
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
                     params![
                         bid,
                         cid,
@@ -1673,6 +1679,7 @@ impl Store {
                         mirror.agent_pulse,
                         mirror.pulse_note,
                         mirror.pulse_updated_at,
+                        forgejo_ref,
                         created_at,
                         updated_at,
                         d.entity_sync_id,

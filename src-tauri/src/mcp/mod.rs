@@ -10,7 +10,9 @@ pub(crate) use server::{
     McpRuntime, PairingCodeResponse, connect_local_hermes_mcp, detect_local_mesh_ips,
     emit_listener_error, read_mcp_token_for_copy, rebind, start,
 };
-pub(crate) use trust::{CreatedAgentToken, McpTrustPolicyView, McpTrustStore, McpTrustTier};
+pub(crate) use trust::{
+    CreatedAgentToken, CreatedExternalToken, McpTrustPolicyView, McpTrustStore, McpTrustTier,
+};
 
 #[cfg(test)]
 mod tests {
@@ -223,7 +225,7 @@ mod tests {
             .expect("add book");
         let proposed_text = state
             .proposals
-            .propose("delete_book", &json!({ "id": book.id }))
+            .propose("delete_book", &json!({ "id": book.id }), None)
             .expect("propose delete_book");
         let proposed_json: Value = serde_json::from_str(&proposed_text).expect("json");
         let proposal_id = proposed_json["proposal_id"].as_str().expect("id");
@@ -269,6 +271,7 @@ mod tests {
                             child_count: 0,
                             max_child_updated_at: None,
                         },
+                        actor: None,
                     },
                     now,
                 )
@@ -289,6 +292,7 @@ mod tests {
                         child_count: 0,
                         max_child_updated_at: None,
                     },
+                    actor: None,
                 },
                 now,
             )
@@ -435,5 +439,129 @@ mod tests {
                         && payload["title"].as_str().unwrap_or("").len() <= 240
                 })
         );
+    }
+
+    #[tokio::test]
+    async fn external_mcp_token_enforces_tier_threads_actor_to_vox_bell_audit_and_proposals() {
+        let (host, _lock, _wn, events, state, router) =
+            build_test_mcp("external-token-e2e", false);
+
+        // Default tier is ReadOnly
+        let ro = state
+            .trust
+            .create_external_token("Antigravity RO", None)
+            .expect("create external ro");
+        let (st, body) = post_json(
+            &router,
+            "/mcp",
+            Some("127.0.0.1:14210"),
+            None,
+            Some(&ro.token),
+            Some(&state.session_id),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 20,
+                "method": "tools/call",
+                "params": { "name": "save_draft", "arguments": { "title": "Denied", "body": "Nope" } }
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(body["result"]["isError"], json!(true));
+        assert!(
+            body["result"]["content"][0]["text"]
+                .as_str()
+                .unwrap_or("")
+                .contains("read_only")
+        );
+
+        // Standard external token writes, emits Vox Bell with "External: Antigravity", and logs actor
+        let std_tok = state
+            .trust
+            .create_external_token("Antigravity", Some(McpTrustTier::Standard))
+            .expect("create external standard");
+        let (st, body) = post_json(
+            &router,
+            "/mcp",
+            Some("127.0.0.1:14210"),
+            None,
+            Some(&std_tok.token),
+            Some(&state.session_id),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 21,
+                "method": "tools/call",
+                "params": { "name": "save_draft", "arguments": { "title": "Ext Draft", "body": "Hello" } }
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(body["result"]["isError"], json!(false));
+
+        assert!(
+            events
+                .events
+                .lock()
+                .expect("events")
+                .iter()
+                .any(|(name, payload)| {
+                    name == VOX_BELL_EVENT
+                        && payload["title"]
+                            .as_str()
+                            .unwrap_or("")
+                            .contains("External: Antigravity")
+                })
+        );
+
+        // Confirm tool threads actor through Proposal -> pending + approved audits
+        let book = host
+            .with_store(|s| s.add_book("External Test Book", "Author"))
+            .expect("add book");
+        let (st, body) = post_json(
+            &router,
+            "/mcp",
+            Some("127.0.0.1:14210"),
+            None,
+            Some(&std_tok.token),
+            Some(&state.session_id),
+            json!({
+                "jsonrpc": "2.0",
+                "id": 22,
+                "method": "tools/call",
+                "params": { "name": "delete_book", "arguments": { "id": book.id } }
+            }),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        assert_eq!(body["result"]["isError"], json!(false));
+        let proposed_text = body["result"]["content"][0]["text"]
+            .as_str()
+            .expect("proposal text");
+        let proposed_json: Value = serde_json::from_str(proposed_text).expect("proposal json");
+        let proposal_id = proposed_json["proposal_id"].as_str().expect("proposal id");
+        state
+            .proposals
+            .approve(proposal_id, None)
+            .await
+            .expect("approve delete_book");
+
+        let audits = host
+            .with_store(|s| s.append_mcp_audit("test_probe", "{}", "ok"))
+            .expect("audit entries");
+        assert!(audits.iter().any(|e| {
+            e.tool_name == "save_draft"
+                && e.outcome == "ok"
+                && e.actor.as_deref() == Some("External: Antigravity")
+        }));
+        assert!(audits.iter().any(|e| {
+            e.tool_name == "delete_book"
+                && e.outcome == "pending"
+                && e.actor.as_deref() == Some("External: Antigravity")
+        }));
+        assert!(audits.iter().any(|e| {
+            e.tool_name == "delete_book"
+                && e.outcome == "approved"
+                && e.actor.as_deref() == Some("External: Antigravity")
+        }));
     }
 }

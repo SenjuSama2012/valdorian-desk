@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 //! Desktop entry point for the Valdorian Desk window host.
 
 use std::process::ExitCode;
@@ -15,6 +17,19 @@ const APP_DATA_DIR_NAME: &str = "valdorian.desk";
 
 #[cfg_attr(not(any(target_os = "linux", test)), allow(dead_code))]
 const DISABLE_DMABUF_FLAG: &str = "disable_dmabuf";
+
+/// Configures a child process command so Windows never flashes a console window
+/// (`CREATE_NO_WINDOW = 0x08000000`). No-op on non-Windows platforms.
+#[allow(dead_code)]
+pub(crate) fn apply_no_window(cmd: &mut std::process::Command) -> &mut std::process::Command {
+    #[cfg(target_os = "windows")]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    cmd
+}
 
 /// What to write into the switch, if anything. A value already there stays, even an empty one.
 fn explicit_sync_value(current: Option<&std::ffi::OsStr>) -> Option<&'static str> {
@@ -225,5 +240,12 @@ mod tests {
     #[test]
     fn any_other_string_is_left_alone() {
         assert_eq!(explicit_sync_value(Some(OsStr::new("yes please"))), None);
+    }
+
+    #[test]
+    fn apply_no_window_returns_command_ref() {
+        let mut cmd = std::process::Command::new("echo");
+        let configured = super::apply_no_window(&mut cmd);
+        assert_eq!(configured.get_program(), OsStr::new("echo"));
     }
 }

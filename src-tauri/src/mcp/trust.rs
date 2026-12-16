@@ -15,6 +15,8 @@ use super::server::bearer_matches;
 use super::tools::ToolClass;
 
 pub(crate) const MAX_AGENT_TOKENS: usize = 64;
+pub(crate) const MAX_EXTERNAL_TOKENS: usize = 64;
+const MAX_EXTERNAL_LABEL_CHARS: usize = 64;
 const MAX_TRUST_FILE_BYTES: u64 = 256 * 1024;
 const TRUST_FILENAME: &str = "mcp_trust.json";
 
@@ -27,10 +29,19 @@ pub(crate) enum McpTrustTier {
     ReadOnly,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct McpCaller {
     pub(crate) agent_id: Option<i64>,
+    pub(crate) external_label: Option<String>,
     pub(crate) tier: McpTrustTier,
+}
+
+impl McpCaller {
+    pub(crate) fn actor_label(&self) -> Option<String> {
+        self.external_label
+            .as_ref()
+            .map(|label| format!("External: {label}"))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,12 +52,23 @@ struct AgentTokenRecord {
     created_at: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub(crate) struct ExternalTokenRecord {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) tier: McpTrustTier,
+    pub(crate) token_sha256: String,
+    pub(crate) created_at: String,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct McpTrustDiskFile {
     #[serde(default)]
     global_tier: McpTrustTier,
     #[serde(default)]
     agent_tokens: Vec<AgentTokenRecord>,
+    #[serde(default)]
+    external_tokens: Vec<ExternalTokenRecord>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -59,9 +81,19 @@ pub(crate) struct AgentTokenView {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+pub(crate) struct ExternalTokenView {
+    pub(crate) id: String,
+    pub(crate) label: String,
+    pub(crate) tier: McpTrustTier,
+    pub(crate) created_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub(crate) struct McpTrustPolicyView {
     pub(crate) global_tier: McpTrustTier,
     pub(crate) agent_tokens: Vec<AgentTokenView>,
+    pub(crate) external_tokens: Vec<ExternalTokenView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -70,6 +102,13 @@ pub(crate) struct CreatedAgentToken {
     pub(crate) agent_id: i64,
     pub(crate) tier: McpTrustTier,
     pub(crate) token: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct CreatedExternalToken {
+    pub(crate) token: String,
+    pub(crate) record: ExternalTokenView,
 }
 
 /// Exact static write allowlist for `McpTrustTier::BoardsCalendarWrite` (Phase 11 spec Section 2.2).
@@ -166,6 +205,49 @@ fn reject_symlinks_along(path: &Path) -> Result<(), String> {
     Ok(())
 }
 
+fn is_valid_sha256_hex(text: &str) -> bool {
+    text.len() == 64
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
+}
+
+fn is_valid_uuid_v4_format(id: &str) -> bool {
+    id.len() == 36 && uuid::Uuid::parse_str(id).is_ok()
+}
+
+fn validate_external_label(raw: &str) -> Result<String, String> {
+    if raw.chars().any(char::is_control) {
+        return Err("External token label cannot contain control characters or newlines.".to_string());
+    }
+    let trimmed = raw.trim();
+    let len = trimmed.chars().count();
+    if len == 0 || len > MAX_EXTERNAL_LABEL_CHARS {
+        return Err(format!(
+            "External token label must be between 1 and {MAX_EXTERNAL_LABEL_CHARS} characters."
+        ));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn is_valid_external_record(entry: &ExternalTokenRecord) -> bool {
+    if !is_valid_uuid_v4_format(&entry.id) {
+        return false;
+    }
+    if !is_valid_sha256_hex(&entry.token_sha256) {
+        return false;
+    }
+    if entry.label.chars().any(char::is_control) {
+        return false;
+    }
+    let trimmed = entry.label.trim();
+    let len = trimmed.chars().count();
+    if len == 0 || len > MAX_EXTERNAL_LABEL_CHARS || trimmed != entry.label {
+        return false;
+    }
+    true
+}
+
 fn fail_closed_disk_file(
     diag: Option<&crate::diagnostics::DiagnosticsLog>,
     reason: &str,
@@ -176,6 +258,7 @@ fn fail_closed_disk_file(
     McpTrustDiskFile {
         global_tier: McpTrustTier::ReadOnly,
         agent_tokens: Vec::new(),
+        external_tokens: Vec::new(),
     }
 }
 
@@ -246,15 +329,15 @@ fn load_disk_file(
             "mcp_trust.json contains invalid JSON; failing closed to read_only.",
         );
     };
-    parsed.agent_tokens.retain(|entry| {
-        entry.agent_id > 0
-            && entry.token_sha256.len() == 64
-            && entry
-                .token_sha256
-                .bytes()
-                .all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase())
-    });
+    parsed
+        .agent_tokens
+        .retain(|entry| entry.agent_id > 0 && is_valid_sha256_hex(&entry.token_sha256));
     parsed.agent_tokens.truncate(MAX_AGENT_TOKENS);
+    let mut seen_external_ids = std::collections::HashSet::new();
+    parsed
+        .external_tokens
+        .retain(|entry| is_valid_external_record(entry) && seen_external_ids.insert(entry.id.clone()));
+    parsed.external_tokens.truncate(MAX_EXTERNAL_TOKENS);
     parsed
 }
 
@@ -337,6 +420,16 @@ impl McpTrustStore {
                 .iter()
                 .map(|r| AgentTokenView {
                     agent_id: r.agent_id,
+                    tier: r.tier,
+                    created_at: r.created_at.clone(),
+                })
+                .collect(),
+            external_tokens: data
+                .external_tokens
+                .iter()
+                .map(|r| ExternalTokenView {
+                    id: r.id.clone(),
+                    label: r.label.clone(),
                     tier: r.tier,
                     created_at: r.created_at.clone(),
                 })
@@ -428,8 +521,71 @@ impl McpTrustStore {
         Ok(true)
     }
 
-    /// Resolves a presented bearer token in constant time: per-agent SHA-256 digests first,
-    /// then legacy shared `mcp-token` using `global_tier`.
+    pub(crate) fn create_external_token(
+        &self,
+        label: &str,
+        tier: Option<McpTrustTier>,
+    ) -> Result<CreatedExternalToken, String> {
+        let label = validate_external_label(label)?;
+        let tier = tier.unwrap_or(McpTrustTier::ReadOnly);
+
+        let mut raw_bytes = [0u8; 32];
+        rand::thread_rng().fill_bytes(&mut raw_bytes);
+        let token = hex_encode(&raw_bytes);
+        let token_sha256 = sha256_hex(&token);
+        let id = uuid::Uuid::new_v4().to_string();
+        let created_at = utc_now_iso();
+
+        let mut guard = self
+            .inner
+            .write()
+            .map_err(|_| "MCP trust policy lock poisoned.".to_string())?;
+        let mut next = guard.clone();
+        if next.external_tokens.len() >= MAX_EXTERNAL_TOKENS {
+            return Err(format!(
+                "Maximum of {MAX_EXTERNAL_TOKENS} external MCP tokens reached."
+            ));
+        }
+        let record = ExternalTokenRecord {
+            id: id.clone(),
+            label: label.clone(),
+            tier,
+            token_sha256,
+            created_at: created_at.clone(),
+        };
+        next.external_tokens.push(record);
+        persist_disk_file(&self.path, &next)?;
+        *guard = next;
+        Ok(CreatedExternalToken {
+            token,
+            record: ExternalTokenView {
+                id,
+                label,
+                tier,
+                created_at,
+            },
+        })
+    }
+
+    pub(crate) fn revoke_external_token(&self, id: &str) -> Result<bool, String> {
+        let mut guard = self
+            .inner
+            .write()
+            .map_err(|_| "MCP trust policy lock poisoned.".to_string())?;
+        let before = guard.external_tokens.len();
+        let mut next = guard.clone();
+        next.external_tokens.retain(|entry| entry.id != id);
+        if next.external_tokens.len() == before {
+            return Ok(false);
+        }
+        persist_disk_file(&self.path, &next)?;
+        *guard = next;
+        Ok(true)
+    }
+
+    /// Resolves a presented bearer token in constant time: scans all per-agent and external
+    /// SHA-256 digests without early-exit timing leaks, then checks the legacy shared `mcp-token`
+    /// using `global_tier`.
     pub(crate) fn resolve_caller(
         &self,
         presented_token: &str,
@@ -439,24 +595,39 @@ impl McpTrustStore {
         let presented_bytes = presented_digest.as_bytes();
 
         let guard = self.inner.read().ok()?;
-        let mut matched: Option<McpCaller> = None;
+        let mut matched_agent: Option<McpCaller> = None;
         for entry in &guard.agent_tokens {
             let expected_bytes = entry.token_sha256.as_bytes();
             if expected_bytes.len() == presented_bytes.len()
                 && bool::from(expected_bytes.ct_eq(presented_bytes))
             {
-                matched = Some(McpCaller {
+                matched_agent = Some(McpCaller {
                     agent_id: Some(entry.agent_id),
+                    external_label: None,
                     tier: entry.tier,
                 });
             }
         }
-        if matched.is_some() {
-            return matched;
+        let mut matched_external: Option<McpCaller> = None;
+        for entry in &guard.external_tokens {
+            let expected_bytes = entry.token_sha256.as_bytes();
+            if expected_bytes.len() == presented_bytes.len()
+                && bool::from(expected_bytes.ct_eq(presented_bytes))
+            {
+                matched_external = Some(McpCaller {
+                    agent_id: None,
+                    external_label: Some(entry.label.clone()),
+                    tier: entry.tier,
+                });
+            }
+        }
+        if let Some(caller) = matched_agent.or(matched_external) {
+            return Some(caller);
         }
         if bearer_matches(legacy_shared_token, presented_token) {
             return Some(McpCaller {
                 agent_id: None,
+                external_label: None,
                 tier: guard.global_tier,
             });
         }
@@ -530,6 +701,7 @@ mod tests {
     fn trust_policy_enforces_read_only_and_boards_calendar_write_and_archive_missing() {
         let ro = McpCaller {
             agent_id: Some(1),
+            external_label: None,
             tier: McpTrustTier::ReadOnly,
         };
         assert!(check_tool_allowed(&ro, "list_boards", ToolClass::Read, &json!({})).is_ok());
@@ -544,6 +716,7 @@ mod tests {
 
         let bcw = McpCaller {
             agent_id: Some(2),
+            external_label: None,
             tier: McpTrustTier::BoardsCalendarWrite,
         };
         assert!(check_tool_allowed(&bcw, "add_board_card", ToolClass::Write, &json!({})).is_ok());
@@ -626,6 +799,7 @@ mod tests {
             store.resolve_caller(&created.token, &legacy),
             Some(McpCaller {
                 agent_id: Some(7),
+                external_label: None,
                 tier: McpTrustTier::ReadOnly,
             })
         );
@@ -638,6 +812,7 @@ mod tests {
             store.resolve_caller(&legacy, &legacy),
             Some(McpCaller {
                 agent_id: None,
+                external_label: None,
                 tier: McpTrustTier::BoardsCalendarWrite,
             })
         );
@@ -712,7 +887,171 @@ mod tests {
             let view_sym = store_sym.policy_view().expect("view");
             assert_eq!(view_sym.global_tier, McpTrustTier::ReadOnly);
             assert!(view_sym.agent_tokens.is_empty());
+            assert!(view_sym.external_tokens.is_empty());
             let _ = std::fs::remove_dir_all(&dir_sym);
         }
+    }
+
+    #[test]
+    fn external_tokens_default_readonly_validate_labels_enforce_cap_resolve_and_revoke() {
+        let dir = std::env::temp_dir().join(format!(
+            "valdorian-trust-external-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let store = McpTrustStore::open(&dir, None);
+        let legacy = "c".repeat(64);
+
+        // Reject invalid labels
+        assert!(store.create_external_token("", None).is_err());
+        assert!(store.create_external_token("   ", None).is_err());
+        assert!(store.create_external_token("Antigravity\nEvil", None).is_err());
+        assert!(store.create_external_token("Tab\tChar", None).is_err());
+        assert!(store.create_external_token(&"x".repeat(65), None).is_err());
+
+        // Default tier is ReadOnly, 64-char hex token, SHA-256 on disk, omitted from view
+        let created = store
+            .create_external_token("  Antigravity IDE  ", None)
+            .expect("create external token");
+        assert_eq!(created.token.len(), 64);
+        assert_eq!(created.record.label, "Antigravity IDE");
+        assert_eq!(created.record.tier, McpTrustTier::ReadOnly);
+        assert!(uuid::Uuid::parse_str(&created.record.id).is_ok());
+
+        let raw_file = std::fs::read_to_string(dir.join(TRUST_FILENAME)).expect("read disk");
+        assert!(!raw_file.contains(&created.token));
+        assert!(raw_file.contains(&sha256_hex(&created.token)));
+
+        let view = store.policy_view().expect("view");
+        assert_eq!(view.external_tokens.len(), 1);
+        let view_json = serde_json::to_string(&view).expect("serialize view");
+        assert!(!view_json.contains("tokenSha256"));
+        assert!(!view_json.contains("token_sha256"));
+        assert!(!view_json.contains(&sha256_hex(&created.token)));
+
+        // Resolve external token returns external_label and actor_label
+        let caller = store
+            .resolve_caller(&created.token, &legacy)
+            .expect("resolve external");
+        assert_eq!(caller.agent_id, None);
+        assert_eq!(caller.external_label.as_deref(), Some("Antigravity IDE"));
+        assert_eq!(caller.tier, McpTrustTier::ReadOnly);
+        assert_eq!(
+            caller.actor_label().as_deref(),
+            Some("External: Antigravity IDE")
+        );
+
+        // Revoke non-existent returns false; revoke real id returns true and invalidates immediately
+        assert!(!store
+            .revoke_external_token(&uuid::Uuid::new_v4().to_string())
+            .expect("revoke missing"));
+        assert!(store
+            .revoke_external_token(&created.record.id)
+            .expect("revoke existing"));
+        assert_eq!(store.resolve_caller(&created.token, &legacy), None);
+        assert!(store.policy_view().expect("view").external_tokens.is_empty());
+
+        // Enforce MAX_EXTERNAL_TOKENS cap (64)
+        for idx in 0..MAX_EXTERNAL_TOKENS {
+            let tier = if idx % 2 == 0 {
+                None
+            } else {
+                Some(McpTrustTier::BoardsCalendarWrite)
+            };
+            store
+                .create_external_token(&format!("Client {idx}"), tier)
+                .expect("under cap");
+        }
+        let err = store
+            .create_external_token("Overflow Client", None)
+            .expect_err("must enforce cap 64");
+        assert!(err.contains("64"));
+
+        // Reload from disk preserves all 64 records
+        let reloaded = McpTrustStore::open(&dir, None);
+        assert_eq!(
+            reloaded.policy_view().expect("reloaded view").external_tokens.len(),
+            MAX_EXTERNAL_TOKENS
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn load_disk_file_drops_malformed_external_tokens_and_fail_closed_clears_all() {
+        let dir = std::env::temp_dir().join(format!(
+            "valdorian-trust-malformed-ext-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+
+        let valid_id = uuid::Uuid::new_v4().to_string();
+        let valid_hash = sha256_hex("good-external-token");
+        let payload = json!({
+            "global_tier": "standard",
+            "agent_tokens": [],
+            "external_tokens": [
+                {
+                    "id": valid_id,
+                    "label": "Valid Client",
+                    "tier": "read_only",
+                    "token_sha256": valid_hash,
+                    "created_at": "2026-12-16T00:00:00Z"
+                },
+                {
+                    "id": "not-a-uuid",
+                    "label": "Bad UUID",
+                    "tier": "read_only",
+                    "token_sha256": valid_hash,
+                    "created_at": "2026-12-16T00:00:00Z"
+                },
+                {
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "label": "Bad\nNewline",
+                    "tier": "read_only",
+                    "token_sha256": valid_hash,
+                    "created_at": "2026-12-16T00:00:00Z"
+                },
+                {
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "label": "x".repeat(65),
+                    "tier": "read_only",
+                    "token_sha256": valid_hash,
+                    "created_at": "2026-12-16T00:00:00Z"
+                },
+                {
+                    "id": uuid::Uuid::new_v4().to_string(),
+                    "label": "Bad Hash Uppercase",
+                    "tier": "read_only",
+                    "token_sha256": "A".repeat(64),
+                    "created_at": "2026-12-16T00:00:00Z"
+                },
+                {
+                    "id": valid_id,
+                    "label": "Duplicate ID",
+                    "tier": "standard",
+                    "token_sha256": valid_hash,
+                    "created_at": "2026-12-16T00:00:00Z"
+                }
+            ]
+        });
+        std::fs::write(
+            dir.join(TRUST_FILENAME),
+            serde_json::to_vec_pretty(&payload).expect("json"),
+        )
+        .expect("write");
+
+        let store = McpTrustStore::open(&dir, None);
+        let view = store.policy_view().expect("view");
+        assert_eq!(view.external_tokens.len(), 1);
+        assert_eq!(view.external_tokens[0].label, "Valid Client");
+
+        // Fail-closed disk file clears external_tokens too
+        let fc = fail_closed_disk_file(None, "test fail-closed");
+        assert_eq!(fc.global_tier, McpTrustTier::ReadOnly);
+        assert!(fc.agent_tokens.is_empty());
+        assert!(fc.external_tokens.is_empty());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

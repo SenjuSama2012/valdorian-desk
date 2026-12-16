@@ -7,6 +7,7 @@ import type {
   CrashReportDto,
   DeskHostEventName,
   DeskHostEvents,
+  DockedWebviewErrorEvent,
   UpdateProgressPayload,
   VoxBellCategory,
   VoxBellEventPayload,
@@ -36,6 +37,7 @@ export function createInProcessBus() {
     "update-progress": new Set(),
     "vox-bell": new Set(),
     "webview-crash-loop": new Set(),
+    "docked-webview-error": new Set(),
     "crash-captured": new Set(),
     "minimized-to-tray": new Set(),
     "tray-restored": new Set(),
@@ -194,6 +196,18 @@ export function parseWebviewCrashLoopPayload(raw: unknown): { slot: string } | n
     return null;
   }
   return { slot };
+}
+
+export function parseDockedWebviewErrorPayload(raw: unknown): DockedWebviewErrorEvent | null {
+  if (!isRecord(raw) || typeof raw.slot !== "string" || typeof raw.message !== "string") {
+    return null;
+  }
+  const slot = raw.slot.trim();
+  const message = raw.message.trim();
+  if (slot.length === 0 || message.length === 0) {
+    return null;
+  }
+  return { slot, message };
 }
 
 function isCrashKind(value: unknown): value is CrashKind {

@@ -432,15 +432,24 @@ impl Store {
             .ok_or_else(|| format!("No agent with id {id}"))
     }
 
-    /// Delete any Desk agent by id.
+    /// Delete any Desk agent by id and cascade-delete its local offline outbox rows.
     pub fn delete_agent(&self, agent_id: i64) -> Result<(), String> {
-        let changed = self
+        let tx = self
             .conn
+            .unchecked_transaction()
+            .map_err(|err| err.to_string())?;
+        let changed = tx
             .execute("DELETE FROM agents WHERE id = ?1", [agent_id])
             .map_err(|err| err.to_string())?;
         if changed == 0 {
             return Err(format!("No agent with id {agent_id}"));
         }
+        tx.execute(
+            "DELETE FROM hermes_offline_outbox WHERE agent_id = ?1",
+            [agent_id],
+        )
+        .map_err(|err| err.to_string())?;
+        tx.commit().map_err(|err| err.to_string())?;
         Ok(())
     }
 
@@ -510,15 +519,25 @@ impl Store {
         self.room(room_id)
     }
 
-    /// Delete a room. Seated agents and messages go with it.
+    /// Delete a room. Seated agents, messages, and matching offline outbox rows go with it.
     pub fn delete_room(&self, room_id: i64) -> Result<(), String> {
-        let changed = self
+        let tx = self
             .conn
+            .unchecked_transaction()
+            .map_err(|err| err.to_string())?;
+        let changed = tx
             .execute("DELETE FROM rooms WHERE id = ?1", [room_id])
             .map_err(|err| err.to_string())?;
         if changed == 0 {
             return Err(format!("No room with id {room_id}"));
         }
+        let room_id_str = room_id.to_string();
+        tx.execute(
+            "DELETE FROM hermes_offline_outbox WHERE scope_kind = 'room' AND scope_id = ?1",
+            [room_id_str],
+        )
+        .map_err(|err| err.to_string())?;
+        tx.commit().map_err(|err| err.to_string())?;
         Ok(())
     }
 

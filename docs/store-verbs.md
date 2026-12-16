@@ -69,6 +69,7 @@ Each line is the method name, what it does in plain words, and the day it appear
 ## MCP
 
 - `append_mcp_audit` — Appends one row to the MCP audit log and returns the log, oldest first. Landed 2026-12-07.
+- `append_mcp_audit_with_actor` — Appends one row to the MCP audit log with an optional redacted caller actor label and returns the log, oldest first. Landed 2026-12-15.
 - `mcp_guard` — Reads one row's updated time, its child count, and the newest child stamp for an MCP confirm check. Landed 2026-12-07.
 
 ## Boards
@@ -123,6 +124,7 @@ Each line is the method name, what it does in plain words, and the day it appear
 - `upsert_mirrored_card` — Idempotently creates or updates one externally mirrored card keyed by `(board_id, external_source, external_key)` with agent pulse telemetry. Landed 2026-12-10.
 - `sync_kanban_snapshot` — Reconciles up to 50 externally mirrored tasks onto a board in one atomic transaction with O(N+M) per-column position shifting and safe archival of missing tasks. Landed 2026-12-10.
 - `set_board_card_priority` — Sets a card's priority to 1 through 99, or clears it. Landed 2026-12-04.
+- `set_board_card_forgejo_ref` — Sets or clears a card's validated Forgejo issue/PR reference (`owner/repo#number`) and captures a sync delta. Landed 2026-12-15.
 - `set_board_card_completed` — Completes a card, or advances the same card when it repeats and has a date. Landed 2026-12-01.
 - `set_board_card_reminder` — Sets how many minutes before the card to remind, or clears the reminder. Landed 2026-12-01.
 - `dismiss_board_card_reminder` — Marks a reminder as already shown. Landed 2026-12-01.
@@ -246,3 +248,13 @@ Each line is the method name, what it does in plain words, and the day it appear
 - `record_mastery_review` — Applies one deterministic FSRS-lite review rating (and optional rung advance) to a Mastery Ladder item. Landed 2026-12-11.
 - `delete_mastery_item` — Soft-deletes a Mastery Ladder item with a `deleted_at` tombstone and enqueues a sync tombstone delta. Landed 2026-12-11.
 - `agent_telemetry_summary` — Aggregates assistant turn counts, prompt/completion token totals, and average elapsed ms per agent directly in SQL. Landed 2026-12-11.
+
+## Offline Outbox
+
+- `enqueue_offline_turn` — Queues a local turn for an offline Hermes gateway after authoritatively resolving the agent's normalized gateway origin and enforcing validation and the 50-row cap. Landed 2026-12-15.
+- `list_offline_outbox` — Lists all locally queued, sending, and failed offline outbox turns oldest first. Landed 2026-12-15.
+- `update_offline_outbox_prompt` — Edits a non-sending offline outbox turn's prompt and re-queues `'failed'` items while clearing `last_error`. Landed 2026-12-15.
+- `claim_next_offline_outbox_item` — Atomically claims the oldest `'queued'` offline outbox turn for a gateway origin by transitioning it to `'sending'`. Landed 2026-12-15.
+- `recover_stale_sending_outbox_items` — Marks any interrupted `'sending'` offline outbox turns as `'failed'` with `"Interrupted before delivery"` on startup or AppLock teardown. Landed 2026-12-15.
+- `update_offline_outbox_status` — Updates an offline outbox turn's validated status (`queued`, `sending`, or `failed`) and caps `last_error` to 240 characters. Landed 2026-12-15.
+- `delete_offline_outbox_item` — Deletes a non-sending offline outbox turn by id and returns whether a row was removed. Landed 2026-12-15.
