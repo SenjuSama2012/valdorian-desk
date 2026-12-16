@@ -26,6 +26,7 @@ const PREFERRED_BUS_KEY = "desk-media-preferred-bus";
 export const DEFAULT_AUDIO_SINK_TARGET = "@DEFAULT_AUDIO_SINK@";
 const IDLE_POLL_MS = 15_000;
 const FAST_POLL_MS = 3_000;
+const MAX_CONSECUTIVE_VOLUME_FAILURES = 3;
 
 export const EMPTY_MEDIA: MediaStatusSnapshot = {
   supported: false,
@@ -119,6 +120,7 @@ export type MediaStatusValue = {
   refreshSystemVolume: () => Promise<void>;
   setSystemVolume: (volume: number) => Promise<void>;
   toggleSystemMute: () => Promise<void>;
+  setVolumeDragging: (dragging: boolean) => void;
   audioDevices: AudioDevicesSnapshot;
   audioDevicesLoading: boolean;
   audioDevicesError: string | null;
@@ -162,6 +164,12 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
   const pollingDisabledRef = useRef(!desk.isDesktop);
   const fastCountRef = useRef(0);
   const volumeSupportedRef = useRef(desk.isDesktop);
+  const consecutiveVolumeFailuresRef = useRef(0);
+  const volumeDraggingRef = useRef(false);
+
+  const setVolumeDragging = useCallback((dragging: boolean) => {
+    volumeDraggingRef.current = dragging;
+  }, []);
 
   const resolvedSink = useMemo(
     () => resolveTargetAudioSink(preferredAudioSinkName, audioDevices.devices),
@@ -212,39 +220,55 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
       requestedTarget: string,
       op: (target: string) => Promise<SystemVolumeSnapshot>,
       options: {
-        latchUnsupported?: boolean;
+        trackFailures?: boolean;
         errorPrefix?: string;
         apply: (snap: SystemVolumeSnapshot) => void;
       },
     ): Promise<void> => {
       const seq = ++volumeSeqRef.current;
       const isCurrent = () => seq === volumeSeqRef.current;
+      const recordVolumeFailure = (snap?: SystemVolumeSnapshot) => {
+        if (!options.trackFailures) {
+          if (snap) {
+            options.apply(snap);
+          }
+          return;
+        }
+        consecutiveVolumeFailuresRef.current += 1;
+        if (consecutiveVolumeFailuresRef.current >= MAX_CONSECUTIVE_VOLUME_FAILURES) {
+          volumeSupportedRef.current = false;
+          options.apply(snap ?? EMPTY_SYSTEM_VOLUME);
+        }
+      };
+
       try {
         const snap = await op(requestedTarget);
         if (!isCurrent()) {
           return;
         }
         if (snap.supported) {
+          consecutiveVolumeFailuresRef.current = 0;
+          volumeSupportedRef.current = true;
           options.apply(snap);
           return;
         }
-        // If a saved numeric sink ID went stale, retry @DEFAULT_AUDIO_SINK@ before latching unsupported.
+        // If a saved numeric sink ID went stale, retry @DEFAULT_AUDIO_SINK@ before counting a failure.
         if (requestedTarget !== DEFAULT_AUDIO_SINK_TARGET) {
           const fallbackSnap = await op(DEFAULT_AUDIO_SINK_TARGET);
           if (!isCurrent()) {
             return;
           }
-          if (!fallbackSnap.supported && options.latchUnsupported) {
-            volumeSupportedRef.current = false;
+          if (fallbackSnap.supported) {
+            consecutiveVolumeFailuresRef.current = 0;
+            volumeSupportedRef.current = true;
+            options.apply(fallbackSnap);
+          } else {
+            recordVolumeFailure(fallbackSnap);
           }
-          options.apply(fallbackSnap);
           void refreshAudioDevices();
           return;
         }
-        if (options.latchUnsupported) {
-          volumeSupportedRef.current = false;
-        }
-        options.apply(snap);
+        recordVolumeFailure(snap);
       } catch (err: unknown) {
         if (!isCurrent()) {
           return;
@@ -255,13 +279,17 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
             if (!isCurrent()) {
               return;
             }
-            if (!fallbackSnap.supported && options.latchUnsupported) {
-              volumeSupportedRef.current = false;
+            if (fallbackSnap.supported) {
+              consecutiveVolumeFailuresRef.current = 0;
+              volumeSupportedRef.current = true;
+              options.apply(fallbackSnap);
+            } else {
+              recordVolumeFailure(fallbackSnap);
             }
-            options.apply(fallbackSnap);
             void refreshAudioDevices();
             return;
           } catch (fallbackErr: unknown) {
+            recordVolumeFailure();
             if (isCurrent() && options.errorPrefix) {
               pushToast(
                 `${options.errorPrefix}: ${sanitizeDiagnosticsText(errorMessage(fallbackErr))}`,
@@ -271,6 +299,7 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
             return;
           }
         }
+        recordVolumeFailure();
         if (options.errorPrefix) {
           pushToast(
             `${options.errorPrefix}: ${sanitizeDiagnosticsText(errorMessage(err))}`,
@@ -287,10 +316,16 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
       if (!desk.isDesktop || !volumeSupportedRef.current) {
         return;
       }
+      if (volumeDraggingRef.current && targetOverride === undefined) {
+        return;
+      }
       const requestedTarget = targetOverride ?? targetSinkRef.current;
       await runWithSinkFallback(requestedTarget, (target) => desk.mediaVolumeGet(target), {
-        latchUnsupported: true,
+        trackFailures: true,
         apply: (snap) => {
+          if (volumeDraggingRef.current) {
+            return;
+          }
           setSystemVolumeState((prev) =>
             prev.supported === snap.supported &&
             Math.abs(prev.volume - snap.volume) < 0.005 &&
@@ -337,6 +372,7 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
       const { targetSink } = resolveTargetAudioSink(sinkName, audioDevicesRef.current.devices);
       targetSinkRef.current = targetSink;
       if (desk.isDesktop) {
+        consecutiveVolumeFailuresRef.current = 0;
         volumeSupportedRef.current = true;
         void refreshSystemVolume(targetSink);
       }
@@ -411,27 +447,37 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
     };
 
     const startTimer = () => {
-      if (pollingDisabledRef.current || !isWindowActive()) {
+      if ((pollingDisabledRef.current && !volumeSupportedRef.current) || !isWindowActive()) {
         return;
       }
       if (intervalId !== null) {
         return;
       }
       intervalId = window.setInterval(() => {
-        if (pollingDisabledRef.current || !isWindowActive()) {
+        if ((pollingDisabledRef.current && !volumeSupportedRef.current) || !isWindowActive()) {
           clearTimer();
           return;
         }
-        void refreshMedia();
+        if (!pollingDisabledRef.current) {
+          void refreshMedia();
+        }
+        if (fastPollActive && volumeSupportedRef.current && !volumeDraggingRef.current) {
+          void refreshSystemVolume();
+        }
       }, cadenceMs);
     };
 
     const onResume = () => {
-      if (pollingDisabledRef.current || !isWindowActive()) {
+      if ((pollingDisabledRef.current && !volumeSupportedRef.current) || !isWindowActive()) {
         clearTimer();
         return;
       }
-      void refreshMedia();
+      if (!pollingDisabledRef.current) {
+        void refreshMedia();
+      }
+      if (volumeSupportedRef.current && !volumeDraggingRef.current) {
+        void refreshSystemVolume();
+      }
       startTimer();
     };
 
@@ -452,7 +498,7 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
       window.removeEventListener("focus", onResume);
       window.removeEventListener("blur", onPause);
     };
-  }, [fastPollActive, refreshMedia]);
+  }, [desk.isDesktop, fastPollActive, refreshMedia, refreshSystemVolume]);
 
   const acquireFastPoll = useCallback(() => {
     const prev = fastCountRef.current;
@@ -541,6 +587,7 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
       refreshSystemVolume: refreshSystemVolumePublic,
       setSystemVolume,
       toggleSystemMute,
+      setVolumeDragging,
       audioDevices,
       audioDevicesLoading,
       audioDevicesError,
@@ -561,6 +608,7 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
       refreshSystemVolumePublic,
       setSystemVolume,
       toggleSystemMute,
+      setVolumeDragging,
       audioDevices,
       audioDevicesLoading,
       audioDevicesError,
@@ -586,6 +634,10 @@ export function useMediaStatus(): MediaStatusValue {
     throw new Error("useMediaStatus must be used inside MediaStatusProvider");
   }
   return ctx;
+}
+
+export function useOptionalMediaStatus(): MediaStatusValue | null {
+  return useContext(MediaStatusContext);
 }
 
 export function useFastMediaPolling(active: boolean): void {

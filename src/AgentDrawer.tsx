@@ -448,8 +448,22 @@ export function AgentDrawer({
             )}
           </div>
         ) : null,
+      footerSlot: agent ? (
+        <ModelSwitcher
+          key={`${agent.id}:${agent.endpoint ?? ""}`}
+          agent={agent}
+          busy={busy}
+          compact
+          placement="up"
+          onModelUpdated={(updated) => {
+            setAgents((prev) =>
+              prev.map((item) => (item.id === updated.id ? updated : item)),
+            );
+          }}
+        />
+      ) : null,
     }),
-    [contextPrefix, thread, agent, effectiveScope.scopeId, includeContext, contextBadge],
+    [contextPrefix, thread, agent, busy, effectiveScope.scopeId, includeContext, contextBadge],
   );
 
   return (
@@ -554,19 +568,6 @@ export function AgentDrawer({
             <ExternalLink size={11} strokeWidth={1.6} aria-hidden="true" />
             <span>Conclave</span>
           </button>
-          {agent ? (
-            <ModelSwitcher
-              key={`${agent.id}:${agent.endpoint ?? ""}`}
-              agent={agent}
-              busy={busy}
-              compact
-              onModelUpdated={(updated) => {
-                setAgents((prev) =>
-                  prev.map((item) => (item.id === updated.id ? updated : item)),
-                );
-              }}
-            />
-          ) : null}
           <button
             type="button"
             title="Start new session"

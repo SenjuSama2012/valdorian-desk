@@ -2846,7 +2846,7 @@ html[data-faction-skin="true"] .desk-status-bar > div:last-child > span {
 html[data-faction-skin="true"] [data-slot="sidebar-menu-button"] {
   font-family: var(--desk-font-display-faction);
   letter-spacing: 0.04em;
-  font-size: 0.8rem;
+  font-size: 0.9375rem;
 }
 html[data-faction-skin="true"] [data-slot="sidebar-menu-button"][data-active="true"] {
   position: relative;

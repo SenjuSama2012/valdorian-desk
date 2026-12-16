@@ -983,10 +983,10 @@ export function ConversationThread({
                   className="max-h-32 min-h-[56px] w-full resize-y rounded-[var(--desk-radius)] border border-border bg-background px-3 py-2 text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-primary disabled:opacity-50"
                 />
                 <div className="flex items-center justify-between gap-2">
-                  <span className="text-[10px] text-muted-foreground">
+                  <span className="min-w-0 truncate text-[10px] text-muted-foreground">
                     {busy ? "Esc to stop · Enter queues follow-up" : "Shift+Enter newline · ↑ recall"}
                   </span>
-                  <div className="flex items-center gap-1.5">
+                  <div className="flex shrink-0 items-center gap-1.5">
                     {composerPlugin?.footerSlot ?? null}
                     {busy ? (
                       <>
@@ -1103,9 +1103,12 @@ export function ConversationThread({
                   }}
                   className="min-h-10 max-h-36 min-w-0 flex-1 resize-y rounded-[var(--desk-radius)] border border-border bg-background px-3 py-2 text-xs text-foreground shadow-xs outline-none transition-colors placeholder:text-muted-foreground focus:border-primary focus:ring-1 focus:ring-primary/25 disabled:opacity-50"
                 />
-                <div className="flex shrink-0 flex-col gap-1">
+                <div className="flex shrink-0 items-end gap-1.5">
+                  {composerPlugin?.footerSlot ? (
+                    <div className="flex items-center gap-1.5">{composerPlugin.footerSlot}</div>
+                  ) : null}
                   {busy ? (
-                    <>
+                    <div className="flex shrink-0 flex-col gap-1">
                       <button
                         type="submit"
                         disabled={composerDisabled || draft.trim().length === 0}
@@ -1122,7 +1125,7 @@ export function ConversationThread({
                         <Square size={12} aria-hidden="true" />
                         Stop
                       </button>
-                    </>
+                    </div>
                   ) : (
                     <button
                       type="submit"
@@ -1133,7 +1136,6 @@ export function ConversationThread({
                       Send
                     </button>
                   )}
-                  {composerPlugin?.footerSlot ?? null}
                 </div>
               </>
             )}

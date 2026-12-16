@@ -9,10 +9,13 @@ import {
 import type { HomelabHost } from "./homelabModel";
 import {
   EFFORT_OPTIONS,
+  HERMES_MODEL_PRESETS,
   extractAgentProfileSlug,
   extractCachedGatewayModels,
   filterModelList,
+  filterPresetGroups,
   formatEffortLabel,
+  getModelSwitcherPopoverPlacementClass,
   normalizeEffortSelection,
 } from "./ModelSwitcher";
 
@@ -219,5 +222,54 @@ describe("pinnedModels sanitization and cap", () => {
     expect(parsed).toHaveLength(MAX_PINNED_MODELS);
     expect(parsed[0]).toBe("model-0");
     expect(parsed[MAX_PINNED_MODELS - 1]).toBe(`model-${MAX_PINNED_MODELS - 1}`);
+  });
+});
+
+describe("HERMES_MODEL_PRESETS and placement helpers", () => {
+  test("HERMES_MODEL_PRESETS includes curated provider groups with concrete provider/model IDs", () => {
+    const providers = HERMES_MODEL_PRESETS.map((group) => group.provider);
+    expect(providers).toEqual([
+      "Anthropic",
+      "Google",
+      "OpenAI",
+      "xAI",
+      "DeepSeek / OpenRouter",
+    ]);
+
+    for (const group of HERMES_MODEL_PRESETS) {
+      expect(group.models.length).toBeGreaterThan(0);
+      for (const modelId of group.models) {
+        expect(sanitizeModelId(modelId)).toBe(modelId);
+        expect(modelId.includes("/")).toBe(true);
+      }
+    }
+  });
+
+  test("filterPresetGroups returns all groups on empty query and filters by model ID or provider name", () => {
+    const all = filterPresetGroups(HERMES_MODEL_PRESETS, "");
+    expect(all).toHaveLength(HERMES_MODEL_PRESETS.length);
+
+    const claude = filterPresetGroups(HERMES_MODEL_PRESETS, "  CLAUDE ");
+    expect(claude).toHaveLength(1);
+    expect(claude[0]?.provider).toBe("Anthropic");
+    expect(claude[0]?.models.every((m) => m.toLowerCase().includes("claude"))).toBe(true);
+
+    const xaiByProvider = filterPresetGroups(HERMES_MODEL_PRESETS, "xai");
+    expect(xaiByProvider).toHaveLength(1);
+    expect(xaiByProvider[0]?.provider).toBe("xAI");
+    expect(xaiByProvider[0]?.models).toContain("x-ai/grok-4");
+
+    const openRouter = filterPresetGroups(HERMES_MODEL_PRESETS, "openrouter");
+    expect(openRouter).toHaveLength(1);
+    expect(openRouter[0]?.provider).toBe("DeepSeek / OpenRouter");
+
+    const none = filterPresetGroups(HERMES_MODEL_PRESETS, "nonexistent-provider-xyz");
+    expect(none).toEqual([]);
+  });
+
+  test("getModelSwitcherPopoverPlacementClass resolves down and up placement classes", () => {
+    expect(getModelSwitcherPopoverPlacementClass()).toBe("top-full mt-1.5");
+    expect(getModelSwitcherPopoverPlacementClass("down")).toBe("top-full mt-1.5");
+    expect(getModelSwitcherPopoverPlacementClass("up")).toBe("bottom-full mb-1.5");
   });
 });

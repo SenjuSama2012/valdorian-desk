@@ -925,18 +925,36 @@ export function ChatRoom() {
             ))}
           </div>
         ) : null,
-      footerSlot: retryHere ? (
-        <button
-          type="button"
-          disabled={busy}
-          className="rounded border border-border bg-background px-2 py-1 text-[10px] font-medium hover:bg-accent"
-          onClick={() => void sendRoom("", retryHere.agentId, retryHere.agentIds)}
-        >
-          Retry from here
-        </button>
-      ) : null,
+      footerSlot:
+        selectedAgent || retryHere ? (
+          <>
+            {selectedAgent ? (
+              <ModelSwitcher
+                key={`${selectedAgent.id}:${selectedAgent.endpoint ?? ""}`}
+                agent={selectedAgent}
+                busy={busy}
+                placement="up"
+                onModelUpdated={(updated) => {
+                  setAgents((prev) =>
+                    prev.map((item) => (item.id === updated.id ? updated : item)),
+                  );
+                }}
+              />
+            ) : null}
+            {retryHere ? (
+              <button
+                type="button"
+                disabled={busy}
+                className="rounded border border-border bg-background px-2 py-1 text-[10px] font-medium hover:bg-accent"
+                onClick={() => void sendRoom("", retryHere.agentId, retryHere.agentIds)}
+              >
+                Retry from here
+              </button>
+            ) : null}
+          </>
+        ) : null,
     }),
-    [selection?.kind, mentionQuery, mentionCandidates, mentionIndex, insertMention, mentionError, hosts, retryHere, busy, sendRoom],
+    [selection?.kind, selectedAgent, mentionQuery, mentionCandidates, mentionIndex, insertMention, mentionError, hosts, retryHere, busy, sendRoom],
   );
 
   const emptyState = useMemo(() => {
@@ -1468,18 +1486,6 @@ export function ChatRoom() {
                 </div>
               ) : null}
 
-              {chatMode === "chat" && selectedAgent ? (
-                <ModelSwitcher
-                  key={`${selectedAgent.id}:${selectedAgent.endpoint ?? ""}`}
-                  agent={selectedAgent}
-                  busy={busy}
-                  onModelUpdated={(updated) => {
-                    setAgents((prev) =>
-                      prev.map((item) => (item.id === updated.id ? updated : item)),
-                    );
-                  }}
-                />
-              ) : null}
               {chatMode === "chat" && selection ? (
                 <button
                   type="button"

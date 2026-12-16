@@ -230,6 +230,47 @@ fn build_catalog() -> Vec<ToolSpec> {
             &["proposal_id"],
         ),
         spec(
+            "create_board_group",
+            "Creates a board group with the given name.",
+            ToolClass::Write,
+            &[("name", schema_str("Board group name."))],
+            &["name"],
+        ),
+        spec(
+            "rename_board_group",
+            "Renames a board group.",
+            ToolClass::Write,
+            &[
+                ("id", schema_int("Board group id.")),
+                ("name", schema_str("New board group name.")),
+            ],
+            &["id", "name"],
+        ),
+        spec(
+            "move_board_to_group",
+            "Moves a board into a target board group at an optional position index.",
+            ToolClass::Write,
+            &[
+                ("board_id", schema_int("Board id.")),
+                ("group_id", schema_int("Target board group id.")),
+                (
+                    "index",
+                    schema_opt_int("Optional zero-based position index in the target group (defaults to 0)."),
+                ),
+            ],
+            &["board_id", "group_id"],
+        ),
+        spec(
+            "move_board_group",
+            "Reorders a board group to a zero-based position index.",
+            ToolClass::Write,
+            &[
+                ("id", schema_int("Board group id.")),
+                ("index", schema_int("Zero-based target position index.")),
+            ],
+            &["id", "index"],
+        ),
+        spec(
             "add_board_card",
             "Adds a Simple card with a title and no date.",
             ToolClass::Write,
@@ -923,6 +964,79 @@ pub(crate) fn perform(store: &Store, name: &str, args: &Value) -> Result<WriteDo
         "room_thread" => finish_read(&store.room_thread(req_i64(args, "room_id")?)?),
         "scoped_messages" => finish_read(&store.scoped_messages(req_i64(args, "thread_id")?)?),
         "desk_settings" => finish_read(&store.desk_settings()?),
+        "create_board_group" => {
+            let group = store.create_board_group(req_str(args, "name")?)?;
+            let summary = json!({
+                "group_id": group.id,
+            })
+            .to_string();
+            finish_multi_mutation(
+                store,
+                name,
+                &summary,
+                "boards",
+                "board_group",
+                vec![group.id],
+                &group,
+            )
+        }
+        "rename_board_group" => {
+            let id = req_i64(args, "id")?;
+            let group = store.rename_board_group(id, req_str(args, "name")?)?;
+            let summary = json!({
+                "group_id": group.id,
+            })
+            .to_string();
+            finish_multi_mutation(
+                store,
+                name,
+                &summary,
+                "boards",
+                "board_group",
+                vec![group.id],
+                &group,
+            )
+        }
+        "move_board_to_group" => {
+            let board_id = req_i64(args, "board_id")?;
+            let group_id = req_i64(args, "group_id")?;
+            let index = opt_i64(args, "index")?.unwrap_or(0);
+            let boards = store.move_board(board_id, group_id, index)?;
+            let summary = json!({
+                "board_id": board_id,
+                "group_id": group_id,
+                "index": index,
+            })
+            .to_string();
+            finish_multi_mutation(
+                store,
+                name,
+                &summary,
+                "boards",
+                "board",
+                vec![board_id],
+                &boards,
+            )
+        }
+        "move_board_group" => {
+            let id = req_i64(args, "id")?;
+            let index = req_i64(args, "index")?;
+            let groups = store.move_board_group(id, index)?;
+            let summary = json!({
+                "group_id": id,
+                "index": index,
+            })
+            .to_string();
+            finish_multi_mutation(
+                store,
+                name,
+                &summary,
+                "boards",
+                "board_group",
+                vec![id],
+                &groups,
+            )
+        }
         "add_board_card" => {
             let card = store.add_board_card(
                 req_i64(args, "board_id")?,
@@ -2149,6 +2263,103 @@ mod phase8_tests {
             .expect("reorder_focus_lines audit");
         assert!(!reorder_audit.args_json.contains("SECRET_FOCUS_LINE"));
         assert_eq!(reorder_audit.args_json, "{\"count\":3}");
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn board_group_mcp_tools_create_rename_move_and_log_redacted_audits() {
+        let path = std::env::temp_dir().join(format!(
+            "valdorian-mcp-board-groups-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&path).expect("open store");
+        let initial_board = store.list_boards().expect("boards").remove(0);
+
+        let created = perform(
+            &store,
+            "create_board_group",
+            &json!({ "name": "SECRET_ALPHA_GROUP" }),
+        )
+        .expect("create_board_group");
+        assert!(created.change.is_some());
+        let created_group: Value = serde_json::from_str(&created.text).expect("parse group");
+        let group_id = created_group["id"].as_i64().expect("group_id");
+        assert_eq!(created_group["name"].as_str(), Some("SECRET_ALPHA_GROUP"));
+
+        let renamed = perform(
+            &store,
+            "rename_board_group",
+            &json!({ "id": group_id, "name": "SECRET_BETA_GROUP" }),
+        )
+        .expect("rename_board_group");
+        assert!(renamed.change.is_some());
+        let renamed_group: Value = serde_json::from_str(&renamed.text).expect("parse renamed");
+        assert_eq!(renamed_group["name"].as_str(), Some("SECRET_BETA_GROUP"));
+
+        let moved_board = perform(
+            &store,
+            "move_board_to_group",
+            &json!({ "board_id": initial_board.id, "group_id": group_id }),
+        )
+        .expect("move_board_to_group");
+        assert!(moved_board.change.is_some());
+        let boards_after = store.list_boards().expect("list boards");
+        let moved_row = boards_after
+            .iter()
+            .find(|b| b.id == initial_board.id)
+            .expect("board still exists");
+        assert_eq!(moved_row.group_id, group_id);
+
+        let moved_group = perform(
+            &store,
+            "move_board_group",
+            &json!({ "id": group_id, "index": 0 }),
+        )
+        .expect("move_board_group");
+        assert!(moved_group.change.is_some());
+        let groups_after = store.list_board_groups().expect("list groups");
+        assert_eq!(groups_after[0].id, group_id);
+
+        // Verify metadata-only redacted audits (zero raw group names)
+        let audits = store
+            .append_mcp_audit("test_probe", "{}", "ok")
+            .expect("audits");
+
+        let create_audit = audits
+            .iter()
+            .find(|e| e.tool_name == "create_board_group")
+            .expect("create_board_group audit");
+        assert!(!create_audit.args_json.contains("SECRET_ALPHA_GROUP"));
+        assert!(create_audit.args_json.contains(&format!("\"group_id\":{group_id}")));
+
+        let rename_audit = audits
+            .iter()
+            .find(|e| e.tool_name == "rename_board_group")
+            .expect("rename_board_group audit");
+        assert!(!rename_audit.args_json.contains("SECRET_BETA_GROUP"));
+        assert!(rename_audit.args_json.contains(&format!("\"group_id\":{group_id}")));
+
+        let move_board_audit = audits
+            .iter()
+            .find(|e| e.tool_name == "move_board_to_group")
+            .expect("move_board_to_group audit");
+        assert!(move_board_audit
+            .args_json
+            .contains(&format!("\"board_id\":{}", initial_board.id)));
+        assert!(move_board_audit
+            .args_json
+            .contains(&format!("\"group_id\":{group_id}")));
+        assert!(move_board_audit.args_json.contains("\"index\":0"));
+
+        let move_group_audit = audits
+            .iter()
+            .find(|e| e.tool_name == "move_board_group")
+            .expect("move_board_group audit");
+        assert!(move_group_audit
+            .args_json
+            .contains(&format!("\"group_id\":{group_id}")));
+        assert!(move_group_audit.args_json.contains("\"index\":0"));
 
         let _ = std::fs::remove_file(&path);
     }

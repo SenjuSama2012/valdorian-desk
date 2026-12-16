@@ -235,7 +235,7 @@ export function PreferencesSection() {
         </div>
 
         <div className="space-y-1.5">
-          <h3 className="text-xs font-medium text-foreground">Interface Zoom</h3>
+          <h3 className="text-sm font-semibold text-foreground">Interface Zoom</h3>
           <p className="text-xs text-muted-foreground">
             Scale the entire Desk between 80% and 150% for high-DPI or ultrawide monitors. Shortcuts:{" "}
             <kbd className="rounded bg-muted px-1 text-[10px]">Ctrl+=</kbd>,{" "}
@@ -283,7 +283,7 @@ export function PreferencesSection() {
         </div>
 
         <div className="space-y-1.5 border-t border-border/50 pt-3">
-          <h3 className="text-xs font-medium text-foreground">Workspace Width</h3>
+          <h3 className="text-sm font-semibold text-foreground">Workspace Width</h3>
           <p className="text-xs text-muted-foreground">
             Ultrawide Studio expands room layouts up to 2200px on wide screens (1536px+) and defaults
             Library PDFs to two-page spreads, while staying clean on smaller or zoomed viewports.
@@ -311,7 +311,7 @@ export function PreferencesSection() {
         </div>
 
         <div className="space-y-1.5 border-t border-border/50 pt-3">
-          <h3 className="text-xs font-medium text-foreground">Text Size</h3>
+          <h3 className="text-sm font-semibold text-foreground">Text Size</h3>
           <div className="flex flex-wrap items-center gap-1.5 pt-0.5" role="radiogroup" aria-label="Text size">
             {textSizes.map((choice) => (
               <button
@@ -329,7 +329,7 @@ export function PreferencesSection() {
         </div>
 
         <div className="space-y-1.5 border-t border-border/50 pt-3">
-          <h3 className="text-xs font-medium text-foreground">Reading Measure</h3>
+          <h3 className="text-sm font-semibold text-foreground">Reading Measure</h3>
           <p className="text-xs text-muted-foreground">
             Shared line length for Lyceum notes and Library reading panes.
           </p>
@@ -351,7 +351,7 @@ export function PreferencesSection() {
         </div>
 
         <div className="space-y-1.5 border-t border-border/50 pt-3">
-          <h3 className="text-xs font-medium text-foreground">Compact Status Bar</h3>
+          <h3 className="text-sm font-semibold text-foreground">Compact Status Bar</h3>
           <p className="text-xs text-muted-foreground">
             Use a denser top status bar layout for smaller screens.
           </p>
@@ -378,7 +378,7 @@ export function PreferencesSection() {
         </div>
 
         <div className="space-y-1.5 border-t border-border/50 pt-3">
-          <h3 className="text-xs font-medium text-foreground">
+          <h3 className="text-sm font-semibold text-foreground">
             Keep running in system tray when window is closed
           </h3>
           <p className="text-xs text-muted-foreground">
@@ -444,7 +444,7 @@ export function PreferencesSection() {
         </div>
 
         <div className="space-y-1.5">
-          <h3 className="text-xs font-medium text-foreground">Date Format</h3>
+          <h3 className="text-sm font-semibold text-foreground">Date Format</h3>
           <select
             className="rounded-[var(--desk-radius)] border border-border bg-background px-2.5 py-1.5 text-xs text-foreground outline-none focus:border-primary"
             aria-label="Date format"
@@ -466,7 +466,7 @@ export function PreferencesSection() {
         </div>
 
         <div className="space-y-1.5 border-t border-border/50 pt-3">
-          <h3 className="text-xs font-medium text-foreground">Military Time</h3>
+          <h3 className="text-sm font-semibold text-foreground">Military Time</h3>
           <div className="flex flex-wrap items-center gap-1.5 pt-0.5" role="radiogroup" aria-label="Military time">
             <button
               type="button"
@@ -499,7 +499,7 @@ export function PreferencesSection() {
         </div>
 
         <div className="space-y-1.5">
-          <h3 className="text-xs font-medium text-foreground">Ambient Audio Loops</h3>
+          <h3 className="text-sm font-semibold text-foreground">Ambient Audio Loops</h3>
           <p className="text-xs text-muted-foreground">
             Drop local <code>.mp3</code>, <code>.ogg</code>, <code>.opus</code>, <code>.flac</code>,{" "}
             <code>.wav</code>, or <code>.m4b</code> loops into your Desk ambient folder to mix them
@@ -520,7 +520,7 @@ export function PreferencesSection() {
         </div>
 
         <div className="space-y-2 border-t border-border/50 pt-3">
-          <h3 className="text-xs font-medium text-foreground">Dictation &amp; Voice</h3>
+          <h3 className="text-sm font-semibold text-foreground">Dictation &amp; Voice</h3>
           <div className="max-w-xl space-y-2.5 rounded-[var(--desk-radius)] border border-border bg-background/60 p-3.5 text-xs">
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2">

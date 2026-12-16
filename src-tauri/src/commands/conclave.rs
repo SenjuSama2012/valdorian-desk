@@ -191,16 +191,9 @@ fn resolve_checked_agent_identity(
     let Some(endpoint) = validated_endpoint else {
         return Ok(None);
     };
-    let parsed = url::Url::parse(endpoint)
+    let _parsed = url::Url::parse(endpoint)
         .map_err(|_| "Endpoint must be a valid http:// or https:// URL on port 8642.".to_string())?;
-    let url_slug = parsed.path_segments().and_then(|segments| {
-        let parts: Vec<&str> = segments.filter(|s| !s.is_empty()).collect();
-        if parts.len() == 3 && parts[0] == "p" && parts[2] == "v1" {
-            Some(parts[1].to_ascii_lowercase())
-        } else {
-            None
-        }
-    });
+    let url_slug = focus_core::extract_profile_slug_from_url(endpoint);
     if let (Some(path_slug), Some(explicit_profile)) = (
         &url_slug,
         profile.map(str::trim).filter(|p| !p.is_empty()),
