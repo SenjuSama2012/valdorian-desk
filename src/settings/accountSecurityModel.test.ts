@@ -66,6 +66,16 @@ describe("accountSecurityModel", () => {
         true,
       ),
     ).toBe("Partially Synced (Server Update Needed)");
+    expect(
+      syncStatusLabel(
+        {
+          ...base,
+          deferred_count: 14,
+          deferred_notice: "14 synced changes are waiting for parent records to arrive.",
+        },
+        true,
+      ),
+    ).toBe("Synced (14 waiting)");
     expect(syncStatusLabel(base, true)).toBe("Synced");
   });
 

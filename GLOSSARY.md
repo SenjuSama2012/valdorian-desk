@@ -202,7 +202,7 @@ The per-device workspace width toggle (`Standard` vs `Ultrawide Studio`) expandi
 _Avoid_: G9 hardcode
 
 **Linux Compatibility Mode**:
-The opt-in Settings toggle writing `<app_data_dir>/disable_dmabuf` read before GTK initialization to set `WEBKIT_DISABLE_DMABUF_RENDERER=1` on systems hitting NVIDIA DMA-BUF crashes, while keeping GPU DMA-BUF enabled by default for high-resolution displays.
+Superseded by **Linux Graphics Mode** (`software` mode). Legacy `<app_data_dir>/disable_dmabuf` files are still migrated as `software` on read until replaced by `<app_data_dir>/linux_graphics_mode`.
 _Avoid_: forced software mode
 
 **Iron Hands**:
@@ -303,3 +303,11 @@ _Avoid_: silent retry loop
 **External MCP Token**:
 A named, revocable, SHA-256-hashed bearer token stored in `McpTrustStore` (`external_tokens`) for non-Hermes coding harnesses without requiring a registered Hermes agent row.
 _Avoid_: shared admin token, fake agent
+
+**Linux Graphics Mode**:
+The Linux WebKitGTK rendering backend selected before GTK initializes: `auto` (native Wayland GPU on single-GPU systems; XWayland GPU on hybrid multi-GPU Linux systems), `wayland` (native Wayland GPU DMA-BUF), `x11` (XWayland GPU via `GDK_BACKEND=x11`), or `software` (compatibility mode via `WEBKIT_DISABLE_DMABUF_RENDERER=1` paired with Low-FX CSS).
+_Avoid_: NVIDIA hack, laptop mode
+
+**Deferred Sync Row**:
+A decrypted remote sync delta parked in `sync_deferred` while waiting for a missing parent entity; counted in `SyncStatusDto.deferred_count` so the Desk Status Bar never claims a clean Synced state while rows remain unapplied.
+_Avoid_: quarantined row

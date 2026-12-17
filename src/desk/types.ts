@@ -687,6 +687,20 @@ export type SyncStatusDto = {
   held_notice?: string | null;
   quarantined_count?: number;
   quarantined_notice?: string | null;
+  deferred_count?: number;
+  deferred_notice?: string | null;
+};
+
+export type LinuxGraphicsMode = "auto" | "wayland" | "x11" | "software";
+export type LinuxEffectiveGraphicsMode = "wayland" | "x11" | "software";
+
+export type LinuxGraphicsModeStatusDto = {
+  mode: LinuxGraphicsMode;
+  effective_mode: LinuxEffectiveGraphicsMode;
+  hybrid_gpu_detected: boolean;
+  env_override: string | null;
+  restart_required: boolean;
+  is_linux: boolean;
 };
 
 export type OnboardingStateDto = {

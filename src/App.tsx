@@ -223,6 +223,31 @@ export default function App() {
 
   // Wall-clock idle auto-lock monitor
   const activeAuth = boot.kind === "ready" || boot.kind === "onboarding" ? boot.auth : null;
+  const isUnlockedBoot = boot.kind === "ready" || boot.kind === "onboarding";
+
+  // Enable Low-FX compatibility CSS whenever Linux WebKitGTK is running in software mode
+  useEffect(() => {
+    if (!isUnlockedBoot || typeof document === "undefined") {
+      return;
+    }
+    let cancelled = false;
+    void desk
+      .getLinuxGraphicsMode()
+      .then((status) => {
+        if (cancelled) {
+          return;
+        }
+        if (status.is_linux && status.effective_mode === "software") {
+          document.documentElement.dataset.perf = "compat";
+        } else {
+          delete document.documentElement.dataset.perf;
+        }
+      })
+      .catch(() => undefined);
+    return () => {
+      cancelled = true;
+    };
+  }, [desk, isUnlockedBoot]);
   const localLockEnabled = activeAuth?.local_lock_enabled ?? false;
   const idleTimeoutSecs = activeAuth?.local_lock_timeout_secs ?? 0;
   const isLocked = boot.kind === "locked";

@@ -281,10 +281,25 @@ describe("createPreviewDeskClient", () => {
   test("Phase 13 preview parity: compat mode, zoom, audio devices, dictation, focus reorder, calendar duration, and crash-loop payload", async () => {
     const client = createPreviewDeskClient();
 
-    expect(await client.getLinuxCompatMode()).toBe(false);
-    expect(await client.setLinuxCompatMode(true)).toBe(true);
-    expect(await client.getLinuxCompatMode()).toBe(true);
-    expect(await client.setLinuxCompatMode(false)).toBe(false);
+    expect(await client.getLinuxGraphicsMode()).toEqual({
+      mode: "auto",
+      effective_mode: "wayland",
+      hybrid_gpu_detected: false,
+      env_override: null,
+      restart_required: false,
+      is_linux: false,
+    });
+    expect(await client.setLinuxGraphicsMode("x11")).toEqual({
+      mode: "x11",
+      effective_mode: "wayland",
+      hybrid_gpu_detected: false,
+      env_override: null,
+      restart_required: false,
+      is_linux: false,
+    });
+    expect((await client.getLinuxGraphicsMode()).mode).toBe("x11");
+    expect((await client.setLinuxGraphicsMode("auto")).mode).toBe("auto");
+    await client.restartDeskApp();
 
     expect(await client.setAppZoom(0.5)).toBe(0.8);
     expect(await client.setAppZoom(1.25)).toBe(1.25);

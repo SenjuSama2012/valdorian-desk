@@ -647,3 +647,139 @@ fn focus_sitting_missing_pinned_card_falls_back_to_null_on_finalize() {
     assert_eq!(sitting.body, "Orphan pinned sitting");
     assert_eq!(sitting.pinned_card_id, None);
 }
+
+
+#[test]
+fn board_card_event_accepts_plain_column_names_and_translates_uuid_and_seed_column_ids() {
+    let path = temp_db_path("card-event-columns");
+    let store = Store::open(&path).expect("open");
+    store.backfill_sync_ids("devA", true).expect("backfill");
+
+    let boards = store.list_boards().expect("boards");
+    let board = &boards[0];
+    let cols = store.list_columns(board.id).expect("cols");
+    let col0 = &cols[0];
+    let col1 = &cols[1];
+    let card = store
+        .add_board_card(board.id, col0.id, "Test column events")
+        .expect("add card");
+    store.backfill_sync_ids("devA", true).expect("backfill card");
+
+    // Fetch card sync_id via outbox or direct SQLite inspection
+    let conn = rusqlite::Connection::open(&path).expect("raw conn");
+    let card_sync_id: String = conn
+        .query_row(
+            "SELECT sync_id FROM board_cards WHERE id = ?1",
+            [card.id],
+            |r| r.get(0),
+        )
+        .expect("card sync_id");
+    let col1_sync_id: String = conn
+        .query_row(
+            "SELECT sync_id FROM board_columns WHERE id = ?1",
+            [col1.id],
+            |r| r.get(0),
+        )
+        .expect("col1 sync_id");
+    assert!(
+        col1_sync_id.starts_with("seed:col:"),
+        "expected seeded column sync_id, got {col1_sync_id}"
+    );
+
+    // 1. Plain column display names (like "Backlog" -> "Done") apply immediately without deferring.
+    let plain_delta = DecryptedRemoteDelta {
+        delta_id: "evt-plain-1".to_string(),
+        entity_type: "board_card_event".to_string(),
+        entity_sync_id: "evt-plain-sync-1".to_string(),
+        op: "upsert".to_string(),
+        hlc: "2026-12-16T12:00:00.000Z:0001:devB".to_string(),
+        base_hlc: None,
+        device_name: "DevB".to_string(),
+        payload: Some(serde_json::json!({
+            "card_sync_id": card_sync_id,
+            "at": "2026-12-16T12:00:00Z",
+            "field": "column",
+            "old_value": "Backlog",
+            "new_value": "Done",
+            "actor": "desk"
+        })),
+    };
+    assert_eq!(
+        store.apply_remote_delta(&plain_delta).expect("apply plain"),
+        ApplyOutcome::Applied
+    );
+    assert_eq!(store.count_sync_deferred().expect("deferred 0"), 0);
+
+    // 2. Seeded column sync_id (`seed:col:*`) translates to local column id when present.
+    let seed_delta = DecryptedRemoteDelta {
+        delta_id: "evt-seed-1".to_string(),
+        entity_type: "board_card_event".to_string(),
+        entity_sync_id: "evt-seed-sync-1".to_string(),
+        op: "upsert".to_string(),
+        hlc: "2026-12-16T12:00:01.000Z:0001:devB".to_string(),
+        base_hlc: None,
+        device_name: "DevB".to_string(),
+        payload: Some(serde_json::json!({
+            "card_sync_id": card_sync_id,
+            "at": "2026-12-16T12:00:01Z",
+            "field": "column",
+            "old_value": col1_sync_id,
+            "new_value": col1_sync_id,
+            "actor": "desk"
+        })),
+    };
+    assert_eq!(
+        store.apply_remote_delta(&seed_delta).expect("apply seed"),
+        ApplyOutcome::Applied
+    );
+
+    // 3. Missing UUID or missing `seed:col:*` column still defers cleanly.
+    let missing_uuid_delta = DecryptedRemoteDelta {
+        delta_id: "evt-uuid-missing".to_string(),
+        entity_type: "board_card_event".to_string(),
+        entity_sync_id: "evt-uuid-missing-sync".to_string(),
+        op: "upsert".to_string(),
+        hlc: "2026-12-16T12:00:02.000Z:0001:devB".to_string(),
+        base_hlc: None,
+        device_name: "DevB".to_string(),
+        payload: Some(serde_json::json!({
+            "card_sync_id": card_sync_id,
+            "at": "2026-12-16T12:00:02Z",
+            "field": "column",
+            "old_value": "00000000-0000-4000-8000-000000000099",
+            "new_value": "Done",
+            "actor": "desk"
+        })),
+    };
+    assert_eq!(
+        store
+            .apply_remote_delta(&missing_uuid_delta)
+            .expect("defer missing uuid"),
+        ApplyOutcome::DeferredMissingParent
+    );
+    assert_eq!(store.count_sync_deferred().expect("deferred 1"), 1);
+
+    // 4. Pre-existing stuck plain-name row in sync_deferred drains via finalize_deferred_deltas().
+    conn.execute(
+        "INSERT INTO sync_deferred (delta_id, entity_type, entity_sync_id, op, hlc, base_hlc, device_name, payload_json, deferred_at)
+         VALUES ('evt-stuck-1', 'board_card_event', 'evt-stuck-sync-1', 'upsert', '2026-12-16T12:00:03.000Z:0001:devB', NULL, 'DevB', ?1, '2026-12-16T12:00:03Z')",
+        [serde_json::json!({
+            "card_sync_id": card_sync_id,
+            "at": "2026-12-16T12:00:03Z",
+            "field": "column",
+            "old_value": "In Progress",
+            "new_value": "Done",
+            "actor": "desk"
+        })
+        .to_string()],
+    )
+    .expect("insert pre-existing stuck row");
+    assert_eq!(store.count_sync_deferred().expect("deferred 2"), 2);
+
+    let drained = store.finalize_deferred_deltas().expect("finalize");
+    assert_eq!(drained, 1, "only the plain-name stuck row should drain");
+    assert_eq!(
+        store.count_sync_deferred().expect("deferred 1 remaining"),
+        1
+    );
+}

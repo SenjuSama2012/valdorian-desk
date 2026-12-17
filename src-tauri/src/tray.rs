@@ -1,12 +1,14 @@
 use std::fs::OpenOptions;
 use std::io::{ErrorKind, Read, Write};
 use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::sync::Mutex;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicI64, Ordering};
 
 use serde::{Deserialize, Serialize};
 #[cfg(target_os = "linux")]
-use tauri::menu::CheckMenuItem;
+use tauri::menu::{CheckMenuItem, Submenu};
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{App, AppHandle, Emitter, Manager};
@@ -36,11 +38,21 @@ pub(crate) struct TraySettings {
     pub tray_available: bool,
 }
 
+#[cfg(target_os = "linux")]
+struct LinuxGraphicsMenuItems {
+    auto: CheckMenuItem<tauri::Wry>,
+    wayland: CheckMenuItem<tauri::Wry>,
+    x11: CheckMenuItem<tauri::Wry>,
+    software: CheckMenuItem<tauri::Wry>,
+}
+
 pub(crate) struct TrayState {
     close_to_tray: AtomicBool,
     tray_available: AtomicBool,
     allow_exit: AtomicBool,
     hidden_at_ms: AtomicI64,
+    #[cfg(target_os = "linux")]
+    linux_graphics_items: Mutex<Option<LinuxGraphicsMenuItems>>,
 }
 
 impl TrayState {
@@ -50,6 +62,24 @@ impl TrayState {
             tray_available: AtomicBool::new(false),
             allow_exit: AtomicBool::new(false),
             hidden_at_ms: AtomicI64::new(0),
+            #[cfg(target_os = "linux")]
+            linux_graphics_items: Mutex::new(None),
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    pub(crate) fn sync_linux_graphics_mode_checks(
+        &self,
+        mode: crate::linux_graphics::LinuxGraphicsMode,
+    ) {
+        use crate::linux_graphics::LinuxGraphicsMode;
+        if let Ok(guard) = self.linux_graphics_items.lock() {
+            if let Some(items) = guard.as_ref() {
+                let _ = items.auto.set_checked(mode == LinuxGraphicsMode::Auto);
+                let _ = items.wayland.set_checked(mode == LinuxGraphicsMode::Wayland);
+                let _ = items.x11.set_checked(mode == LinuxGraphicsMode::X11);
+                let _ = items.software.set_checked(mode == LinuxGraphicsMode::Software);
+            }
         }
     }
 
@@ -382,30 +412,29 @@ fn should_restore_on_tray_event(event: &TrayIconEvent) -> bool {
 }
 
 #[cfg(target_os = "linux")]
-fn toggle_linux_compat_mode(
+fn apply_tray_graphics_mode(
     app_data_dir: &Path,
+    mode: crate::linux_graphics::LinuxGraphicsMode,
     diag: Option<&DiagnosticsLog>,
-) -> Result<bool, String> {
-    let current = crate::commands::system::read_linux_compat_mode(app_data_dir).unwrap_or(false);
-    let next = !current;
-    match crate::commands::system::write_linux_compat_mode(app_data_dir, next) {
-        Ok(applied) => {
+) -> Result<crate::linux_graphics::LinuxGraphicsMode, String> {
+    match crate::linux_graphics::write_persisted_mode(app_data_dir, mode) {
+        Ok(saved) => {
             if let Some(d) = diag {
-                let state_word = if applied { "enabled" } else { "disabled" };
                 d.record(
                     "INFO",
                     "tray",
                     &format!(
-                        "Linux Compatibility Mode (No GPU DMA-BUF) {state_word} from system tray. Restart Valdorian Desk for WebKitGTK to apply the change."
+                        "Linux Graphics Mode set to {} from system tray. Restart Valdorian Desk for WebKitGTK to apply the change.",
+                        saved.as_str()
                     ),
                 );
             }
-            Ok(applied)
+            Ok(saved)
         }
         Err(err) => {
             log_tray_warn(
                 diag,
-                "Could not update Linux Compatibility Mode from system tray.",
+                "Could not update Linux Graphics Mode from system tray.",
             );
             Err(err)
         }
@@ -422,30 +451,73 @@ pub(crate) fn setup_tray(app: &App) {
         let quit_item = MenuItem::with_id(app, "tray_quit", "Quit", true, None::<&str>)?;
 
         #[cfg(target_os = "linux")]
-        let linux_compat_item = {
-            let checked = app
+        let (gfx_submenu, restart_item) = {
+            use crate::linux_graphics::LinuxGraphicsMode;
+            let current = app
                 .path()
                 .app_data_dir()
                 .ok()
-                .and_then(|dir| crate::commands::system::read_linux_compat_mode(&dir).ok())
-                .unwrap_or(false);
-            CheckMenuItem::with_id(
+                .and_then(|dir| crate::linux_graphics::read_persisted_mode(&dir).ok())
+                .unwrap_or(LinuxGraphicsMode::Auto);
+            let auto_item = CheckMenuItem::with_id(
                 app,
-                "linux_compat_mode",
-                "Linux Compatibility Mode (No GPU DMA-BUF)",
+                "gfx_mode_auto",
+                "Auto (Recommended)",
                 true,
-                checked,
+                current == LinuxGraphicsMode::Auto,
                 None::<&str>,
-            )?
+            )?;
+            let wayland_item = CheckMenuItem::with_id(
+                app,
+                "gfx_mode_wayland",
+                "Wayland GPU (Native)",
+                true,
+                current == LinuxGraphicsMode::Wayland,
+                None::<&str>,
+            )?;
+            let x11_item = CheckMenuItem::with_id(
+                app,
+                "gfx_mode_x11",
+                "XWayland GPU (Hybrid Laptop Fix)",
+                true,
+                current == LinuxGraphicsMode::X11,
+                None::<&str>,
+            )?;
+            let software_item = CheckMenuItem::with_id(
+                app,
+                "gfx_mode_software",
+                "Software Compatibility (No DMA-BUF)",
+                true,
+                current == LinuxGraphicsMode::Software,
+                None::<&str>,
+            )?;
+            if let Ok(mut guard) = tray_state.linux_graphics_items.lock() {
+                *guard = Some(LinuxGraphicsMenuItems {
+                    auto: auto_item.clone(),
+                    wayland: wayland_item.clone(),
+                    x11: x11_item.clone(),
+                    software: software_item.clone(),
+                });
+            }
+            let submenu = Submenu::with_id_and_items(
+                app,
+                "linux_graphics_mode",
+                "Linux Graphics Mode",
+                true,
+                &[&auto_item, &wayland_item, &x11_item, &software_item],
+            )?;
+            let restart_item =
+                MenuItem::with_id(app, "tray_restart", "Restart Desk", true, None::<&str>)?;
+            (submenu, restart_item)
         };
 
         #[cfg(target_os = "linux")]
-        let menu = Menu::with_items(app, &[&show_item, &lock_item, &linux_compat_item, &quit_item])?;
+        let menu = Menu::with_items(
+            app,
+            &[&show_item, &lock_item, &gfx_submenu, &restart_item, &quit_item],
+        )?;
         #[cfg(not(target_os = "linux"))]
         let menu = Menu::with_items(app, &[&show_item, &lock_item, &quit_item])?;
-
-        #[cfg(target_os = "linux")]
-        let linux_compat_item_for_event = linux_compat_item.clone();
 
         let mut builder = TrayIconBuilder::with_id("desk-tray")
             .tooltip("Valdorian Desk")
@@ -455,21 +527,43 @@ pub(crate) fn setup_tray(app: &App) {
                 "tray_show" => restore_main_window(app_handle),
                 "tray_lock" => handle_tray_lock(app_handle),
                 #[cfg(target_os = "linux")]
-                "linux_compat_mode" => {
+                id @ ("gfx_mode_auto"
+                | "gfx_mode_wayland"
+                | "gfx_mode_x11"
+                | "gfx_mode_software") => {
+                    use crate::linux_graphics::LinuxGraphicsMode;
+                    let target = match id {
+                        "gfx_mode_wayland" => LinuxGraphicsMode::Wayland,
+                        "gfx_mode_x11" => LinuxGraphicsMode::X11,
+                        "gfx_mode_software" => LinuxGraphicsMode::Software,
+                        _ => LinuxGraphicsMode::Auto,
+                    };
                     if let Ok(dir) = app_handle.path().app_data_dir() {
                         let diag = app_handle.try_state::<DiagnosticsLog>();
-                        match toggle_linux_compat_mode(&dir, diag.as_deref()) {
-                            Ok(applied) => {
-                                let _ = linux_compat_item_for_event.set_checked(applied);
+                        let tray = app_handle.try_state::<Arc<TrayState>>();
+                        match apply_tray_graphics_mode(&dir, target, diag.as_deref()) {
+                            Ok(saved) => {
+                                if let Some(t) = tray {
+                                    t.sync_linux_graphics_mode_checks(saved);
+                                }
                             }
                             Err(_) => {
-                                let fallback =
-                                    crate::commands::system::read_linux_compat_mode(&dir)
-                                        .unwrap_or(false);
-                                let _ = linux_compat_item_for_event.set_checked(fallback);
+                                let fallback = crate::linux_graphics::read_persisted_mode(&dir)
+                                    .unwrap_or(LinuxGraphicsMode::Auto);
+                                if let Some(t) = tray {
+                                    t.sync_linux_graphics_mode_checks(fallback);
+                                }
                             }
                         }
                     }
+                }
+                #[cfg(target_os = "linux")]
+                "tray_restart" => {
+                    if let Some(diag) = app_handle.try_state::<DiagnosticsLog>() {
+                        diag.record("INFO", "tray", "Restarting Valdorian Desk from system tray.");
+                    }
+                    crate::commands::system::prepare_safe_restart_cwd(app_handle);
+                    app_handle.restart();
                 }
                 "tray_quit" => perform_quit(app_handle),
                 _ => {}
@@ -748,24 +842,28 @@ mod tests {
 
     #[cfg(target_os = "linux")]
     #[test]
-    fn tray_linux_compat_toggle_flips_flag_and_logs_restart_notice() {
-        let dir = unique_temp_dir("linux-compat-toggle");
+    fn tray_linux_graphics_mode_persists_and_logs_restart_notice() {
+        use crate::linux_graphics::{LinuxGraphicsMode, read_persisted_mode};
+
+        let dir = unique_temp_dir("linux-graphics-mode-tray");
         let diag = DiagnosticsLog::open(&dir);
 
-        assert!(!crate::commands::system::read_linux_compat_mode(&dir).expect("initial false"));
-        let enabled = toggle_linux_compat_mode(&dir, Some(&diag)).expect("enable");
-        assert!(enabled);
-        assert!(crate::commands::system::read_linux_compat_mode(&dir).expect("now true"));
+        assert_eq!(read_persisted_mode(&dir).expect("initial auto"), LinuxGraphicsMode::Auto);
+        let x11 = apply_tray_graphics_mode(&dir, LinuxGraphicsMode::X11, Some(&diag))
+            .expect("set x11");
+        assert_eq!(x11, LinuxGraphicsMode::X11);
+        assert_eq!(read_persisted_mode(&dir).expect("read x11"), LinuxGraphicsMode::X11);
 
-        let disabled = toggle_linux_compat_mode(&dir, Some(&diag)).expect("disable");
-        assert!(!disabled);
-        assert!(!crate::commands::system::read_linux_compat_mode(&dir).expect("now false"));
+        let sw = apply_tray_graphics_mode(&dir, LinuxGraphicsMode::Software, Some(&diag))
+            .expect("set software");
+        assert_eq!(sw, LinuxGraphicsMode::Software);
+        assert_eq!(read_persisted_mode(&dir).expect("read software"), LinuxGraphicsMode::Software);
 
         let entries = diag.tail(10).expect("tail diagnostics");
         assert_eq!(entries.len(), 2);
-        assert!(entries[0].contains("enabled"));
+        assert!(entries[0].contains("x11"));
         assert!(entries[0].contains("Restart"));
-        assert!(entries[1].contains("disabled"));
+        assert!(entries[1].contains("software"));
 
         let _ = std::fs::remove_dir_all(&dir);
     }

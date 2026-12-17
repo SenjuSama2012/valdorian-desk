@@ -2,6 +2,8 @@ import type { SystemHost } from "../slices";
 import type {
   CrashReportDto,
   ExternalTokenView,
+  LinuxGraphicsMode,
+  LinuxGraphicsModeStatusDto,
   McpAgentTokenInfo,
   McpTrustTier,
   UpdateChannel,
@@ -109,7 +111,7 @@ export function createPreviewSystemHost(state: PreviewState): SystemHost {
   let mcpExternalTokens: ExternalTokenView[] = [];
   let nextExternalTokenSeq = 1;
   let diagLogs: string[] = [];
-  let previewLinuxCompatMode = false;
+  let previewLinuxGraphicsMode: LinuxGraphicsMode = "auto";
   let previewUpdateChannel: UpdateChannel = "stable";
   let previewPendingCrashReport: CrashReportDto | null = null;
   let previewCloseToTray = true;
@@ -269,13 +271,34 @@ export function createPreviewSystemHost(state: PreviewState): SystemHost {
       return "(browser preview — in-memory log)";
     },
 
-    async getLinuxCompatMode() {
-      return previewLinuxCompatMode;
+    async getLinuxGraphicsMode(): Promise<LinuxGraphicsModeStatusDto> {
+      return {
+        mode: previewLinuxGraphicsMode,
+        effective_mode: "wayland",
+        hybrid_gpu_detected: false,
+        env_override: null,
+        restart_required: false,
+        is_linux: false,
+      };
     },
 
-    async setLinuxCompatMode(enabled) {
-      previewLinuxCompatMode = enabled;
-      return previewLinuxCompatMode;
+    async setLinuxGraphicsMode(mode: LinuxGraphicsMode): Promise<LinuxGraphicsModeStatusDto> {
+      if (mode !== "auto" && mode !== "wayland" && mode !== "x11" && mode !== "software") {
+        throw new Error("Invalid Linux graphics mode. Expected auto, wayland, x11, or software.");
+      }
+      previewLinuxGraphicsMode = mode;
+      return {
+        mode: previewLinuxGraphicsMode,
+        effective_mode: "wayland",
+        hybrid_gpu_detected: false,
+        env_override: null,
+        restart_required: false,
+        is_linux: false,
+      };
+    },
+
+    async restartDeskApp(): Promise<void> {
+      // No-op in browser preview mode.
     },
 
     async getPendingCrashReport() {
