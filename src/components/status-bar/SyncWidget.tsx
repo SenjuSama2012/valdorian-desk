@@ -71,7 +71,23 @@ function resolveQuarantinedNotice(status: SyncStatusDto | null): string | null {
   return typeof notice === "string" && notice.trim().length > 0 ? notice.trim() : null;
 }
 
-function resolveSyncPulseState(status: SyncStatusDto | null, busy: boolean): SyncPulseState {
+export function resolveDeferredCount(status: SyncStatusDto | null): number {
+  if (!status || status.last_error) {
+    return 0;
+  }
+  const count = status.deferred_count ?? 0;
+  return Number.isFinite(count) && count > 0 ? Math.floor(count) : 0;
+}
+
+export function resolveDeferredNotice(status: SyncStatusDto | null): string | null {
+  if (!status || status.last_error) {
+    return null;
+  }
+  const notice = status.deferred_notice;
+  return typeof notice === "string" && notice.trim().length > 0 ? notice.trim() : null;
+}
+
+export function resolveSyncPulseState(status: SyncStatusDto | null, busy: boolean): SyncPulseState {
   if (!status || !status.enabled) {
     return "offline";
   }
@@ -81,7 +97,7 @@ function resolveSyncPulseState(status: SyncStatusDto | null, busy: boolean): Syn
   if (status.last_error || !status.key_loaded) {
     return "error";
   }
-  if (resolveHeldNotice(status) !== null) {
+  if (resolveHeldNotice(status) !== null || resolveDeferredCount(status) > 0) {
     return "held";
   }
   return "synced";
@@ -102,7 +118,7 @@ function syncPulseDotClass(pulse: SyncPulseState): string {
   }
 }
 
-function syncBadgeText(status: SyncStatusDto | null): string {
+export function syncBadgeText(status: SyncStatusDto | null): string {
   if (!status || !status.enabled) {
     return "Sync Off";
   }
@@ -120,6 +136,10 @@ function syncBadgeText(status: SyncStatusDto | null): string {
   }
   if (status.pending_outbox_count > 0) {
     return `Pending (${status.pending_outbox_count})`;
+  }
+  const deferredCount = resolveDeferredCount(status);
+  if (deferredCount > 0) {
+    return `Synced (${deferredCount} waiting)`;
   }
   return "Synced";
 }
@@ -202,6 +222,7 @@ export function SyncWidget({
   const pulseState = resolveSyncPulseState(status, busy);
   const heldNotice = resolveHeldNotice(status);
   const quarantinedNotice = resolveQuarantinedNotice(status);
+  const deferredNotice = resolveDeferredNotice(status);
   const offlineQueuedCount = offlineOutbox.filter((item) => item.status === "queued").length;
   const offlineFailedCount = offlineOutbox.filter((item) => item.status === "failed").length;
   const syncPendingCount = status?.pending_outbox_count ?? 0;
@@ -212,7 +233,7 @@ export function SyncWidget({
         ref={setTriggerRef}
         type="button"
         draggable
-        title={heldNotice ?? quarantinedNotice ?? undefined}
+        title={heldNotice ?? quarantinedNotice ?? deferredNotice ?? undefined}
         data-drop-edge={dropEdge ?? undefined}
         data-sync-pulse={pulseState}
         className={`desk-status-widget${
@@ -334,6 +355,14 @@ export function SyncWidget({
               className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[11px] leading-snug text-amber-800 dark:text-amber-300"
             >
               {quarantinedNotice}
+            </p>
+          ) : null}
+          {deferredNotice ? (
+            <p
+              role="status"
+              className="rounded border border-amber-500/40 bg-amber-500/10 px-2 py-1.5 text-[11px] leading-snug text-amber-800 dark:text-amber-300"
+            >
+              {deferredNotice}
             </p>
           ) : null}
           {status?.last_error ? (

@@ -762,6 +762,7 @@ async fn download_update(
             log.record("ERROR", "updater", &msg);
             msg
         })?;
+    prepare_safe_restart_cwd(&app);
     app.restart();
 }
 
@@ -878,6 +879,7 @@ pub(crate) fn rollback_update(
         "updater",
         &format!("Rolled back {} from .prev backup; restarting", appimage.display()),
     );
+    prepare_safe_restart_cwd(&app);
     app.restart();
 }
 
@@ -1212,7 +1214,6 @@ pub(crate) fn open_docked_slot_external(
         .map_err(|err| format!("Could not open external browser: {err}"))
 }
 
-const DISABLE_DMABUF_FILENAME: &str = "disable_dmabuf";
 const DICTATION_CANDIDATES: &[&str] = &["superwhisper", "voxtype"];
 const MAX_DICTATION_PATH_DIRS: usize = 64;
 
@@ -1222,79 +1223,45 @@ pub(crate) struct DictationStatusDto {
     pub(crate) candidates_checked: Vec<&'static str>,
 }
 
-pub(crate) fn read_linux_compat_mode(app_data_dir: &Path) -> Result<bool, String> {
-    match std::fs::symlink_metadata(app_data_dir) {
-        Ok(meta) if !meta.file_type().is_symlink() && meta.is_dir() => {}
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(false),
-        _ => return Err("Could not read Linux compatibility mode.".to_string()),
+/// Picks a safe existing non-symlink directory to chdir into before `app.restart()`,
+/// preventing a restarted AppImage from pinning the previous `/tmp/.mount_...` FUSE mount.
+pub(crate) fn choose_safe_restart_dir(
+    home_dir: Option<&Path>,
+    app_data_dir: Option<&Path>,
+) -> Option<PathBuf> {
+    let is_safe_dir = |candidate: &Path| -> bool {
+        if !candidate.is_absolute() {
+            return false;
+        }
+        matches!(
+            std::fs::symlink_metadata(candidate),
+            Ok(meta) if !meta.file_type().is_symlink() && meta.is_dir()
+        )
+    };
+    if let Some(home) = home_dir.filter(|p| is_safe_dir(p)) {
+        return Some(home.to_path_buf());
     }
-    let flag_path = app_data_dir.join(DISABLE_DMABUF_FILENAME);
-    match std::fs::symlink_metadata(&flag_path) {
-        Ok(meta) => Ok(!meta.file_type().is_symlink() && meta.is_file()),
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(_) => Err("Could not read Linux compatibility mode.".to_string()),
+    if let Some(data) = app_data_dir.filter(|p| is_safe_dir(p)) {
+        return Some(data.to_path_buf());
     }
+    #[cfg(unix)]
+    {
+        let root = Path::new("/");
+        if is_safe_dir(root) {
+            return Some(root.to_path_buf());
+        }
+    }
+    None
 }
 
-pub(crate) fn write_linux_compat_mode(app_data_dir: &Path, enabled: bool) -> Result<bool, String> {
-    const GENERIC_ERR: &str = "Could not update Linux compatibility mode.";
-    if std::fs::symlink_metadata(app_data_dir).is_err() {
-        std::fs::create_dir_all(app_data_dir).map_err(|_| GENERIC_ERR.to_string())?;
-    }
-    let dir_meta =
-        std::fs::symlink_metadata(app_data_dir).map_err(|_| GENERIC_ERR.to_string())?;
-    if dir_meta.file_type().is_symlink() || !dir_meta.is_dir() {
-        return Err(GENERIC_ERR.to_string());
-    }
-
-    let flag_path = app_data_dir.join(DISABLE_DMABUF_FILENAME);
-    if let Ok(meta) = std::fs::symlink_metadata(&flag_path) {
-        if meta.file_type().is_symlink() || !meta.is_file() {
-            return Err(GENERIC_ERR.to_string());
-        }
-    }
-
-    if enabled {
-        let suffix = uuid::Uuid::new_v4().simple().to_string();
-        let tmp_path = app_data_dir.join(format!(".{DISABLE_DMABUF_FILENAME}-{suffix}.tmp"));
-        let mut opts = OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::OpenOptionsExt;
-            opts.mode(0o600);
-        }
-        let mut file = opts.open(&tmp_path).map_err(|_| GENERIC_ERR.to_string())?;
-        let write_res = (|| -> Result<(), String> {
-            file.write_all(b"1\n").map_err(|_| GENERIC_ERR.to_string())?;
-            #[cfg(unix)]
-            {
-                use std::os::unix::fs::PermissionsExt;
-                file.set_permissions(std::fs::Permissions::from_mode(0o600))
-                    .map_err(|_| GENERIC_ERR.to_string())?;
-            }
-            file.sync_all().map_err(|_| GENERIC_ERR.to_string())?;
-            Ok(())
-        })();
-        drop(file);
-        if let Err(err) = write_res {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(err);
-        }
-        if std::fs::rename(&tmp_path, &flag_path).is_err() {
-            let _ = std::fs::remove_file(&tmp_path);
-            return Err(GENERIC_ERR.to_string());
-        }
-        Ok(true)
-    } else {
-        match std::fs::symlink_metadata(&flag_path) {
-            Ok(meta) if !meta.file_type().is_symlink() && meta.is_file() => {
-                std::fs::remove_file(&flag_path).map_err(|_| GENERIC_ERR.to_string())?;
-                Ok(false)
-            }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(false),
-            _ => Err(GENERIC_ERR.to_string()),
-        }
+pub(crate) fn prepare_safe_restart_cwd(app: &tauri::AppHandle) {
+    let home_dir = std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .filter(|v| !v.is_empty())
+        .map(PathBuf::from);
+    let app_data_dir = app.path().app_data_dir().ok();
+    if let Some(dir) = choose_safe_restart_dir(home_dir.as_deref(), app_data_dir.as_deref()) {
+        let _ = std::env::set_current_dir(&dir);
     }
 }
 
@@ -1363,30 +1330,78 @@ pub(crate) fn detect_dictation_in_path(path_env: Option<&std::ffi::OsStr>) -> Di
 }
 
 #[tauri::command]
-pub(crate) fn get_linux_compat_mode(
+pub(crate) fn get_linux_graphics_mode(
     app: tauri::AppHandle,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
-) -> Result<bool, String> {
+) -> Result<crate::linux_graphics::LinuxGraphicsModeStatusDto, String> {
     app_lock.require_unlocked()?;
-    let app_data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|_| "Could not resolve app data directory.".to_string())?;
-    read_linux_compat_mode(&app_data_dir)
+    #[cfg(target_os = "linux")]
+    {
+        let app_data_dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| "Could not resolve app data directory.".to_string())?;
+        let persisted = crate::linux_graphics::read_persisted_mode(&app_data_dir)?;
+        let startup = crate::linux_graphics::startup_state();
+        Ok(crate::linux_graphics::build_status_dto(
+            persisted, &startup, true,
+        ))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = app;
+        let startup = crate::linux_graphics::StartupGraphicsState::default();
+        Ok(crate::linux_graphics::build_status_dto(
+            crate::linux_graphics::LinuxGraphicsMode::Auto,
+            &startup,
+            false,
+        ))
+    }
 }
 
 #[tauri::command]
-pub(crate) fn set_linux_compat_mode(
+pub(crate) fn set_linux_graphics_mode(
     app: tauri::AppHandle,
-    enabled: bool,
+    mode: String,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
-) -> Result<bool, String> {
+) -> Result<crate::linux_graphics::LinuxGraphicsModeStatusDto, String> {
     app_lock.require_unlocked()?;
-    let app_data_dir = app
-        .path()
-        .app_data_dir()
-        .map_err(|_| "Could not resolve app data directory.".to_string())?;
-    write_linux_compat_mode(&app_data_dir, enabled)
+    let parsed = crate::linux_graphics::LinuxGraphicsMode::parse_strict(&mode)?;
+    #[cfg(target_os = "linux")]
+    {
+        let app_data_dir = app
+            .path()
+            .app_data_dir()
+            .map_err(|_| "Could not resolve app data directory.".to_string())?;
+        let saved = crate::linux_graphics::write_persisted_mode(&app_data_dir, parsed)?;
+        if let Some(tray_state) = app.try_state::<std::sync::Arc<crate::tray::TrayState>>() {
+            tray_state.sync_linux_graphics_mode_checks(saved);
+        }
+        let startup = crate::linux_graphics::startup_state();
+        Ok(crate::linux_graphics::build_status_dto(
+            saved, &startup, true,
+        ))
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = app;
+        let startup = crate::linux_graphics::StartupGraphicsState::default();
+        Ok(crate::linux_graphics::build_status_dto(
+            parsed, &startup, false,
+        ))
+    }
+}
+
+#[tauri::command]
+pub(crate) fn restart_desk_app(
+    app: tauri::AppHandle,
+    diag: tauri::State<'_, diagnostics::DiagnosticsLog>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<(), String> {
+    app_lock.require_unlocked()?;
+    diag.record("INFO", "system", "Restarting Valdorian Desk from Settings.");
+    prepare_safe_restart_cwd(&app);
+    app.restart();
 }
 
 #[tauri::command]
@@ -1480,44 +1495,43 @@ mod updater_transport_tests {
     }
 
     #[test]
-    fn linux_compat_mode_atomic_write_delete_and_symlink_rejection() {
-        let dir = std::env::temp_dir().join(format!(
-            "valdorian-compat-mode-{}",
+    fn choose_safe_restart_dir_prefers_home_rejects_symlinks_and_falls_back() {
+        use std::path::{Path, PathBuf};
+
+        let base = std::env::temp_dir().join(format!(
+            "valdorian-restart-cwd-{}",
             uuid::Uuid::new_v4()
         ));
-        std::fs::create_dir_all(&dir).expect("mkdir");
+        let home = base.join("home");
+        let data = base.join("data");
+        std::fs::create_dir_all(&home).expect("home");
+        std::fs::create_dir_all(&data).expect("data");
 
-        assert!(!super::read_linux_compat_mode(&dir).expect("read false"));
-        assert!(super::write_linux_compat_mode(&dir, true).expect("enable"));
-        assert!(super::read_linux_compat_mode(&dir).expect("read true"));
-
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(dir.join(super::DISABLE_DMABUF_FILENAME))
-                .expect("meta")
-                .permissions()
-                .mode()
-                & 0o777;
-            assert_eq!(mode, 0o600);
-        }
-
-        assert!(!super::write_linux_compat_mode(&dir, false).expect("disable"));
-        assert!(!super::read_linux_compat_mode(&dir).expect("read false again"));
-        // Disabling when already absent is idempotent
-        assert!(!super::write_linux_compat_mode(&dir, false).expect("disable again"));
+        assert_eq!(
+            super::choose_safe_restart_dir(Some(&home), Some(&data)),
+            Some(home.clone())
+        );
+        assert_eq!(
+            super::choose_safe_restart_dir(Some(Path::new("relative/home")), Some(&data)),
+            Some(data.clone())
+        );
 
         #[cfg(unix)]
         {
-            let target = dir.join("decoy");
-            std::fs::write(&target, b"1").expect("decoy");
-            std::os::unix::fs::symlink(&target, dir.join(super::DISABLE_DMABUF_FILENAME))
-                .expect("symlink");
-            assert!(super::write_linux_compat_mode(&dir, true).is_err());
-            assert!(super::write_linux_compat_mode(&dir, false).is_err());
+            let sym_home = base.join("sym_home");
+            std::os::unix::fs::symlink(&home, &sym_home).expect("symlink home");
+            assert_eq!(
+                super::choose_safe_restart_dir(Some(&sym_home), Some(&data)),
+                Some(data.clone())
+            );
+            let missing = base.join("missing");
+            assert_eq!(
+                super::choose_safe_restart_dir(Some(&sym_home), Some(&missing)),
+                Some(PathBuf::from("/"))
+            );
         }
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

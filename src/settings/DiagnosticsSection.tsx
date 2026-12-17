@@ -5,7 +5,12 @@ import { Button } from "@/components/ui/button";
 import { useDeskToast } from "@/components/ui/toast";
 import { ConfirmDialog } from "../ConfirmDialog";
 import { useOpenAgentDrawer } from "../conclave/deskScope";
-import { useDesk } from "../desk";
+import {
+  useDesk,
+  type LinuxEffectiveGraphicsMode,
+  type LinuxGraphicsMode,
+  type LinuxGraphicsModeStatusDto,
+} from "../desk";
 import {
   clearUnreadErrors,
   extractLogCategories,
@@ -27,6 +32,36 @@ const LOG_FILTER_OPTIONS: ReadonlyArray<{ id: LogLevelFilter; label: string }> =
   { id: "WARN", label: "WARN" },
   { id: "ERROR", label: "ERROR" },
 ];
+
+const LINUX_GRAPHICS_MODE_OPTIONS: ReadonlyArray<{ value: LinuxGraphicsMode; label: string }> = [
+  { value: "auto", label: "Auto (Recommended)" },
+  { value: "wayland", label: "Wayland GPU (Native)" },
+  { value: "x11", label: "XWayland GPU (Hybrid Laptop Fix)" },
+  { value: "software", label: "Software Compatibility (No DMA-BUF + Low-FX)" },
+];
+
+function parseLinuxGraphicsModeValue(raw: string): LinuxGraphicsMode | null {
+  switch (raw) {
+    case "auto":
+    case "wayland":
+    case "x11":
+    case "software":
+      return raw;
+    default:
+      return null;
+  }
+}
+
+function effectiveGraphicsModeLabel(mode: LinuxEffectiveGraphicsMode): string {
+  switch (mode) {
+    case "wayland":
+      return "Wayland GPU";
+    case "x11":
+      return "XWayland GPU";
+    case "software":
+      return "Software Compatibility (Low-FX)";
+  }
+}
 
 const TAIL_SIZE_OPTIONS = [50, 200, 500] as const;
 type TailSize = (typeof TAIL_SIZE_OPTIONS)[number];
@@ -95,11 +130,11 @@ export function DiagnosticsSection({ healthSummary }: DiagnosticsSectionProps = 
   const [verboseTiming, setVerboseTiming] = useState(() => readVerboseTimingEnabled());
   const [confirmClear, setConfirmClear] = useState(false);
   const [status, setStatus] = useState<string | null>(null);
-  const [linuxCompatEnabled, setLinuxCompatEnabled] = useState(false);
-  const [linuxCompatLoading, setLinuxCompatLoading] = useState(true);
-  const [linuxCompatSaving, setLinuxCompatSaving] = useState(false);
-  const [linuxCompatError, setLinuxCompatError] = useState<string | null>(null);
-  const [linuxCompatRestartHint, setLinuxCompatRestartHint] = useState(false);
+  const [graphicsStatus, setGraphicsStatus] = useState<LinuxGraphicsModeStatusDto | null>(null);
+  const [graphicsLoading, setGraphicsLoading] = useState(true);
+  const [graphicsSaving, setGraphicsSaving] = useState(false);
+  const [graphicsRestarting, setGraphicsRestarting] = useState(false);
+  const [graphicsError, setGraphicsError] = useState<string | null>(null);
 
   // Issue Report Builder state
   const [builderOpen, setBuilderOpen] = useState(false);
@@ -154,25 +189,25 @@ export function DiagnosticsSection({ healthSummary }: DiagnosticsSectionProps = 
         }
       })
       .catch(() => undefined);
-    setLinuxCompatLoading(true);
-    setLinuxCompatError(null);
+    setGraphicsLoading(true);
+    setGraphicsError(null);
     void desk
-      .getLinuxCompatMode()
-      .then((enabled) => {
+      .getLinuxGraphicsMode()
+      .then((nextStatus) => {
         if (!cancelled) {
-          setLinuxCompatEnabled(enabled);
+          setGraphicsStatus(nextStatus);
         }
       })
       .catch((err: unknown) => {
         if (!cancelled) {
-          setLinuxCompatError(
+          setGraphicsError(
             sanitizeDiagnosticsText(err instanceof Error ? err.message : String(err)),
           );
         }
       })
       .finally(() => {
         if (!cancelled) {
-          setLinuxCompatLoading(false);
+          setGraphicsLoading(false);
         }
       });
     return () => {
@@ -308,26 +343,38 @@ export function DiagnosticsSection({ healthSummary }: DiagnosticsSectionProps = 
     pushToast(msg, "success");
   }
 
-  async function toggleLinuxCompatMode() {
-    const next = !linuxCompatEnabled;
-    setLinuxCompatSaving(true);
-    setLinuxCompatError(null);
+  async function changeLinuxGraphicsMode(nextMode: LinuxGraphicsMode) {
+    setGraphicsSaving(true);
+    setGraphicsError(null);
     try {
-      const updated = await desk.setLinuxCompatMode(next);
-      setLinuxCompatEnabled(updated);
-      setLinuxCompatRestartHint(true);
+      const updated = await desk.setLinuxGraphicsMode(nextMode);
+      setGraphicsStatus(updated);
       pushToast(
-        updated
-          ? "Linux Compatibility Mode enabled. Restart Valdorian Desk to apply."
-          : "Linux Compatibility Mode disabled. Restart Valdorian Desk to restore full GPU rendering.",
+        updated.restart_required
+          ? "Linux Graphics Mode saved. Restart Valdorian Desk to apply."
+          : "Linux Graphics Mode saved.",
         "info",
       );
     } catch (err: unknown) {
       const msg = sanitizeDiagnosticsText(err instanceof Error ? err.message : String(err));
-      setLinuxCompatError(msg);
+      setGraphicsError(msg);
       pushToast(msg, "error");
     } finally {
-      setLinuxCompatSaving(false);
+      setGraphicsSaving(false);
+    }
+  }
+
+  async function restartDeskNow() {
+    setGraphicsRestarting(true);
+    setGraphicsError(null);
+    try {
+      await desk.restartDeskApp();
+    } catch (err: unknown) {
+      const msg = sanitizeDiagnosticsText(err instanceof Error ? err.message : String(err));
+      setGraphicsError(msg || "Could not restart Valdorian Desk.");
+      pushToast(msg || "Could not restart Valdorian Desk.", "error");
+    } finally {
+      setGraphicsRestarting(false);
     }
   }
 
@@ -359,50 +406,92 @@ export function DiagnosticsSection({ healthSummary }: DiagnosticsSectionProps = 
         </p>
       </div>
 
-      {/* Linux Compatibility Mode (WebKit DMA-BUF opt-in toggle) */}
-      <div className="w-full max-w-5xl rounded-[var(--desk-radius)] border border-border bg-card p-3.5 text-xs">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="min-w-0 flex-1 space-y-1">
-            <h3 className="text-sm font-semibold text-foreground">
-              Linux Compatibility Mode (Disable WebKit DMA-BUF)
-            </h3>
-            <p className="text-muted-foreground">
-              Leave off for smooth GPU acceleration on high-resolution Linux displays. Turn on only
-              if embedded browsers or the window flicker or restart on NVIDIA/Wayland drivers.{" "}
-              <span className="font-medium text-foreground">Restart required to take effect.</span>
+      {/* Linux Graphics Mode (Linux only) */}
+      {graphicsStatus?.is_linux ? (
+        <div className="w-full max-w-5xl rounded-[var(--desk-radius)] border border-border bg-card p-3.5 text-xs">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1 space-y-1">
+              <h3 className="text-sm font-semibold text-foreground">Linux Graphics Mode</h3>
+              <p className="font-medium text-foreground">
+                Running: {effectiveGraphicsModeLabel(graphicsStatus.effective_mode)}
+                {graphicsStatus.hybrid_gpu_detected
+                  ? " — Hybrid GPU detected (Auto uses XWayland GPU)"
+                  : ""}
+              </p>
+              <p className="text-muted-foreground">
+                Use <span className="font-medium text-foreground">Auto</span> (or{" "}
+                <span className="font-medium text-foreground">XWayland GPU</span>) if Desk freezes
+                on a hybrid AMD/Intel + NVIDIA laptop — keeps full GPU speed. Use{" "}
+                <span className="font-medium text-foreground">Software Compatibility</span> only as
+                a last resort; it automatically enables Low-FX mode so CPU rendering stays snappy.
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              {graphicsSaving ? (
+                <span className="text-[11px] text-muted-foreground" role="status">
+                  Saving…
+                </span>
+              ) : null}
+              <select
+                aria-label="Linux Graphics Mode"
+                value={graphicsStatus.mode}
+                disabled={graphicsLoading || graphicsSaving || graphicsRestarting}
+                onChange={(event) => {
+                  const parsed = parseLinuxGraphicsModeValue(event.target.value);
+                  if (parsed) {
+                    void changeLinuxGraphicsMode(parsed);
+                  }
+                }}
+                className="h-8 rounded-[var(--desk-radius)] border border-border bg-background px-2.5 text-xs text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-60"
+              >
+                {LINUX_GRAPHICS_MODE_OPTIONS.map((opt) => (
+                  <option key={opt.value} value={opt.value}>
+                    {opt.label}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          {graphicsStatus.env_override ? (
+            <p
+              role="status"
+              className="mt-2.5 rounded border border-border bg-muted/40 px-2.5 py-1.5 text-[11px] text-muted-foreground"
+            >
+              Environment override active:{" "}
+              <code className="font-mono text-foreground">{graphicsStatus.env_override}</code>{" "}
+              (overrides saved setting for this session).
             </p>
-          </div>
-          <Button
-            type="button"
-            size="sm"
-            variant={linuxCompatEnabled ? "default" : "outline"}
-            aria-pressed={linuxCompatEnabled}
-            disabled={linuxCompatLoading || linuxCompatSaving}
-            onClick={() => void toggleLinuxCompatMode()}
-          >
-            {linuxCompatLoading
-              ? "Loading…"
-              : linuxCompatSaving
-                ? "Saving…"
-                : linuxCompatEnabled
-                  ? "Enabled (DMA-BUF Off)"
-                  : "Off (GPU Default)"}
-          </Button>
+          ) : null}
+
+          {graphicsError ? (
+            <div
+              role="alert"
+              className="mt-2.5 rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-destructive"
+            >
+              {graphicsError}
+            </div>
+          ) : null}
+
+          {graphicsStatus.restart_required && !graphicsError ? (
+            <div
+              role="status"
+              className="mt-2.5 flex flex-wrap items-center justify-between gap-2 rounded border border-amber-500/40 bg-amber-500/10 px-2.5 py-2 text-[11px] font-medium text-amber-800 dark:text-amber-300"
+            >
+              <span>Setting saved. Restart Valdorian Desk for this change to take effect.</span>
+              <Button
+                type="button"
+                size="sm"
+                variant="default"
+                disabled={graphicsRestarting || graphicsSaving}
+                onClick={() => void restartDeskNow()}
+              >
+                {graphicsRestarting ? "Restarting…" : "Restart Desk Now"}
+              </Button>
+            </div>
+          ) : null}
         </div>
-        {linuxCompatError ? (
-          <div
-            role="alert"
-            className="mt-2.5 rounded border border-destructive/40 bg-destructive/10 px-2.5 py-1.5 text-destructive"
-          >
-            {linuxCompatError}
-          </div>
-        ) : null}
-        {linuxCompatRestartHint && !linuxCompatError ? (
-          <p role="status" className="mt-2 text-[11px] font-medium text-amber-800 dark:text-amber-300">
-            Setting saved. Quit and relaunch Valdorian Desk for this change to take effect.
-          </p>
-        ) : null}
-      </div>
+      ) : null}
 
       {/* Primary Filter & Action Row */}
       <div className="flex flex-wrap items-center gap-2">

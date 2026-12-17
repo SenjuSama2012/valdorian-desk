@@ -245,9 +245,6 @@ impl Store {
         let res = (|| -> Result<(), String> {
             let mut dst_conn = Connection::open(&tmp_path)
                 .map_err(|_| "Failed to open temporary backup database".to_string())?;
-            dst_conn
-                .execute_batch("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;")
-                .map_err(|_| "Failed to configure backup pragmas".to_string())?;
             {
                 let backup = rusqlite::backup::Backup::new(&self.conn, &mut dst_conn)
                     .map_err(|_| "Failed to initialize SQLite backup".to_string())?;
@@ -409,6 +406,14 @@ impl Store {
             .conn
             .query_row("SELECT COUNT(*) FROM sync_outbox", [], |row| row.get(0))
             .map_err(|_| "Failed to count sync outbox".to_string())?;
+        Ok(count.max(0) as usize)
+    }
+
+    pub fn count_sync_deferred(&self) -> Result<usize, String> {
+        let count: i64 = self
+            .conn
+            .query_row("SELECT COUNT(*) FROM sync_deferred", [], |row| row.get(0))
+            .map_err(|_| "Failed to count deferred sync rows".to_string())?;
         Ok(count.max(0) as usize)
     }
 
@@ -843,7 +848,8 @@ impl Store {
         Ok(())
     }
 
-    fn drain_deferred_deltas(&self) -> Result<(), String> {
+    fn drain_deferred_deltas(&self) -> Result<usize, String> {
+        let mut total_drained = 0usize;
         for _pass in 0..MAX_DEFERRED_DRAIN_PASSES {
             let mut stmt = self
                 .conn
@@ -908,6 +914,7 @@ impl Store {
                             "DELETE FROM sync_deferred WHERE delta_id = ?1",
                             params![item.delta_id],
                         );
+                        total_drained += 1;
                         progressed = true;
                     }
                 }
@@ -916,14 +923,14 @@ impl Store {
                 break;
             }
         }
-        Ok(())
+        Ok(total_drained)
     }
 
     /// Runs a final fixed-point drain after pull completion and falls back any remaining
     /// `focus_sitting` deltas referencing a permanently missing `pinned_card_sync_id` to
     /// `pinned_card_id = NULL` so they never remain stuck in `sync_deferred`.
     pub fn finalize_deferred_deltas(&self) -> Result<usize, String> {
-        self.drain_deferred_deltas()?;
+        let drained = self.drain_deferred_deltas()?;
         let mut stmt = self
             .conn
             .prepare(
@@ -983,7 +990,7 @@ impl Store {
                 }
             }
         }
-        Ok(finalized)
+        Ok(drained + finalized)
     }
 
     fn lookup_local_lww(
@@ -1525,29 +1532,33 @@ impl Store {
             return Ok(ApplyOutcome::DeferredMissingParent);
         };
 
-        let translate_col = |raw: Option<&str>| -> Result<Option<String>, ApplyOutcome> {
-            let Some(val) = raw else {
-                return Ok(None);
-            };
-            if p.field == "column" && !val.trim().is_empty() {
-                match self
-                    .conn
-                    .query_row(
-                        "SELECT id FROM board_columns WHERE sync_id = ?1",
-                        params![val],
-                        |r| r.get::<_, i64>(0),
-                    )
-                    .optional()
-                {
-                    Ok(Some(local_col)) => return Ok(Some(local_col.to_string())),
-                    Ok(None) => return Err(ApplyOutcome::DeferredMissingParent),
-                    Err(_) => return Err(ApplyOutcome::DeferredMissingParent),
+        let translate_col =
+            |raw: Option<&str>| -> Result<Result<Option<String>, ApplyOutcome>, String> {
+                let Some(val) = raw else {
+                    return Ok(Ok(None));
+                };
+                let trimmed = val.trim();
+                if p.field == "column" && !trimmed.is_empty() {
+                    let local_col: Option<i64> = self
+                        .conn
+                        .query_row(
+                            "SELECT id FROM board_columns WHERE sync_id = ?1",
+                            params![trimmed],
+                            |r| r.get::<_, i64>(0),
+                        )
+                        .optional()
+                        .map_err(|_| "Failed to look up board_column".to_string())?;
+                    if let Some(col_id) = local_col {
+                        return Ok(Ok(Some(col_id.to_string())));
+                    }
+                    if uuid::Uuid::parse_str(trimmed).is_ok() || trimmed.starts_with("seed:col:") {
+                        return Ok(Err(ApplyOutcome::DeferredMissingParent));
+                    }
                 }
-            }
-            Ok(Some(val.to_string()))
-        };
+                Ok(Ok(Some(val.to_string())))
+            };
 
-        let old_val = match translate_col(p.old_value.as_deref()) {
+        let old_val = match translate_col(p.old_value.as_deref())? {
             Ok(v) => v,
             Err(ApplyOutcome::DeferredMissingParent) => {
                 self.defer_delta(d)?;
@@ -1555,7 +1566,7 @@ impl Store {
             }
             Err(other) => return Ok(other),
         };
-        let new_val = match translate_col(p.new_value.as_deref()) {
+        let new_val = match translate_col(p.new_value.as_deref())? {
             Ok(v) => v,
             Err(ApplyOutcome::DeferredMissingParent) => {
                 self.defer_delta(d)?;

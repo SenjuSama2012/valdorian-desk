@@ -34,6 +34,8 @@ export function syncStatusLabel(status: SyncStatusDto | null, signedIn: boolean)
     return "Partially Synced (Server Update Needed)";
   }
   if (status.pending_outbox_count > 0) return `${status.pending_outbox_count} changes pending`;
+  const deferredCount = status.deferred_count ?? 0;
+  if (deferredCount > 0) return `Synced (${deferredCount} waiting)`;
   return "Synced";
 }
 

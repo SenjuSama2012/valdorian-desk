@@ -530,6 +530,8 @@ pub struct SyncStatusDto {
     pub held_notice: Option<String>,
     pub quarantined_count: usize,
     pub quarantined_notice: Option<String>,
+    pub deferred_count: usize,
+    pub deferred_notice: Option<String>,
     pub account_bytes: Option<u64>,
     pub quota_bytes: Option<u64>,
 }
@@ -638,6 +640,19 @@ impl SyncEngineState {
         let quarantined = store.list_sync_quarantine().unwrap_or_default();
         let quarantined_count = quarantined.len();
         let quarantined_notice = format_quarantined_notice(&quarantined);
+        let deferred_count = store.count_sync_deferred().unwrap_or(0);
+        let deferred_notice = if deferred_count > 0 {
+            Some(format!(
+                "{deferred_count} synced {} waiting for parent records to arrive.",
+                if deferred_count == 1 {
+                    "change is"
+                } else {
+                    "changes are"
+                }
+            ))
+        } else {
+            None
+        };
         let key_loaded = acct
             .as_ref()
             .and_then(|a| self.load_key_if_present(&a.account_id))
@@ -658,6 +673,8 @@ impl SyncEngineState {
             held_notice: g.as_ref().and_then(|r| r.held_notice.clone()),
             quarantined_count,
             quarantined_notice,
+            deferred_count,
+            deferred_notice,
             account_bytes: g.as_ref().and_then(|r| r.account_bytes),
             quota_bytes: g.as_ref().and_then(|r| r.quota_bytes),
         }
@@ -957,7 +974,10 @@ impl SyncEngineState {
 
             with_store(&mut |store| {
                 check_epoch()?;
-                let _ = store.finalize_deferred_deltas()?;
+                let drained = store.finalize_deferred_deltas()?;
+                if drained > 0 {
+                    changed = true;
+                }
                 if changed {
                     let _ = store.checkpoint_wal_passive();
                 }
@@ -2670,5 +2690,51 @@ mod tests {
         let status_final = engine.snapshot_status(&s);
         assert_eq!(status_final.quarantined_count, 1);
         assert!(status_final.quarantined_notice.is_some());
+    }
+
+    #[test]
+    fn snapshot_status_reports_deferred_count_and_notice() {
+        let dir = std::env::temp_dir().join(format!(
+            "valdorian-sync-deferred-status-{}",
+            uuid::Uuid::new_v4().simple()
+        ));
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        let store = Store::open(&dir.join("focus.db")).expect("open");
+        let engine = SyncEngineState::new();
+
+        let before = engine.snapshot_status(&store);
+        assert_eq!(before.deferred_count, 0);
+        assert_eq!(before.deferred_notice, None);
+
+        let orphan = focus_core::DecryptedRemoteDelta {
+            delta_id: "orphan-card-event-1".to_string(),
+            entity_type: "board_card_event".to_string(),
+            entity_sync_id: "orphan-card-event-sync-1".to_string(),
+            op: "upsert".to_string(),
+            hlc: "2026-12-16T12:00:00.000Z:0001:devB".to_string(),
+            base_hlc: None,
+            device_name: "DevB".to_string(),
+            payload: Some(serde_json::json!({
+                "card_sync_id": "00000000-0000-4000-8000-000000000042",
+                "at": "2026-12-16T12:00:00Z",
+                "field": "column",
+                "old_value": "Backlog",
+                "new_value": "Done",
+                "actor": "desk"
+            })),
+        };
+        assert_eq!(
+            store.apply_remote_delta(&orphan).expect("defer"),
+            focus_core::ApplyOutcome::DeferredMissingParent
+        );
+
+        let after = engine.snapshot_status(&store);
+        assert_eq!(after.deferred_count, 1);
+        assert_eq!(
+            after.deferred_notice.as_deref(),
+            Some("1 synced change is waiting for parent records to arrive.")
+        );
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

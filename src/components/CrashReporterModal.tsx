@@ -4,7 +4,12 @@ import { AlertTriangle, Check, Copy, ExternalLink, ShieldAlert, X } from "lucide
 import { useNavigate } from "react-router";
 import { Button } from "@/components/ui/button";
 import { useDeskToast } from "@/components/ui/toast";
-import { useDesk, type CrashReportDto } from "@/desk";
+import {
+  useDesk,
+  type CrashReportDto,
+  type LinuxEffectiveGraphicsMode,
+  type LinuxGraphicsMode,
+} from "@/desk";
 import { formatIssueReportMarkdown, sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { FactionCorners, hasFactionSkin } from "@/faction/FactionSeam";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
@@ -31,7 +36,7 @@ function crashExplanation(report: CrashReportDto): string {
     case "rust_panic":
       return "Your workspace data is safe. A redacted crash summary was saved locally so you can inspect diagnostics or share a clean issue report.";
     case "webkit_crash_loop":
-      return "A WebKitGTK rendering process restarted multiple times in a short window. On Linux with Wayland/NVIDIA, enabling Linux Compatibility Mode can stabilize rendering.";
+      return "A WebKitGTK rendering process restarted multiple times in a short window. On Linux with Wayland/NVIDIA, switching Linux Graphics Mode to XWayland GPU (or Software Compatibility) can stabilize rendering.";
     case "webkit_process_terminated":
       return "The desktop rendering engine stopped unexpectedly and recovered. You can copy a redacted report or review Diagnostics for details.";
   }
@@ -46,11 +51,47 @@ export function CrashReporterModal({ report, onDismiss }: CrashReporterModalProp
   const [copying, setCopying] = useState(false);
   const [copied, setCopied] = useState(false);
   const copiedTimerRef = useRef<number | null>(null);
-  const [enablingCompat, setEnablingCompat] = useState(false);
-  const [compatEnabledNotice, setCompatEnabledNotice] = useState(false);
-  const [compatError, setCompatError] = useState<string | null>(null);
+  const [graphicsLoading, setGraphicsLoading] = useState(false);
+  const [runningGraphicsMode, setRunningGraphicsMode] =
+    useState<LinuxEffectiveGraphicsMode>("wayland");
+  const [switchingGraphics, setSwitchingGraphics] = useState(false);
+  const [switchedMode, setSwitchedMode] = useState<LinuxGraphicsMode | null>(null);
+  const [restartingDesk, setRestartingDesk] = useState(false);
+  const [graphicsError, setGraphicsError] = useState<string | null>(null);
 
   const open = report !== null;
+  const showLinuxGraphics = Boolean(report && report.isWebkitCrash && report.os === "linux");
+
+  useEffect(() => {
+    if (!showLinuxGraphics) {
+      return;
+    }
+    let cancelled = false;
+    setGraphicsLoading(true);
+    setRunningGraphicsMode("wayland");
+    setSwitchedMode(null);
+    setGraphicsError(null);
+    void desk
+      .getLinuxGraphicsMode()
+      .then((status) => {
+        if (!cancelled) {
+          setRunningGraphicsMode(status.effective_mode);
+        }
+      })
+      .catch(() => {
+        if (!cancelled) {
+          setRunningGraphicsMode("wayland");
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setGraphicsLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [desk, report?.id, showLinuxGraphics]);
 
   useEffect(() => {
     return () => {
@@ -81,7 +122,12 @@ export function CrashReporterModal({ report, onDismiss }: CrashReporterModalProp
     return null;
   }
 
-  const showLinuxCompat = report.isWebkitCrash && report.os === "linux";
+  const targetGraphicsMode: LinuxGraphicsMode | null =
+    runningGraphicsMode === "software"
+      ? null
+      : runningGraphicsMode === "x11"
+        ? "software"
+        : "x11";
   const safeDetail = sanitizeDiagnosticsText(report.detail).trim();
   const safeReason = report.reason ? sanitizeDiagnosticsText(report.reason).trim() : null;
   const framed = hasFactionSkin(paint);
@@ -142,21 +188,43 @@ export function CrashReporterModal({ report, onDismiss }: CrashReporterModalProp
     void navigate("/settings?section=diagnostics&severity=ERROR");
   }
 
-  async function handleEnableLinuxCompat() {
-    setEnablingCompat(true);
-    setCompatError(null);
+  async function handleSwitchLinuxGraphicsMode() {
+    if (!targetGraphicsMode) {
+      return;
+    }
+    setSwitchingGraphics(true);
+    setGraphicsError(null);
     try {
-      await desk.setLinuxCompatMode(true);
-      setCompatEnabledNotice(true);
+      await desk.setLinuxGraphicsMode(targetGraphicsMode);
+      setSwitchedMode(targetGraphicsMode);
       pushToast(
-        "Linux Compatibility Mode enabled. Restart Valdorian Desk to apply.",
+        targetGraphicsMode === "x11"
+          ? "Switched Linux Graphics Mode to XWayland GPU. Restart Desk to apply."
+          : "Switched Linux Graphics Mode to Software Compatibility. Restart Desk to apply.",
         "success",
       );
     } catch (err: unknown) {
       const msg = sanitizeDiagnosticsText(err instanceof Error ? err.message : String(err));
-      setCompatError(msg || "Could not enable Linux Compatibility Mode.");
+      setGraphicsError(msg || "Could not update Linux Graphics Mode.");
     } finally {
-      setEnablingCompat(false);
+      setSwitchingGraphics(false);
+    }
+  }
+
+  async function handleRestartAfterSwitch() {
+    if (!report) {
+      return;
+    }
+    setRestartingDesk(true);
+    setGraphicsError(null);
+    try {
+      await desk.dismissCrashReport(report.id).catch(() => undefined);
+      await desk.restartDeskApp();
+    } catch (err: unknown) {
+      const msg = sanitizeDiagnosticsText(err instanceof Error ? err.message : String(err));
+      setGraphicsError(msg || "Could not restart Valdorian Desk.");
+    } finally {
+      setRestartingDesk(false);
     }
   }
 
@@ -236,21 +304,44 @@ export function CrashReporterModal({ report, onDismiss }: CrashReporterModalProp
           ) : null}
         </div>
 
-        {compatEnabledNotice ? (
+        {showLinuxGraphics && !graphicsLoading && runningGraphicsMode === "software" && !switchedMode ? (
           <div
             role="status"
-            className="rounded-[var(--desk-radius)] border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300"
+            className="rounded-[var(--desk-radius)] border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground"
           >
-            Linux Compatibility Mode enabled. Restart Valdorian Desk for the change to take effect.
+            Already running in Software Compatibility mode. Check Settings → Diagnostics for
+            details.
           </div>
         ) : null}
 
-        {compatError ? (
+        {switchedMode ? (
+          <div
+            role="status"
+            className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--desk-radius)] border border-emerald-500/40 bg-emerald-500/10 px-3 py-2 text-xs text-emerald-700 dark:text-emerald-300"
+          >
+            <span>
+              {switchedMode === "x11"
+                ? "Linux Graphics Mode set to XWayland GPU. Restart Valdorian Desk to apply."
+                : "Linux Graphics Mode set to Software Compatibility. Restart Valdorian Desk to apply."}
+            </span>
+            <Button
+              type="button"
+              size="sm"
+              variant="default"
+              disabled={restartingDesk}
+              onClick={() => void handleRestartAfterSwitch()}
+            >
+              {restartingDesk ? "Restarting…" : "Restart Desk Now"}
+            </Button>
+          </div>
+        ) : null}
+
+        {graphicsError ? (
           <div
             role="alert"
             className="rounded-[var(--desk-radius)] border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive"
           >
-            {compatError}
+            {graphicsError}
           </div>
         ) : null}
 
@@ -279,20 +370,24 @@ export function CrashReporterModal({ report, onDismiss }: CrashReporterModalProp
               <ExternalLink size={13} className="mr-1.5" aria-hidden="true" />
               Open Diagnostics
             </Button>
-            {showLinuxCompat ? (
+            {showLinuxGraphics && targetGraphicsMode ? (
               <Button
                 type="button"
                 size="sm"
                 variant="secondary"
-                onClick={() => void handleEnableLinuxCompat()}
-                disabled={enablingCompat || compatEnabledNotice}
+                onClick={() => void handleSwitchLinuxGraphicsMode()}
+                disabled={graphicsLoading || switchingGraphics || switchedMode !== null}
               >
                 <ShieldAlert size={13} className="mr-1.5" aria-hidden="true" />
-                {enablingCompat
-                  ? "Enabling…"
-                  : compatEnabledNotice
-                    ? "Compatibility Mode On"
-                    : "Enable Linux Compatibility Mode"}
+                {graphicsLoading
+                  ? "Checking…"
+                  : switchingGraphics
+                    ? "Saving…"
+                    : switchedMode !== null
+                      ? "Mode Saved"
+                      : targetGraphicsMode === "x11"
+                        ? "Switch to XWayland GPU"
+                        : "Switch to Software Compatibility"}
               </Button>
             ) : null}
           </div>

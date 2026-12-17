@@ -87,6 +87,8 @@ export function createPreviewSyncHost(state: PreviewState): SyncHost {
         held_notice: null,
         quarantined_count: 0,
         quarantined_notice: null,
+        deferred_count: 0,
+        deferred_notice: null,
       };
     },
     async syncGenerateRecoveryKey() {

@@ -526,17 +526,17 @@ export const FIELD_MANUAL_ENTRIES: readonly FieldManualEntry[] = [
   {
     id: "sync-linux-gpu-compat-mode",
     section: "sync-security",
-    title: "Linux GPU Speed Default & Compatibility Mode",
+    title: "Linux Graphics Mode (Wayland, Hybrid Laptops & Low-FX Fallback)",
     summary:
-      "Linux desktops now get full GPU-accelerated speed by default (ideal for 4K and ultrawide monitors), with a one-click safety fallback if a driver misbehaves.",
+      "Linux desktops get full GPU speed by default, hybrid AMD/Intel + NVIDIA laptops automatically use fast XWayland GPU mode to prevent silent Wayland freezes, and a 4-mode picker lets you switch anytime.",
     steps: [
-      "Enjoy hardware-accelerated scrolling and crisp docked browsers automatically on Wayland, Hyprland, and NVIDIA setups.",
-      "If a webview ever restarts repeatedly on an older GPU driver, Desk shows a calm recovery banner pointing straight to Settings → Diagnostics.",
-      "Toggle Linux Compatibility Mode in Settings → Diagnostics and restart Desk to switch to software rendering only when needed.",
+      "Leave Linux Graphics Mode on Auto (Recommended): single-GPU desktops use native Wayland GPU DMA-BUF, while hybrid NVIDIA + AMD/Intel laptops automatically use XWayland GPU for full speed without freezing.",
+      "Switch modes anytime in Settings → Diagnostics or from the Linux System Tray submenu (Auto, Wayland GPU, XWayland GPU, or Software Compatibility), then click Restart Desk Now.",
+      "If you ever need Software Compatibility mode as a last resort, Desk automatically enables Low-FX mode (removing blur and heavy shadows) so CPU rendering stays responsive.",
     ],
     sinceVersion: "0.9.0",
     technicalNote:
-      "Writes an opt-in <app_data_dir>/disable_dmabuf flag file read before GTK initialization; explicit WEBKIT_DISABLE_DMABUF_RENDERER env overrides always win.",
+      "Persists <app_data_dir>/linux_graphics_mode (0600, O_NOFOLLOW; migrates legacy disable_dmabuf), probes /sys/class/drm/card*/device/vendor in Auto mode, uses internal restart markers so app.restart() cleanly switches GDK_BACKEND / WEBKIT_DISABLE_DMABUF_RENDERER, and always respects explicit user environment overrides.",
   },
 
   // Dictation

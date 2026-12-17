@@ -215,6 +215,7 @@ Each line is the method name, what it does in plain words, and the day it appear
 - `set_sync_cursor` — Persists the updated sync pull cursor, timestamp, and HLC. Landed 2026-12-09.
 - `clear_sync_state` — Clears sync cursor, outbox, and deferred queue on sign-out or account switch. Landed 2026-12-09.
 - `count_outbox` — Returns the number of pending encrypted deltas queued for push. Landed 2026-12-09.
+- `count_sync_deferred` — Returns the number of remote sync deltas currently waiting in `sync_deferred` for missing parent records. Landed 2026-12-16.
 - `list_outbox_batch` — Lists pending sync outbox deltas in topological push order. Landed 2026-12-09.
 - `list_outbox_batch_excluding` — Lists pending sync outbox deltas in topological push order while excluding up to 64 held entity types. Landed 2026-12-11.
 - `ack_outbox_deltas` — Removes acknowledged delta IDs from the local sync outbox. Landed 2026-12-09.

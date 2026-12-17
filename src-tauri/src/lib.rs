@@ -10,6 +10,7 @@ mod hermes;
 mod host_ops;
 mod library_adler;
 mod library_files;
+pub mod linux_graphics;
 mod mcp;
 mod media;
 mod net_guard;
@@ -684,8 +685,9 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::library::library_undo_detach_audiobook,
             commands::library::library_audiobook_add_bookmark,
             commands::library::library_audiobook_delete_bookmark,
-            commands::system::get_linux_compat_mode,
-            commands::system::set_linux_compat_mode,
+            commands::system::get_linux_graphics_mode,
+            commands::system::set_linux_graphics_mode,
+            commands::system::restart_desk_app,
             commands::system::set_app_zoom,
             commands::system::detect_dictation_companion,
             tray::get_tray_settings,

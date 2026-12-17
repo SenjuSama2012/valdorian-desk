@@ -45,6 +45,8 @@ import type {
   LibraryAdlerSnapshot,
   LibraryExportResult,
   LibrarySearchResult,
+  LinuxGraphicsMode,
+  LinuxGraphicsModeStatusDto,
   LoginOutcomeDto,
   MasteryItem,
   MasteryItemInput,
@@ -644,8 +646,9 @@ export interface SystemHost {
   readDeskLogs(tailLines?: number): Promise<string[]>;
   clearDeskLogs(): Promise<void>;
   deskLogPath(): Promise<string>;
-  getLinuxCompatMode(): Promise<boolean>;
-  setLinuxCompatMode(enabled: boolean): Promise<boolean>;
+  getLinuxGraphicsMode(): Promise<LinuxGraphicsModeStatusDto>;
+  setLinuxGraphicsMode(mode: LinuxGraphicsMode): Promise<LinuxGraphicsModeStatusDto>;
+  restartDeskApp(): Promise<void>;
   getPendingCrashReport(): Promise<CrashReportDto | null>;
   dismissCrashReport(id?: string): Promise<void>;
   setAppZoom(factor: number): Promise<number>;
