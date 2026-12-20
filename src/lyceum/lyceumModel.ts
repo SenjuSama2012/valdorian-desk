@@ -1,3 +1,6 @@
+import type { LyceumTreeSortMode } from "@/desk/roomUiState";
+import { parseWikiLinkRaw } from "./wikilinkModel";
+
 export type DocRef =
   | { kind: "draft"; draftId: number }
   | { kind: "vault"; vaultId: string; relPath: string };
@@ -298,7 +301,7 @@ export function extractWikiLinks(body: string): string[] {
   const found: string[] = [];
   const lines = body.split(/\r?\n/);
   let inFence = false;
-  const wikiPattern = /\[\[([^[\]|]+)(?:\|[^[\]]+)?\]\]/g;
+  const wikiPattern = /\[\[([^[\]]+)\]\]/g;
 
   for (const line of lines) {
     if (/^\s*```/.test(line)) {
@@ -312,7 +315,8 @@ export function extractWikiLinks(body: string): string[] {
     let match: RegExpExecArray | null;
     wikiPattern.lastIndex = 0;
     while ((match = wikiPattern.exec(strippedInlineCode)) !== null) {
-      const target = (match[1] ?? "").trim();
+      const parsed = parseWikiLinkRaw(match[1] ?? "");
+      const target = parsed.target.trim();
       if (target.length > 0 && !found.some((x) => x.toLowerCase() === target.toLowerCase())) {
         found.push(target);
       }
@@ -448,6 +452,7 @@ export type TreeItem = {
   title: string;
   folder: string;
   readOnly: boolean;
+  mtimeMs?: number;
 };
 
 export type FolderNode = {
@@ -457,36 +462,68 @@ export type FolderNode = {
   items: TreeItem[];
 };
 
-export function buildFolderTree(items: readonly TreeItem[]): FolderNode {
+function ensureFolderPath(root: FolderNode, cleanFolder: string): FolderNode {
+  const parts = cleanFolder.split("/").filter((p) => p.length > 0);
+  let node = root;
+  let currentPath = "";
+  for (const part of parts) {
+    currentPath = currentPath ? `${currentPath}/${part}` : part;
+    let next = node.children.find((child) => child.name.toLowerCase() === part.toLowerCase());
+    if (!next) {
+      next = { name: part, path: currentPath, children: [], items: [] };
+      node.children.push(next);
+    }
+    node = next;
+  }
+  return node;
+}
+
+export function buildFolderTree(
+  items: readonly TreeItem[],
+  emptyFolders: readonly string[] = [],
+  sortMode: LyceumTreeSortMode = "alpha_asc",
+  filterQuery = "",
+): FolderNode {
   const root: FolderNode = { name: "", path: "", children: [], items: [] };
+  const q = filterQuery.trim().toLowerCase();
+
+  for (const rawFolder of emptyFolders) {
+    const cleanFolder = rawFolder
+      .replace(/\\/g, "/")
+      .replace(/^\/+|\/+$/g, "")
+      .trim();
+    if (!cleanFolder) continue;
+    if (q.length > 0 && !cleanFolder.toLowerCase().includes(q)) continue;
+    ensureFolderPath(root, cleanFolder);
+  }
 
   for (const item of items) {
     const cleanFolder = item.folder
       .replace(/\\/g, "/")
       .replace(/^\/+|\/+$/g, "")
       .trim();
+    if (q.length > 0) {
+      const titleHit = item.title.toLowerCase().includes(q);
+      const folderHit = cleanFolder.toLowerCase().includes(q);
+      if (!titleHit && !folderHit) continue;
+    }
     if (!cleanFolder) {
       root.items.push(item);
       continue;
     }
-    const parts = cleanFolder.split("/").filter((p) => p.length > 0);
-    let node = root;
-    let currentPath = "";
-    for (const part of parts) {
-      currentPath = currentPath ? `${currentPath}/${part}` : part;
-      let next = node.children.find((child) => child.name.toLowerCase() === part.toLowerCase());
-      if (!next) {
-        next = { name: part, path: currentPath, children: [], items: [] };
-        node.children.push(next);
-      }
-      node = next;
-    }
+    const node = ensureFolderPath(root, cleanFolder);
     node.items.push(item);
   }
 
   const sortNode = (node: FolderNode) => {
     node.children.sort((a, b) => a.name.toLowerCase().localeCompare(b.name.toLowerCase()));
-    node.items.sort((a, b) => a.title.toLowerCase().localeCompare(b.title.toLowerCase()));
+    node.items.sort((a, b) => {
+      if (sortMode === "mtime_desc") {
+        const diff = (b.mtimeMs ?? 0) - (a.mtimeMs ?? 0);
+        if (diff !== 0) return diff;
+      }
+      return a.title.toLowerCase().localeCompare(b.title.toLowerCase());
+    });
     for (const child of node.children) {
       sortNode(child);
     }
@@ -589,9 +626,7 @@ export function renderTemplate(
 
 export function stripForCleanMarkdown(raw: string): string {
   const { body } = parseFrontmatter(raw);
-  return body.replace(/\[\[([^[\]|]+)(?:\|([^[\]]+))?\]\]/g, (_m, target: string, alias?: string) =>
-    (alias ?? target).trim(),
-  );
+  return body.replace(/\[\[([^[\]]+)\]\]/g, (_m, inner: string) => parseWikiLinkRaw(inner).displayText);
 }
 
 // Version Snapshots (bounded localStorage store: max 10/doc, 200KB/entry, 1.5 MiB global LRU)
@@ -737,6 +772,32 @@ export function saveDocSnapshot(
     // Graceful no-op on QuotaExceededError
   }
   return store[key] ?? [];
+}
+
+export function renameDocSnapshots(
+  pairs: readonly (readonly [string, string])[],
+  storage: Pick<Storage, "getItem" | "setItem"> | null | undefined = defaultStorage(),
+): void {
+  if (!storage || pairs.length === 0) {
+    return;
+  }
+  const store = readSnapshotStore(storage);
+  let changed = false;
+  for (const [oldKey, newKey] of pairs) {
+    if (oldKey === newKey) continue;
+    const existing = store[oldKey];
+    if (existing && existing.length > 0) {
+      store[newKey] = existing;
+      delete store[oldKey];
+      changed = true;
+    }
+  }
+  if (!changed) return;
+  try {
+    storage.setItem(LYCEUM_SNAPSHOTS_KEY, JSON.stringify(store));
+  } catch {
+    // Graceful no-op on storage errors
+  }
 }
 
 export function readPinnedDocKeys(

@@ -210,6 +210,116 @@ pub(crate) async fn vault_search_files(
 }
 
 #[tauri::command]
+pub(crate) async fn vault_list_folders(
+    registry: tauri::State<'_, vaults::VaultRegistry>,
+    vault_id: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<Vec<String>, String> {
+    app_lock.require_unlocked()?;
+    let vault = registry.get(&vault_id)?;
+    tauri::async_runtime::spawn_blocking(move || vaults::list_folders_for_vault(&vault))
+        .await
+        .map_err(|_| "Could not list vault folders.".to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn vault_create_folder(
+    registry: tauri::State<'_, vaults::VaultRegistry>,
+    vault_id: String,
+    rel_folder: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<String, String> {
+    app_lock.require_unlocked()?;
+    let vault = registry.get(&vault_id)?;
+    tauri::async_runtime::spawn_blocking(move || vaults::create_folder_for_vault(&vault, &rel_folder))
+        .await
+        .map_err(|_| "Could not create vault folder.".to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn vault_rename_note(
+    registry: tauri::State<'_, vaults::VaultRegistry>,
+    vault_id: String,
+    old_rel_path: String,
+    new_rel_path: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<vaults::VaultFileEntry, String> {
+    app_lock.require_unlocked()?;
+    let vault = registry.get(&vault_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        vaults::rename_note_for_vault(&vault, &old_rel_path, &new_rel_path)
+    })
+    .await
+    .map_err(|_| "Could not rename vault note.".to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn vault_rename_folder(
+    registry: tauri::State<'_, vaults::VaultRegistry>,
+    vault_id: String,
+    old_rel_folder: String,
+    new_rel_folder: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<String, String> {
+    app_lock.require_unlocked()?;
+    let vault = registry.get(&vault_id)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        vaults::rename_folder_for_vault(&vault, &old_rel_folder, &new_rel_folder)
+    })
+    .await
+    .map_err(|_| "Could not rename vault folder.".to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn vault_delete_note(
+    registry: tauri::State<'_, vaults::VaultRegistry>,
+    vault_id: String,
+    rel_path: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<(), String> {
+    app_lock.require_unlocked()?;
+    let vault = registry.get(&vault_id)?;
+    tauri::async_runtime::spawn_blocking(move || vaults::delete_note_for_vault(&vault, &rel_path))
+        .await
+        .map_err(|_| "Could not delete vault note.".to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn vault_delete_folder(
+    registry: tauri::State<'_, vaults::VaultRegistry>,
+    vault_id: String,
+    rel_folder: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<(), String> {
+    app_lock.require_unlocked()?;
+    let vault = registry.get(&vault_id)?;
+    tauri::async_runtime::spawn_blocking(move || vaults::delete_folder_for_vault(&vault, &rel_folder))
+        .await
+        .map_err(|_| "Could not delete vault folder.".to_string())?
+}
+
+#[tauri::command]
+pub(crate) async fn vault_reveal_in_os(
+    app: tauri::AppHandle,
+    registry: tauri::State<'_, vaults::VaultRegistry>,
+    vault_id: String,
+    rel_path: Option<String>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<(), String> {
+    app_lock.require_unlocked()?;
+    let vault = registry.get(&vault_id)?;
+    let target = tauri::async_runtime::spawn_blocking(move || {
+        vaults::resolve_reveal_target(&vault, rel_path.as_deref())
+    })
+    .await
+    .map_err(|_| "Could not locate vault item.".to_string())??;
+    use tauri_plugin_opener::OpenerExt;
+    app.opener()
+        .reveal_item_in_dir(&target)
+        .map_err(|_| "Could not reveal item in your file manager.".to_string())
+}
+
+#[tauri::command]
 pub(crate) fn research_browser_open(
     app: tauri::AppHandle,
     url: String,

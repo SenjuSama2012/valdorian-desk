@@ -57,6 +57,10 @@ export type LyceumEditorPanesProps = {
   splitRatios: readonly number[];
   boards: readonly BoardRecord[];
   wikiCandidates: readonly string[];
+  isWikiLinkResolved?: (rawTarget: string) => boolean;
+  wikiVersion?: number | string;
+  wordGoals?: Readonly<Record<string, number>>;
+  onSaveWordGoal?: (goalKey: string, targetWords: number | null) => void;
   pendingEditorActions: Readonly<Record<string, PendingEditorAction>>;
   pendingScrolls: Readonly<Record<string, PendingScroll>>;
   onResizeSplitRatios: (nextRatios: number[]) => void;
@@ -82,7 +86,10 @@ export type LyceumEditorPanesProps = {
   ) => Promise<void>;
   onPushBoardError: (message: string) => void;
   onAskHermes: (buf: DocBuffer) => void;
-  onWikiLinkClick: (target: string, event?: ReactMouseEvent) => void;
+  onWikiLinkClick: (
+    target: string,
+    event?: Pick<ReactMouseEvent, "ctrlKey" | "metaKey">,
+  ) => void;
   onExternalLinkClick: (href: string, shiftKey: boolean) => void;
   onSelectionAction: (
     paneId: string,
@@ -112,6 +119,10 @@ export function LyceumEditorPanes({
   splitRatios,
   boards,
   wikiCandidates,
+  isWikiLinkResolved,
+  wikiVersion = 0,
+  wordGoals: controlledWordGoals,
+  onSaveWordGoal,
   pendingEditorActions,
   pendingScrolls,
   onResizeSplitRatios,
@@ -140,7 +151,10 @@ export function LyceumEditorPanes({
   const { paint } = useLook();
   const [propsOpenByPane, setPropsOpenByPane] = useState<Readonly<Record<string, boolean>>>({});
   const [pushPickerOpen, setPushPickerOpen] = useState(false);
-  const [wordGoals, setWordGoals] = useState<Record<string, number>>(() => readLyceumWordGoals());
+  const [localWordGoals, setLocalWordGoals] = useState<Record<string, number>>(() =>
+    controlledWordGoals ? {} : readLyceumWordGoals(),
+  );
+  const wordGoals = controlledWordGoals ?? localWordGoals;
   const [editingGoalPaneId, setEditingGoalPaneId] = useState<string | null>(null);
   const [goalInputText, setGoalInputText] = useState("");
   const [paceTickMs, setPaceTickMs] = useState<number>(() => Date.now());
@@ -149,6 +163,23 @@ export function LyceumEditorPanes({
   );
   const containerRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<DragState | null>(null);
+  const readScrollRefs = useRef<Map<string, HTMLDivElement | null>>(new Map());
+
+  // Consume pending #Heading scroll requests in Read mode (scoped to pane container)
+  useEffect(() => {
+    for (const pane of panes) {
+      if (pane.mode !== "read" || !pane.activeKey) continue;
+      const pending = pendingScrolls[pane.id];
+      if (!pending || pending.targetDocKey !== pane.activeKey) continue;
+      const consumed = consumePendingScroll(pane.id, pane.activeKey);
+      if (!consumed) continue;
+      const scrollHost = readScrollRefs.current.get(pane.id);
+      const targetEl = scrollHost?.querySelector(`#md-heading-${Math.max(0, consumed.line - 1)}`);
+      if (targetEl instanceof HTMLElement) {
+        targetEl.scrollIntoView({ block: "start" });
+      }
+    }
+  }, [panes, pendingScrolls, consumePendingScroll]);
 
   const visiblePanes = isCompact
     ? panes.filter((p) => p.id === activePaneId).length > 0
@@ -190,7 +221,12 @@ export function LyceumEditorPanes({
       const parsed = Number.parseInt(goalInputText.trim(), 10);
       const nextTarget =
         Number.isSafeInteger(parsed) && parsed >= 1 && parsed <= 1_000_000 ? parsed : null;
-      setWordGoals((prev) => writeLyceumWordGoals(setLyceumWordGoalEntry(prev, goalKey, nextTarget)));
+      if (onSaveWordGoal) {
+        onSaveWordGoal(goalKey, nextTarget);
+      } else {
+        const updated = writeLyceumWordGoals(setLyceumWordGoalEntry(localWordGoals, goalKey, nextTarget));
+        setLocalWordGoals(updated);
+      }
     }
     setEditingGoalPaneId(null);
     setGoalInputText("");
@@ -198,7 +234,12 @@ export function LyceumEditorPanes({
 
   function clearGoalEditor(goalKey: string | null) {
     if (goalKey) {
-      setWordGoals((prev) => writeLyceumWordGoals(setLyceumWordGoalEntry(prev, goalKey, null)));
+      if (onSaveWordGoal) {
+        onSaveWordGoal(goalKey, null);
+      } else {
+        const updated = writeLyceumWordGoals(setLyceumWordGoalEntry(localWordGoals, goalKey, null));
+        setLocalWordGoals(updated);
+      }
     }
     setEditingGoalPaneId(null);
     setGoalInputText("");
@@ -593,10 +634,17 @@ export function LyceumEditorPanes({
 
                   {/* Main Editor or Reading Surface */}
                   {pane.mode === "read" ? (
-                    <div className="min-h-0 flex-1 overflow-y-auto px-6 py-4">
+                    <div
+                      ref={(el) => {
+                        readScrollRefs.current.set(pane.id, el);
+                      }}
+                      className="min-h-0 flex-1 overflow-y-auto px-6 py-4"
+                    >
                       <div className="mx-auto max-w-[74ch]">
                         <Markdown
                           source={buf.body}
+                          headingIds
+                          isWikiLinkResolved={isWikiLinkResolved}
                           onLanguage={
                             buf.readOnly
                               ? undefined
@@ -636,6 +684,11 @@ export function LyceumEditorPanes({
                       focusDim={pane.focusDim}
                       readOnly={buf.readOnly}
                       wikiCandidates={wikiCandidates}
+                      isWikiLinkResolved={isWikiLinkResolved}
+                      wikiVersion={wikiVersion}
+                      onWikiLinkClick={(target, opts) => {
+                        onWikiLinkClick(target, { ctrlKey: opts.split, metaKey: opts.split });
+                      }}
                       onChange={(nextBody) => onUpdateBufferField(buf.key, { body: nextBody })}
                       onSelectionAction={(action, selText, surrounding) =>
                         onSelectionAction(pane.id, buf, action, selText, surrounding)

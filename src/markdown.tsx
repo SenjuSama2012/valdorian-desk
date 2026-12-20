@@ -55,6 +55,7 @@ function canonical(language: string): string {
 type InlineHandlers = {
   onWikiLinkClick?: (target: string, event: MouseEvent<HTMLButtonElement>) => void;
   onLinkClick?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void;
+  isWikiLinkResolved?: (rawTarget: string) => boolean;
 };
 
 function inline(
@@ -74,17 +75,30 @@ function inline(
         return <strong key={`${key}-b${index}`}>{token.text}</strong>;
       case "italic":
         return <em key={`${key}-i${index}`}>{token.text}</em>;
-      case "wikilink":
+      case "wikilink": {
+        const resolved = handlers?.isWikiLinkResolved
+          ? handlers.isWikiLinkResolved(token.target)
+          : true;
         return (
           <button
             key={`${key}-w${index}`}
             type="button"
+            title={
+              resolved
+                ? `Open ${token.target} (Ctrl/Cmd+Click for split)`
+                : `Click to create ${token.target}`
+            }
             onClick={(event) => handlers?.onWikiLinkClick?.(token.target, event)}
-            className="inline rounded bg-primary/10 px-1 py-0.5 font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            className={
+              resolved
+                ? "inline rounded bg-primary/10 px-1 py-0.5 font-medium text-primary underline-offset-2 hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                : "inline rounded border border-dashed border-muted-foreground/50 px-1 py-0.5 font-medium text-muted-foreground hover:border-primary/60 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            }
           >
             {token.label}
           </button>
         );
+      }
       case "link":
         return (
           <a
@@ -394,6 +408,7 @@ export function Markdown({
   onToggleCheckbox,
   onWikiLinkClick,
   onLinkClick,
+  isWikiLinkResolved,
   headingIds = false,
   focusDim = false,
 }: {
@@ -402,6 +417,7 @@ export function Markdown({
   onToggleCheckbox?: (lineIndex: number, checked: boolean) => void;
   onWikiLinkClick?: (target: string, event: MouseEvent<HTMLButtonElement>) => void;
   onLinkClick?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void;
+  isWikiLinkResolved?: (rawTarget: string) => boolean;
   headingIds?: boolean;
   focusDim?: boolean;
 }) {
@@ -420,7 +436,11 @@ export function Markdown({
       window.dispatchEvent(new CustomEvent("valdorian:navigate", { detail: { route } }));
     }
   };
-  const handlers: InlineHandlers = { onWikiLinkClick: effectiveWikiLinkClick, onLinkClick };
+  const handlers: InlineHandlers = {
+    onWikiLinkClick: effectiveWikiLinkClick,
+    onLinkClick,
+    isWikiLinkResolved,
+  };
   const parsed = parseMarkdownBlocks(source);
   const blocks: ReactNode[] = parsed.map((block) => {
     switch (block.kind) {

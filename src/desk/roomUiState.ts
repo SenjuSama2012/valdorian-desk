@@ -13,6 +13,12 @@ export const MAX_MODEL_ID_CHARS = 128;
 export const AGENT_DRAWER_WIDTH_MIN = 360;
 export const AGENT_DRAWER_WIDTH_MAX = 760;
 export const AGENT_DRAWER_WIDTH_DEFAULT = 440;
+export const LYCEUM_SIDEBAR_WIDTH_MIN = 220;
+export const LYCEUM_SIDEBAR_WIDTH_MAX = 480;
+export const LYCEUM_SIDEBAR_WIDTH_DEFAULT = 264;
+export const MAX_VAULT_ID_CHARS = 128;
+
+export type LyceumTreeSortMode = "alpha_asc" | "mtime_desc";
 
 export type BrowserSlotKey = "research" | "calibre";
 export type BrowserPreferredMode = "embedded" | "window";
@@ -78,6 +84,10 @@ export interface RoomUiState {
   browserPreferredMode: Partial<Record<BrowserSlotKey, BrowserPreferredMode>>;
   researchSearchEngine: ResearchSearchEngineId;
   agentDrawerWidthPx: number;
+  lyceumSidebarWidthPx: number;
+  lyceumActiveVaultId: string;
+  lyceumCollapsedFolders: Record<string, boolean>;
+  lyceumTreeSort: LyceumTreeSortMode;
 }
 
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
@@ -96,6 +106,45 @@ const AGENT_SORT_MODES: ReadonlySet<string> = new Set<AgentSortMode>([
   "alpha_asc",
   "alpha_desc",
 ]);
+
+const LYCEUM_TREE_SORT_MODES: ReadonlySet<string> = new Set<LyceumTreeSortMode>([
+  "alpha_asc",
+  "mtime_desc",
+]);
+
+function isLyceumTreeSortMode(value: unknown): value is LyceumTreeSortMode {
+  return typeof value === "string" && LYCEUM_TREE_SORT_MODES.has(value);
+}
+
+export function clampLyceumSidebarWidth(raw: unknown, viewportWidth?: number): number {
+  const safeViewport =
+    viewportWidth !== undefined && Number.isFinite(viewportWidth) && viewportWidth > 0
+      ? viewportWidth
+      : 1440;
+  const maxWidth = Math.min(
+    LYCEUM_SIDEBAR_WIDTH_MAX,
+    Math.max(LYCEUM_SIDEBAR_WIDTH_MIN, Math.floor(safeViewport * 0.45)),
+  );
+  if (typeof raw !== "number" || !Number.isFinite(raw)) {
+    return Math.min(Math.max(LYCEUM_SIDEBAR_WIDTH_DEFAULT, LYCEUM_SIDEBAR_WIDTH_MIN), maxWidth);
+  }
+  return Math.min(Math.max(Math.round(raw), LYCEUM_SIDEBAR_WIDTH_MIN), maxWidth);
+}
+
+export function sanitizeLyceumActiveVaultId(value: unknown): string {
+  if (typeof value !== "string") {
+    return "desk";
+  }
+  const trimmed = value.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed.length > MAX_VAULT_ID_CHARS ||
+    /[\u0000-\u001f\u007f]/.test(trimmed)
+  ) {
+    return "desk";
+  }
+  return trimmed;
+}
 
 export function isForbiddenRecordKey(key: string): boolean {
   return key.length === 0 || FORBIDDEN_KEYS.has(key);
@@ -255,6 +304,10 @@ export function createDefaultRoomUiState(): RoomUiState {
     browserPreferredMode: {},
     researchSearchEngine: DEFAULT_RESEARCH_SEARCH_ENGINE,
     agentDrawerWidthPx: AGENT_DRAWER_WIDTH_DEFAULT,
+    lyceumSidebarWidthPx: LYCEUM_SIDEBAR_WIDTH_DEFAULT,
+    lyceumActiveVaultId: "desk",
+    lyceumCollapsedFolders: {},
+    lyceumTreeSort: "alpha_asc",
   };
 }
 
@@ -374,6 +427,13 @@ export function sanitizeRoomUiState(raw: unknown): RoomUiState {
         return AGENT_DRAWER_WIDTH_DEFAULT;
       }
       return Math.min(Math.max(Math.round(rawWidth), AGENT_DRAWER_WIDTH_MIN), AGENT_DRAWER_WIDTH_MAX);
+    })(),
+    lyceumSidebarWidthPx: clampLyceumSidebarWidth(getOwn("lyceumSidebarWidthPx")),
+    lyceumActiveVaultId: sanitizeLyceumActiveVaultId(getOwn("lyceumActiveVaultId")),
+    lyceumCollapsedFolders: safeParseRecord(getOwn("lyceumCollapsedFolders"), isBoolean),
+    lyceumTreeSort: (() => {
+      const rawSort = getOwn("lyceumTreeSort");
+      return isLyceumTreeSortMode(rawSort) ? rawSort : "alpha_asc";
     })(),
   };
 }
@@ -801,6 +861,71 @@ export function useRoomUiState() {
     }));
   }, []);
 
+  const setLyceumSidebarWidthPx = useCallback((widthPx: number) => {
+    const clamped = clampLyceumSidebarWidth(widthPx);
+    updateRoomUiState((prev) => ({
+      ...prev,
+      lyceumSidebarWidthPx: clamped,
+    }));
+  }, []);
+
+  const setLyceumActiveVaultId = useCallback((vaultId: string) => {
+    const clean = sanitizeLyceumActiveVaultId(vaultId);
+    updateRoomUiState((prev) => ({
+      ...prev,
+      lyceumActiveVaultId: clean,
+    }));
+  }, []);
+
+  const toggleLyceumFolderCollapsed = useCallback((folderKey: string) => {
+    updateRoomUiState((prev) => ({
+      ...prev,
+      lyceumCollapsedFolders: toggleCollapsedKey(prev.lyceumCollapsedFolders, folderKey),
+    }));
+  }, []);
+
+  const setLyceumFoldersCollapsedBulk = useCallback(
+    (vaultId: string, folderPaths: readonly string[], collapsed: boolean) => {
+      updateRoomUiState((prev) => {
+        const next = safeParseRecord(prev.lyceumCollapsedFolders, isBoolean);
+        const prefix = `${vaultId}:`;
+        if (!collapsed) {
+          for (const key of Object.keys(next)) {
+            if (key.startsWith(prefix)) {
+              delete next[key];
+            }
+          }
+          return { ...prev, lyceumCollapsedFolders: next };
+        }
+        for (const folderPath of folderPaths) {
+          const fullKey = `${prefix}${folderPath}`;
+          if (isForbiddenRecordKey(fullKey)) continue;
+          const keys = Object.keys(next);
+          if (!hasOwn(next, fullKey) && keys.length >= MAX_RECORD_ENTRIES) {
+            const oldest = keys[0];
+            if (oldest !== undefined) delete next[oldest];
+          }
+          Object.defineProperty(next, fullKey, {
+            value: true,
+            enumerable: true,
+            writable: true,
+            configurable: true,
+          });
+        }
+        return { ...prev, lyceumCollapsedFolders: next };
+      });
+    },
+    [],
+  );
+
+  const setLyceumTreeSort = useCallback((mode: LyceumTreeSortMode) => {
+    if (!isLyceumTreeSortMode(mode)) return;
+    updateRoomUiState((prev) => ({
+      ...prev,
+      lyceumTreeSort: mode,
+    }));
+  }, []);
+
   return {
     state,
     update: updateRoomUiState,
@@ -813,5 +938,10 @@ export function useRoomUiState() {
     setChatAgentSort,
     touchRecentCard,
     setAgentDrawerWidthPx,
+    setLyceumSidebarWidthPx,
+    setLyceumActiveVaultId,
+    toggleLyceumFolderCollapsed,
+    setLyceumFoldersCollapsedBulk,
+    setLyceumTreeSort,
   };
 }

@@ -40,8 +40,21 @@ export function createPreviewLyceumHost(state: PreviewState): LyceumHost {
     {
       meta: MountedVault;
       files: Map<string, { body: string; mtimeMs: number }>;
+      folders: Set<string>;
     }
   >();
+
+  function recordAncestorFolders(folderSet: Set<string>, relPath: string, includeSelf: boolean) {
+    const parts = relPath.split("/").filter((p) => p.length > 0);
+    const limit = includeSelf ? parts.length : parts.length - 1;
+    let cur = "";
+    for (let i = 0; i < limit; i += 1) {
+      const part = parts[i];
+      if (!part) continue;
+      cur = cur ? `${cur}/${part}` : part;
+      folderSet.add(cur);
+    }
+  }
 
   const nextVaultMtimeMs = (): number => {
     vaultClockMs += 1;
@@ -228,7 +241,7 @@ export function createPreviewLyceumHost(state: PreviewState): LyceumHost {
         root_path: cleanRoot,
         read_only: readOnly,
       };
-      vaults.set(id, { meta, files: new Map() });
+      vaults.set(id, { meta, files: new Map(), folders: new Set() });
       return { ...meta };
     },
 
@@ -262,6 +275,152 @@ export function createPreviewLyceumHost(state: PreviewState): LyceumHost {
           size_bytes: encoder.encode(file.body).byteLength,
         }));
     },
+
+    async vaultListFolders(vaultId) {
+      const entry = vaults.get(vaultId);
+      if (!entry) {
+        throw new Error("Vault not found.");
+      }
+      const combined = new Set(entry.folders);
+      for (const relPath of entry.files.keys()) {
+        recordAncestorFolders(combined, relPath, false);
+      }
+      return Array.from(combined).sort((a, b) => a.toLowerCase().localeCompare(b.toLowerCase()));
+    },
+
+    async vaultCreateFolder(vaultId, relFolder) {
+      const entry = vaults.get(vaultId);
+      if (!entry) {
+        throw new Error("Vault not found.");
+      }
+      if (entry.meta.read_only) {
+        throw new Error("Vault is mounted read-only.");
+      }
+      const safeFolder = normalizeVaultRelPath(relFolder);
+      if (entry.folders.has(safeFolder)) {
+        throw new Error("A folder with that path already exists.");
+      }
+      recordAncestorFolders(entry.folders, safeFolder, true);
+      return safeFolder;
+    },
+
+    async vaultRenameNote(vaultId, oldRelPath, newRelPath) {
+      const entry = vaults.get(vaultId);
+      if (!entry) {
+        throw new Error("Vault not found.");
+      }
+      if (entry.meta.read_only) {
+        throw new Error("Vault is mounted read-only.");
+      }
+      const safeOld = normalizeVaultRelPath(oldRelPath);
+      const safeNew = normalizeVaultRelPath(newRelPath);
+      const file = entry.files.get(safeOld);
+      if (!file) {
+        throw new Error(`Vault note not found: ${safeOld}`);
+      }
+      const encoder = new TextEncoder();
+      if (safeOld === safeNew) {
+        return {
+          rel_path: safeOld,
+          title: vaultFileTitle(safeOld),
+          folder: vaultFileFolder(safeOld),
+          mtime_ms: file.mtimeMs,
+          size_bytes: encoder.encode(file.body).byteLength,
+        };
+      }
+      if (entry.files.has(safeNew)) {
+        throw new Error("A note with that path already exists.");
+      }
+      entry.files.delete(safeOld);
+      const nextMtime = nextVaultMtimeMs();
+      entry.files.set(safeNew, { body: file.body, mtimeMs: nextMtime });
+      recordAncestorFolders(entry.folders, safeNew, false);
+      return {
+        rel_path: safeNew,
+        title: vaultFileTitle(safeNew),
+        folder: vaultFileFolder(safeNew),
+        mtime_ms: nextMtime,
+        size_bytes: encoder.encode(file.body).byteLength,
+      };
+    },
+
+    async vaultRenameFolder(vaultId, oldRelFolder, newRelFolder) {
+      const entry = vaults.get(vaultId);
+      if (!entry) {
+        throw new Error("Vault not found.");
+      }
+      if (entry.meta.read_only) {
+        throw new Error("Vault is mounted read-only.");
+      }
+      const safeOld = normalizeVaultRelPath(oldRelFolder);
+      const safeNew = normalizeVaultRelPath(newRelFolder);
+      if (safeOld === safeNew) {
+        return safeOld;
+      }
+      const oldPrefix = `${safeOld}/`;
+      const isSameParentCaseOnly =
+        vaultFileFolder(safeOld) === vaultFileFolder(safeNew) &&
+        safeOld.toLowerCase() === safeNew.toLowerCase();
+      if (!isSameParentCaseOnly && (safeNew === safeOld || safeNew.startsWith(oldPrefix))) {
+        throw new Error("Cannot move a folder into itself or a subfolder.");
+      }
+      if (!isSameParentCaseOnly && entry.folders.has(safeNew)) {
+        throw new Error("A folder with that path already exists.");
+      }
+      const nextFolders = new Set<string>();
+      for (const f of entry.folders) {
+        if (f === safeOld) nextFolders.add(safeNew);
+        else if (f.startsWith(oldPrefix)) nextFolders.add(`${safeNew}/${f.slice(oldPrefix.length)}`);
+        else nextFolders.add(f);
+      }
+      recordAncestorFolders(nextFolders, safeNew, true);
+      entry.folders = nextFolders;
+      const nextFiles = new Map<string, { body: string; mtimeMs: number }>();
+      for (const [p, v] of entry.files.entries()) {
+        if (p.startsWith(oldPrefix)) nextFiles.set(`${safeNew}/${p.slice(oldPrefix.length)}`, v);
+        else nextFiles.set(p, v);
+      }
+      entry.files = nextFiles;
+      return safeNew;
+    },
+
+    async vaultDeleteNote(vaultId, relPath) {
+      const entry = vaults.get(vaultId);
+      if (!entry) {
+        throw new Error("Vault not found.");
+      }
+      if (entry.meta.read_only) {
+        throw new Error("Vault is mounted read-only.");
+      }
+      const safePath = normalizeVaultRelPath(relPath);
+      if (!entry.files.delete(safePath)) {
+        throw new Error(`Vault note not found: ${safePath}`);
+      }
+    },
+
+    async vaultDeleteFolder(vaultId, relFolder) {
+      const entry = vaults.get(vaultId);
+      if (!entry) {
+        throw new Error("Vault not found.");
+      }
+      if (entry.meta.read_only) {
+        throw new Error("Vault is mounted read-only.");
+      }
+      const safeFolder = normalizeVaultRelPath(relFolder);
+      const prefix = `${safeFolder}/`;
+      const hasFile = Array.from(entry.files.keys()).some((p) => p.startsWith(prefix));
+      const hasSub = Array.from(entry.folders).some((f) => f.startsWith(prefix));
+      if (hasFile || hasSub) {
+        throw new Error(
+          "Only empty folders can be deleted from Lyceum. Move or delete the files inside first.",
+        );
+      }
+      if (!entry.folders.delete(safeFolder)) {
+        throw new Error("Vault folder not found.");
+      }
+    },
+
+    async vaultRevealInOs() {},
 
     async vaultReadNote(vaultId, relPath) {
       const entry = vaults.get(vaultId);
@@ -303,6 +462,7 @@ export function createPreviewLyceumHost(state: PreviewState): LyceumHost {
       }
       const nextMtime = nextVaultMtimeMs();
       entry.files.set(safePath, { body, mtimeMs: nextMtime });
+      recordAncestorFolders(entry.folders, safePath, false);
       return {
         rel_path: safePath,
         title: vaultFileTitle(safePath),
@@ -325,6 +485,7 @@ export function createPreviewLyceumHost(state: PreviewState): LyceumHost {
       }
       const nextMtime = nextVaultMtimeMs();
       entry.files.set(safePath, { body, mtimeMs: nextMtime });
+      recordAncestorFolders(entry.folders, safePath, false);
       return {
         rel_path: safePath,
         title: vaultFileTitle(safePath),

@@ -9,7 +9,7 @@ import {
 } from "react";
 import { defaultKeymap, history, historyKeymap, indentWithTab } from "@codemirror/commands";
 import { markdown } from "@codemirror/lang-markdown";
-import { Compartment, EditorState, RangeSetBuilder, type Extension } from "@codemirror/state";
+import { Compartment, EditorState, Prec, RangeSetBuilder, type Extension } from "@codemirror/state";
 import {
   Decoration,
   EditorView,
@@ -22,6 +22,17 @@ import {
 } from "@codemirror/view";
 import { Bot, CheckSquare, Quote, Sparkles } from "lucide-react";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
+import {
+  planListIndentChanges,
+  planMarkdownAutoPair,
+  planSmartEnter,
+  shouldBackspaceDeletePair,
+} from "./markdownErgonomics";
+import {
+  findEnclosingWikiLink,
+  isInsideInlineCodeSpan,
+  parseWikiLinkRaw,
+} from "./wikilinkModel";
 
 export type CodeMirrorEditorHandle = {
   insertAtCursor: (text: string) => void;
@@ -76,50 +87,29 @@ const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})/;
  * on `lineText` (supporting single or multi-backtick spans).
  */
 export function isInsideInlineBackticks(lineText: string, offsetInLine: number): boolean {
-  const limit = Math.max(0, Math.min(offsetInLine, lineText.length));
-  let openTickCount = 0;
-  let i = 0;
-  while (i < limit) {
-    if (lineText[i] === "\\") {
-      i += 2;
-      continue;
-    }
-    if (lineText[i] === "`") {
-      let run = 0;
-      while (i < limit && lineText[i] === "`") {
-        run += 1;
-        i += 1;
-      }
-      if (openTickCount === 0) {
-        openTickCount = run;
-      } else if (run === openTickCount) {
-        openTickCount = 0;
-      }
-      continue;
-    }
-    i += 1;
-  }
-  return openTickCount > 0;
+  return isInsideInlineCodeSpan(lineText, offsetInLine);
 }
 
 /**
  * Computes auto-paired insertion for typing `[` at `offsetInLine`.
- * - Skips inside fenced code blocks and inline backticks.
- * - First `[` inserts `[]` (`[|]`); second `[` inside `[|]` inserts `[]` (`[[|]]`).
- * - Skips triple-pairing when already immediately preceded by `[[`.
+ * Thin wrapper around `planMarkdownAutoPair` preserved for existing imports/tests.
  */
 export function planBracketAutoPair(
   lineText: string,
   offsetInLine: number,
   inFence: boolean,
 ): { insert: string; cursorOffset: number } | null {
-  if (inFence || isInsideInlineBackticks(lineText, offsetInLine)) {
+  const plan = planMarkdownAutoPair(
+    lineText,
+    offsetInLine,
+    "[",
+    inFence,
+    isInsideInlineBackticks(lineText, offsetInLine),
+  );
+  if (!plan || plan.skipOnly) {
     return null;
   }
-  if (offsetInLine >= 2 && lineText.slice(offsetInLine - 2, offsetInLine) === "[[") {
-    return null;
-  }
-  return { insert: "[]", cursorOffset: 1 };
+  return { insert: plan.insert, cursorOffset: plan.cursorOffset };
 }
 
 /**
@@ -206,7 +196,12 @@ function computeFencedLines(view: EditorView, maxLine: number): Set<number> {
   return fenced;
 }
 
-function buildLivePreviewDecorations(view: EditorView, livePreview: boolean, focusDim: boolean): DecorationSet {
+function buildLivePreviewDecorations(
+  view: EditorView,
+  livePreview: boolean,
+  focusDim: boolean,
+  isWikiLinkResolved?: (rawTarget: string) => boolean,
+): DecorationSet {
   const ranges: RangeDeco[] = [];
   const sel = view.state.selection.main;
   const activeStartLine = view.state.doc.lineAt(sel.from).number;
@@ -297,7 +292,6 @@ function buildLivePreviewDecorations(view: EditorView, livePreview: boolean, foc
             { re: /\*\*([^*\n]+)\*\*/g, cls: "cm-lp-bold", markLen: 2 },
             { re: /(?<!\*)\*([^*\n]+)\*(?!\*)/g, cls: "cm-lp-italic", markLen: 1 },
             { re: /`([^`\n]+)`/g, cls: "cm-lp-code", markLen: 1 },
-            { re: /\[\[([^[\]\n]+)\]\]/g, cls: "cm-lp-wikilink", markLen: 2 },
           ];
           for (const { re, cls, markLen } of patterns) {
             let match: RegExpExecArray | null;
@@ -325,6 +319,65 @@ function buildLivePreviewDecorations(view: EditorView, livePreview: boolean, foc
               });
             }
           }
+
+          // Wikilinks (skip inside inline backtick code spans; support [[Target|Alias]] & [[Target#Heading]])
+          const wikiRe = /\[\[([^[\]\n]+)\]\]/g;
+          let wm: RegExpExecArray | null;
+          while ((wm = wikiRe.exec(text)) !== null) {
+            if (isInsideInlineCodeSpan(text, wm.index)) {
+              continue;
+            }
+            const rawInner = wm[1] ?? "";
+            if (!rawInner.trim()) continue;
+            const parsed = parseWikiLinkRaw(rawInner);
+            const start = line.from + wm.index;
+            const end = start + wm[0].length;
+            const resolved = isWikiLinkResolved ? isWikiLinkResolved(rawInner) : true;
+            const cls = resolved ? "cm-lp-wikilink" : "cm-lp-wikilink-unresolved";
+            const tooltip = resolved
+              ? `Open ${parsed.target || `#${parsed.heading ?? ""}`} (Ctrl/Cmd+Click for split)`
+              : `Click to create ${parsed.target}`;
+            const attrs = {
+              "data-wikilink-target": rawInner,
+              title: tooltip,
+            };
+
+            const pipeRel = rawInner.indexOf("|");
+            if (pipeRel >= 0 && parsed.alias) {
+              const aliasStart = start + 2 + pipeRel + 1;
+              ranges.push({
+                from: start,
+                to: aliasStart,
+                deco: Decoration.mark({ class: "cm-lp-mark-hidden" }),
+              });
+              ranges.push({
+                from: aliasStart,
+                to: end - 2,
+                deco: Decoration.mark({ class: cls, attributes: attrs }),
+              });
+              ranges.push({
+                from: end - 2,
+                to: end,
+                deco: Decoration.mark({ class: "cm-lp-mark-hidden" }),
+              });
+            } else {
+              ranges.push({
+                from: start,
+                to: start + 2,
+                deco: Decoration.mark({ class: "cm-lp-mark-hidden" }),
+              });
+              ranges.push({
+                from: start + 2,
+                to: end - 2,
+                deco: Decoration.mark({ class: cls, attributes: attrs }),
+              });
+              ranges.push({
+                from: end - 2,
+                to: end,
+                deco: Decoration.mark({ class: "cm-lp-mark-hidden" }),
+              });
+            }
+          }
         }
       }
 
@@ -343,16 +396,30 @@ function buildLivePreviewDecorations(view: EditorView, livePreview: boolean, foc
   return builder.finish();
 }
 
-function makeLivePreviewPlugin(livePreview: boolean, focusDim: boolean): Extension {
+function makeLivePreviewPlugin(
+  livePreview: boolean,
+  focusDim: boolean,
+  getIsWikiLinkResolved?: () => ((rawTarget: string) => boolean) | undefined,
+): Extension {
   return ViewPlugin.fromClass(
     class {
       decorations: DecorationSet;
       constructor(view: EditorView) {
-        this.decorations = buildLivePreviewDecorations(view, livePreview, focusDim);
+        this.decorations = buildLivePreviewDecorations(
+          view,
+          livePreview,
+          focusDim,
+          getIsWikiLinkResolved?.(),
+        );
       }
       update(update: ViewUpdate) {
         if (update.docChanged || update.selectionSet || update.viewportChanged) {
-          this.decorations = buildLivePreviewDecorations(update.view, livePreview, focusDim);
+          this.decorations = buildLivePreviewDecorations(
+            update.view,
+            livePreview,
+            focusDim,
+            getIsWikiLinkResolved?.(),
+          );
         }
       }
     },
@@ -437,6 +504,12 @@ const baseTheme = EditorView.theme({
     textUnderlineOffset: "3px",
     cursor: "pointer",
   },
+  ".cm-lp-wikilink-unresolved": {
+    color: "var(--desk-muted, #6b7280)",
+    textDecoration: "underline dashed",
+    textUnderlineOffset: "3px",
+    cursor: "pointer",
+  },
   ".cm-lp-quote": {
     borderLeft: "3px solid var(--desk-accent)",
     paddingLeft: "12px",
@@ -462,6 +535,9 @@ export type CodeMirrorEditorProps = {
   readOnly: boolean;
   placeholder?: string;
   wikiCandidates: readonly string[];
+  isWikiLinkResolved?: (rawTarget: string) => boolean;
+  wikiVersion?: number | string;
+  onWikiLinkClick?: (rawTarget: string, opts: { split: boolean }) => void;
   onChange: (nextValue: string) => void;
   onSelectionAction?: (
     action: "explain" | "tighten" | "expand" | "quote" | "focus",
@@ -481,6 +557,9 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
       readOnly,
       placeholder = "Write in Markdown… (type / for blocks, [[ for wiki-links)",
       wikiCandidates,
+      isWikiLinkResolved,
+      wikiVersion = 0,
+      onWikiLinkClick,
       onChange,
       onSelectionAction,
     },
@@ -493,6 +572,10 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
     const readOnlyCompartment = useRef(new Compartment());
     const onChangeRef = useRef(onChange);
     onChangeRef.current = onChange;
+    const isWikiLinkResolvedRef = useRef(isWikiLinkResolved);
+    isWikiLinkResolvedRef.current = isWikiLinkResolved;
+    const onWikiLinkClickRef = useRef(onWikiLinkClick);
+    onWikiLinkClickRef.current = onWikiLinkClick;
     const lastSelectionRef = useRef<{ from: number; to: number }>({ from: 0, to: 0 });
     const cacheKey = `${paneId}:${docKey}`;
 
@@ -539,6 +622,40 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
       return list.slice(0, 12);
     }, [wikiCandidates, wikiQuery]);
 
+    const wikiCreateCandidate = useMemo(() => {
+      const trimmed = wikiQuery.trim();
+      if (!trimmed || trimmed.includes("#") || trimmed.includes("|")) {
+        return null;
+      }
+      const lower = trimmed.toLowerCase();
+      const hasExact = wikiCandidates.some((name) => name.toLowerCase() === lower);
+      return hasExact ? null : trimmed;
+    }, [wikiCandidates, wikiQuery]);
+
+    const wikiOptions = useMemo(() => {
+      const items: Array<{ kind: "match" | "create"; title: string }> = filteredWiki.map((name) => ({
+        kind: "match",
+        title: name,
+      }));
+      if (wikiCreateCandidate) {
+        items.push({ kind: "create", title: wikiCreateCandidate });
+      }
+      return items;
+    }, [filteredWiki, wikiCreateCandidate]);
+
+    const keyStateRef = useRef({
+      slashOpen: false,
+      slashIndex: 0,
+      filteredSlash: SLASH_ITEMS,
+      wikiOpen: false,
+      wikiIndex: 0,
+      wikiOptions: [] as Array<{ kind: "match" | "create"; title: string }>,
+      applySlashItem: (_item: SlashItem) => {},
+      applyWikiItem: (_title: string) => {},
+      closeSlash: () => {},
+      closeWiki: () => {},
+    });
+
     const applySlashItem = useCallback(
       (item: SlashItem) => {
         const view = viewRef.current;
@@ -578,6 +695,19 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
       [wikiAnchorPos, closeWiki],
     );
 
+    keyStateRef.current = {
+      slashOpen,
+      slashIndex,
+      filteredSlash,
+      wikiOpen,
+      wikiIndex,
+      wikiOptions,
+      applySlashItem,
+      applyWikiItem,
+      closeSlash,
+      closeWiki,
+    };
+
     // Mount / swap EditorView per (paneId, docKey)
     useEffect(() => {
       const parent = hostRef.current;
@@ -587,14 +717,227 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
 
       const stateCache = stateCacheRef.current;
       const cached = stateCache.get(cacheKey);
+      const getResolvedFn = () => isWikiLinkResolvedRef.current;
       const extensions: Extension[] = [
         history(),
         markdown(),
         EditorView.lineWrapping,
         baseTheme,
         cmPlaceholder(placeholder),
-        visualCompartment.current.of(makeLivePreviewPlugin(livePreview, focusDim)),
+        visualCompartment.current.of(makeLivePreviewPlugin(livePreview, focusDim, getResolvedFn)),
         readOnlyCompartment.current.of(EditorState.readOnly.of(readOnly)),
+        Prec.high(
+          keymap.of([
+            {
+              key: "ArrowDown",
+              run: () => {
+                const ks = keyStateRef.current;
+                if (ks.slashOpen && ks.filteredSlash.length > 0) {
+                  setSlashIndex((i) => (i + 1) % ks.filteredSlash.length);
+                  return true;
+                }
+                if (ks.wikiOpen && ks.wikiOptions.length > 0) {
+                  setWikiIndex((i) => (i + 1) % ks.wikiOptions.length);
+                  return true;
+                }
+                return false;
+              },
+            },
+            {
+              key: "ArrowUp",
+              run: () => {
+                const ks = keyStateRef.current;
+                if (ks.slashOpen && ks.filteredSlash.length > 0) {
+                  setSlashIndex((i) => (i - 1 + ks.filteredSlash.length) % ks.filteredSlash.length);
+                  return true;
+                }
+                if (ks.wikiOpen && ks.wikiOptions.length > 0) {
+                  setWikiIndex((i) => (i - 1 + ks.wikiOptions.length) % ks.wikiOptions.length);
+                  return true;
+                }
+                return false;
+              },
+            },
+            {
+              key: "Escape",
+              run: () => {
+                const ks = keyStateRef.current;
+                if (ks.slashOpen) {
+                  ks.closeSlash();
+                  return true;
+                }
+                if (ks.wikiOpen) {
+                  ks.closeWiki();
+                  return true;
+                }
+                return false;
+              },
+            },
+            {
+              key: "Enter",
+              run: (v) => {
+                const ks = keyStateRef.current;
+                if (ks.slashOpen && ks.filteredSlash.length > 0) {
+                  const item = ks.filteredSlash[ks.slashIndex] ?? ks.filteredSlash[0];
+                  if (item) {
+                    ks.applySlashItem(item);
+                    return true;
+                  }
+                }
+                if (ks.wikiOpen && ks.wikiOptions.length > 0) {
+                  const opt = ks.wikiOptions[ks.wikiIndex] ?? ks.wikiOptions[0];
+                  if (opt) {
+                    ks.applyWikiItem(opt.title);
+                    return true;
+                  }
+                }
+                const sel = v.state.selection.main;
+                if (v.state.readOnly || sel.from !== sel.to) {
+                  return false;
+                }
+                const line = v.state.doc.lineAt(sel.head);
+                const offset = sel.head - line.from;
+                const inFence = computeFencedLines(v, line.number).has(line.number);
+                if (!inFence) {
+                  const enclosing = findEnclosingWikiLink(line.text, offset);
+                  if (enclosing) {
+                    if (enclosing.hasClosingBrackets) {
+                      v.dispatch({ selection: { anchor: line.from + enclosing.closeTo } });
+                    } else {
+                      const pos = line.from + enclosing.closeTo;
+                      v.dispatch({
+                        changes: { from: pos, to: pos, insert: "]]" },
+                        selection: { anchor: pos + 2 },
+                      });
+                    }
+                    ks.closeWiki();
+                    return true;
+                  }
+                }
+                const smart = planSmartEnter(line.from, line.text, offset, inFence);
+                if (smart) {
+                  v.dispatch({
+                    changes: { from: smart.from, to: smart.to, insert: smart.insert },
+                    selection: { anchor: smart.from + smart.insert.length },
+                  });
+                  return true;
+                }
+                return false;
+              },
+            },
+            {
+              key: "Tab",
+              run: (v) => {
+                const ks = keyStateRef.current;
+                if (ks.slashOpen && ks.filteredSlash.length > 0) {
+                  const item = ks.filteredSlash[ks.slashIndex] ?? ks.filteredSlash[0];
+                  if (item) {
+                    ks.applySlashItem(item);
+                    return true;
+                  }
+                }
+                if (ks.wikiOpen && ks.wikiOptions.length > 0) {
+                  const opt = ks.wikiOptions[ks.wikiIndex] ?? ks.wikiOptions[0];
+                  if (opt) {
+                    ks.applyWikiItem(opt.title);
+                    return true;
+                  }
+                }
+                if (v.state.readOnly) {
+                  return false;
+                }
+                const sel = v.state.selection.main;
+                if (sel.from === sel.to) {
+                  const line = v.state.doc.lineAt(sel.head);
+                  const inFence = computeFencedLines(v, line.number).has(line.number);
+                  if (!inFence) {
+                    const enclosing = findEnclosingWikiLink(line.text, sel.head - line.from);
+                    if (enclosing) {
+                      if (enclosing.hasClosingBrackets) {
+                        v.dispatch({ selection: { anchor: line.from + enclosing.closeTo } });
+                      } else {
+                        const pos = line.from + enclosing.closeTo;
+                        v.dispatch({
+                          changes: { from: pos, to: pos, insert: "]]" },
+                          selection: { anchor: pos + 2 },
+                        });
+                      }
+                      ks.closeWiki();
+                      return true;
+                    }
+                  }
+                }
+                const startLine = v.state.doc.lineAt(sel.from).number;
+                const endLine = v.state.doc.lineAt(sel.to).number;
+                const lines: Array<{ from: number; text: string }> = [];
+                for (let n = startLine; n <= endLine; n += 1) {
+                  const ln = v.state.doc.line(n);
+                  lines.push({ from: ln.from, text: ln.text });
+                }
+                const changes = planListIndentChanges(lines, "indent");
+                if (changes && changes.length > 0) {
+                  v.dispatch({ changes });
+                  return true;
+                }
+                return false;
+              },
+            },
+            {
+              key: "Shift-Tab",
+              run: (v) => {
+                if (v.state.readOnly) return false;
+                const sel = v.state.selection.main;
+                const startLine = v.state.doc.lineAt(sel.from).number;
+                const endLine = v.state.doc.lineAt(sel.to).number;
+                const lines: Array<{ from: number; text: string }> = [];
+                for (let n = startLine; n <= endLine; n += 1) {
+                  const ln = v.state.doc.line(n);
+                  lines.push({ from: ln.from, text: ln.text });
+                }
+                const changes = planListIndentChanges(lines, "outdent");
+                if (changes && changes.length > 0) {
+                  v.dispatch({ changes });
+                  return true;
+                }
+                return false;
+              },
+            },
+            {
+              key: "Backspace",
+              run: (v) => {
+                if (v.state.readOnly) return false;
+                const sel = v.state.selection.main;
+                if (sel.from !== sel.to || sel.from === 0 || sel.from >= v.state.doc.length) {
+                  return false;
+                }
+                const line = v.state.doc.lineAt(sel.from);
+                const offset = sel.from - line.from;
+                const inFence = computeFencedLines(v, line.number).has(line.number);
+                if (inFence) {
+                  return false;
+                }
+                const prevChar = line.text[offset - 1] ?? "";
+                const nextChar = line.text[offset] ?? "";
+                // For an empty backtick pair (`|`), check inline-code state strictly BEFORE the opening tick
+                const inInlineCode =
+                  prevChar === "`" && nextChar === "`"
+                    ? isInsideInlineBackticks(line.text, Math.max(0, offset - 1))
+                    : isInsideInlineBackticks(line.text, offset);
+                if (inInlineCode) {
+                  return false;
+                }
+                if (shouldBackspaceDeletePair(prevChar, nextChar)) {
+                  v.dispatch({
+                    changes: { from: sel.from - 1, to: sel.from + 1, insert: "" },
+                    selection: { anchor: sel.from - 1 },
+                  });
+                  return true;
+                }
+                return false;
+              },
+            },
+          ]),
+        ),
         keymap.of([
           { key: "Mod-b", run: (v) => (v.state.readOnly ? false : wrapSelection(v, "**", "**")) },
           { key: "Mod-i", run: (v) => (v.state.readOnly ? false : wrapSelection(v, "*", "*")) },
@@ -604,14 +947,43 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
           ...historyKeymap,
         ]),
         EditorView.inputHandler.of((view, from, to, text) => {
-          if (view.state.readOnly || text !== "[" || from !== to) {
+          if (view.state.readOnly || text.length !== 1) {
             return false;
           }
           const line = view.state.doc.lineAt(from);
           const inFence = computeFencedLines(view, line.number).has(line.number);
-          const plan = planBracketAutoPair(line.text, from - line.from, inFence);
+          const inInlineCode = isInsideInlineBackticks(line.text, from - line.from);
+
+          // Wrap selected text when typing an opener or symmetric delimiter
+          if (from !== to) {
+            const pairMap: Readonly<Record<string, [string, string]>> = {
+              "[": ["[", "]"],
+              "(": ["(", ")"],
+              "*": ["*", "*"],
+              "_": ["_", "_"],
+              "`": ["`", "`"],
+              '"': ['"', '"'],
+            };
+            const pair = pairMap[text];
+            if (pair && !inFence) {
+              const selected = view.state.sliceDoc(from, to);
+              const [open, close] = pair;
+              view.dispatch({
+                changes: { from, to, insert: `${open}${selected}${close}` },
+                selection: { anchor: from + open.length, head: to + open.length },
+              });
+              return true;
+            }
+            return false;
+          }
+
+          const plan = planMarkdownAutoPair(line.text, from - line.from, text, inFence, inInlineCode);
           if (!plan) {
             return false;
+          }
+          if (plan.skipOnly) {
+            view.dispatch({ selection: { anchor: from + plan.cursorOffset } });
+            return true;
           }
           view.dispatch({
             changes: { from, to, insert: plan.insert },
@@ -620,6 +992,37 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
           return true;
         }),
         EditorView.domEventHandlers({
+          mousedown(event, view) {
+            const clickHandler = onWikiLinkClickRef.current;
+            if (!clickHandler || event.button !== 0) {
+              return false;
+            }
+            const targetEl = event.target instanceof HTMLElement ? event.target : null;
+            const span = targetEl?.closest("[data-wikilink-target]");
+            const attrTarget = span?.getAttribute("data-wikilink-target");
+            if (attrTarget) {
+              event.preventDefault();
+              clickHandler(attrTarget, { split: event.ctrlKey || event.metaKey });
+              return true;
+            }
+            // Cursor-line wikilink Ctrl/Cmd+Click via posAtCoords
+            if (event.ctrlKey || event.metaKey) {
+              const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+              if (pos !== null) {
+                const line = view.state.doc.lineAt(pos);
+                const inFence = computeFencedLines(view, line.number).has(line.number);
+                if (!inFence) {
+                  const enclosing = findEnclosingWikiLink(line.text, pos - line.from);
+                  if (enclosing && enclosing.innerText.trim().length > 0) {
+                    event.preventDefault();
+                    clickHandler(enclosing.innerText, { split: true });
+                    return true;
+                  }
+                }
+              }
+            }
+            return false;
+          },
           paste(event, view) {
             if (view.state.readOnly) {
               return false;
@@ -651,24 +1054,33 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
           if (update.docChanged) {
             const nextDoc = update.state.doc.toString();
             onChangeRef.current(nextDoc);
+          }
 
-            if (!update.state.readOnly) {
-              const line = update.state.doc.lineAt(sel.head);
-              const offsetInLine = sel.head - line.from;
-              const beforeCursor = line.text.slice(0, offsetInLine);
-              const inFence = computeFencedLines(update.view, line.number).has(line.number);
-              const inInlineCode = isInsideInlineBackticks(line.text, offsetInLine);
+          if ((update.docChanged || update.selectionSet) && !update.state.readOnly) {
+            const line = update.state.doc.lineAt(sel.head);
+            const offsetInLine = sel.head - line.from;
+            const beforeCursor = line.text.slice(0, offsetInLine);
+            const inFence = computeFencedLines(update.view, line.number).has(line.number);
+            const inInlineCode = isInsideInlineBackticks(line.text, offsetInLine);
 
-              const wikiMatch =
-                !inFence && !inInlineCode ? /\[\[([^[\]]*)$/.exec(beforeCursor) : null;
-              if (wikiMatch) {
-                setWikiOpen(true);
-                setWikiQuery(wikiMatch[1] ?? "");
-                setWikiAnchorPos(line.from + wikiMatch.index);
-                setWikiIndex(0);
-                setSlashOpen(false);
-              } else {
-                setWikiOpen(false);
+            // Close wiki popover if caret moved outside [[... or into #heading / |alias or docChanged=false on closed link
+            const wikiMatch =
+              !inFence && !inInlineCode ? /\[\[([^[\]#|]*)$/.exec(beforeCursor) : null;
+            const afterCursor = line.text.slice(offsetInLine);
+            const isAlreadyClosedAfter =
+              !update.docChanged &&
+              wikiMatch !== null &&
+              /^[^[\]]*\]\]/.test(afterCursor) &&
+              (wikiMatch[1] ?? "").length > 0;
+            if (wikiMatch && !isAlreadyClosedAfter && (update.docChanged || keyStateRef.current.wikiOpen)) {
+              setWikiOpen(true);
+              setWikiQuery(wikiMatch[1] ?? "");
+              setWikiAnchorPos(line.from + wikiMatch.index);
+              setWikiIndex(0);
+              setSlashOpen(false);
+            } else {
+              setWikiOpen(false);
+              if (update.docChanged) {
                 const slashMatch = !inFence ? /(?:^|\s)\/([a-z0-9]*)$/i.exec(beforeCursor) : null;
                 if (slashMatch) {
                   const slashOffset = beforeCursor.lastIndexOf("/");
@@ -679,6 +1091,8 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
                 } else {
                   setSlashOpen(false);
                 }
+              } else {
+                setSlashOpen(false);
               }
             }
           }
@@ -698,7 +1112,9 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
       // Apply current compartment settings in case cached state had older mode
       view.dispatch({
         effects: [
-          visualCompartment.current.reconfigure(makeLivePreviewPlugin(livePreview, focusDim)),
+          visualCompartment.current.reconfigure(
+            makeLivePreviewPlugin(livePreview, focusDim, () => isWikiLinkResolvedRef.current),
+          ),
           readOnlyCompartment.current.reconfigure(EditorState.readOnly.of(readOnly)),
         ],
       });
@@ -712,7 +1128,7 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
       // eslint-disable-next-line react-hooks/exhaustive-deps
     }, [cacheKey]);
 
-    // Reconfigure Live Preview / Focus Dim without wiping undo stack
+    // Reconfigure Live Preview / Focus Dim / wikilink resolution without wiping undo stack
     useEffect(() => {
       const view = viewRef.current;
       if (!view) {
@@ -720,11 +1136,13 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
       }
       view.dispatch({
         effects: [
-          visualCompartment.current.reconfigure(makeLivePreviewPlugin(livePreview, focusDim)),
+          visualCompartment.current.reconfigure(
+            makeLivePreviewPlugin(livePreview, focusDim, () => isWikiLinkResolvedRef.current),
+          ),
           readOnlyCompartment.current.reconfigure(EditorState.readOnly.of(readOnly)),
         ],
       });
-    }, [livePreview, focusDim, readOnly]);
+    }, [livePreview, focusDim, readOnly, wikiVersion]);
 
     // Sync external value updates (e.g., shared doc edited in another pane or MCP/snapshot applied)
     useEffect(() => {
@@ -806,40 +1224,7 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
     );
 
     return (
-      <div
-        className="relative flex min-h-0 flex-1 flex-col overflow-hidden"
-        onKeyDown={(event) => {
-          if (slashOpen && filteredSlash.length > 0) {
-            if (event.key === "ArrowDown") {
-              event.preventDefault();
-              setSlashIndex((i) => (i + 1) % filteredSlash.length);
-            } else if (event.key === "ArrowUp") {
-              event.preventDefault();
-              setSlashIndex((i) => (i - 1 + filteredSlash.length) % filteredSlash.length);
-            } else if (event.key === "Enter") {
-              const item = filteredSlash[slashIndex];
-              if (item) {
-                event.preventDefault();
-                applySlashItem(item);
-              }
-            }
-          } else if (wikiOpen && filteredWiki.length > 0) {
-            if (event.key === "ArrowDown") {
-              event.preventDefault();
-              setWikiIndex((i) => (i + 1) % filteredWiki.length);
-            } else if (event.key === "ArrowUp") {
-              event.preventDefault();
-              setWikiIndex((i) => (i - 1 + filteredWiki.length) % filteredWiki.length);
-            } else if (event.key === "Enter") {
-              const target = filteredWiki[wikiIndex];
-              if (target) {
-                event.preventDefault();
-                applyWikiItem(target);
-              }
-            }
-          }
-        }}
-      >
+      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
         {/* Floating Selection Action Bar */}
         {selectedText.length > 0 && onSelectionAction ? (
           <div
@@ -939,25 +1324,25 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
         ) : null}
 
         {/* Wiki-Link Autocomplete */}
-        {wikiOpen && filteredWiki.length > 0 ? (
+        {wikiOpen && wikiOptions.length > 0 ? (
           <div
             className="absolute bottom-4 left-4 z-30 max-h-52 w-64 overflow-y-auto rounded-[var(--desk-radius)] border border-border bg-popover p-1 text-xs shadow-md"
             role="listbox"
             aria-label="Wiki-link suggestions"
           >
-            {filteredWiki.map((name, idx) => (
+            {wikiOptions.map((opt, idx) => (
               <button
-                key={name}
+                key={`${opt.kind}:${opt.title}`}
                 type="button"
                 role="option"
                 aria-selected={idx === wikiIndex}
                 onMouseDown={(e) => e.preventDefault()}
-                onClick={() => applyWikiItem(name)}
+                onClick={() => applyWikiItem(opt.title)}
                 className={`flex w-full truncate rounded px-2 py-1 text-left ${
                   idx === wikiIndex ? "bg-accent font-medium text-accent-foreground" : "hover:bg-accent/50"
                 }`}
               >
-                [[{name}]]
+                {opt.kind === "create" ? `Create "[[${opt.title}]]"` : `[[${opt.title}]]`}
               </button>
             ))}
           </div>

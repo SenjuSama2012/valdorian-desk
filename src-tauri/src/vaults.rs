@@ -8,6 +8,7 @@ use std::time::UNIX_EPOCH;
 use serde::{Deserialize, Serialize};
 
 const MAX_SCAN_FILES: usize = 5_000;
+const MAX_SCAN_DIRS: usize = 2_000;
 const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
 static TEMP_NONCE: AtomicU64 = AtomicU64::new(1);
 
@@ -161,14 +162,28 @@ pub(crate) fn is_markdown_path(path: &Path) -> bool {
         .unwrap_or(false)
 }
 
-fn validate_rel_path(rel_path: &str) -> Result<PathBuf, String> {
-    let trimmed = rel_path.trim();
+fn validate_rel_segments(
+    rel_raw: &str,
+    require_md: bool,
+    allow_empty: bool,
+) -> Result<PathBuf, String> {
+    let trimmed = rel_raw.trim();
     if trimmed.is_empty() {
-        return Err("Relative note path cannot be empty.".to_string());
+        if allow_empty {
+            return Ok(PathBuf::new());
+        }
+        return Err(if require_md {
+            "Relative note path cannot be empty.".to_string()
+        } else {
+            "Folder path cannot be empty.".to_string()
+        });
+    }
+    if trimmed.contains('\0') || trimmed.contains('\\') {
+        return Err("Invalid characters in vault path.".to_string());
     }
     let rel = Path::new(trimmed);
     if rel.is_absolute() {
-        return Err("Relative note path must not be absolute.".to_string());
+        return Err("Vault path must be relative.".to_string());
     }
     let mut clean = PathBuf::new();
     for component in rel.components() {
@@ -177,21 +192,166 @@ fn validate_rel_path(rel_path: &str) -> Result<PathBuf, String> {
                 let Some(seg) = part.to_str() else {
                     return Err("Invalid UTF-8 path segment.".to_string());
                 };
-                if seg.is_empty() || is_skipped_segment(seg) {
+                if seg.is_empty() || seg == "." || is_skipped_segment(seg) {
                     return Err("Hidden or disallowed directory segment in vault path.".to_string());
                 }
                 clean.push(seg);
             }
-            Component::CurDir => {}
+            Component::CurDir => {
+                return Err("Dot path segments are not permitted.".to_string());
+            }
             Component::ParentDir | Component::RootDir | Component::Prefix(_) => {
                 return Err("Path traversal is not permitted.".to_string());
             }
         }
     }
-    if clean.as_os_str().is_empty() || !is_markdown_path(&clean) {
+    if clean.as_os_str().is_empty() {
+        if allow_empty {
+            return Ok(clean);
+        }
+        return Err(if require_md {
+            "Relative note path cannot be empty.".to_string()
+        } else {
+            "Folder path cannot be empty.".to_string()
+        });
+    }
+    if require_md && !is_markdown_path(&clean) {
         return Err("Vault note path must end with .md.".to_string());
     }
     Ok(clean)
+}
+
+fn validate_rel_path(rel_path: &str) -> Result<PathBuf, String> {
+    validate_rel_segments(rel_path, true, false)
+}
+
+fn validate_rel_folder(rel_folder: &str) -> Result<PathBuf, String> {
+    validate_rel_segments(rel_folder, false, false)
+}
+
+fn normalize_rel_display(path: &Path) -> String {
+    path.to_string_lossy().replace('\\', "/")
+}
+
+fn verify_no_symlink_ancestors(canonical_root: &Path, clean_rel: &Path) -> Result<PathBuf, String> {
+    let mut current = canonical_root.to_path_buf();
+    let components: Vec<_> = clean_rel.components().collect();
+    if components.is_empty() {
+        return Err("Vault path cannot be empty.".to_string());
+    }
+    for (idx, component) in components.iter().enumerate() {
+        let Component::Normal(seg) = component else {
+            return Err("Path traversal is not permitted.".to_string());
+        };
+        let Some(seg_str) = seg.to_str() else {
+            return Err("Invalid UTF-8 path segment.".to_string());
+        };
+        if is_skipped_segment(seg_str) {
+            return Err("Hidden or system directories are not accessible inside vaults.".to_string());
+        }
+        let next = current.join(seg);
+        let meta = fs::symlink_metadata(&next).map_err(|_| {
+            if idx + 1 == components.len() {
+                "Vault item not found on disk.".to_string()
+            } else {
+                "Vault parent folder not found on disk.".to_string()
+            }
+        })?;
+        if meta.file_type().is_symlink() {
+            return Err("Symlinked items are not permitted inside vaults.".to_string());
+        }
+        if idx + 1 < components.len() && !meta.is_dir() {
+            return Err("Parent path component is not a directory.".to_string());
+        }
+        let canon_next = fs::canonicalize(&next)
+            .map_err(|_| "Could not resolve vault item path.".to_string())?;
+        let stripped = canon_next
+            .strip_prefix(canonical_root)
+            .map_err(|_| "Vault path escapes root directory.".to_string())?;
+        for stripped_comp in stripped.components() {
+            if let Component::Normal(s) = stripped_comp {
+                let text = s.to_string_lossy();
+                if is_skipped_segment(&text) {
+                    return Err(
+                        "Hidden or system directories are not accessible inside vaults.".to_string(),
+                    );
+                }
+            }
+        }
+        current = canon_next;
+    }
+    Ok(current)
+}
+
+fn ensure_vault_dir_chain(canonical_root: &Path, parent_rel: &Path) -> Result<PathBuf, String> {
+    let mut current = canonical_root.to_path_buf();
+    for component in parent_rel.components() {
+        let Component::Normal(seg) = component else {
+            return Err("Path traversal is not permitted.".to_string());
+        };
+        let Some(seg_str) = seg.to_str() else {
+            return Err("Invalid UTF-8 path segment.".to_string());
+        };
+        if is_skipped_segment(seg_str) {
+            return Err("Hidden or disallowed directory segment in vault path.".to_string());
+        }
+        let next = current.join(seg);
+        match fs::symlink_metadata(&next) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    return Err("Cannot operate inside a symlinked directory.".to_string());
+                }
+                if !meta.is_dir() {
+                    return Err("Parent path component is not a directory.".to_string());
+                }
+                let canon_next = fs::canonicalize(&next)
+                    .map_err(|_| "Could not resolve vault directory.".to_string())?;
+                if !canon_next.starts_with(canonical_root) {
+                    return Err("Parent directory escapes vault root.".to_string());
+                }
+                current = canon_next;
+            }
+            Err(_) => {
+                fs::create_dir(&next)
+                    .map_err(|_| "Could not create vault folder.".to_string())?;
+                let canon_next = fs::canonicalize(&next)
+                    .map_err(|_| "Could not resolve created vault folder.".to_string())?;
+                if !canon_next.starts_with(canonical_root) {
+                    return Err("Created folder escapes vault root.".to_string());
+                }
+                current = canon_next;
+            }
+        }
+    }
+    Ok(current)
+}
+
+fn two_step_case_rename(src: &Path, dst: &Path) -> Result<(), String> {
+    let Some(parent) = src.parent() else {
+        return Err("Source item has no parent directory.".to_string());
+    };
+    let mut chosen_tmp: Option<PathBuf> = None;
+    for _ in 0..8 {
+        let nonce = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
+        let candidate = parent.join(format!(".lyceum-rename-{}-{nonce}.tmp", std::process::id()));
+        if fs::symlink_metadata(&candidate).is_err() {
+            chosen_tmp = Some(candidate);
+            break;
+        }
+    }
+    let Some(tmp) = chosen_tmp else {
+        return Err("Could not allocate a temporary name for rename.".to_string());
+    };
+    fs::rename(src, &tmp).map_err(|_| "Could not rename vault item.".to_string())?;
+    if fs::symlink_metadata(dst).is_ok() {
+        let _ = fs::rename(&tmp, src);
+        return Err("An item with that name already exists.".to_string());
+    }
+    if fs::rename(&tmp, dst).is_err() {
+        let _ = fs::rename(&tmp, src);
+        return Err("Could not finalize vault item rename.".to_string());
+    }
+    Ok(())
 }
 
 fn mtime_millis(meta: &fs::Metadata) -> u64 {
@@ -217,11 +377,10 @@ fn folder_from_rel(rel: &Path) -> String {
 
 pub fn resolve_vault_file(root: &Path, rel_path: &str) -> Result<(PathBuf, fs::Metadata), String> {
     let canonical_root =
-        fs::canonicalize(root).map_err(|err| format!("Vault root unavailable: {err}"))?;
+        fs::canonicalize(root).map_err(|_| "Vault root unavailable.".to_string())?;
     let clean_rel = validate_rel_path(rel_path)?;
-    let candidate = canonical_root.join(&clean_rel);
-
-    let sym_meta = fs::symlink_metadata(&candidate)
+    let canonical_target = verify_no_symlink_ancestors(&canonical_root, &clean_rel)?;
+    let sym_meta = fs::symlink_metadata(&canonical_target)
         .map_err(|_| "Vault note not found on disk.".to_string())?;
     if sym_meta.file_type().is_symlink() {
         return Err("Symlinked files are not permitted inside vaults.".to_string());
@@ -232,67 +391,39 @@ pub fn resolve_vault_file(root: &Path, rel_path: &str) -> Result<(PathBuf, fs::M
     if sym_meta.len() > MAX_FILE_BYTES {
         return Err("Vault note exceeds the 5 MiB size limit.".to_string());
     }
-
-    let canonical_target = fs::canonicalize(&candidate)
-        .map_err(|err| format!("Could not resolve vault note: {err}"))?;
-    let stripped = canonical_target
-        .strip_prefix(&canonical_root)
-        .map_err(|_| "Vault path escapes root directory.".to_string())?;
-    for component in stripped.components() {
-        if let Component::Normal(seg) = component {
-            let text = seg.to_string_lossy();
-            if is_skipped_segment(&text) {
-                return Err("Hidden or system directories are not accessible inside vaults.".to_string());
-            }
-        }
-    }
     Ok((canonical_target, sym_meta))
+}
+
+pub fn resolve_vault_dir(root: &Path, rel_folder: &str) -> Result<PathBuf, String> {
+    let canonical_root =
+        fs::canonicalize(root).map_err(|_| "Vault root unavailable.".to_string())?;
+    let clean_rel = validate_rel_folder(rel_folder)?;
+    let canonical_target = verify_no_symlink_ancestors(&canonical_root, &clean_rel)?;
+    if canonical_target == canonical_root {
+        return Err("Cannot operate on the vault root folder.".to_string());
+    }
+    let meta = fs::symlink_metadata(&canonical_target)
+        .map_err(|_| "Vault folder not found on disk.".to_string())?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err("Target path is not a regular directory.".to_string());
+    }
+    Ok(canonical_target)
 }
 
 pub fn resolve_create_target(root: &Path, rel_path: &str) -> Result<PathBuf, String> {
     let canonical_root =
-        fs::canonicalize(root).map_err(|err| format!("Vault root unavailable: {err}"))?;
+        fs::canonicalize(root).map_err(|_| "Vault root unavailable.".to_string())?;
     let clean_rel = validate_rel_path(rel_path)?;
     let full = canonical_root.join(&clean_rel);
     if fs::symlink_metadata(&full).is_ok() {
         return Err("A note with that path already exists.".to_string());
     }
-
-    let mut current = canonical_root.clone();
-    if let Some(parent_rel) = clean_rel.parent() {
-        for component in parent_rel.components() {
-            if let Component::Normal(seg) = component {
-                let next = current.join(seg);
-                match fs::symlink_metadata(&next) {
-                    Ok(meta) => {
-                        if meta.file_type().is_symlink() {
-                            return Err("Cannot create note inside a symlinked directory.".to_string());
-                        }
-                        if !meta.is_dir() {
-                            return Err("Parent path component is not a directory.".to_string());
-                        }
-                        let canon_next = fs::canonicalize(&next)
-                            .map_err(|err| format!("Could not resolve directory: {err}"))?;
-                        if !canon_next.starts_with(&canonical_root) {
-                            return Err("Parent directory escapes vault root.".to_string());
-                        }
-                        current = canon_next;
-                    }
-                    Err(_) => {
-                        fs::create_dir(&next)
-                            .map_err(|err| format!("Could not create vault folder: {err}"))?;
-                        let canon_next = fs::canonicalize(&next)
-                            .map_err(|err| format!("Could not resolve created folder: {err}"))?;
-                        if !canon_next.starts_with(&canonical_root) {
-                            return Err("Created folder escapes vault root.".to_string());
-                        }
-                        current = canon_next;
-                    }
-                }
-            }
+    let current = match clean_rel.parent() {
+        Some(parent_rel) if !parent_rel.as_os_str().is_empty() => {
+            ensure_vault_dir_chain(&canonical_root, parent_rel)?
         }
-    }
-
+        _ => canonical_root,
+    };
     let Some(file_name) = clean_rel.file_name() else {
         return Err("Missing file name.".to_string());
     };
@@ -330,44 +461,290 @@ fn atomic_write_file(target: &Path, bytes: &[u8]) -> Result<(), String> {
 
 fn walk_vault_md(
     canonical_root: &Path,
-    dir: &Path,
+    start_dir: &Path,
     out: &mut Vec<(PathBuf, PathBuf, fs::Metadata)>,
 ) {
-    if out.len() >= MAX_SCAN_FILES {
-        return;
-    }
-    let Ok(entries) = fs::read_dir(dir) else {
-        return;
-    };
-    for entry in entries.flatten() {
-        if out.len() >= MAX_SCAN_FILES {
+    let mut stack = vec![start_dir.to_path_buf()];
+    let mut visited_dirs: usize = 0;
+
+    while let Some(dir) = stack.pop() {
+        if out.len() >= MAX_SCAN_FILES || visited_dirs >= MAX_SCAN_DIRS {
             break;
         }
-        let Ok(ft) = entry.file_type() else {
+        visited_dirs += 1;
+        let Ok(entries) = fs::read_dir(&dir) else {
             continue;
         };
-        if ft.is_symlink() {
-            continue;
-        }
-        let name_os = entry.file_name();
-        let Some(name) = name_os.to_str() else {
-            continue;
-        };
-        if is_skipped_segment(name) {
-            continue;
-        }
-        let path = entry.path();
-        if ft.is_dir() {
-            walk_vault_md(canonical_root, &path, out);
-        } else if ft.is_file() && is_markdown_path(&path) {
-            let Ok(meta) = entry.metadata() else {
+        for entry in entries.flatten() {
+            if out.len() >= MAX_SCAN_FILES {
+                break;
+            }
+            let Ok(ft) = entry.file_type() else {
                 continue;
             };
-            if let Ok(rel) = path.strip_prefix(canonical_root) {
-                out.push((rel.to_path_buf(), path, meta));
+            if ft.is_symlink() {
+                continue;
+            }
+            let name_os = entry.file_name();
+            let Some(name) = name_os.to_str() else {
+                continue;
+            };
+            if is_skipped_segment(name) {
+                continue;
+            }
+            let path = entry.path();
+            if ft.is_dir() {
+                stack.push(path);
+            } else if ft.is_file() && is_markdown_path(&path) {
+                let Ok(meta) = entry.metadata() else {
+                    continue;
+                };
+                if let Ok(rel) = path.strip_prefix(canonical_root) {
+                    out.push((rel.to_path_buf(), path, meta));
+                }
             }
         }
     }
+}
+
+pub fn list_folders_for_vault(vault: &MountedVault) -> Result<Vec<String>, String> {
+    let canonical_root =
+        fs::canonicalize(&vault.root_path).map_err(|_| "Vault root unavailable.".to_string())?;
+    let mut folders = Vec::new();
+    let mut stack = vec![canonical_root.clone()];
+    let mut visited_dirs: usize = 0;
+
+    while let Some(dir) = stack.pop() {
+        if visited_dirs >= MAX_SCAN_DIRS {
+            break;
+        }
+        visited_dirs += 1;
+        let Ok(entries) = fs::read_dir(&dir) else {
+            continue;
+        };
+        for entry in entries.flatten() {
+            let Ok(ft) = entry.file_type() else {
+                continue;
+            };
+            if ft.is_symlink() || !ft.is_dir() {
+                continue;
+            }
+            let name_os = entry.file_name();
+            let Some(name) = name_os.to_str() else {
+                continue;
+            };
+            if is_skipped_segment(name) {
+                continue;
+            }
+            let path = entry.path();
+            if let Ok(rel) = path.strip_prefix(&canonical_root) {
+                folders.push(normalize_rel_display(rel));
+                stack.push(path);
+            }
+        }
+    }
+    folders.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+    Ok(folders)
+}
+
+pub fn create_folder_for_vault(vault: &MountedVault, rel_folder: &str) -> Result<String, String> {
+    if vault.read_only {
+        return Err("This vault is locked Read-Only.".to_string());
+    }
+    let canonical_root =
+        fs::canonicalize(&vault.root_path).map_err(|_| "Vault root unavailable.".to_string())?;
+    let clean_rel = validate_rel_folder(rel_folder)?;
+    let full = canonical_root.join(&clean_rel);
+    if fs::symlink_metadata(&full).is_ok() {
+        return Err("A folder with that path already exists.".to_string());
+    }
+    let _ = ensure_vault_dir_chain(&canonical_root, &clean_rel)?;
+    Ok(normalize_rel_display(&clean_rel))
+}
+
+pub fn rename_note_for_vault(
+    vault: &MountedVault,
+    old_rel_path: &str,
+    new_rel_path: &str,
+) -> Result<VaultFileEntry, String> {
+    if vault.read_only {
+        return Err("This vault is locked Read-Only.".to_string());
+    }
+    let canonical_root =
+        fs::canonicalize(&vault.root_path).map_err(|_| "Vault root unavailable.".to_string())?;
+    let old_clean = validate_rel_path(old_rel_path)?;
+    let new_clean = validate_rel_path(new_rel_path)?;
+    let (src, meta) = resolve_vault_file(&canonical_root, old_rel_path)?;
+
+    let old_norm = normalize_rel_display(&old_clean);
+    let new_norm = normalize_rel_display(&new_clean);
+    if old_norm == new_norm {
+        return Ok(VaultFileEntry {
+            rel_path: old_norm,
+            title: note_title_from_rel(&old_clean),
+            folder: folder_from_rel(&old_clean),
+            mtime_ms: mtime_millis(&meta),
+            size_bytes: meta.len(),
+        });
+    }
+
+    let old_parent = old_clean.parent().unwrap_or_else(|| Path::new(""));
+    let new_parent = new_clean.parent().unwrap_or_else(|| Path::new(""));
+    let is_same_parent_case_only =
+        old_parent == new_parent && old_norm.to_lowercase() == new_norm.to_lowercase();
+
+    let dst = if is_same_parent_case_only {
+        let Some(file_name) = new_clean.file_name() else {
+            return Err("Missing destination file name.".to_string());
+        };
+        let parent_dir = src
+            .parent()
+            .ok_or_else(|| "Source note has no parent directory.".to_string())?;
+        let target = parent_dir.join(file_name);
+        two_step_case_rename(&src, &target)?;
+        target
+    } else {
+        let dst_parent = if new_parent.as_os_str().is_empty() {
+            canonical_root.clone()
+        } else {
+            ensure_vault_dir_chain(&canonical_root, new_parent)?
+        };
+        let Some(file_name) = new_clean.file_name() else {
+            return Err("Missing destination file name.".to_string());
+        };
+        let target = dst_parent.join(file_name);
+        if fs::symlink_metadata(&target).is_ok() {
+            return Err("A note with that path already exists.".to_string());
+        }
+        fs::rename(&src, &target).map_err(|_| "Could not rename vault note.".to_string())?;
+        target
+    };
+
+    let fresh_meta =
+        fs::metadata(&dst).map_err(|_| "Could not read renamed note metadata.".to_string())?;
+    Ok(VaultFileEntry {
+        rel_path: new_norm,
+        title: note_title_from_rel(&new_clean),
+        folder: folder_from_rel(&new_clean),
+        mtime_ms: mtime_millis(&fresh_meta),
+        size_bytes: fresh_meta.len(),
+    })
+}
+
+pub fn rename_folder_for_vault(
+    vault: &MountedVault,
+    old_rel_folder: &str,
+    new_rel_folder: &str,
+) -> Result<String, String> {
+    if vault.read_only {
+        return Err("This vault is locked Read-Only.".to_string());
+    }
+    let canonical_root =
+        fs::canonicalize(&vault.root_path).map_err(|_| "Vault root unavailable.".to_string())?;
+    let old_clean = validate_rel_folder(old_rel_folder)?;
+    let new_clean = validate_rel_folder(new_rel_folder)?;
+    let src = resolve_vault_dir(&canonical_root, old_rel_folder)?;
+
+    let old_norm = normalize_rel_display(&old_clean);
+    let new_norm = normalize_rel_display(&new_clean);
+    if old_norm == new_norm {
+        return Ok(old_norm);
+    }
+
+    let old_parent = old_clean.parent().unwrap_or_else(|| Path::new(""));
+    let new_parent = new_clean.parent().unwrap_or_else(|| Path::new(""));
+    let is_same_parent_case_only =
+        old_parent == new_parent && old_norm.to_lowercase() == new_norm.to_lowercase();
+
+    if !is_same_parent_case_only {
+        let descendant_prefix = format!("{old_norm}/");
+        if new_norm == old_norm || new_norm.starts_with(&descendant_prefix) {
+            return Err("Cannot move a folder into itself or a subfolder.".to_string());
+        }
+    }
+
+    if is_same_parent_case_only {
+        let Some(folder_name) = new_clean.file_name() else {
+            return Err("Missing destination folder name.".to_string());
+        };
+        let parent_dir = src
+            .parent()
+            .ok_or_else(|| "Source folder has no parent directory.".to_string())?;
+        let target = parent_dir.join(folder_name);
+        two_step_case_rename(&src, &target)?;
+    } else {
+        let dst_parent = if new_parent.as_os_str().is_empty() {
+            canonical_root.clone()
+        } else {
+            ensure_vault_dir_chain(&canonical_root, new_parent)?
+        };
+        let Some(folder_name) = new_clean.file_name() else {
+            return Err("Missing destination folder name.".to_string());
+        };
+        let target = dst_parent.join(folder_name);
+        if fs::symlink_metadata(&target).is_ok() {
+            return Err("A folder with that path already exists.".to_string());
+        }
+        fs::rename(&src, &target).map_err(|_| "Could not rename vault folder.".to_string())?;
+    }
+
+    Ok(new_norm)
+}
+
+pub fn delete_note_for_vault(vault: &MountedVault, rel_path: &str) -> Result<(), String> {
+    if vault.read_only {
+        return Err("This vault is locked Read-Only.".to_string());
+    }
+    let (target, _meta) = resolve_vault_file(Path::new(&vault.root_path), rel_path)?;
+    fs::remove_file(&target).map_err(|_| "Could not delete vault note.".to_string())
+}
+
+pub fn delete_folder_for_vault(vault: &MountedVault, rel_folder: &str) -> Result<(), String> {
+    if vault.read_only {
+        return Err("This vault is locked Read-Only.".to_string());
+    }
+    let target = resolve_vault_dir(Path::new(&vault.root_path), rel_folder)?;
+    match fs::remove_dir(&target) {
+        Ok(()) => Ok(()),
+        Err(err) => {
+            if err.kind() == std::io::ErrorKind::DirectoryNotEmpty {
+                Err("Only empty folders can be deleted from Lyceum. Move or delete the files inside first.".to_string())
+            } else {
+                Err("Could not delete vault folder.".to_string())
+            }
+        }
+    }
+}
+
+pub fn resolve_reveal_target(
+    vault: &MountedVault,
+    rel_path: Option<&str>,
+) -> Result<PathBuf, String> {
+    let canonical_root =
+        fs::canonicalize(&vault.root_path).map_err(|_| "Vault root unavailable.".to_string())?;
+    let root_meta = fs::symlink_metadata(&vault.root_path)
+        .map_err(|_| "Vault root unavailable.".to_string())?;
+    if root_meta.file_type().is_symlink() || !root_meta.is_dir() {
+        return Err("Vault root is not a regular directory.".to_string());
+    }
+    let Some(raw) = rel_path.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(canonical_root);
+    };
+    let clean_rel = validate_rel_segments(raw, false, false)?;
+    let target = verify_no_symlink_ancestors(&canonical_root, &clean_rel)?;
+    let meta = fs::symlink_metadata(&target)
+        .map_err(|_| "Vault item not found on disk.".to_string())?;
+    if meta.file_type().is_symlink() {
+        return Err("Symlinked items cannot be revealed from Lyceum.".to_string());
+    }
+    if meta.is_dir() {
+        return resolve_vault_dir(&canonical_root, raw);
+    }
+    if meta.is_file() {
+        let (resolved, _) = resolve_vault_file(&canonical_root, raw)?;
+        return Ok(resolved);
+    }
+    Err("Vault item is not a regular file or folder.".to_string())
 }
 
 pub fn list_files_for_vault(vault: &MountedVault) -> Result<Vec<VaultFileEntry>, String> {
@@ -596,5 +973,112 @@ mod tests {
 
         let _ = fs::remove_dir_all(&vault_dir);
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn folders_rename_delete_and_reveal_work_safely() {
+        let vault_dir = temp_dir("vault-ops");
+        let vault = MountedVault {
+            id: "v-ops".to_string(),
+            name: "Ops".to_string(),
+            root_path: vault_dir.to_string_lossy().into_owned(),
+            read_only: false,
+        };
+        let ro_vault = MountedVault {
+            read_only: true,
+            ..vault.clone()
+        };
+
+        // Create nested and empty folders
+        assert!(create_folder_for_vault(&ro_vault, "Research").is_err());
+        assert_eq!(
+            create_folder_for_vault(&vault, "Research/Empty").expect("create folder"),
+            "Research/Empty"
+        );
+        assert!(create_folder_for_vault(&vault, "Research/Empty").is_err());
+        let folders = list_folders_for_vault(&vault).expect("list folders");
+        assert_eq!(folders, vec!["Research", "Research/Empty"]);
+
+        // Hidden / invalid segments rejected
+        assert!(validate_rel_folder("").is_err());
+        assert!(validate_rel_folder(".").is_err());
+        assert!(validate_rel_folder("a\\b").is_err());
+        assert!(validate_rel_folder("a\0b").is_err());
+        assert!(validate_rel_folder("node_modules/pkg").is_err());
+        assert!(validate_rel_path("a\\b.md").is_err());
+        assert!(validate_rel_path("a\0b.md").is_err());
+        assert!(validate_rel_path("./note.md").is_err());
+
+        // Create note, no-op rename, move to new folder, case-only rename
+        let created = create_note_for_vault(&vault, "Research/Note.md", "# Title").expect("note");
+        let noop =
+            rename_note_for_vault(&vault, "Research/Note.md", "Research/Note.md").expect("noop");
+        assert_eq!(noop.rel_path, created.rel_path);
+        let cased = rename_note_for_vault(&vault, "Research/Note.md", "Research/note.md")
+            .expect("case rename");
+        assert_eq!(cased.rel_path, "Research/note.md");
+        assert_eq!(cased.title, "note");
+        let moved = rename_note_for_vault(&vault, "Research/note.md", "Archive/2026/Note.md")
+            .expect("move note");
+        assert_eq!(moved.rel_path, "Archive/2026/Note.md");
+        assert_eq!(moved.folder, "Archive/2026");
+
+        // Folder rename: sibling prefix allowed, descendant rejected, case-only allowed
+        let sibling = rename_folder_for_vault(&vault, "Research", "Research2").expect("sibling");
+        assert_eq!(sibling, "Research2");
+        assert!(rename_folder_for_vault(&vault, "Research2", "Research2/Child").is_err());
+        let folder_case =
+            rename_folder_for_vault(&vault, "Research2", "research2").expect("folder case");
+        assert_eq!(folder_case, "research2");
+        assert!(rename_folder_for_vault(&ro_vault, "research2", "Nope").is_err());
+
+        // Delete empty folder succeeds; non-empty rejected
+        assert!(delete_folder_for_vault(&vault, "Archive").is_err());
+        let non_empty_err = delete_folder_for_vault(&vault, "Archive/2026")
+            .expect_err("non-empty must fail");
+        assert!(non_empty_err.contains("empty folders"));
+        assert!(delete_folder_for_vault(&vault, "research2/Empty").is_ok());
+        assert!(delete_folder_for_vault(&vault, "research2").is_ok());
+
+        // Delete note
+        assert!(delete_note_for_vault(&ro_vault, "Archive/2026/Note.md").is_err());
+        assert!(delete_note_for_vault(&vault, "Archive/2026/Note.md").is_ok());
+        assert!(delete_folder_for_vault(&vault, "Archive/2026").is_ok());
+
+        // Reveal target supports root, regular note, and folder ending in .md
+        create_folder_for_vault(&vault, "notes.md").expect("folder named .md");
+        let root_target = resolve_reveal_target(&vault, None).expect("reveal root");
+        assert_eq!(root_target, fs::canonicalize(&vault_dir).expect("canon"));
+        let md_dir_target =
+            resolve_reveal_target(&vault, Some("notes.md")).expect("reveal .md folder");
+        assert!(md_dir_target.is_dir());
+
+        let _ = fs::remove_dir_all(&vault_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn in_vault_ancestor_symlink_is_rejected_on_file_and_dir_ops() {
+        use std::os::unix::fs::symlink;
+        let vault_dir = temp_dir("vault-in-sym");
+        fs::create_dir_all(vault_dir.join("Real")).expect("mkdir");
+        fs::write(vault_dir.join("Real/note.md"), "real").expect("write");
+        symlink(vault_dir.join("Real"), vault_dir.join("Alias")).expect("symlink");
+
+        let vault = MountedVault {
+            id: "v-sym".to_string(),
+            name: "Sym".to_string(),
+            root_path: vault_dir.to_string_lossy().into_owned(),
+            read_only: false,
+        };
+
+        assert!(resolve_vault_file(&vault_dir, "Alias/note.md").is_err());
+        assert!(resolve_vault_dir(&vault_dir, "Alias").is_err());
+        assert!(delete_note_for_vault(&vault, "Alias/note.md").is_err());
+        assert!(rename_folder_for_vault(&vault, "Alias", "Renamed").is_err());
+        assert!(resolve_reveal_target(&vault, Some("Alias/note.md")).is_err());
+        assert!(vault_dir.join("Real/note.md").exists());
+
+        let _ = fs::remove_dir_all(&vault_dir);
     }
 }

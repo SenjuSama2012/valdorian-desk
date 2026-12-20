@@ -11,12 +11,17 @@ import {
   AGENT_DRAWER_WIDTH_DEFAULT,
   AGENT_DRAWER_WIDTH_MAX,
   AGENT_DRAWER_WIDTH_MIN,
+  LYCEUM_SIDEBAR_WIDTH_DEFAULT,
+  LYCEUM_SIDEBAR_WIDTH_MAX,
+  LYCEUM_SIDEBAR_WIDTH_MIN,
   clampAgentDrawerWidth,
   clampAppZoom,
+  clampLyceumSidebarWidth,
   parseRoomUiState,
   recordRecentCard,
   safeParseRecord,
   sanitizeAudioSinkName,
+  sanitizeLyceumActiveVaultId,
   setAppZoomState,
   setBrowserPreferredMode,
   setPdfTwoPageSpread,
@@ -110,6 +115,10 @@ describe("roomUiState prototype-pollution & schema hardening", () => {
       browserPreferredMode: {},
       researchSearchEngine: DEFAULT_RESEARCH_SEARCH_ENGINE,
       agentDrawerWidthPx: AGENT_DRAWER_WIDTH_DEFAULT,
+      lyceumSidebarWidthPx: LYCEUM_SIDEBAR_WIDTH_DEFAULT,
+      lyceumActiveVaultId: "desk",
+      lyceumCollapsedFolders: {},
+      lyceumTreeSort: "alpha_asc",
     };
 
     expect(parseRoomUiState(null)).toEqual(expected);
@@ -356,5 +365,37 @@ describe("system tray previewAdapter & eventBus parsers", () => {
     // Viewport < 450px: max = floor(400 * 0.8) = 320 < 360; must clamp cleanly to 320
     expect(clampAgentDrawerWidth(500, 400)).toBe(320);
     expect(clampAgentDrawerWidth(200, 400)).toBe(320);
+  });
+
+  test("Wave 2 Lyceum RoomUiState clamping, activeVaultId, collapsedFolders, and treeSort", () => {
+    expect(clampLyceumSidebarWidth(300, 1440)).toBe(300);
+    expect(clampLyceumSidebarWidth(100, 1440)).toBe(LYCEUM_SIDEBAR_WIDTH_MIN);
+    expect(clampLyceumSidebarWidth(900, 1440)).toBe(LYCEUM_SIDEBAR_WIDTH_MAX);
+    expect(clampLyceumSidebarWidth(Number.NaN, 1440)).toBe(LYCEUM_SIDEBAR_WIDTH_DEFAULT);
+    // Narrow viewport caps to 45% floored, never below min 220
+    expect(clampLyceumSidebarWidth(400, 600)).toBe(270);
+    expect(clampLyceumSidebarWidth(400, 400)).toBe(LYCEUM_SIDEBAR_WIDTH_MIN);
+
+    expect(sanitizeLyceumActiveVaultId("vault-123")).toBe("vault-123");
+    expect(sanitizeLyceumActiveVaultId("  ")).toBe("desk");
+    expect(sanitizeLyceumActiveVaultId("bad\nid")).toBe("desk");
+    expect(sanitizeLyceumActiveVaultId("x".repeat(200))).toBe("desk");
+
+    const parsed = parseRoomUiState(
+      JSON.stringify({
+        lyceumSidebarWidthPx: 340,
+        lyceumActiveVaultId: "vault-abc",
+        lyceumCollapsedFolders: { "vault-abc:Research": true, __proto__: true },
+        lyceumTreeSort: "mtime_desc",
+      }),
+    );
+    expect(parsed.lyceumSidebarWidthPx).toBe(340);
+    expect(parsed.lyceumActiveVaultId).toBe("vault-abc");
+    expect(parsed.lyceumCollapsedFolders["vault-abc:Research"]).toBe(true);
+    expect(Object.prototype.hasOwnProperty.call(parsed.lyceumCollapsedFolders, "__proto__")).toBe(false);
+    expect(parsed.lyceumTreeSort).toBe("mtime_desc");
+
+    const fallback = parseRoomUiState(JSON.stringify({ lyceumTreeSort: "invalid" }));
+    expect(fallback.lyceumTreeSort).toBe("alpha_asc");
   });
 });

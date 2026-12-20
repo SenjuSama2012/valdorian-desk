@@ -158,5 +158,19 @@ describe("DeskHost domain slices", () => {
     expect(roster.some((entry) => entry.slug === "benimaru" && entry.agent_id === agent.id)).toBe(true);
     const token = await host.mcpTrustCreateAgentToken(agent.id, "standard");
     expect(token.agentId).toBe(agent.id);
+
+    // Lyceum Vault Explorer preview parity
+    const vault = await host.vaultMount("Test Vault", "/example/vault", false);
+    expect(await host.vaultCreateFolder(vault.id, "Research/Empty")).toBe("Research/Empty");
+    expect(await host.vaultListFolders(vault.id)).toEqual(["Research", "Research/Empty"]);
+    await host.vaultCreateNote(vault.id, "Research/Alpha.md", "# Alpha");
+    const renamed = await host.vaultRenameNote(vault.id, "Research/Alpha.md", "Research/Beta.md");
+    expect(renamed.title).toBe("Beta");
+    expect(await host.vaultRenameFolder(vault.id, "Research", "Research2")).toBe("Research2");
+    await expect(host.vaultDeleteFolder(vault.id, "Research2")).rejects.toThrow("empty folders");
+    await host.vaultDeleteNote(vault.id, "Research2/Beta.md");
+    await host.vaultDeleteFolder(vault.id, "Research2/Empty");
+    await host.vaultDeleteFolder(vault.id, "Research2");
+    await host.vaultRevealInOs(vault.id, null);
   });
 });

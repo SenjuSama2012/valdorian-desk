@@ -482,6 +482,14 @@ export function createTauriLyceumHost(): LyceumHost {
     vaultSetReadOnly: tauriCmd2("vault_set_read_only", "vaultId", "readOnly"),
     vaultUnmount: tauriCmd1("vault_unmount", "vaultId"),
     vaultListFiles: tauriCmd1("vault_list_files", "vaultId"),
+    vaultListFolders: tauriCmd1("vault_list_folders", "vaultId"),
+    vaultCreateFolder: tauriCmd2("vault_create_folder", "vaultId", "relFolder"),
+    vaultRenameNote: tauriCmd3("vault_rename_note", "vaultId", "oldRelPath", "newRelPath"),
+    vaultRenameFolder: tauriCmd3("vault_rename_folder", "vaultId", "oldRelFolder", "newRelFolder"),
+    vaultDeleteNote: tauriCmd2("vault_delete_note", "vaultId", "relPath"),
+    vaultDeleteFolder: tauriCmd2("vault_delete_folder", "vaultId", "relFolder"),
+    vaultRevealInOs: (vaultId, relPath) =>
+      invoke("vault_reveal_in_os", { vaultId, relPath: relPath ?? null }),
     vaultReadNote: tauriCmd2("vault_read_note", "vaultId", "relPath"),
     vaultWriteNote: (vaultId, relPath, body, expectedMtimeMs) =>
       invoke("vault_write_note", {

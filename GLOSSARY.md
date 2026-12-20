@@ -323,3 +323,11 @@ _Avoid_: mass edit modal
 **Board Duplication**:
 Creating a new board by cloning an existing board's columns (and optionally its active cards, assignees, and dates) in one atomic transaction with fresh `sync_id`s.
 _Avoid_: board copy-paste, board fork
+
+**Vault Explorer**:
+The collapsible, drag-resizable Lyceum left file-tree pane browsing Desk Drafts or a mounted OS/Obsidian vault with folder creation, rename, move, inline tree filtering, sorting, safe delete, and OS reveal.
+_Avoid_: file picker, drawer list
+
+**Wikilink Auto-Spawn**:
+Clicking an unresolved `[[Note]]` link in Lyceum to create the target note in the active writable storage (active Read-Write vault's current folder or Desk Drafts) with strict path sanitization and open it immediately.
+_Avoid_: dead link toast, silent file creation
