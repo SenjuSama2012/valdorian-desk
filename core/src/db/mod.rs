@@ -14,7 +14,9 @@ mod sync;
 mod sync_codec;
 mod writer;
 
-pub use agents::{extract_profile_slug_from_url, normalize_agent_identity};
+pub use agents::{
+    extract_profile_slug_from_url, normalize_agent_identity, parse_profile_endpoint_path,
+};
 pub use auth::{LocalAppLockRow, SyncAccountState, is_valid_idle_timeout};
 pub use calendar::validate_calendar_duration;
 pub use cards::{diablo_calendar_body, diablo_calendar_message, validate_forgejo_ref};
@@ -366,6 +368,82 @@ pub struct SnapshotSyncResult {
     pub touched_card_ids: Vec<i64>,
 }
 
+/// Options controlling what `Store::duplicate_board` clones from the source board.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub struct DuplicateBoardOptions {
+    pub include_active_cards: bool,
+    pub include_card_assignees_and_dates: bool,
+}
+
+/// Mode for `BulkCardPatch::UpdateAssignees`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Deserialize, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BulkAssigneeMode {
+    Add,
+    Replace,
+    Clear,
+}
+
+/// Tagged bulk mutation applied atomically by `Store::bulk_update_board_cards`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum BulkCardPatch {
+    MoveColumn {
+        column_id: i64,
+    },
+    SetPriority {
+        priority: Option<i64>,
+    },
+    UpdateAssignees {
+        mode: BulkAssigneeMode,
+        assignees: Vec<String>,
+    },
+    SetCompleted {
+        completed: bool,
+    },
+    Archive,
+}
+
+/// Summary returned by `Store::bulk_update_board_cards`.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct BulkCardUpdateResult {
+    pub updated_count: usize,
+    pub skipped_count: usize,
+    pub cards: Vec<BoardCard>,
+}
+
+/// Runs a closure inside an explicit `BEGIN IMMEDIATE` SQLite transaction so
+/// validation reads never perform deferred write upgrades bypassing `busy_timeout`.
+pub(super) fn run_immediate_tx<T>(
+    conn: &Connection,
+    f: impl FnOnce() -> Result<T, String>,
+) -> Result<T, String> {
+    struct RollbackGuard<'a> {
+        conn: &'a Connection,
+        committed: bool,
+    }
+    impl Drop for RollbackGuard<'_> {
+        fn drop(&mut self) {
+            if !self.committed {
+                let _ = self.conn.execute_batch("ROLLBACK");
+            }
+        }
+    }
+
+    conn.execute_batch("BEGIN IMMEDIATE")
+        .map_err(|err| err.to_string())?;
+    let mut guard = RollbackGuard {
+        conn,
+        committed: false,
+    };
+    let result = f()?;
+    conn.execute_batch("COMMIT")
+        .map_err(|err| err.to_string())?;
+    guard.committed = true;
+    Ok(result)
+}
+
 /// One kanban card. It sits on one column of one board.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct BoardCard {
@@ -645,6 +723,8 @@ impl Store {
         conn.pragma_update(None, "foreign_keys", "ON")
             .map_err(|err| err.to_string())?;
         conn.pragma_update(None, "journal_mode", "WAL")
+            .map_err(|err| err.to_string())?;
+        conn.pragma_update(None, "busy_timeout", 5000_i64)
             .map_err(|err| err.to_string())?;
 
         let store = Self { conn };

@@ -8,6 +8,10 @@ import {
   MAX_AUDIO_SINK_NAME_CHARS,
   MAX_RECENT_CARDS,
   MAX_RECORD_ENTRIES,
+  AGENT_DRAWER_WIDTH_DEFAULT,
+  AGENT_DRAWER_WIDTH_MAX,
+  AGENT_DRAWER_WIDTH_MIN,
+  clampAgentDrawerWidth,
   clampAppZoom,
   parseRoomUiState,
   recordRecentCard,
@@ -105,6 +109,7 @@ describe("roomUiState prototype-pollution & schema hardening", () => {
       preferredAudioSinkName: null,
       browserPreferredMode: {},
       researchSearchEngine: DEFAULT_RESEARCH_SEARCH_ENGINE,
+      agentDrawerWidthPx: AGENT_DRAWER_WIDTH_DEFAULT,
     };
 
     expect(parseRoomUiState(null)).toEqual(expected);
@@ -341,5 +346,15 @@ describe("system tray previewAdapter & eventBus parsers", () => {
     expect(parseAuthUpdatedPayload({ locked: false })).toEqual({ locked: false });
     expect(parseAuthUpdatedPayload(undefined)).toBeUndefined();
     expect(parseAuthUpdatedPayload({ locked: "yes" })).toBeUndefined();
+  });
+
+  test("clampAgentDrawerWidth enforces bounds and never inverts on narrow viewports", () => {
+    expect(clampAgentDrawerWidth(500, 1280)).toBe(500);
+    expect(clampAgentDrawerWidth(100, 1280)).toBe(AGENT_DRAWER_WIDTH_MIN);
+    expect(clampAgentDrawerWidth(2000, 1280)).toBe(AGENT_DRAWER_WIDTH_MAX);
+    expect(clampAgentDrawerWidth(Number.NaN, 1280)).toBe(AGENT_DRAWER_WIDTH_DEFAULT);
+    // Viewport < 450px: max = floor(400 * 0.8) = 320 < 360; must clamp cleanly to 320
+    expect(clampAgentDrawerWidth(500, 400)).toBe(320);
+    expect(clampAgentDrawerWidth(200, 400)).toBe(320);
   });
 });

@@ -123,6 +123,8 @@ Each line is the method name, what it does in plain words, and the day it appear
 - `delete_board_assignee` — Deletes (or soft-deletes when synced) a custom board assignee by id. Landed 2026-12-10.
 - `upsert_mirrored_card` — Idempotently creates or updates one externally mirrored card keyed by `(board_id, external_source, external_key)` with agent pulse telemetry. Landed 2026-12-10.
 - `sync_kanban_snapshot` — Reconciles up to 50 externally mirrored tasks onto a board in one atomic transaction with O(N+M) per-column position shifting and safe archival of missing tasks. Landed 2026-12-10.
+- `duplicate_board` — Duplicates a board's columns (and optionally active cards, assignees, and dates) inside one `BEGIN IMMEDIATE` transaction with fresh sync IDs, clearing mirrored/Diablo/reminder/Forgejo metadata. Landed 2026-12-20.
+- `bulk_update_board_cards` — Atomically moves, reprioritizes, updates assignees (add/replace/clear), completes (advancing recurring dates), or archives up to 200 active cards on one board inside `BEGIN IMMEDIATE` with parent-before-child transactional outbox enqueueing. Landed 2026-12-20.
 - `set_board_card_priority` — Sets a card's priority to 1 through 99, or clears it. Landed 2026-12-04.
 - `set_board_card_forgejo_ref` — Sets or clears a card's validated Forgejo issue/PR reference (`owner/repo#number`) and captures a sync delta. Landed 2026-12-15.
 - `set_board_card_completed` — Completes a card, or advances the same card when it repeats and has a date. Landed 2026-12-01.

@@ -15,6 +15,9 @@ import type {
   BoardGroup,
   BoardRecord,
   BoardTemplate,
+  BulkCardPatch,
+  BulkCardUpdateResult,
+  DuplicateBoardOptions,
   BookAdlerState,
   BookAudiobookState,
   BookSourceKind,
@@ -119,6 +122,17 @@ export interface BoardsHost {
   ): Promise<BoardRecord>;
   renameBoard(id: number, name: string): Promise<BoardRecord>;
   copyBoard(id: number, groupId: number): Promise<BoardRecord>;
+  duplicateBoard(
+    sourceBoardId: number,
+    name: string,
+    groupId: number | null,
+    options: DuplicateBoardOptions,
+  ): Promise<BoardRecord>;
+  bulkUpdateBoardCards(
+    boardId: number,
+    cardIds: number[],
+    patch: BulkCardPatch,
+  ): Promise<BulkCardUpdateResult>;
   moveBoard(id: number, groupId: number, index: number): Promise<BoardRecord[]>;
   deleteBoard(id: number): Promise<BoardRecord[]>;
 

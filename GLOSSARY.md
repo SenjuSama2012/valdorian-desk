@@ -311,3 +311,15 @@ _Avoid_: NVIDIA hack, laptop mode
 **Deferred Sync Row**:
 A decrypted remote sync delta parked in `sync_deferred` while waiting for a missing parent entity; counted in `SyncStatusDto.deferred_count` so the Desk Status Bar never claims a clean Synced state while rows remain unapplied.
 _Avoid_: quarantined row
+
+**Card Selection**:
+The ephemeral set of board card IDs highlighted via marquee drag, `Ctrl/Cmd+Click`, or `Shift+Click` for bulk actions in Boards Room.
+_Avoid_: batch mode, multi-card clipboard
+
+**Bulk Action Dock**:
+The floating bottom action bar that appears when one or more cards are selected in Boards Room, applying one atomic mutation across the selection.
+_Avoid_: mass edit modal
+
+**Board Duplication**:
+Creating a new board by cloning an existing board's columns (and optionally its active cards, assignees, and dates) in one atomic transaction with fresh `sync_id`s.
+_Avoid_: board copy-paste, board fork

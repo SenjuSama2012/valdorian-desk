@@ -40,6 +40,13 @@ import {
   type ScopedMessage,
   type ScopedThread,
 } from "./desk";
+import {
+  AGENT_DRAWER_WIDTH_DEFAULT,
+  AGENT_DRAWER_WIDTH_MAX,
+  AGENT_DRAWER_WIDTH_MIN,
+  clampAgentDrawerWidth,
+  useRoomUiState,
+} from "./desk/roomUiState";
 import { FactionCorners, FactionCrest, hasFactionSkin } from "./faction/FactionSeam";
 import { emitLyceumEditorAction, LYCEUM_DEFAULT_AGENT_KEY } from "./lyceum/lyceumModel";
 import { useLook } from "./look";
@@ -80,6 +87,51 @@ export function AgentDrawer({
 
   const { activeTurns, focusTarget } = useTurnAlerts();
   const { drawerTarget, followRoom, setDrawerTarget, setFollowRoom } = useTurnNavigation();
+  const { state: roomUiState, setAgentDrawerWidthPx } = useRoomUiState();
+  const [viewportWidth, setViewportWidth] = useState<number>(() =>
+    typeof window !== "undefined" ? window.innerWidth : 1280,
+  );
+  const [draftWidth, setDraftWidth] = useState<number | null>(null);
+  const [resizing, setResizing] = useState(false);
+  const dragOriginRef = useRef<{ startX: number; startWidth: number; pointerId: number } | null>(
+    null,
+  );
+
+  useEffect(() => {
+    const onResize = () => setViewportWidth(window.innerWidth);
+    window.addEventListener("resize", onResize);
+    return () => window.removeEventListener("resize", onResize);
+  }, []);
+
+  const stopResize = useCallback((commit: boolean) => {
+    dragOriginRef.current = null;
+    setResizing(false);
+    setDraftWidth((prev) => {
+      if (commit && prev !== null) {
+        setAgentDrawerWidthPx(prev);
+      }
+      return null;
+    });
+  }, [setAgentDrawerWidthPx]);
+
+  useEffect(() => {
+    if (!resizing) {
+      return;
+    }
+    const onWindowBlur = () => stopResize(false);
+    window.addEventListener("blur", onWindowBlur);
+    return () => window.removeEventListener("blur", onWindowBlur);
+  }, [resizing, stopResize]);
+
+  const maxDrawerWidth = Math.min(
+    AGENT_DRAWER_WIDTH_MAX,
+    Math.max(0, Math.floor(viewportWidth * 0.8)),
+  );
+  const effectiveMinDrawerWidth = Math.min(AGENT_DRAWER_WIDTH_MIN, maxDrawerWidth);
+  const renderedWidth = clampAgentDrawerWidth(
+    draftWidth ?? roomUiState.agentDrawerWidthPx,
+    viewportWidth,
+  );
 
   const { hosts } = useHomelabHealth();
   const [agents, setAgents] = useState<AgentSummary[]>([]);
@@ -468,6 +520,8 @@ export function AgentDrawer({
 
   return (
     <aside
+      data-agent-drawer="true"
+      style={{ width: renderedWidth }}
       onKeyDown={(event) => {
         if (
           (event.ctrlKey || event.metaKey) &&
@@ -479,11 +533,79 @@ export function AgentDrawer({
           setSearchOpen(true);
         }
       }}
-      className={`relative flex w-[410px] max-w-[92vw] shrink-0 flex-col border-l border-border bg-card text-card-foreground shadow-xl ${
-        hasSkin ? "faction-framed" : ""
-      }`}
+      className={`relative flex shrink-0 flex-col border-l border-border bg-card text-card-foreground shadow-xl ${
+        resizing ? "select-none" : ""
+      } ${hasSkin ? "faction-framed" : ""}`}
       aria-label="Agent Drawer"
     >
+      <div
+        role="separator"
+        aria-orientation="vertical"
+        aria-label="Resize Agent Drawer"
+        aria-valuemin={effectiveMinDrawerWidth}
+        aria-valuemax={maxDrawerWidth}
+        aria-valuenow={renderedWidth}
+        tabIndex={0}
+        onDoubleClick={() =>
+          setAgentDrawerWidthPx(clampAgentDrawerWidth(AGENT_DRAWER_WIDTH_DEFAULT, viewportWidth))
+        }
+        onKeyDown={(event) => {
+          if (event.key === "ArrowLeft") {
+            event.preventDefault();
+            setAgentDrawerWidthPx(clampAgentDrawerWidth(renderedWidth + 24, viewportWidth));
+          } else if (event.key === "ArrowRight") {
+            event.preventDefault();
+            setAgentDrawerWidthPx(clampAgentDrawerWidth(renderedWidth - 24, viewportWidth));
+          } else if (event.key === "Home") {
+            event.preventDefault();
+            setAgentDrawerWidthPx(effectiveMinDrawerWidth);
+          } else if (event.key === "End") {
+            event.preventDefault();
+            setAgentDrawerWidthPx(maxDrawerWidth);
+          } else if (event.key === "Enter") {
+            event.preventDefault();
+            setAgentDrawerWidthPx(clampAgentDrawerWidth(AGENT_DRAWER_WIDTH_DEFAULT, viewportWidth));
+          }
+        }}
+        onPointerDown={(event) => {
+          if (event.button !== 0) {
+            return;
+          }
+          event.preventDefault();
+          event.currentTarget.setPointerCapture(event.pointerId);
+          dragOriginRef.current = {
+            startX: event.clientX,
+            startWidth: renderedWidth,
+            pointerId: event.pointerId,
+          };
+          setDraftWidth(renderedWidth);
+          setResizing(true);
+        }}
+        onPointerMove={(event) => {
+          const origin = dragOriginRef.current;
+          if (!origin || origin.pointerId !== event.pointerId) {
+            return;
+          }
+          const delta = origin.startX - event.clientX;
+          setDraftWidth(clampAgentDrawerWidth(origin.startWidth + delta, viewportWidth));
+        }}
+        onPointerUp={(event) => {
+          const origin = dragOriginRef.current;
+          if (!origin || origin.pointerId !== event.pointerId) {
+            return;
+          }
+          stopResize(true);
+        }}
+        onPointerCancel={() => stopResize(false)}
+        onLostPointerCapture={() => {
+          if (dragOriginRef.current) {
+            stopResize(false);
+          }
+        }}
+        className={`absolute inset-y-0 -left-1 z-20 w-2 cursor-col-resize transition-colors hover:bg-primary/30 focus:bg-primary/40 focus:outline-none ${
+          resizing ? "bg-primary/40" : ""
+        }`}
+      />
       <FactionCorners paint={paint} />
 
       {/* Header */}

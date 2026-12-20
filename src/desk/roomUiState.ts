@@ -10,6 +10,9 @@ export const APP_ZOOM_DEFAULT = 1.0;
 export const MAX_AUDIO_SINK_NAME_CHARS = 256;
 export const MAX_PINNED_MODELS = 50;
 export const MAX_MODEL_ID_CHARS = 128;
+export const AGENT_DRAWER_WIDTH_MIN = 360;
+export const AGENT_DRAWER_WIDTH_MAX = 760;
+export const AGENT_DRAWER_WIDTH_DEFAULT = 440;
 
 export type BrowserSlotKey = "research" | "calibre";
 export type BrowserPreferredMode = "embedded" | "window";
@@ -74,6 +77,7 @@ export interface RoomUiState {
   preferredAudioSinkName: string | null;
   browserPreferredMode: Partial<Record<BrowserSlotKey, BrowserPreferredMode>>;
   researchSearchEngine: ResearchSearchEngineId;
+  agentDrawerWidthPx: number;
 }
 
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
@@ -250,7 +254,18 @@ export function createDefaultRoomUiState(): RoomUiState {
     preferredAudioSinkName: null,
     browserPreferredMode: {},
     researchSearchEngine: DEFAULT_RESEARCH_SEARCH_ENGINE,
+    agentDrawerWidthPx: AGENT_DRAWER_WIDTH_DEFAULT,
   };
+}
+
+export function clampAgentDrawerWidth(raw: unknown, viewportWidth: number): number {
+  const safeViewport = Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1280;
+  const maxWidth = Math.min(AGENT_DRAWER_WIDTH_MAX, Math.max(0, Math.floor(safeViewport * 0.8)));
+  const effectiveMin = Math.min(AGENT_DRAWER_WIDTH_MIN, maxWidth);
+  if (typeof raw !== "number" || !Number.isFinite(raw)) {
+    return Math.min(Math.max(AGENT_DRAWER_WIDTH_DEFAULT, effectiveMin), maxWidth);
+  }
+  return Math.min(Math.max(Math.round(raw), effectiveMin), maxWidth);
 }
 
 function parseRecentCards(raw: unknown): RecentCardRef[] {
@@ -353,6 +368,13 @@ export function sanitizeRoomUiState(raw: unknown): RoomUiState {
     researchSearchEngine: isResearchSearchEngineId(rawSearchEngine)
       ? rawSearchEngine
       : DEFAULT_RESEARCH_SEARCH_ENGINE,
+    agentDrawerWidthPx: (() => {
+      const rawWidth = getOwn("agentDrawerWidthPx");
+      if (typeof rawWidth !== "number" || !Number.isFinite(rawWidth)) {
+        return AGENT_DRAWER_WIDTH_DEFAULT;
+      }
+      return Math.min(Math.max(Math.round(rawWidth), AGENT_DRAWER_WIDTH_MIN), AGENT_DRAWER_WIDTH_MAX);
+    })(),
   };
 }
 
@@ -765,6 +787,20 @@ export function useRoomUiState() {
     }));
   }, []);
 
+  const setAgentDrawerWidthPx = useCallback((widthPx: number) => {
+    if (!Number.isFinite(widthPx)) {
+      return;
+    }
+    const clamped = Math.min(
+      Math.max(Math.round(widthPx), AGENT_DRAWER_WIDTH_MIN),
+      AGENT_DRAWER_WIDTH_MAX,
+    );
+    updateRoomUiState((prev) => ({
+      ...prev,
+      agentDrawerWidthPx: clamped,
+    }));
+  }, []);
+
   return {
     state,
     update: updateRoomUiState,
@@ -776,5 +812,6 @@ export function useRoomUiState() {
     toggleMcpGateway,
     setChatAgentSort,
     touchRecentCard,
+    setAgentDrawerWidthPx,
   };
 }

@@ -183,6 +183,7 @@ export type BoardKeyAction =
   | "enter-edit"
   | "prev-card"
   | "next-card"
+  | "select-all"
   | null;
 
 // ---------------------------------------------------------------------------
@@ -1160,9 +1161,26 @@ export function resolveBoardKeyAction(params: {
   hasConfirmDialog: boolean;
   hasQueuePrompt: boolean;
   hasBlockingModal: boolean;
+  view?: BoardView;
+  hasOpenOverlay?: boolean;
+  focusInDrawerOrInspector?: boolean;
 }): BoardKeyAction {
   if (params.isEditable) {
     return null;
+  }
+  if (
+    (params.key === "a" || params.key === "A") &&
+    (params.ctrlKey || params.metaKey) &&
+    !params.altKey &&
+    !params.shiftKey &&
+    (params.view ?? "active") === "active" &&
+    !params.hasBlockingModal &&
+    !params.hasOpenOverlay &&
+    !params.hasConfirmDialog &&
+    !params.hasQueuePrompt &&
+    !params.focusInDrawerOrInspector
+  ) {
+    return "select-all";
   }
   if (params.key === "/") {
     return "focus-filter";

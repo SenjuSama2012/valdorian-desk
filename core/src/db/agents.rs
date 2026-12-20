@@ -12,20 +12,28 @@ pub(super) fn profile_api_base(host_base: &str, profile: Option<&str>) -> String
     }
 }
 
+/// Parses an endpoint path matching exact `/p/<slug>/v1` (with optional single trailing `/`).
+/// Rejects empty interior segments (e.g. `//p//slug//v1`) and preserves original slug casing.
+pub fn parse_profile_endpoint_path(raw_path: &str) -> Option<&str> {
+    let trimmed = raw_path.strip_suffix('/').unwrap_or(raw_path);
+    let mut parts = trimmed.split('/');
+    match (parts.next(), parts.next(), parts.next(), parts.next(), parts.next()) {
+        (Some(""), Some("p"), Some(slug), Some("v1"), None) if !slug.is_empty() => Some(slug),
+        _ => None,
+    }
+}
+
 /// Extracts the lowercase `<slug>` from a `/p/<slug>/v1` endpoint URL.
 /// Returns `None` if the URL is invalid or does not match the exact `/p/<slug>/v1` path shape.
 pub fn extract_profile_slug_from_url(endpoint: &str) -> Option<String> {
     let parsed = url::Url::parse(endpoint.trim()).ok()?;
-    let parts: Vec<&str> = parsed.path_segments()?.filter(|s| !s.is_empty()).collect();
-    if parts.len() == 3 && parts[0] == "p" && parts[2] == "v1" {
-        let slug = parts[1].trim().to_ascii_lowercase();
-        if slug.is_empty() {
-            None
-        } else {
-            Some(slug)
-        }
-    } else {
+    let slug = parse_profile_endpoint_path(parsed.path())?
+        .trim()
+        .to_ascii_lowercase();
+    if slug.is_empty() {
         None
+    } else {
+        Some(slug)
     }
 }
 
@@ -1089,9 +1097,24 @@ mod tests {
             None
         );
         assert_eq!(
+            extract_profile_slug_from_url("http://192.0.2.10:8642//p//rimuru//v1"),
+            None
+        );
+        assert_eq!(
+            extract_profile_slug_from_url("http://192.0.2.10:8642/p/rimuru/v1//"),
+            None
+        );
+        assert_eq!(
+            extract_profile_slug_from_url("http://192.0.2.10:8642/p//v1"),
+            None
+        );
+        assert_eq!(
             extract_profile_slug_from_url("not-a-url"),
             None
         );
+        assert_eq!(parse_profile_endpoint_path("/p/Rimuru/v1/"), Some("Rimuru"));
+        assert_eq!(parse_profile_endpoint_path("//p//Rimuru/v1"), None);
+        assert_eq!(parse_profile_endpoint_path("/p/Rimuru/v1//"), None);
     }
 
     #[test]

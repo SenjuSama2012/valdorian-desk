@@ -8,6 +8,10 @@ use super::*;
 
 const MAX_BOARD_TEMPLATES: i64 = 100;
 
+enum CloneBoardMode {
+    LegacyCopy,
+}
+
 fn db_board_err(_err: rusqlite::Error) -> String {
     "Board database operation failed.".to_string()
 }
@@ -587,6 +591,161 @@ impl Store {
     /// A new board in `group_id` with the same columns and cards. History stays on the original.
     pub fn copy_board(&self, id: i64, group_id: i64) -> Result<Board, String> {
         let source = self.board(id)?;
+        self.clone_board_inner(
+            id,
+            &source.name,
+            group_id,
+            CloneBoardMode::LegacyCopy,
+        )
+    }
+
+    /// Duplicates a board inside an explicit `BEGIN IMMEDIATE` transaction with
+    /// fresh `sync_id`s and strict parent-before-child transactional outbox enqueueing.
+    pub fn duplicate_board(
+        &self,
+        source_board_id: i64,
+        name: &str,
+        group_id: Option<i64>,
+        options: DuplicateBoardOptions,
+    ) -> Result<Board, String> {
+        let trimmed = name.trim();
+        if trimmed.is_empty() {
+            return Err("A board needs a name.".to_string());
+        }
+        if trimmed.chars().count() > 120 {
+            return Err("Board name must be 120 characters or fewer.".to_string());
+        }
+        if trimmed.chars().any(char::is_control) {
+            return Err("Board name cannot contain control characters.".to_string());
+        }
+        run_immediate_tx(&self.conn, || {
+            let source = self.board(source_board_id)?;
+            let target_group_id = group_id.unwrap_or(source.group_id);
+            let group_exists: i64 = self
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM board_groups WHERE id = ?1 AND deleted_at IS NULL",
+                    [target_group_id],
+                    |row| row.get(0),
+                )
+                .map_err(|err| err.to_string())?;
+            if group_exists == 0 {
+                return Err("That group is gone.".to_string());
+            }
+            let columns = self.list_columns(source_board_id)?;
+            let position: i64 = self
+                .conn
+                .query_row(
+                    "SELECT COALESCE(MAX(position), -1) + 1 FROM boards WHERE group_id = ?1 AND deleted_at IS NULL",
+                    [target_group_id],
+                    |row| row.get(0),
+                )
+                .map_err(|err| err.to_string())?;
+
+            self.conn
+                .execute(
+                    "INSERT INTO boards (name, group_id, position, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                    params![trimmed, target_group_id, position],
+                )
+                .map_err(|err| err.to_string())?;
+            let new_id = self.conn.last_insert_rowid();
+
+            let mut column_map: std::collections::HashMap<i64, (i64, String)> =
+                std::collections::HashMap::new();
+            let mut new_col_ids: Vec<i64> = Vec::with_capacity(columns.len());
+            for column in &columns {
+                self.conn
+                    .execute(
+                        "INSERT INTO board_columns (board_id, name, position, created_at, updated_at)
+                         VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                        params![new_id, column.name, column.position],
+                    )
+                    .map_err(|err| err.to_string())?;
+                let new_col_id = self.conn.last_insert_rowid();
+                column_map.insert(column.id, (new_col_id, column.name.clone()));
+                new_col_ids.push(new_col_id);
+            }
+
+            let mut new_card_ids: Vec<i64> = Vec::new();
+            if options.include_active_cards {
+                let cards = self.card_snapshots_filtered(source_board_id, true)?;
+                for card in &cards {
+                    let Some((new_col_id, col_name)) = column_map.get(&card.column_id) else {
+                        // Skip cards orphaned in soft-deleted columns.
+                        continue;
+                    };
+                    let (card_type, card_date, at_time, remind_minutes, cadence, assignee, assignees_json) =
+                        if options.include_card_assignees_and_dates {
+                            (
+                                card.card_type.as_str(),
+                                card.card_date.as_deref(),
+                                card.at_time.as_deref(),
+                                card.remind_minutes,
+                                card.cadence.as_deref(),
+                                card.assignee.as_deref(),
+                                card.assignees_json.as_deref(),
+                            )
+                        } else {
+                            ("simple", None, None, None, None, None, None)
+                        };
+                    self.conn
+                        .execute(
+                            "INSERT INTO board_cards (
+                                lane, title, position, board_id, column_id, card_date, at_time, description,
+                                card_type, completed_at, archived_at, diablo_marked_at, diablo_synced_at,
+                                remind_minutes, reminded_at, cadence, assignee, assignees_json, priority,
+                                forgejo_ref, external_source, external_key, agent_pulse, pulse_note,
+                                pulse_updated_at, created_at, updated_at
+                             ) VALUES (
+                                ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,
+                                ?9, NULL, NULL, NULL, NULL,
+                                ?10, NULL, ?11, ?12, ?13, ?14,
+                                NULL, NULL, NULL, NULL, NULL,
+                                NULL, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                             )",
+                            params![
+                                col_name,
+                                card.title,
+                                card.position,
+                                new_id,
+                                new_col_id,
+                                card_date,
+                                at_time,
+                                card.description,
+                                card_type,
+                                remind_minutes,
+                                cadence,
+                                assignee,
+                                assignees_json,
+                                card.priority,
+                            ],
+                        )
+                        .map_err(|err| err.to_string())?;
+                    new_card_ids.push(self.conn.last_insert_rowid());
+                }
+            }
+
+            if let Some(device_id) = self.sync_device_id_strict()? {
+                self.enqueue_sync_upsert_inner(EntityType::Board, new_id, &device_id)?;
+                for cid in &new_col_ids {
+                    self.enqueue_sync_upsert_inner(EntityType::BoardColumn, *cid, &device_id)?;
+                }
+                for card_id in &new_card_ids {
+                    self.enqueue_sync_upsert_inner(EntityType::BoardCard, *card_id, &device_id)?;
+                }
+            }
+            self.board(new_id)
+        })
+    }
+
+    fn clone_board_inner(
+        &self,
+        id: i64,
+        name: &str,
+        group_id: i64,
+        _mode: CloneBoardMode,
+    ) -> Result<Board, String> {
         let group_exists: i64 = self
             .conn
             .query_row(
@@ -599,7 +758,7 @@ impl Store {
             return Err("That group is gone.".to_string());
         }
         let columns = self.list_columns(id)?;
-        let cards = self.card_snapshots(id)?;
+        let cards = self.card_snapshots_filtered(id, false)?;
         let position: i64 = self
             .conn
             .query_row(
@@ -616,7 +775,7 @@ impl Store {
                 .execute(
                     "INSERT INTO boards (name, group_id, position, created_at, updated_at)
                      VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-                    params![source.name, group_id, position],
+                    params![name, group_id, position],
                 )
                 .map_err(|err| err.to_string())?;
             let new_id = self.conn.last_insert_rowid();
@@ -706,16 +865,27 @@ impl Store {
         }
     }
 
-    fn card_snapshots(&self, board_id: i64) -> Result<Vec<CardSnapshot>, String> {
-        let mut statement = self
-            .conn
-            .prepare(
-                "SELECT column_id, lane, title, position, card_date, at_time, description, card_type,
-                        completed_at, archived_at, diablo_marked_at, remind_minutes, reminded_at,
-                        cadence, assignee, assignees_json, priority, forgejo_ref
-                 FROM board_cards WHERE board_id = ?1 AND deleted_at IS NULL ORDER BY position, id",
-            )
-            .map_err(|err| err.to_string())?;
+    fn card_snapshots_filtered(
+        &self,
+        board_id: i64,
+        active_only: bool,
+    ) -> Result<Vec<CardSnapshot>, String> {
+        let sql = if active_only {
+            "SELECT column_id, lane, title, position, card_date, at_time, description, card_type,
+                    completed_at, archived_at, diablo_marked_at, remind_minutes, reminded_at,
+                    cadence, assignee, assignees_json, priority, forgejo_ref
+             FROM board_cards
+             WHERE board_id = ?1 AND deleted_at IS NULL AND archived_at IS NULL AND completed_at IS NULL
+             ORDER BY position, id"
+        } else {
+            "SELECT column_id, lane, title, position, card_date, at_time, description, card_type,
+                    completed_at, archived_at, diablo_marked_at, remind_minutes, reminded_at,
+                    cadence, assignee, assignees_json, priority, forgejo_ref
+             FROM board_cards
+             WHERE board_id = ?1 AND deleted_at IS NULL
+             ORDER BY position, id"
+        };
+        let mut statement = self.conn.prepare(sql).map_err(|err| err.to_string())?;
         let rows = statement
             .query_map([board_id], |row| {
                 Ok(CardSnapshot {
@@ -1080,4 +1250,133 @@ impl Store {
             .map_err(|err| err.to_string())
     }
 
+}
+
+#[cfg(test)]
+mod duplicate_board_tests {
+    use super::*;
+
+    fn temp_store(label: &str) -> (Store, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!(
+            "valdorian-dup-board-{label}-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&path).expect("open store");
+        (store, path)
+    }
+
+    #[test]
+    fn duplicate_board_clones_columns_and_optionally_active_cards_clearing_live_metadata() {
+        let (store, path) = temp_store("basic");
+        let groups = store.list_board_groups().expect("groups");
+        let src = store
+            .create_board_with_columns(
+                "Source Sprint",
+                Some(groups[0].id),
+                &["Todo".to_string(), "Done".to_string()],
+            )
+            .expect("create src");
+        let cols = store.list_columns(src.id).expect("cols");
+        store.add_board_card(src.id, cols[0].id, "Active Card").expect("active");
+        store.add_board_card(src.id, cols[0].id, "Completed Card").expect("completed");
+        store.add_board_card(src.id, cols[0].id, "Archived Card").expect("archived");
+        let cards = store.list_board_cards(src.id).expect("cards");
+        let active = cards.iter().find(|c| c.title == "Active Card").expect("a");
+        let completed = cards.iter().find(|c| c.title == "Completed Card").expect("c");
+        let archived = cards.iter().find(|c| c.title == "Archived Card").expect("ar");
+
+        store
+            .set_board_card_assignees(active.id, &["frey".to_string(), "gabiru".to_string()])
+            .expect("assignees");
+        store.set_board_card_date(active.id, Some("2026-12-25")).expect("date");
+        store.set_board_card_priority(active.id, Some(2)).expect("prio");
+        store.set_board_card_completed(completed.id, true).expect("complete");
+        store.archive_board_card(archived.id).expect("archive");
+
+        // Rejects control characters and empty names
+        assert!(store
+            .duplicate_board(
+                src.id,
+                "Bad\nName",
+                None,
+                DuplicateBoardOptions {
+                    include_active_cards: false,
+                    include_card_assignees_and_dates: false,
+                },
+            )
+            .is_err());
+
+        // Columns only
+        let cols_only = store
+            .duplicate_board(
+                src.id,
+                "Cols Only",
+                None,
+                DuplicateBoardOptions {
+                    include_active_cards: false,
+                    include_card_assignees_and_dates: true,
+                },
+            )
+            .expect("dup cols only");
+        assert_eq!(store.list_columns(cols_only.id).expect("c").len(), 2);
+        assert!(store.list_board_cards(cols_only.id).expect("cards").is_empty());
+
+        // Active cards without assignees/dates
+        let bare_cards = store
+            .duplicate_board(
+                src.id,
+                "Bare Cards",
+                None,
+                DuplicateBoardOptions {
+                    include_active_cards: true,
+                    include_card_assignees_and_dates: false,
+                },
+            )
+            .expect("dup bare cards");
+        let cloned_bare = store.list_board_cards(bare_cards.id).expect("bare");
+        assert_eq!(cloned_bare.len(), 1);
+        assert_eq!(cloned_bare[0].title, "Active Card");
+        assert_eq!(cloned_bare[0].priority, Some(2));
+        assert!(cloned_bare[0].assignees.is_empty());
+        assert!(cloned_bare[0].card_date.is_none());
+        assert_eq!(cloned_bare[0].card_type, "simple");
+
+        // Active cards with assignees/dates
+        let full_cards = store
+            .duplicate_board(
+                src.id,
+                "Full Cards",
+                None,
+                DuplicateBoardOptions {
+                    include_active_cards: true,
+                    include_card_assignees_and_dates: true,
+                },
+            )
+            .expect("dup full cards");
+        let cloned_full = store.list_board_cards(full_cards.id).expect("full");
+        assert_eq!(cloned_full.len(), 1);
+        assert_eq!(cloned_full[0].assignees, vec!["frey", "gabiru"]);
+        assert_eq!(cloned_full[0].card_date.as_deref(), Some("2026-12-25"));
+        assert!(cloned_full[0].forgejo_ref.is_none());
+        assert!(cloned_full[0].diablo_marked_at.is_none());
+
+        // 0-column board duplicates cleanly
+        let empty = store
+            .create_board_with_columns("Empty", Some(groups[0].id), &[])
+            .expect("empty");
+        let empty_dup = store
+            .duplicate_board(
+                empty.id,
+                "Empty Copy",
+                None,
+                DuplicateBoardOptions {
+                    include_active_cards: true,
+                    include_card_assignees_and_dates: false,
+                },
+            )
+            .expect("dup empty");
+        assert!(store.list_columns(empty_dup.id).expect("ec2").is_empty());
+
+        let _ = std::fs::remove_file(&path);
+    }
 }
