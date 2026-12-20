@@ -330,6 +330,7 @@ pub(crate) fn write_tray_settings(
 
 /// Canonical quit helper shared by tray "Quit" and the `quit_app` IPC command (`Ctrl+Q` / `Cmd+Q`).
 pub(crate) fn perform_quit(app: &AppHandle) {
+    crate::docked_webview::set_app_exiting(true);
     if let Some(tray) = app.try_state::<Arc<TrayState>>() {
         tray.set_allow_exit(true);
     }

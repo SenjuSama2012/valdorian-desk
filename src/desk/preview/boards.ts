@@ -558,6 +558,272 @@ export function createPreviewBoardsHost(state: PreviewState): BoardsHost {
       return board;
     },
 
+    async duplicateBoard(sourceBoardId, name, groupId, options) {
+      const trimmed = name.trim();
+      if (trimmed.length === 0) {
+        throw new Error("A board needs a name.");
+      }
+      if (trimmed.length > 120) {
+        throw new Error("Board name must be 120 characters or fewer.");
+      }
+      const source = state.boards.find((item) => item.id === sourceBoardId);
+      if (!source) {
+        throw new Error("That board could not be duplicated.");
+      }
+      const targetGroupId = groupId ?? source.group_id;
+      if (!groups.some((group) => group.id === targetGroupId)) {
+        throw new Error("That group is gone.");
+      }
+      const position = state.boards.filter((item) => item.group_id === targetGroupId).length;
+      const board = { id: nextBoardId, name: trimmed, group_id: targetGroupId, position };
+      nextBoardId += 1;
+      state.boards = [...state.boards, board];
+      const columnIds = new Map<number, { id: number; name: string }>();
+      for (const column of state.columns
+        .filter((item) => item.board_id === sourceBoardId)
+        .sort((a, b) => a.position - b.position || a.id - b.id)) {
+        const copy = {
+          id: nextColumnId,
+          board_id: board.id,
+          name: column.name,
+          position: column.position,
+        };
+        nextColumnId += 1;
+        columnIds.set(column.id, { id: copy.id, name: copy.name });
+        state.columns = [...state.columns, copy];
+      }
+      if (options.include_active_cards) {
+        const activeCards = state.cards
+          .filter(
+            (item) =>
+              item.board_id === sourceBoardId &&
+              item.archived_at === null &&
+              item.completed_at === null,
+          )
+          .sort((a, b) => a.position - b.position || a.id - b.id);
+        for (const card of activeCards) {
+          const targetCol = columnIds.get(card.column_id);
+          if (!targetCol) {
+            continue;
+          }
+          const keepMeta = options.include_card_assignees_and_dates;
+          state.cards = [
+            ...state.cards,
+            {
+              ...card,
+              id: state.nextCardId,
+              column_id: targetCol.id,
+              lane: targetCol.name,
+              board_id: board.id,
+              board_name: board.name,
+              completed_at: null,
+              archived_at: null,
+              diablo_marked_at: null,
+              reminded_at: null,
+              forgejo_ref: null,
+              external_source: null,
+              external_key: null,
+              agent_pulse: null,
+              pulse_note: null,
+              pulse_updated_at: null,
+              card_type: keepMeta ? card.card_type : "simple",
+              card_date: keepMeta ? card.card_date : null,
+              at_time: keepMeta ? card.at_time : null,
+              remind_minutes: keepMeta ? card.remind_minutes : null,
+              cadence: keepMeta ? card.cadence : null,
+              assignee: keepMeta ? card.assignee : null,
+              assignees: keepMeta ? [...card.assignees] : [],
+            },
+          ];
+          state.nextCardId += 1;
+        }
+      }
+      return board;
+    },
+
+    async bulkUpdateBoardCards(boardId, cardIds, patch) {
+      if (cardIds.length === 0) {
+        throw new Error("Select at least one card.");
+      }
+      if (cardIds.length > 200) {
+        throw new Error("Bulk updates are limited to 200 cards at a time.");
+      }
+      const uniqueIds = Array.from(new Set(cardIds));
+      const targets = uniqueIds.map((cid) => {
+        const found = state.cards.find((c) => c.id === cid);
+        if (!found) {
+          throw new Error(`Card #${cid} was not found.`);
+        }
+        if (found.board_id !== boardId) {
+          throw new Error(`Card "${found.title}" belongs to another board.`);
+        }
+        if (found.archived_at !== null) {
+          throw new Error(`Card "${found.title}" is archived. Restore it before bulk editing.`);
+        }
+        return found;
+      });
+      let updatedCount = 0;
+      let skippedCount = 0;
+      const targetIdSet = new Set(uniqueIds);
+      if (patch.kind === "move_column") {
+        const targetCol = state.columns.find(
+          (c) => c.id === patch.column_id && c.board_id === boardId,
+        );
+        if (!targetCol) {
+          throw new Error("That target column does not exist on this board.");
+        }
+        const toMove = targets
+          .filter((c) => c.column_id !== patch.column_id)
+          .sort((a, b) => a.position - b.position || a.id - b.id);
+        skippedCount = targets.length - toMove.length;
+        let nextPos =
+          state.cards
+            .filter((c) => c.column_id === patch.column_id)
+            .reduce((max, c) => Math.max(max, c.position), -1) + 1;
+        const posById = new Map<number, number>();
+        for (const card of toMove) {
+          posById.set(card.id, nextPos);
+          nextPos += 1;
+        }
+        updatedCount = toMove.length;
+        state.cards = state.cards.map((c) => {
+          const pos = posById.get(c.id);
+          return pos !== undefined
+            ? { ...c, column_id: patch.column_id, lane: targetCol.name, position: pos }
+            : c;
+        });
+      } else if (patch.kind === "set_priority") {
+        if (patch.priority !== null && (patch.priority < 1 || patch.priority > 99)) {
+          throw new Error("Priority must be between 1 and 99.");
+        }
+        state.cards = state.cards.map((c) => {
+          if (!targetIdSet.has(c.id)) {
+            return c;
+          }
+          if (c.priority === patch.priority) {
+            skippedCount += 1;
+            return c;
+          }
+          updatedCount += 1;
+          return { ...c, priority: patch.priority };
+        });
+      } else if (patch.kind === "update_assignees") {
+        if (patch.assignees.length > 5) {
+          throw new Error("A card can have at most 5 assignees.");
+        }
+        const normalized = normalizePreviewAssignees(patch.assignees);
+        const nextById = new Map<number, string[]>();
+        for (const card of targets) {
+          let next: string[];
+          if (patch.mode === "clear") {
+            if (patch.assignees.length > 0) {
+              throw new Error("Clear mode requires an empty assignee list.");
+            }
+            next = [];
+          } else if (patch.mode === "replace") {
+            if (patch.assignees.length === 0) {
+              throw new Error("Pick at least one assignee.");
+            }
+            next = [...normalized];
+          } else {
+            if (patch.assignees.length === 0) {
+              throw new Error("Pick at least one assignee.");
+            }
+            const merged = [...card.assignees];
+            for (const slug of normalized) {
+              if (!merged.includes(slug)) {
+                merged.push(slug);
+              }
+            }
+            if (merged.length > 5) {
+              throw new Error(`Adding assignees would give "${card.title}" more than 5 assignees.`);
+            }
+            next = merged;
+          }
+          nextById.set(card.id, next);
+        }
+        state.cards = state.cards.map((c) => {
+          const next = nextById.get(c.id);
+          if (!next) {
+            return c;
+          }
+          if (
+            c.assignees.length === next.length &&
+            c.assignees.every((s, idx) => s === next[idx])
+          ) {
+            skippedCount += 1;
+            return c;
+          }
+          updatedCount += 1;
+          return { ...c, assignee: next[0] ?? null, assignees: next };
+        });
+      } else if (patch.kind === "set_completed") {
+        const stamp = new Date().toISOString();
+        const advancePreviewDate = (day: string, cadence: "day" | "week" | "month"): string => {
+          const parsed = new Date(`${day}T00:00:00Z`);
+          if (Number.isNaN(parsed.getTime())) {
+            return day;
+          }
+          if (cadence === "day") {
+            parsed.setUTCDate(parsed.getUTCDate() + 1);
+          } else if (cadence === "week") {
+            parsed.setUTCDate(parsed.getUTCDate() + 7);
+          } else {
+            const targetDay = parsed.getUTCDate();
+            parsed.setUTCDate(1);
+            parsed.setUTCMonth(parsed.getUTCMonth() + 1);
+            const daysInMonth = new Date(
+              Date.UTC(parsed.getUTCFullYear(), parsed.getUTCMonth() + 1, 0),
+            ).getUTCDate();
+            parsed.setUTCDate(Math.min(targetDay, daysInMonth));
+          }
+          return parsed.toISOString().slice(0, 10);
+        };
+        state.cards = state.cards.map((c) => {
+          if (!targetIdSet.has(c.id)) {
+            return c;
+          }
+          if (patch.completed) {
+            if (c.cadence !== null && c.card_date !== null) {
+              updatedCount += 1;
+              return {
+                ...c,
+                card_date: advancePreviewDate(c.card_date, c.cadence),
+                completed_at: null,
+                reminded_at: null,
+              };
+            }
+            if (c.completed_at !== null) {
+              skippedCount += 1;
+              return c;
+            }
+            updatedCount += 1;
+            return { ...c, completed_at: stamp };
+          }
+          if (c.completed_at === null) {
+            skippedCount += 1;
+            return c;
+          }
+          updatedCount += 1;
+          return { ...c, completed_at: null };
+        });
+      } else if (patch.kind === "archive") {
+        const stamp = new Date().toISOString();
+        state.cards = state.cards.map((c) => {
+          if (!targetIdSet.has(c.id)) {
+            return c;
+          }
+          updatedCount += 1;
+          return { ...c, archived_at: stamp };
+        });
+      }
+      return {
+        updated_count: updatedCount,
+        skipped_count: skippedCount,
+        cards: state.cards.filter((c) => c.board_id === boardId && c.archived_at === null),
+      };
+    },
+
     async moveBoard(id, groupId, index) {
       const board = state.boards.find((item) => item.id === id);
       if (!board || !groups.some((group) => group.id === groupId)) {

@@ -7,6 +7,7 @@ import {
   useState,
   type KeyboardEvent,
 } from "react";
+import { createPortal } from "react-dom";
 import { Check, ChevronDown, Cpu, Loader2, Pin, RefreshCw, X } from "lucide-react";
 import { useDeskToast } from "@/components/ui/toast";
 import { errorMessage, useDesk, type AgentSummary, type HermesGatewayProbe } from "@/desk";
@@ -66,10 +67,48 @@ export const HERMES_MODEL_PRESETS: readonly HermesModelPresetGroup[] = [
   },
 ];
 
-export function getModelSwitcherPopoverPlacementClass(
-  placement: ModelSwitcherPlacement = "down",
-): string {
-  return placement === "up" ? "bottom-full mb-1.5" : "top-full mt-1.5";
+export type AnchoredPopoverPosition = {
+  top: number;
+  left: number;
+  width: number;
+  maxHeight: number;
+  resolvedPlacement: ModelSwitcherPlacement;
+};
+
+export function computeAnchoredPopoverPosition(
+  triggerRect: { top: number; bottom: number; left: number; right: number; width: number },
+  viewport: { width: number; height: number },
+  placement: ModelSwitcherPlacement,
+  options?: { preferredWidth?: number; preferredMaxHeight?: number; align?: "right" | "left" },
+): AnchoredPopoverPosition {
+  const margin = 8;
+  const gap = 6;
+  const preferredWidth = options?.preferredWidth ?? 320;
+  const preferredMaxHeight = options?.preferredMaxHeight ?? 460;
+  const align = options?.align ?? "right";
+
+  const width = Math.max(0, Math.min(preferredWidth, viewport.width - margin * 2));
+  const rawLeft = align === "right" ? triggerRect.right - width : triggerRect.left;
+  const left = Math.min(Math.max(margin, rawLeft), Math.max(margin, viewport.width - width - margin));
+
+  const heightCap = Math.min(preferredMaxHeight, Math.max(0, Math.floor(viewport.height * 0.72)));
+  const spaceAbove = Math.max(0, triggerRect.top - margin - gap);
+  const spaceBelow = Math.max(0, viewport.height - triggerRect.bottom - margin - gap);
+
+  let resolvedPlacement: ModelSwitcherPlacement = placement;
+  if (placement === "up" && spaceAbove < 220 && spaceBelow > spaceAbove) {
+    resolvedPlacement = "down";
+  } else if (placement === "down" && spaceBelow < 220 && spaceAbove > spaceBelow) {
+    resolvedPlacement = "up";
+  }
+
+  const available = resolvedPlacement === "up" ? spaceAbove : spaceBelow;
+  const maxHeight = Math.max(0, Math.min(heightCap, available));
+  const rawTop =
+    resolvedPlacement === "up" ? triggerRect.top - gap - maxHeight : triggerRect.bottom + gap;
+  const top = Math.min(Math.max(margin, rawTop), Math.max(margin, viewport.height - maxHeight - margin));
+
+  return { top, left, width, maxHeight, resolvedPlacement };
 }
 
 export function filterPresetGroups(
@@ -243,11 +282,13 @@ export function ModelSwitcher({
   const instanceId = useId();
   const containerRef = useRef<HTMLDivElement | null>(null);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
   const inputRef = useRef<HTMLInputElement | null>(null);
   const effortRefs = useRef<Array<HTMLButtonElement | null>>([]);
   const probeSeqRef = useRef(0);
 
   const [open, setOpen] = useState(false);
+  const [popoverPos, setPopoverPos] = useState<AnchoredPopoverPosition | null>(null);
   const [loading, setLoading] = useState(false);
   const [savingModel, setSavingModel] = useState<string | null>(null);
   const [savingEffort, setSavingEffort] = useState(false);
@@ -299,19 +340,46 @@ export function ModelSwitcher({
     }
     const handlePointerDown = (event: MouseEvent) => {
       const target = event.target;
-      if (
-        containerRef.current &&
-        target instanceof Node &&
-        !containerRef.current.contains(target)
-      ) {
-        setOpen(false);
+      if (!(target instanceof Node)) {
+        return;
       }
+      if (containerRef.current?.contains(target) || popoverRef.current?.contains(target)) {
+        return;
+      }
+      setOpen(false);
     };
     document.addEventListener("mousedown", handlePointerDown);
     return () => {
       document.removeEventListener("mousedown", handlePointerDown);
     };
   }, [isOpen]);
+
+  useEffect(() => {
+    if (!isOpen) {
+      return;
+    }
+    const updatePosition = () => {
+      const trigger = triggerRef.current;
+      if (!trigger) {
+        return;
+      }
+      setPopoverPos(
+        computeAnchoredPopoverPosition(
+          trigger.getBoundingClientRect(),
+          { width: window.innerWidth, height: window.innerHeight },
+          placement,
+          { preferredWidth: 320, preferredMaxHeight: 460, align: "right" },
+        ),
+      );
+    };
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+    };
+  }, [isOpen, placement]);
 
   useEffect(() => {
     if (!isOpen) {
@@ -578,8 +646,8 @@ export function ModelSwitcher({
         onClick={handleToggle}
         className={
           compact
-            ? "inline-flex h-7 max-w-[180px] items-center gap-1 rounded-[var(--desk-radius)] border border-border bg-background px-2 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40"
-            : "inline-flex h-7 max-w-[240px] items-center gap-1.5 rounded-[var(--desk-radius)] border border-border bg-background px-2.5 text-[11px] font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-40"
+            ? "inline-flex h-7 min-w-0 max-w-[140px] shrink items-center gap-1 rounded-[var(--desk-radius)] border border-border bg-background px-2 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground disabled:opacity-40 sm:max-w-[180px]"
+            : "inline-flex h-7 min-w-0 max-w-[240px] shrink items-center gap-1.5 rounded-[var(--desk-radius)] border border-border bg-background px-2.5 text-[11px] font-medium text-foreground transition-colors hover:bg-accent disabled:opacity-40"
         }
       >
         <Cpu size={compact ? 11 : 12} className="shrink-0 text-primary" aria-hidden="true" />
@@ -597,13 +665,21 @@ export function ModelSwitcher({
         <ChevronDown size={10} className="shrink-0 opacity-70" aria-hidden="true" />
       </button>
 
-      {isOpen ? (
-        <div
-          role="dialog"
-          aria-modal="false"
-          aria-label="Model and reasoning effort"
-          className={`absolute right-0 z-40 ${getModelSwitcherPopoverPlacementClass(placement)} w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-[var(--desk-radius)] border border-border bg-popover text-popover-foreground shadow-lg`}
-        >
+      {isOpen && popoverPos && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              ref={popoverRef}
+              role="dialog"
+              aria-modal="false"
+              aria-label="Model and reasoning effort"
+              style={{
+                top: popoverPos.top,
+                left: popoverPos.left,
+                width: popoverPos.width,
+                maxHeight: popoverPos.maxHeight,
+              }}
+              className="fixed z-[45] overflow-y-auto rounded-[var(--desk-radius)] border border-border bg-popover text-popover-foreground shadow-lg"
+            >
           {/* Filter / Custom Model Input */}
           <div className="border-b border-border p-2.5">
             <div className="flex items-center gap-1.5">
@@ -918,8 +994,10 @@ export function ModelSwitcher({
               <code className="font-mono text-foreground">reasoning_effort</code> on every turn.
             </p>
           </div>
-        </div>
-      ) : null}
+        </div>,
+            document.body,
+          )
+        : null}
     </div>
   );
 }

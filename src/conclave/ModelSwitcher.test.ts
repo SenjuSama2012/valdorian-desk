@@ -10,12 +10,12 @@ import type { HomelabHost } from "./homelabModel";
 import {
   EFFORT_OPTIONS,
   HERMES_MODEL_PRESETS,
+  computeAnchoredPopoverPosition,
   extractAgentProfileSlug,
   extractCachedGatewayModels,
   filterModelList,
   filterPresetGroups,
   formatEffortLabel,
-  getModelSwitcherPopoverPlacementClass,
   normalizeEffortSelection,
 } from "./ModelSwitcher";
 
@@ -267,9 +267,46 @@ describe("HERMES_MODEL_PRESETS and placement helpers", () => {
     expect(none).toEqual([]);
   });
 
-  test("getModelSwitcherPopoverPlacementClass resolves down and up placement classes", () => {
-    expect(getModelSwitcherPopoverPlacementClass()).toBe("top-full mt-1.5");
-    expect(getModelSwitcherPopoverPlacementClass("down")).toBe("top-full mt-1.5");
-    expect(getModelSwitcherPopoverPlacementClass("up")).toBe("bottom-full mb-1.5");
+  test("computeAnchoredPopoverPosition clamps inside viewport and flips when cramped", () => {
+    // Near left edge of a 360px drawer on an 800x600 screen (trigger near bottom-right)
+    const drawerRight = computeAnchoredPopoverPosition(
+      { top: 520, bottom: 548, left: 680, right: 770, width: 90 },
+      { width: 800, height: 600 },
+      "up",
+    );
+    expect(drawerRight.resolvedPlacement).toBe("up");
+    expect(drawerRight.width).toBe(320);
+    expect(drawerRight.left).toBe(450);
+    expect(drawerRight.top).toBeGreaterThanOrEqual(8);
+
+    // Narrow 360px viewport: never clips past left edge
+    const narrow = computeAnchoredPopoverPosition(
+      { top: 480, bottom: 508, left: 200, right: 340, width: 140 },
+      { width: 360, height: 600 },
+      "up",
+    );
+    expect(narrow.left).toBe(20);
+    expect(narrow.width).toBe(320);
+
+    // Tiny viewport < 16px clamps cleanly to 0 width / margin 8
+    const tiny = computeAnchoredPopoverPosition(
+      { top: 4, bottom: 8, left: 2, right: 6, width: 4 },
+      { width: 10, height: 10 },
+      "down",
+    );
+    expect(tiny.width).toBe(0);
+    expect(tiny.maxHeight).toBe(0);
+    expect(tiny.left).toBe(8);
+
+    // Placement "up" near top flips to "down"
+    const flipDown = computeAnchoredPopoverPosition(
+      { top: 40, bottom: 68, left: 100, right: 200, width: 100 },
+      { width: 800, height: 600 },
+      "up",
+      { align: "left", preferredWidth: 240 },
+    );
+    expect(flipDown.resolvedPlacement).toBe("down");
+    expect(flipDown.left).toBe(100);
+    expect(flipDown.top).toBe(74);
   });
 });

@@ -59,6 +59,7 @@ function BoardPaneMenu({
   menu,
   canPaste,
   onRename,
+  onDuplicate,
   onCut,
   onCopy,
   onPaste,
@@ -68,6 +69,7 @@ function BoardPaneMenu({
   menu: PaneMenu;
   canPaste: boolean;
   onRename: () => void;
+  onDuplicate: () => void;
   onCut: () => void;
   onCopy: () => void;
   onPaste: () => void;
@@ -90,7 +92,7 @@ function BoardPaneMenu({
     };
   }, [onClose]);
   const left = Math.min(Math.max(8, menu.x), window.innerWidth - 168);
-  const top = Math.min(Math.max(8, menu.y), window.innerHeight - (menu.kind === "board" ? 200 : 132));
+  const top = Math.min(Math.max(8, menu.y), window.innerHeight - (menu.kind === "board" ? 236 : 132));
   return (
     <div
       ref={ref}
@@ -104,6 +106,9 @@ function BoardPaneMenu({
       </button>
       {menu.kind === "board" ? (
         <>
+          <button type="button" role="menuitem" className="rounded px-2.5 py-1.5 text-left hover:bg-accent" onClick={onDuplicate}>
+            Duplicate…
+          </button>
           <button type="button" role="menuitem" className="rounded px-2.5 py-1.5 text-left hover:bg-accent" onClick={onCut}>
             Cut
           </button>
@@ -174,6 +179,8 @@ export function BoardPane({
   const [newBoardModal, setNewBoardModal] = useState<{
     groupId: number | null;
     triggerEl: HTMLElement | null;
+    initialTab?: "templates" | "duplicate";
+    initialSourceBoardId?: number | null;
   } | null>(null);
   const [moveError, setMoveError] = useState<string | null>(null);
   const [menu, setMenu] = useState<PaneMenu | null>(null);
@@ -383,6 +390,21 @@ export function BoardPane({
     }
     setClip({ op: "copy", boardId: menu.id });
     setMenu(null);
+  }
+
+  function duplicateFromMenu() {
+    if (!menu || menu.kind !== "board") {
+      return;
+    }
+    const source = boards.find((board) => board.id === menu.id);
+    const triggerEl = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    setMenu(null);
+    setNewBoardModal({
+      groupId: source?.group_id ?? null,
+      triggerEl,
+      initialTab: "duplicate",
+      initialSourceBoardId: menu.id,
+    });
   }
 
   async function pasteFromMenu() {
@@ -939,6 +961,7 @@ export function BoardPane({
           menu={menu}
           canPaste={clip !== null}
           onRename={renameFromMenu}
+          onDuplicate={duplicateFromMenu}
           onCut={cutFromMenu}
           onCopy={copyFromMenu}
           onPaste={() => void pasteFromMenu()}
@@ -980,7 +1003,11 @@ export function BoardPane({
         <BoardTemplateModal
           open
           groups={groups}
+          boards={boards}
+          activeBoardId={Number.isFinite(openId) && openId > 0 ? openId : null}
           initialGroupId={newBoardModal.groupId}
+          initialTab={newBoardModal.initialTab}
+          initialSourceBoardId={newBoardModal.initialSourceBoardId ?? null}
           onClose={closeNewBoardModal}
           onCreated={handleBoardCreated}
         />

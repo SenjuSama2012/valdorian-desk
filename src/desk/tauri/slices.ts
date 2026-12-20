@@ -31,6 +31,10 @@ export function createTauriBoardsHost(): BoardsHost {
     createBoardWithColumns: tauriCmd3("create_board_with_columns", "name", "groupId", "columns"),
     renameBoard: tauriCmd2("rename_board", "id", "name"),
     copyBoard: tauriCmd2("copy_board", "id", "groupId"),
+    duplicateBoard: (sourceBoardId, name, groupId, options) =>
+      invoke("duplicate_board", { sourceBoardId, name, groupId, options }),
+    bulkUpdateBoardCards: (boardId, cardIds, patch) =>
+      invoke("bulk_update_board_cards", { boardId, cardIds, patch }),
     moveBoard: tauriCmd3("move_board", "id", "groupId", "index"),
     deleteBoard: tauriCmd1("delete_board", "id"),
 

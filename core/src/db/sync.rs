@@ -2134,6 +2134,12 @@ impl Store {
             .map(|st| st.device_id)
     }
 
+    /// Fail-closed variant for atomic transactions: propagates DB errors instead of
+    /// silently treating them as Local-Only Mode.
+    pub(super) fn sync_device_id_strict(&self) -> Result<Option<String>, String> {
+        Ok(self.get_sync_account_state()?.map(|st| st.device_id))
+    }
+
     fn advance_sync_hlc(&self, device_id: &str) -> Result<String, String> {
         let cursor = self.get_sync_cursor()?;
         let hlc = next_hlc(&cursor.last_hlc, device_id);
@@ -2222,7 +2228,7 @@ impl Store {
         Ok((sid, prev_hlc))
     }
 
-    fn enqueue_sync_upsert_inner(
+    pub(super) fn enqueue_sync_upsert_inner(
         &self,
         entity_type: EntityType,
         row_id: i64,

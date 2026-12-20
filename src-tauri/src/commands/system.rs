@@ -1400,6 +1400,12 @@ pub(crate) fn restart_desk_app(
 ) -> Result<(), String> {
     app_lock.require_unlocked()?;
     diag.record("INFO", "system", "Restarting Valdorian Desk from Settings.");
+    crate::docked_webview::set_app_exiting(true);
+    if let Some(tray) = app.try_state::<std::sync::Arc<crate::tray::TrayState>>() {
+        tray.set_allow_exit(true);
+    }
+    let _ = crate::research_browser::close_research_browser(&app);
+    let _ = crate::calibre_browser::close_calibre_browser(&app);
     prepare_safe_restart_cwd(&app);
     app.restart();
 }

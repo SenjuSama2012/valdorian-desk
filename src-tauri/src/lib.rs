@@ -192,7 +192,7 @@ impl HermesState {
 /// A door as it crosses between the glass and the host.
 
 pub fn run() -> Result<(), tauri::Error> {
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .register_uri_scheme_protocol("desk-audio", audiobook::handle_desk_audio_protocol)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
@@ -410,17 +410,23 @@ pub fn run() -> Result<(), tauri::Error> {
                 window.state::<sync_engine::SyncEngineState>().notify_focus();
             }
             tauri::WindowEvent::CloseRequested { api, .. } if window.label() == "main" => {
+                let minimize_to_tray = window
+                    .app_handle()
+                    .try_state::<Arc<tray::TrayState>>()
+                    .is_some_and(|tray_state| tray_state.should_minimize_on_close());
                 let _ = research_browser::close_research_browser(window.app_handle());
                 let _ = calibre_browser::close_calibre_browser(window.app_handle());
-                if let Some(tray_state) = window.app_handle().try_state::<Arc<tray::TrayState>>() {
-                    if tray_state.should_minimize_on_close() {
+                if minimize_to_tray {
+                    if let Some(tray_state) =
+                        window.app_handle().try_state::<Arc<tray::TrayState>>()
+                    {
                         tray_state.set_hidden_at_ms(tray::now_epoch_ms());
-                        api.prevent_close();
-                        let _ = window.hide();
-                        let _ = window
-                            .app_handle()
-                            .emit_to("main", "desk://minimized-to-tray", ());
                     }
+                    api.prevent_close();
+                    let _ = window.hide();
+                    let _ = window
+                        .app_handle()
+                        .emit_to("main", "desk://minimized-to-tray", ());
                 }
             }
             _ => {}
@@ -454,6 +460,8 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::boards::delete_board_assignee,
             commands::boards::rename_board,
             commands::boards::copy_board,
+            commands::boards::duplicate_board,
+            commands::boards::bulk_update_board_cards,
             commands::boards::create_board,
             commands::boards::create_board_with_columns,
             commands::boards::move_board,
@@ -693,8 +701,14 @@ pub fn run() -> Result<(), tauri::Error> {
             tray::get_tray_settings,
             tray::set_tray_settings,
             tray::quit_app
-        ])
-        .run(tauri::generate_context!())
+        ]);
+    let app = builder.build(tauri::generate_context!())?;
+    app.run(|_app, event| {
+        if matches!(event, tauri::RunEvent::Exit) {
+            docked_webview::set_app_exiting(true);
+        }
+    });
+    Ok(())
 }
 
 #[cfg(test)]

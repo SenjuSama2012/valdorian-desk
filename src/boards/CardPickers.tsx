@@ -322,7 +322,7 @@ export function PriorityChoices() {
   );
 }
 
-const QUICK_PRIORITIES = [1, 2, 3] as const;
+export const QUICK_PRIORITIES = [1, 2, 3] as const;
 
 export function PriorityEntry({
   cardId,

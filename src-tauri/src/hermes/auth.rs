@@ -338,15 +338,12 @@ fn validate_agent_endpoint_path(raw_path: &str) -> Result<String, String> {
     if has_raw_traversal(raw_path) {
         return Err("Endpoint path contains forbidden traversal segments.".to_string());
     }
-    let clean = raw_path.trim_end_matches('/');
-    if clean == "/v1" {
+    if raw_path.strip_suffix('/').unwrap_or(raw_path) == "/v1" {
         return Ok("/v1".to_string());
     }
-    if let Some(rest) = clean.strip_prefix("/p/") {
-        if let Some(slug) = rest.strip_suffix("/v1") {
-            let valid_slug = validate_profile_slug(slug)?;
-            return Ok(format!("/p/{valid_slug}/v1"));
-        }
+    if let Some(slug) = focus_core::parse_profile_endpoint_path(raw_path) {
+        let valid_slug = validate_profile_slug(slug)?;
+        return Ok(format!("/p/{valid_slug}/v1"));
     }
     Err("Endpoint path must be /v1 or /p/<slug>/v1.".to_string())
 }
@@ -700,4 +697,30 @@ pub(crate) fn resolve_probe_token(
     }
 
     Ok(None)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_agent_endpoint_path;
+
+    #[test]
+    fn validate_agent_endpoint_path_matches_strict_slug_contract() {
+        assert_eq!(validate_agent_endpoint_path("/v1"), Ok("/v1".to_string()));
+        assert_eq!(validate_agent_endpoint_path("/v1/"), Ok("/v1".to_string()));
+        assert!(validate_agent_endpoint_path("/v1//").is_err());
+        assert_eq!(
+            validate_agent_endpoint_path("/p/Rimuru/v1"),
+            Ok("/p/Rimuru/v1".to_string())
+        );
+        assert_eq!(
+            validate_agent_endpoint_path("/p/veldora-ops/v1/"),
+            Ok("/p/veldora-ops/v1".to_string())
+        );
+        assert!(validate_agent_endpoint_path("//p//Rimuru/v1").is_err());
+        assert!(validate_agent_endpoint_path("/p/Rimuru/v1//").is_err());
+        assert!(validate_agent_endpoint_path("/p/../v1").is_err());
+        assert!(validate_agent_endpoint_path("/p//v1").is_err());
+        assert!(validate_agent_endpoint_path("/p/a!b/v1").is_err());
+        assert!(validate_agent_endpoint_path("/p/Rimuru/v1/extra").is_err());
+    }
 }

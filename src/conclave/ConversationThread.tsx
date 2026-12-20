@@ -9,8 +9,10 @@ import {
   type MouseEvent as ReactMouseEvent,
   type ReactNode,
 } from "react";
-import { ArrowDown, Check, CloudOff, Pencil, RotateCcw, Search, Send, Square, X } from "lucide-react";
+import { createPortal } from "react-dom";
+import { ArrowDown, Check, CloudOff, Info, Pencil, RotateCcw, Search, Send, Square, X } from "lucide-react";
 import { Button } from "@/components/ui/button";
+import { computeAnchoredPopoverPosition, type AnchoredPopoverPosition } from "./ModelSwitcher";
 import { DeskContextMenuWrapper, type DeskContextAction } from "@/components/ui/context-menu";
 import { useDeskToast } from "@/components/ui/toast";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
@@ -147,6 +149,144 @@ function useSmartAutoScroll(deps: readonly unknown[]) {
   }, deps);
 
   return { containerRef, detached, onScroll, scrollToBottom };
+}
+
+function ComposerShortcutHintButton() {
+  const hintId = useId();
+  const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const popoverRef = useRef<HTMLDivElement | null>(null);
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
+  const [pinned, setPinned] = useState(false);
+  const [pos, setPos] = useState<AnchoredPopoverPosition | null>(null);
+
+  const open = pinned || hovered || focused;
+
+  useDismissLayer(
+    `${hintId}-shortcuts`,
+    DISMISS_PRIORITY.contextMenu,
+    open,
+    () => {
+      setPinned(false);
+      setHovered(false);
+      setFocused(false);
+    },
+    { occludesWebview: true },
+  );
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    const updatePosition = () => {
+      const el = triggerRef.current;
+      if (!el) {
+        return;
+      }
+      setPos(
+        computeAnchoredPopoverPosition(
+          el.getBoundingClientRect(),
+          { width: window.innerWidth, height: window.innerHeight },
+          "up",
+          { preferredWidth: 240, preferredMaxHeight: 220, align: "left" },
+        ),
+      );
+    };
+    const handleMouseDown = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) {
+        return;
+      }
+      if (triggerRef.current?.contains(target) || popoverRef.current?.contains(target)) {
+        return;
+      }
+      setPinned(false);
+      setHovered(false);
+      setFocused(false);
+    };
+    updatePosition();
+    window.addEventListener("resize", updatePosition);
+    window.addEventListener("scroll", updatePosition, true);
+    document.addEventListener("mousedown", handleMouseDown);
+    return () => {
+      window.removeEventListener("resize", updatePosition);
+      window.removeEventListener("scroll", updatePosition, true);
+      document.removeEventListener("mousedown", handleMouseDown);
+    };
+  }, [open]);
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        aria-label="Composer keyboard shortcuts"
+        aria-expanded={open}
+        aria-controls={open ? `${hintId}-panel` : undefined}
+        onMouseEnter={() => setHovered(true)}
+        onMouseLeave={() => setHovered(false)}
+        onFocus={() => setFocused(true)}
+        onBlur={() => setFocused(false)}
+        onClick={() => setPinned((prev) => !prev)}
+        className="inline-flex h-7 w-7 shrink-0 items-center justify-center rounded-[var(--desk-radius)] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+      >
+        <Info size={13} strokeWidth={1.6} aria-hidden="true" />
+      </button>
+      {open && pos && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              ref={popoverRef}
+              id={`${hintId}-panel`}
+              role="tooltip"
+              style={{
+                top: pos.top,
+                left: pos.left,
+                width: pos.width,
+                maxHeight: pos.maxHeight,
+              }}
+              className="fixed z-[45] overflow-y-auto rounded-[var(--desk-radius)] border border-border bg-popover p-2.5 text-[11px] text-popover-foreground shadow-lg"
+            >
+              <p className="mb-1.5 text-[10px] font-semibold uppercase tracking-wide text-muted-foreground">
+                Composer shortcuts
+              </p>
+              <ul className="space-y-1">
+                <li className="flex items-center justify-between gap-2">
+                  <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px]">
+                    Enter
+                  </kbd>
+                  <span className="text-right text-muted-foreground">Send (or queue while busy)</span>
+                </li>
+                <li className="flex items-center justify-between gap-2">
+                  <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px]">
+                    Shift+Enter
+                  </kbd>
+                  <span className="text-right text-muted-foreground">New line</span>
+                </li>
+                <li className="flex items-center justify-between gap-2">
+                  <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px]">
+                    ↑
+                  </kbd>
+                  <span className="text-right text-muted-foreground">Recall previous prompt</span>
+                </li>
+                <li className="flex items-center justify-between gap-2">
+                  <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px]">
+                    Esc
+                  </kbd>
+                  <span className="text-right text-muted-foreground">Stop active turn</span>
+                </li>
+                <li className="flex items-center justify-between gap-2">
+                  <kbd className="rounded border border-border bg-muted px-1 py-0.5 font-mono text-[10px]">
+                    /
+                  </kbd>
+                  <span className="text-right text-muted-foreground">Slash commands</span>
+                </li>
+              </ul>
+            </div>,
+            document.body,
+          )
+        : null}
+    </>
+  );
 }
 
 export function ConversationThread({
@@ -1449,11 +1589,9 @@ export function ConversationThread({
                   aria-label="Message"
                   className="max-h-32 min-h-[56px] w-full resize-y rounded-[var(--desk-radius)] border border-border bg-background px-3 py-2 text-xs text-foreground outline-none placeholder:text-muted-foreground focus:border-primary disabled:opacity-50"
                 />
-                <div className="flex items-center justify-between gap-2">
-                  <span className="min-w-0 truncate text-[10px] text-muted-foreground">
-                    {busy ? "Esc to stop · Enter queues follow-up" : "Shift+Enter newline · ↑ recall"}
-                  </span>
-                  <div className="flex shrink-0 items-center gap-1.5">
+                <div className="flex min-w-0 items-center justify-between gap-1.5">
+                  <ComposerShortcutHintButton />
+                  <div className="flex min-w-0 shrink items-center gap-1.5">
                     {composerPlugin?.footerSlot ?? null}
                     {busy ? (
                       <>

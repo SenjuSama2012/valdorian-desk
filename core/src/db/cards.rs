@@ -16,6 +16,7 @@ use super::*;
 const MAX_SNAPSHOT_TASKS: usize = 50;
 const MAX_SNAPSHOT_ARCHIVES: usize = 50;
 const MAX_PRIORITY_SHIFTS: usize = 99;
+const MAX_BULK_CARDS: usize = 200;
 
 macro_rules! card_sql {
     ($suffix:literal) => {
@@ -1855,6 +1856,428 @@ impl Store {
     }
 
 
+    /// Applies one atomic bulk mutation across selected active cards on `board_id`
+    /// inside an explicit `BEGIN IMMEDIATE` transaction with parent-before-child
+    /// transactional sync outbox enqueueing.
+    pub fn bulk_update_board_cards(
+        &self,
+        board_id: i64,
+        card_ids: &[i64],
+        patch: BulkCardPatch,
+    ) -> Result<BulkCardUpdateResult, String> {
+        if card_ids.is_empty() {
+            return Err("Select at least one card.".to_string());
+        }
+        if card_ids.len() > MAX_BULK_CARDS {
+            return Err(format!("Bulk updates are limited to {MAX_BULK_CARDS} cards at a time."));
+        }
+        let mut seen_ids = HashSet::with_capacity(card_ids.len());
+        let mut unique_ids = Vec::with_capacity(card_ids.len());
+        for &cid in card_ids {
+            if seen_ids.insert(cid) {
+                unique_ids.push(cid);
+            }
+        }
+
+        let normalized_patch = match &patch {
+            BulkCardPatch::SetPriority { priority: Some(p) } if !(1..=99).contains(p) => {
+                return Err("Priority must be between 1 and 99.".to_string());
+            }
+            BulkCardPatch::UpdateAssignees { mode, assignees } => {
+                if assignees.len() > MAX_CARD_ASSIGNEES {
+                    return Err(format!(
+                        "A card can have at most {MAX_CARD_ASSIGNEES} assignees."
+                    ));
+                }
+                match mode {
+                    BulkAssigneeMode::Clear => {
+                        if !assignees.is_empty() {
+                            return Err("Clear mode requires an empty assignee list.".to_string());
+                        }
+                        Vec::new()
+                    }
+                    BulkAssigneeMode::Add | BulkAssigneeMode::Replace => {
+                        if assignees.is_empty() {
+                            return Err("Pick at least one assignee.".to_string());
+                        }
+                        normalize_assignees(assignees)?
+                    }
+                }
+            }
+            _ => Vec::new(),
+        };
+
+        run_immediate_tx(&self.conn, || {
+            let sync_device = self.sync_device_id_strict()?;
+            if sync_device.is_some() {
+                let board_sync_id: Option<String> = self
+                    .conn
+                    .query_row(
+                        "SELECT sync_id FROM boards WHERE id = ?1 AND deleted_at IS NULL",
+                        [board_id],
+                        |row| row.get(0),
+                    )
+                    .optional()
+                    .map_err(db_card_err)?
+                    .flatten();
+                if board_sync_id.as_deref().is_none_or(|s| s.trim().is_empty()) {
+                    return Err("Board is missing sync metadata; retry after sync backfill.".to_string());
+                }
+            }
+
+            let mut loaded: Vec<BoardCard> = Vec::with_capacity(unique_ids.len());
+            for &cid in &unique_ids {
+                let card = self
+                    .board_card(cid)
+                    .map_err(|_| format!("Card #{cid} was not found."))?;
+                if card.board_id != board_id {
+                    return Err(format!("Card \"{}\" belongs to another board.", card.title));
+                }
+                if card.archived_at.is_some() {
+                    return Err(format!(
+                        "Card \"{}\" is archived. Restore it before bulk editing.",
+                        card.title
+                    ));
+                }
+                loaded.push(card);
+            }
+
+            let mut column_names: HashMap<i64, String> = HashMap::new();
+            let mut target_col_info: Option<(i64, String)> = None;
+            if let BulkCardPatch::MoveColumn { column_id } = patch {
+                let col_row: Option<(String, Option<String>)> = self
+                    .conn
+                    .query_row(
+                        "SELECT name, sync_id FROM board_columns
+                         WHERE id = ?1 AND board_id = ?2 AND deleted_at IS NULL",
+                        params![column_id, board_id],
+                        |row| Ok((row.get(0)?, row.get(1)?)),
+                    )
+                    .optional()
+                    .map_err(db_card_err)?;
+                let Some((col_name, col_sync_id)) = col_row else {
+                    return Err("That target column does not exist on this board.".to_string());
+                };
+                if sync_device.is_some()
+                    && col_sync_id.as_deref().is_none_or(|s| s.trim().is_empty())
+                {
+                    return Err(
+                        "Target column is missing sync metadata; retry after sync backfill."
+                            .to_string(),
+                    );
+                }
+                let mut stmt = self
+                    .conn
+                    .prepare("SELECT id, name FROM board_columns WHERE board_id = ?1 AND deleted_at IS NULL")
+                    .map_err(db_card_err)?;
+                let rows = stmt
+                    .query_map([board_id], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?)))
+                    .map_err(db_card_err)?;
+                for pair in rows {
+                    let (cid, cname) = pair.map_err(db_card_err)?;
+                    column_names.insert(cid, cname);
+                }
+                target_col_info = Some((column_id, col_name));
+            } else if sync_device.is_some() {
+                for card in &loaded {
+                    let col_sync_id: Option<String> = self
+                        .conn
+                        .query_row(
+                            "SELECT sync_id FROM board_columns WHERE id = ?1 AND deleted_at IS NULL",
+                            [card.column_id],
+                            |row| row.get(0),
+                        )
+                        .optional()
+                        .map_err(db_card_err)?
+                        .flatten();
+                    if col_sync_id.as_deref().is_none_or(|s| s.trim().is_empty()) {
+                        return Err(format!(
+                            "Card \"{}\"'s column is missing sync metadata; retry after sync backfill.",
+                            card.title
+                        ));
+                    }
+                }
+            }
+
+            let mut updated_count = 0usize;
+            let mut skipped_count = 0usize;
+            let mut pending_events: Vec<(i64, i64)> = Vec::new(); // (card_id, event_id)
+
+            match patch {
+                BulkCardPatch::MoveColumn { column_id } => {
+                    let (_, ref target_name) = target_col_info
+                        .ok_or_else(|| "Target column missing.".to_string())?;
+                    let mut to_move: Vec<&BoardCard> = loaded
+                        .iter()
+                        .filter(|c| c.column_id != column_id)
+                        .collect();
+                    skipped_count = loaded.len() - to_move.len();
+                    to_move.sort_by_key(|c| (c.position, c.id));
+                    if !to_move.is_empty() {
+                        let mut next_pos: i64 = self
+                            .conn
+                            .query_row(
+                                "SELECT COALESCE(MAX(position), -1) + 1
+                                 FROM board_cards WHERE column_id = ?1 AND deleted_at IS NULL",
+                                [column_id],
+                                |row| row.get(0),
+                            )
+                            .map_err(db_card_err)?;
+                        for card in to_move {
+                            let from_name = column_names
+                                .get(&card.column_id)
+                                .map(String::as_str)
+                                .unwrap_or(card.lane.as_str());
+                            self.conn
+                                .execute(
+                                    "UPDATE board_cards
+                                     SET column_id = ?1, lane = ?2, position = ?3,
+                                         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                                     WHERE id = ?4",
+                                    params![column_id, target_name, next_pos, card.id],
+                                )
+                                .map_err(db_card_err)?;
+                            next_pos += 1;
+                            if let Some(event_id) =
+                                self.record_event_in_tx(card.id, "column", Some(from_name), Some(target_name))?
+                            {
+                                pending_events.push((card.id, event_id));
+                            } else {
+                                pending_events.push((card.id, 0));
+                            }
+                            updated_count += 1;
+                        }
+                    }
+                }
+                BulkCardPatch::SetPriority { priority } => {
+                    for card in &loaded {
+                        if card.priority == priority {
+                            skipped_count += 1;
+                            continue;
+                        }
+                        self.conn
+                            .execute(
+                                "UPDATE board_cards
+                                 SET priority = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                                 WHERE id = ?2",
+                                params![priority, card.id],
+                            )
+                            .map_err(db_card_err)?;
+                        let old_p = card.priority.map(|p| p.to_string());
+                        let new_p = priority.map(|p| p.to_string());
+                        let event_id = self
+                            .record_event_in_tx(card.id, "priority", old_p.as_deref(), new_p.as_deref())?
+                            .unwrap_or(0);
+                        pending_events.push((card.id, event_id));
+                        updated_count += 1;
+                    }
+                }
+                BulkCardPatch::UpdateAssignees { mode, .. } => {
+                    // Pre-validate Add cap fail-closed before mutating any card.
+                    let mut computed: Vec<(&BoardCard, Vec<String>)> = Vec::with_capacity(loaded.len());
+                    for card in &loaded {
+                        let next_list = match mode {
+                            BulkAssigneeMode::Clear => Vec::new(),
+                            BulkAssigneeMode::Replace => normalized_patch.clone(),
+                            BulkAssigneeMode::Add => {
+                                let mut merged = card.assignees.clone();
+                                for slug in &normalized_patch {
+                                    if !merged.iter().any(|existing| existing == slug) {
+                                        merged.push(slug.clone());
+                                    }
+                                }
+                                if merged.len() > MAX_CARD_ASSIGNEES {
+                                    return Err(format!(
+                                        "Adding assignees would give \"{}\" more than {MAX_CARD_ASSIGNEES} assignees.",
+                                        card.title
+                                    ));
+                                }
+                                merged
+                            }
+                        };
+                        computed.push((card, next_list));
+                    }
+                    for (card, next_list) in computed {
+                        if card.assignees == next_list {
+                            skipped_count += 1;
+                            continue;
+                        }
+                        let primary = next_list.first().map(String::as_str);
+                        let json_val = if next_list.is_empty() {
+                            None
+                        } else {
+                            Some(serde_json::to_string(&next_list).map_err(|err| err.to_string())?)
+                        };
+                        self.conn
+                            .execute(
+                                "UPDATE board_cards
+                                 SET assignee = ?1, assignees_json = ?2,
+                                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                                 WHERE id = ?3",
+                                params![primary, json_val, card.id],
+                            )
+                            .map_err(db_card_err)?;
+                        let old_a = if card.assignees.is_empty() {
+                            None
+                        } else {
+                            Some(card.assignees.join(", "))
+                        };
+                        let new_a = if next_list.is_empty() {
+                            None
+                        } else {
+                            Some(next_list.join(", "))
+                        };
+                        let event_id = self
+                            .record_event_in_tx(card.id, "assignee", old_a.as_deref(), new_a.as_deref())?
+                            .unwrap_or(0);
+                        pending_events.push((card.id, event_id));
+                        updated_count += 1;
+                    }
+                }
+                BulkCardPatch::SetCompleted { completed } => {
+                    for card in &loaded {
+                        if completed {
+                            if let (Some(cadence), Some(day)) =
+                                (card.cadence.as_deref(), card.card_date.as_deref())
+                            {
+                                let next_day = advance_date(day, cadence)?;
+                                self.conn
+                                    .execute(
+                                        "UPDATE board_cards
+                                         SET card_date = ?1, completed_at = NULL, reminded_at = NULL,
+                                             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                                         WHERE id = ?2",
+                                        params![next_day, card.id],
+                                    )
+                                    .map_err(db_card_err)?;
+                                let event_id = self
+                                    .record_event_in_tx(card.id, "date", Some(day), Some(&next_day))?
+                                    .unwrap_or(0);
+                                pending_events.push((card.id, event_id));
+                                updated_count += 1;
+                                continue;
+                            }
+                            if card.completed_at.is_some() {
+                                skipped_count += 1;
+                                continue;
+                            }
+                            self.conn
+                                .execute(
+                                    "UPDATE board_cards
+                                     SET completed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                                         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                                     WHERE id = ?1",
+                                    [card.id],
+                                )
+                                .map_err(db_card_err)?;
+                            let new_ts: Option<String> = self
+                                .conn
+                                .query_row(
+                                    "SELECT completed_at FROM board_cards WHERE id = ?1",
+                                    [card.id],
+                                    |row| row.get(0),
+                                )
+                                .map_err(db_card_err)?;
+                            let event_id = self
+                                .record_event_in_tx(card.id, "completion", None, new_ts.as_deref())?
+                                .unwrap_or(0);
+                            pending_events.push((card.id, event_id));
+                            updated_count += 1;
+                        } else if card.completed_at.is_none() {
+                            skipped_count += 1;
+                        } else {
+                            self.conn
+                                .execute(
+                                    "UPDATE board_cards
+                                     SET completed_at = NULL,
+                                         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                                     WHERE id = ?1",
+                                    [card.id],
+                                )
+                                .map_err(db_card_err)?;
+                            let event_id = self
+                                .record_event_in_tx(
+                                    card.id,
+                                    "completion",
+                                    card.completed_at.as_deref(),
+                                    None,
+                                )?
+                                .unwrap_or(0);
+                            pending_events.push((card.id, event_id));
+                            updated_count += 1;
+                        }
+                    }
+                }
+                BulkCardPatch::Archive => {
+                    for card in &loaded {
+                        self.conn
+                            .execute(
+                                "UPDATE board_cards
+                                 SET archived_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now'),
+                                     updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                                 WHERE id = ?1",
+                                [card.id],
+                            )
+                            .map_err(db_card_err)?;
+                        let new_ts: Option<String> = self
+                            .conn
+                            .query_row(
+                                "SELECT archived_at FROM board_cards WHERE id = ?1",
+                                [card.id],
+                                |row| row.get(0),
+                            )
+                            .map_err(db_card_err)?;
+                        let event_id = self
+                            .record_event_in_tx(card.id, "archive", None, new_ts.as_deref())?
+                            .unwrap_or(0);
+                        pending_events.push((card.id, event_id));
+                        updated_count += 1;
+                    }
+                }
+            }
+
+            if let Some(device_id) = sync_device {
+                // Strict parent-before-child order: BoardCard stamps sync_id before BoardCardEvent encodes it.
+                for (card_id, event_id) in pending_events {
+                    self.enqueue_sync_upsert_inner(EntityType::BoardCard, card_id, &device_id)?;
+                    if event_id > 0 {
+                        self.enqueue_sync_upsert_inner(
+                            EntityType::BoardCardEvent,
+                            event_id,
+                            &device_id,
+                        )?;
+                    }
+                }
+            }
+
+            Ok(BulkCardUpdateResult {
+                updated_count,
+                skipped_count,
+                cards: self.list_board_cards(board_id)?,
+            })
+        })
+    }
+
+    fn record_event_in_tx(
+        &self,
+        card_id: i64,
+        field: &str,
+        old: Option<&str>,
+        new: Option<&str>,
+    ) -> Result<Option<i64>, String> {
+        if old == new {
+            return Ok(None);
+        }
+        self.conn
+            .execute(
+                "INSERT INTO board_card_events (card_id, at, field, old_value, new_value, actor)
+                 VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?2, ?3, ?4, 'desk')",
+                params![card_id, field, old, new],
+            )
+            .map_err(db_card_err)?;
+        Ok(Some(self.conn.last_insert_rowid()))
+    }
+
     fn record(
         &self,
         card_id: i64,
@@ -2312,6 +2735,122 @@ mod sync_tests {
                 .move_board_card_to_board(moving.id, board_a.id, col_a.id)
                 .is_err()
         );
+
+        let _ = std::fs::remove_file(&path);
+    }
+
+    #[test]
+    fn bulk_update_board_cards_enforces_bounds_dedupe_overflow_and_preserves_co_assignees() {
+        use super::{BulkAssigneeMode, BulkCardPatch};
+        let path = std::env::temp_dir().join(format!(
+            "valdorian-bulk-cards-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&path).expect("open");
+        let groups = store.list_board_groups().expect("groups");
+        let board = store
+            .create_board_with_columns(
+                "Bulk Board",
+                Some(groups[0].id),
+                &["Backlog".to_string(), "Doing".to_string()],
+            )
+            .expect("board");
+        let cols = store.list_columns(board.id).expect("cols");
+        store.add_board_card(board.id, cols[0].id, "One").expect("c1");
+        store.add_board_card(board.id, cols[0].id, "Two").expect("c2");
+        store.add_board_card(board.id, cols[0].id, "Recurring").expect("c3");
+        let cards = store.list_board_cards(board.id).expect("cards");
+        let c1 = cards.iter().find(|c| c.title == "One").expect("1");
+        let c2 = cards.iter().find(|c| c.title == "Two").expect("2");
+        let c3 = cards.iter().find(|c| c.title == "Recurring").expect("3");
+
+        // Raw > 200 rejected before dedupe
+        let too_many = vec![c1.id; 201];
+        assert!(store
+            .bulk_update_board_cards(
+                board.id,
+                &too_many,
+                BulkCardPatch::SetPriority { priority: Some(1) },
+            )
+            .is_err());
+
+        // Set priority with duplicate & no-op count
+        let res = store
+            .bulk_update_board_cards(
+                board.id,
+                &[c1.id, c1.id, c2.id],
+                BulkCardPatch::SetPriority { priority: Some(2) },
+            )
+            .expect("bulk prio");
+        assert_eq!(res.updated_count, 2);
+        assert_eq!(res.skipped_count, 0);
+        let res2 = store
+            .bulk_update_board_cards(
+                board.id,
+                &[c1.id, c2.id],
+                BulkCardPatch::SetPriority { priority: Some(2) },
+            )
+            .expect("bulk prio noop");
+        assert_eq!(res2.updated_count, 0);
+        assert_eq!(res2.skipped_count, 2);
+
+        // Co-assignees preserved on MoveColumn
+        store
+            .set_board_card_assignees(
+                c1.id,
+                &["a".to_string(), "b".to_string(), "c".to_string(), "d".to_string()],
+            )
+            .expect("4 assignees");
+        let moved = store
+            .bulk_update_board_cards(
+                board.id,
+                &[c1.id, c2.id],
+                BulkCardPatch::MoveColumn { column_id: cols[1].id },
+            )
+            .expect("bulk move");
+        assert_eq!(moved.updated_count, 2);
+        let c1_after = store.board_card(c1.id).expect("c1 after");
+        assert_eq!(c1_after.column_id, cols[1].id);
+        assert_eq!(c1_after.assignees, vec!["a", "b", "c", "d"]);
+
+        // Add overflow (> 5) fails closed with zero partial edits
+        assert!(store
+            .bulk_update_board_cards(
+                board.id,
+                &[c2.id, c1.id],
+                BulkCardPatch::UpdateAssignees {
+                    mode: BulkAssigneeMode::Add,
+                    assignees: vec!["e".to_string(), "f".to_string()],
+                },
+            )
+            .is_err());
+        assert!(store.board_card(c2.id).expect("c2 untouched").assignees.is_empty());
+
+        // Recurring card deduplicated so [c3, c3] advances only once
+        store.set_board_card_date(c3.id, Some("2026-12-01")).expect("date");
+        store.set_board_card_cadence(c3.id, Some("day")).expect("cadence");
+        let completed = store
+            .bulk_update_board_cards(
+                board.id,
+                &[c3.id, c3.id],
+                BulkCardPatch::SetCompleted { completed: true },
+            )
+            .expect("complete deduped");
+        assert_eq!(completed.updated_count, 1);
+        assert_eq!(
+            store.board_card(c3.id).expect("c3 after").card_date.as_deref(),
+            Some("2026-12-02")
+        );
+
+        // Archived card fails closed
+        store.archive_board_card(c2.id).expect("archive c2");
+        assert!(store
+            .bulk_update_board_cards(
+                board.id,
+                &[c1.id, c2.id],
+                BulkCardPatch::SetPriority { priority: Some(1) },
+            )
+            .is_err());
 
         let _ = std::fs::remove_file(&path);
     }

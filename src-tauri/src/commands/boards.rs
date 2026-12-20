@@ -120,6 +120,27 @@ pub(crate) fn copy_board(
 }
 
 #[tauri::command]
+pub(crate) fn duplicate_board(
+    state: tauri::State<'_, HostState>,
+    source_board_id: i64,
+    name: String,
+    group_id: Option<i64>,
+    options: focus_core::DuplicateBoardOptions,
+) -> Result<focus_core::Board, String> {
+    state.with_store(|store| store.duplicate_board(source_board_id, &name, group_id, options))
+}
+
+#[tauri::command]
+pub(crate) fn bulk_update_board_cards(
+    state: tauri::State<'_, HostState>,
+    board_id: i64,
+    card_ids: Vec<i64>,
+    patch: focus_core::BulkCardPatch,
+) -> Result<focus_core::BulkCardUpdateResult, String> {
+    state.with_store(|store| store.bulk_update_board_cards(board_id, &card_ids, patch))
+}
+
+#[tauri::command]
 pub(crate) fn create_board(
     state: tauri::State<'_, HostState>,
     name: String,

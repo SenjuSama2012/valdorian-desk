@@ -3,7 +3,8 @@
 //! in-place navigation), `strip_userinfo` before every IPC URL event, and zero Tauri IPC
 //! capabilities on external content.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
 use serde::Serialize;
@@ -43,9 +44,24 @@ struct DockedWebviewErrorPayload {
 
 const DOCKED_SLOT_ALLOWLIST: &[&str] = &["lyceum-research", "library-calibre"];
 
+static APP_EXITING: AtomicBool = AtomicBool::new(false);
+
+pub(crate) fn set_app_exiting(exiting: bool) {
+    APP_EXITING.store(exiting, Ordering::Release);
+}
+
+fn is_app_exiting() -> bool {
+    APP_EXITING.load(Ordering::Acquire)
+}
+
+pub(crate) fn should_record_termination(app_exiting: bool, slot_closing: bool) -> bool {
+    !app_exiting && !slot_closing
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct DockedWebviewState {
     visibility: HashMap<String, bool>,
+    closing_labels: HashSet<String>,
 }
 
 impl DockedWebviewState {
@@ -60,6 +76,32 @@ impl DockedWebviewState {
     pub(crate) fn remove(&mut self, slot: &str) {
         self.visibility.remove(slot);
     }
+
+    pub(crate) fn set_closing(&mut self, label: &str, closing: bool) {
+        if closing {
+            self.closing_labels.insert(label.to_string());
+        } else {
+            self.closing_labels.remove(label);
+        }
+    }
+
+    pub(crate) fn is_closing(&self, label: &str) -> bool {
+        self.closing_labels.contains(label)
+    }
+}
+
+pub(crate) fn mark_slot_closing(label: &str, closing: bool) {
+    let mut state = docked_visibility_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.set_closing(label, closing);
+}
+
+fn is_slot_closing(label: &str) -> bool {
+    let state = docked_visibility_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.is_closing(label)
 }
 
 fn docked_visibility_state() -> &'static Mutex<DockedWebviewState> {
@@ -392,6 +434,16 @@ fn register_gtk_web_process_recovery(
     let diag_handle = app.clone();
     let tracker = Arc::new(Mutex::new(CrashLoopTracker::new()));
     gtk_wv.connect_web_process_terminated(move |wv, reason| {
+        if !should_record_termination(is_app_exiting(), is_slot_closing(label)) {
+            if let Some(diag) = diag_handle.try_state::<crate::diagnostics::DiagnosticsLog>() {
+                diag.record(
+                    "INFO",
+                    "webview",
+                    &format!("{label} WebKitWebProcess exited during intentional teardown ({reason:?})"),
+                );
+            }
+            return;
+        }
         if let Some(diag) = diag_handle.try_state::<crate::diagnostics::DiagnosticsLog>() {
             diag.record(
                 "ERROR",
@@ -535,6 +587,7 @@ pub(crate) fn open(
                 }
             }
             if let Some(stale_win) = app.get_webview_window(spec.window_label) {
+                mark_slot_closing(spec.window_label, true);
                 let _ = stale_win.close();
             }
             return Ok("embedded".to_string());
@@ -579,9 +632,11 @@ pub(crate) fn open(
                     Ok(child_wv) => {
                         let _ = child_wv.show();
                         set_tracked_visibility(spec.child_label, true);
+                        mark_slot_closing(spec.child_label, false);
                         attach_web_process_recovery(app, &child_wv, spec.child_label);
                         raise_and_redraw_gtk_webview(&child_wv);
                         if let Some(stale_win) = app.get_webview_window(spec.window_label) {
+                            mark_slot_closing(spec.window_label, true);
                             let _ = stale_win.close();
                         }
                         return Ok("embedded".to_string());
@@ -653,6 +708,7 @@ pub(crate) fn open(
             return Err(format!("Could not open {} window.", spec.display_name));
         }
     };
+    mark_slot_closing(spec.window_label, false);
     attach_window_web_process_recovery(app, &win, spec.window_label);
     Ok("window".to_string())
 }
@@ -808,6 +864,7 @@ pub fn park(
     set_tracked_visibility(child_label, false);
     if clear_page {
         if let Some(win) = app.get_webview_window(window_label) {
+            mark_slot_closing(window_label, true);
             let _ = win.close();
         }
         if let Some(webview) = app.get_webview(child_label) {
@@ -829,9 +886,11 @@ pub fn park(
 pub(crate) fn close(app: &AppHandle, child_label: &str, window_label: &str) -> Result<(), String> {
     clear_tracked_visibility(child_label);
     if let Some(webview) = app.get_webview(child_label) {
+        mark_slot_closing(child_label, true);
         let _ = webview.close();
     }
     if let Some(win) = app.get_webview_window(window_label) {
+        mark_slot_closing(window_label, true);
         let _ = win.close();
     }
     Ok(())
@@ -1160,5 +1219,13 @@ mod tests {
             super::redact_urls_in_message(msg),
             "Failed to open (https://docs.example.test/path)."
         );
+    }
+
+    #[test]
+    fn should_record_termination_suppresses_when_exiting_or_slot_closing() {
+        assert!(super::should_record_termination(false, false));
+        assert!(!super::should_record_termination(true, false));
+        assert!(!super::should_record_termination(false, true));
+        assert!(!super::should_record_termination(true, true));
     }
 }

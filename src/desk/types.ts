@@ -118,6 +118,26 @@ export type PriorityShift = {
   priority: number;
 };
 
+export type DuplicateBoardOptions = {
+  include_active_cards: boolean;
+  include_card_assignees_and_dates: boolean;
+};
+
+export type BulkAssigneeMode = "add" | "replace" | "clear";
+
+export type BulkCardPatch =
+  | { kind: "move_column"; column_id: number }
+  | { kind: "set_priority"; priority: number | null }
+  | { kind: "update_assignees"; mode: BulkAssigneeMode; assignees: string[] }
+  | { kind: "set_completed"; completed: boolean }
+  | { kind: "archive" };
+
+export type BulkCardUpdateResult = {
+  updated_count: number;
+  skipped_count: number;
+  cards: BoardCard[];
+};
+
 export type BoardCard = {
   id: number;
   column_id: number;

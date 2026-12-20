@@ -27,6 +27,7 @@ export const DISMISS_PRIORITY = {
   searchBar: 275,
   activeTurnStop: 250,
   agentDrawer: 200,
+  cardSelection: 120,
   cardDetailPane: 100,
 } as const;
 
@@ -215,6 +216,7 @@ type DismissStackContextValue = {
   register: (entry: DismissEntry) => () => void;
   dismissTop: () => boolean;
   hasBlockingModal: () => boolean;
+  hasOpenOverlay: () => boolean;
   webviewOcclusionCount: number;
 };
 
@@ -255,6 +257,10 @@ export function DismissStackProvider({ children }: { children: ReactNode }) {
     return entriesRef.current.some((item) => item.priority >= DISMISS_PRIORITY.blockingModal);
   }, []);
 
+  const hasOpenOverlay = useCallback(() => {
+    return entriesRef.current.some((item) => item.priority >= DISMISS_PRIORITY.searchBar);
+  }, []);
+
   useEffect(() => {
     function onEscapeKeyDown(event: KeyboardEvent) {
       if (event.key !== "Escape") {
@@ -269,8 +275,8 @@ export function DismissStackProvider({ children }: { children: ReactNode }) {
   }, [dismissTop]);
 
   const value = useMemo<DismissStackContextValue>(
-    () => ({ register, dismissTop, hasBlockingModal, webviewOcclusionCount }),
-    [register, dismissTop, hasBlockingModal, webviewOcclusionCount],
+    () => ({ register, dismissTop, hasBlockingModal, hasOpenOverlay, webviewOcclusionCount }),
+    [register, dismissTop, hasBlockingModal, hasOpenOverlay, webviewOcclusionCount],
   );
 
   return <DismissStackContext.Provider value={value}>{children}</DismissStackContext.Provider>;
@@ -296,6 +302,11 @@ export function useDismissLayer(
 export function useHasBlockingModal(): () => boolean {
   const ctx = useContext(DismissStackContext);
   return useCallback(() => ctx?.hasBlockingModal() ?? false, [ctx]);
+}
+
+export function useHasOpenOverlay(): () => boolean {
+  const ctx = useContext(DismissStackContext);
+  return useCallback(() => ctx?.hasOpenOverlay() ?? false, [ctx]);
 }
 
 export function useWebviewOcclusionCount(): number {

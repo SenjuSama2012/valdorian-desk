@@ -70,6 +70,98 @@ function statusDotLabel(status: AgentHealthStatus): string {
   return "Gateway status unknown";
 }
 
+export function AssigneeRosterPanel({
+  roster,
+  selected,
+  onToggle,
+}: {
+  roster: readonly AssigneeOption[];
+  selected: readonly string[];
+  onToggle: (slug: string) => void;
+}) {
+  const [searchQuery, setSearchQuery] = useState("");
+  const normalizedSelected = useMemo(
+    () => selected.map((s) => s.toLowerCase()),
+    [selected],
+  );
+  const normalizedQuery = searchQuery.trim().toLowerCase();
+  const filtered = useMemo(() => {
+    if (normalizedQuery.length === 0) {
+      return roster;
+    }
+    return roster.filter(
+      (opt) =>
+        opt.display_name.toLowerCase().includes(normalizedQuery) ||
+        opt.slug.toLowerCase().includes(normalizedQuery) ||
+        opt.kind.toLowerCase().includes(normalizedQuery),
+    );
+  }, [normalizedQuery, roster]);
+
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="relative">
+        <Search
+          className="pointer-events-none absolute left-2 top-1/2 size-3 -translate-y-1/2 text-muted-foreground"
+          aria-hidden="true"
+        />
+        <input
+          type="text"
+          value={searchQuery}
+          onChange={(e) => setSearchQuery(e.target.value)}
+          placeholder="Search agents, people, roles…"
+          aria-label="Search assignees"
+          className="w-full rounded-[var(--desk-radius)] border border-border bg-background py-1 pl-7 pr-6 text-xs text-foreground placeholder:text-muted-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+        />
+        {searchQuery.length > 0 ? (
+          <button
+            type="button"
+            aria-label="Clear assignee search"
+            onClick={() => setSearchQuery("")}
+            className="absolute right-1.5 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
+          >
+            <X className="size-3" aria-hidden="true" />
+          </button>
+        ) : null}
+      </div>
+      <div className="grid max-h-48 grid-cols-2 gap-1 overflow-y-auto pr-0.5">
+        {filtered.length === 0 ? (
+          <p className="col-span-2 py-2 text-center text-[11px] text-muted-foreground">
+            No matching assignees.
+          </p>
+        ) : (
+          filtered.map((opt) => {
+            const active = normalizedSelected.includes(opt.slug.toLowerCase());
+            return (
+              <button
+                key={opt.slug}
+                type="button"
+                onClick={() => onToggle(opt.slug)}
+                className={`flex min-w-0 items-center justify-between gap-1 rounded-[var(--desk-radius)] border px-2 py-1 text-left text-xs transition-colors ${
+                  active
+                    ? "border-primary/50 bg-accent text-foreground"
+                    : "border-border/60 bg-background/60 text-foreground hover:bg-accent/60"
+                }`}
+              >
+                <span className="flex min-w-0 items-center gap-1.5 truncate">
+                  {opt.kind === "agent" ? (
+                    <Bot className="size-3 shrink-0 text-primary" aria-hidden="true" />
+                  ) : (
+                    <User className="size-3 shrink-0 text-muted-foreground" aria-hidden="true" />
+                  )}
+                  <span className="truncate">{opt.display_name}</span>
+                </span>
+                {active ? (
+                  <Check className="size-3 shrink-0 text-primary" aria-hidden="true" />
+                ) : null}
+              </button>
+            );
+          })
+        )}
+      </div>
+    </div>
+  );
+}
+
 export function AssigneePicker({
   roster,
   selected,

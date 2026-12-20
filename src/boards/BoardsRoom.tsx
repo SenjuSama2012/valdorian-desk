@@ -35,7 +35,12 @@ import {
   Trash2,
   X,
 } from "lucide-react";
-import { DISMISS_PRIORITY, useDismissLayer, useHasBlockingModal } from "@/hooks/use-global-shortcuts";
+import {
+  DISMISS_PRIORITY,
+  useDismissLayer,
+  useHasBlockingModal,
+  useHasOpenOverlay,
+} from "@/hooks/use-global-shortcuts";
 import { useDeskToast } from "@/components/ui/toast";
 import { AutoGrowTextarea } from "@/components/AutoGrowTextarea";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
@@ -49,7 +54,20 @@ import {
   isUntouchedCardTemplate,
 } from "../BoardKeys";
 import { useRoomUiState, type ColumnSortMode } from "../desk/roomUiState";
+import type { BulkCardPatch } from "../desk/types";
 import { EditColumnsModal } from "./EditColumnsModal";
+import { BulkActionDock } from "./BulkActionDock";
+import {
+  applyRangeSelection,
+  exceedsMarqueeDeadzone,
+  intersectMarqueeRect,
+  normalizeMarqueeRect,
+  pruneSelection,
+  toggleCardSelection,
+  type CardRectEntry,
+  type MarqueeRect,
+  type SelectionAnchor,
+} from "./boardSelection";
 import { DeskContextMenuWrapper, type DeskContextAction } from "../components/ui/context-menu";
 import { useCommandUndo } from "../desk/commandUndo";
 import { formatEntityLink } from "../desk/entityLinks";
@@ -731,6 +749,31 @@ export function BoardsRoom() {
   // Archive bulk selection
   const [archiveChecked, setArchiveChecked] = useState<number[]>([]);
 
+  // Active-view card multi-select & marquee drag
+  const [rawSelectedCardIds, setSelectedCardIds] = useState<ReadonlySet<number>>(() => new Set());
+  const [selectionAnchor, setSelectionAnchor] = useState<SelectionAnchor | null>(null);
+  const [bulkBusy, setBulkBusy] = useState(false);
+  const [bulkConfirm, setBulkConfirm] = useState<{
+    kind: "complete" | "archive";
+    boardId: number;
+    cardIds: number[];
+    repeatingUndatedCount: number;
+  } | null>(null);
+  const [marqueeRect, setMarqueeRect] = useState<MarqueeRect | null>(null);
+  const boardCanvasRef = useRef<HTMLDivElement | null>(null);
+  const marqueeDragRef = useRef<{
+    pointerId: number;
+    startClientX: number;
+    startClientY: number;
+    startContentX: number;
+    startContentY: number;
+    additive: boolean;
+    baseSelection: ReadonlySet<number>;
+    active: boolean;
+  } | null>(null);
+  const suppressCanvasClickRef = useRef(false);
+  const hasOpenOverlay = useHasOpenOverlay();
+
   // Overlays & dialogs
   const [cursorId, setCursorId] = useState<number | null>(null);
 
@@ -754,6 +797,11 @@ export function BoardsRoom() {
     onBoardSwitched: () => {
       setInspector((current) => closeInspector(current));
       setArchiveChecked([]);
+      setSelectedCardIds(new Set());
+      setSelectionAnchor(null);
+      setBulkConfirm(null);
+      setMarqueeRect(null);
+      marqueeDragRef.current = null;
       setDiabloThreads({});
     },
     onDeepLinkCard: (deepCardId) => {
@@ -925,8 +973,61 @@ export function BoardsRoom() {
     () => setInspector((current) => ({ ...current, askAgentMenuOpen: false })),
     [],
   );
+  const clearSelection = useCallback(() => {
+    setSelectedCardIds(new Set());
+    setSelectionAnchor(null);
+  }, []);
+
+  const abortMarquee = useCallback(() => {
+    marqueeDragRef.current = null;
+    setMarqueeRect(null);
+  }, []);
+
+  useEffect(() => {
+    if (view !== "active") {
+      clearSelection();
+      setBulkConfirm(null);
+      abortMarquee();
+    }
+  }, [abortMarquee, clearSelection, view]);
+
+  const activeCardIds = useMemo(
+    () =>
+      new Set(
+        (cards ?? [])
+          .filter((c) => c.completed_at === null && c.archived_at === null)
+          .map((c) => c.id),
+      ),
+    [cards],
+  );
+  const selectedCardIds = useMemo(
+    () => pruneSelection(rawSelectedCardIds, activeCardIds),
+    [activeCardIds, rawSelectedCardIds],
+  );
+
+  useEffect(() => {
+    if (marqueeRect === null) {
+      return;
+    }
+    const onBlur = () => abortMarquee();
+    window.addEventListener("blur", onBlur);
+    return () => window.removeEventListener("blur", onBlur);
+  }, [abortMarquee, marqueeRect]);
+
   useDismissLayer("ask-agent-menu", DISMISS_PRIORITY.contextMenu, askAgentMenuOpen, closeAskAgentMenu);
   useDismissLayer("card-inspector", DISMISS_PRIORITY.cardDetailPane, panelId !== null, closePanel);
+  useDismissLayer(
+    "card-selection",
+    DISMISS_PRIORITY.cardSelection,
+    view === "active" && selectedCardIds.size > 0,
+    clearSelection,
+  );
+  useDismissLayer(
+    "marquee-drag",
+    DISMISS_PRIORITY.blockingModal,
+    marqueeRect !== null,
+    abortMarquee,
+  );
 
   // Publish active card scope to Agent Drawer (dirty: false so shell doesn't duplicate inspector banner)
   usePublishScope(
@@ -1606,9 +1707,57 @@ export function BoardsRoom() {
     ];
   }
 
+  const applyBulkUpdate = useCallback(
+    async (
+      targetBoardId: number,
+      cardIds: number[],
+      patch: BulkCardPatch,
+      label: string,
+      clearAfter: boolean,
+    ) => {
+      if (cardIds.length === 0) {
+        return;
+      }
+      setBulkBusy(true);
+      try {
+        const res = await desk.bulkUpdateBoardCards(targetBoardId, cardIds, patch);
+        if (boardIdRef.current === targetBoardId) {
+          setCards(res.cards);
+          if (clearAfter) {
+            clearSelection();
+          }
+          if (
+            (patch.kind === "archive" || (patch.kind === "set_completed" && patch.completed)) &&
+            panelIdRef.current !== null &&
+            cardIds.includes(panelIdRef.current)
+          ) {
+            closePanel();
+          }
+        }
+        const suffix =
+          res.skipped_count > 0 ? ` (${res.skipped_count} unchanged)` : "";
+        pushToast(
+          `Updated ${res.updated_count} card${res.updated_count === 1 ? "" : "s"} — ${label}${suffix}.`,
+          "success",
+        );
+      } catch (err: unknown) {
+        if (boardIdRef.current === targetBoardId) {
+          setError(sanitizeDiagnosticsText(errorMessage(err)));
+        }
+      } finally {
+        setBulkBusy(false);
+      }
+    },
+    [clearSelection, closePanel, desk, pushToast, setCards, setError],
+  );
+
   // Board-local shortcuts (Ctrl+K, ?, Ctrl+Z, and Esc are handled globally by Shell)
   useEffect(() => {
     function onKeyDown(event: KeyboardEvent) {
+      const activeEl = document.activeElement;
+      const focusInDrawerOrInspector =
+        activeEl instanceof Element &&
+        activeEl.closest("[data-agent-drawer], [data-card-inspector]") !== null;
       const action = resolveBoardKeyAction({
         key: event.key,
         ctrlKey: event.ctrlKey,
@@ -1619,13 +1768,30 @@ export function BoardsRoom() {
         panelId,
         inspectorMode,
         openColumnCardIds,
-        hasConfirmDialog: ask !== null,
+        hasConfirmDialog: ask !== null || bulkConfirm !== null,
         hasQueuePrompt: queuePromptCard !== null,
         hasBlockingModal: hasBlockingModal(),
+        view,
+        hasOpenOverlay: hasOpenOverlay(),
+        focusInDrawerOrInspector,
       });
       if (action === "focus-filter") {
         event.preventDefault();
         filterRef.current?.focus();
+      } else if (action === "select-all") {
+        event.preventDefault();
+        const visibleIds = new Set<number>();
+        for (const swimView of swimlaneViews) {
+          for (const colView of swimView.columns) {
+            if (colView.isCollapsed) {
+              continue;
+            }
+            for (const card of colView.cards) {
+              visibleIds.add(card.id);
+            }
+          }
+        }
+        setSelectedCardIds(visibleIds);
       } else if (action === "enter-edit") {
         event.preventDefault();
         setInspector((current) => setInspectorModeTransition(current, "edit"));
@@ -2198,12 +2364,144 @@ export function BoardsRoom() {
           </section>
         ) : (
           <div
+            ref={boardCanvasRef}
+            data-board-canvas="true"
+            onPointerDown={(event) => {
+              if (view !== "active" || event.button !== 0) {
+                return;
+              }
+              const target = event.target;
+              if (!(target instanceof Element)) {
+                return;
+              }
+              // Only begin marquee from empty canvas/column backdrop — never steal clicks or DnD from cards/controls.
+              if (
+                target.closest(
+                  "[data-card], button, input, textarea, select, a, [role='button'], [role='menu'], [draggable='true']",
+                )
+              ) {
+                return;
+              }
+              const container = boardCanvasRef.current;
+              if (!container) {
+                return;
+              }
+              const rect = container.getBoundingClientRect();
+              const startContentX = event.clientX - rect.left + container.scrollLeft;
+              const startContentY = event.clientY - rect.top + container.scrollTop;
+              container.setPointerCapture(event.pointerId);
+              marqueeDragRef.current = {
+                pointerId: event.pointerId,
+                startClientX: event.clientX,
+                startClientY: event.clientY,
+                startContentX,
+                startContentY,
+                additive: event.shiftKey || event.ctrlKey || event.metaKey,
+                baseSelection: selectedCardIds,
+                active: false,
+              };
+            }}
+            onPointerMove={(event) => {
+              const drag = marqueeDragRef.current;
+              const container = boardCanvasRef.current;
+              if (!drag || drag.pointerId !== event.pointerId || !container) {
+                return;
+              }
+              if (
+                !drag.active &&
+                !exceedsMarqueeDeadzone(
+                  drag.startClientX,
+                  drag.startClientY,
+                  event.clientX,
+                  event.clientY,
+                )
+              ) {
+                return;
+              }
+              drag.active = true;
+              const rect = container.getBoundingClientRect();
+              const currentContentX = event.clientX - rect.left + container.scrollLeft;
+              const currentContentY = event.clientY - rect.top + container.scrollTop;
+              const nextMarquee = normalizeMarqueeRect(
+                drag.startContentX,
+                drag.startContentY,
+                currentContentX,
+                currentContentY,
+              );
+              setMarqueeRect(nextMarquee);
+
+              const cardEls = container.querySelectorAll<HTMLElement>("[data-card]");
+              const cardRects: CardRectEntry[] = [];
+              for (const el of cardEls) {
+                const rawId = Number(el.dataset.card);
+                if (!Number.isFinite(rawId)) {
+                  continue;
+                }
+                const cr = el.getBoundingClientRect();
+                cardRects.push({
+                  cardId: rawId,
+                  left: cr.left - rect.left + container.scrollLeft,
+                  top: cr.top - rect.top + container.scrollTop,
+                  right: cr.right - rect.left + container.scrollLeft,
+                  bottom: cr.bottom - rect.top + container.scrollTop,
+                });
+              }
+              const hits = intersectMarqueeRect(nextMarquee, cardRects);
+              const nextSet = drag.additive ? new Set(drag.baseSelection) : new Set<number>();
+              for (const id of hits) {
+                nextSet.add(id);
+              }
+              setSelectedCardIds(nextSet);
+            }}
+            onPointerUp={(event) => {
+              const drag = marqueeDragRef.current;
+              if (!drag || drag.pointerId !== event.pointerId) {
+                return;
+              }
+              if (drag.active) {
+                suppressCanvasClickRef.current = true;
+              }
+              abortMarquee();
+            }}
+            onPointerCancel={() => abortMarquee()}
+            onLostPointerCapture={() => {
+              if (marqueeDragRef.current) {
+                abortMarquee();
+              }
+            }}
+            onClick={(event) => {
+              if (suppressCanvasClickRef.current) {
+                suppressCanvasClickRef.current = false;
+                return;
+              }
+              const target = event.target;
+              if (
+                view === "active" &&
+                selectedCardIds.size > 0 &&
+                target instanceof Element &&
+                !target.closest("[data-card], button, input, textarea, select, a, [role='button']")
+              ) {
+                clearSelection();
+              }
+            }}
             className={
               swimlanesOpen
-                ? "flex flex-col gap-5 p-4"
-                : "flex min-h-0 flex-1 flex-col p-4"
+                ? "relative flex flex-col gap-5 p-4"
+                : "relative flex min-h-0 flex-1 flex-col p-4"
             }
           >
+            {marqueeRect ? (
+              <div
+                aria-hidden="true"
+                style={{
+                  left: marqueeRect.x,
+                  top: marqueeRect.y,
+                  width: marqueeRect.width,
+                  height: marqueeRect.height,
+                }}
+                className="pointer-events-none absolute z-30 rounded-[calc(var(--desk-radius)*0.5)] border border-primary bg-primary/15"
+              />
+            ) : null}
             {swimlaneViews.map(({ swim, isAll, totalCount: swimCount, columns: projectedColumns }) => {
               return (
                 <section
@@ -2632,6 +2930,7 @@ export function BoardsRoom() {
                                   ? PULSE_META[card.agent_pulse]
                                   : null;
                                 const forgejoEntry = lookupForgejoRefStatus(card, forgejoStatuses);
+                                const isSelected = selectedCardIds.has(card.id);
                                 return (
                                   <DeskContextMenuWrapper
                                     key={card.id}
@@ -2642,12 +2941,45 @@ export function BoardsRoom() {
                                     tabIndex={0}
                                     draggable
                                     className={[
-                                      "group relative cursor-pointer rounded-[calc(var(--desk-radius)*0.75)] border bg-background p-2.5 text-xs shadow-xs transition-colors",
-                                      card.id === panelId || card.id === cursorId
-                                        ? "border-primary ring-1 ring-primary/30"
-                                        : "border-border hover:border-primary/50",
+                                      "group relative cursor-pointer rounded-[calc(var(--desk-radius)*0.75)] border p-2.5 text-xs shadow-xs transition-colors",
+                                      isSelected
+                                        ? "border-primary bg-primary/10 ring-2 ring-primary"
+                                        : card.id === panelId || card.id === cursorId
+                                          ? "border-primary bg-background ring-1 ring-primary/30"
+                                          : "border-border bg-background hover:border-primary/50",
                                     ].join(" ")}
-                                    onClick={() => {
+                                    onClick={(event) => {
+                                      if (view === "active" && event.shiftKey) {
+                                        event.preventDefault();
+                                        const cellCardIds = listed.map((item) => item.id);
+                                        const { nextSelection, nextAnchor } = applyRangeSelection({
+                                          current: selectedCardIds,
+                                          anchor: selectionAnchor,
+                                          columnId: column.id,
+                                          swimId: swim.id,
+                                          clickedCardId: card.id,
+                                          cellCardIds,
+                                          additive: event.ctrlKey || event.metaKey,
+                                        });
+                                        setSelectedCardIds(nextSelection);
+                                        setSelectionAnchor(nextAnchor);
+                                        return;
+                                      }
+                                      if (view === "active" && (event.ctrlKey || event.metaKey)) {
+                                        event.preventDefault();
+                                        setSelectedCardIds((prev) =>
+                                          toggleCardSelection(prev, card.id),
+                                        );
+                                        setSelectionAnchor({
+                                          columnId: column.id,
+                                          swimId: swim.id,
+                                          cardId: card.id,
+                                        });
+                                        return;
+                                      }
+                                      if (selectedCardIds.size > 0) {
+                                        clearSelection();
+                                      }
                                       setCursorId(card.id);
                                       openPanel(card);
                                     }}
@@ -2696,9 +3028,18 @@ export function BoardsRoom() {
                                           resolved.isAll,
                                         );
                                       }
-                                    }}
-                                  >
-                                    <div className="flex items-start justify-between gap-2">
+                                      }}
+                                    >
+                                      {isSelected ? (
+                                        <span
+                                          aria-hidden="true"
+                                          className="pointer-events-none absolute -right-1.5 -top-1.5 inline-flex size-4 items-center justify-center rounded-full bg-primary text-primary-foreground shadow-xs"
+                                        >
+                                          <Check className="size-2.5" strokeWidth={2.5} />
+                                        </span>
+                                      ) : null}
+                                      {isSelected ? <span className="sr-only">Selected. </span> : null}
+                                      <div className="flex items-start justify-between gap-2">
                                       <span className="font-medium leading-snug text-foreground">
                                         {card.title}
                                       </span>
@@ -2897,6 +3238,7 @@ export function BoardsRoom() {
             onClick={closePanel}
           />
           <aside
+            data-card-inspector="true"
             role="dialog"
             aria-modal="true"
             aria-labelledby="card-inspector-heading"
@@ -3667,6 +4009,86 @@ export function BoardsRoom() {
           />
         );
       })() : null}
+      {view === "active" && boardId !== null && selectedCardIds.size > 0 ? (
+        <BulkActionDock
+          selectedCards={(cards ?? []).filter((c) => selectedCardIds.has(c.id))}
+          columns={columns}
+          roster={roster}
+          busy={bulkBusy}
+          onClear={clearSelection}
+          onApply={(patch, label, clearAfter) => {
+            void applyBulkUpdate(boardId, [...selectedCardIds], patch, label, clearAfter);
+          }}
+          onRequestComplete={() => {
+            const ids = [...selectedCardIds];
+            const selectedRows = (cards ?? []).filter((c) => selectedCardIds.has(c.id));
+            const repeatingUndated = selectedRows.filter(
+              (c) => c.cadence !== null && c.card_date === null,
+            ).length;
+            if (repeatingUndated > 0) {
+              setBulkConfirm({
+                kind: "complete",
+                boardId,
+                cardIds: ids,
+                repeatingUndatedCount: repeatingUndated,
+              });
+              return;
+            }
+            void applyBulkUpdate(
+              boardId,
+              ids,
+              { kind: "set_completed", completed: true },
+              "marked complete",
+              true,
+            );
+          }}
+          onRequestArchive={() => {
+            const ids = [...selectedCardIds];
+            if (ids.length >= 5) {
+              setBulkConfirm({
+                kind: "archive",
+                boardId,
+                cardIds: ids,
+                repeatingUndatedCount: 0,
+              });
+              return;
+            }
+            void applyBulkUpdate(boardId, ids, { kind: "archive" }, "archived", true);
+          }}
+        />
+      ) : null}
+      {bulkConfirm ? (
+        <ConfirmDialog
+          destructive={bulkConfirm.kind === "archive"}
+          title={
+            bulkConfirm.kind === "archive"
+              ? `Archive ${bulkConfirm.cardIds.length} selected cards?`
+              : `Complete ${bulkConfirm.cardIds.length} selected cards?`
+          }
+          body={
+            bulkConfirm.kind === "archive"
+              ? "They will move to Archive and can be restored anytime."
+              : `${bulkConfirm.repeatingUndatedCount} repeating card${bulkConfirm.repeatingUndatedCount === 1 ? " has" : "s have"} no date and will simply finish without rescheduling.`
+          }
+          confirmLabel={bulkConfirm.kind === "archive" ? "Archive cards" : "Complete cards"}
+          onCancel={() => setBulkConfirm(null)}
+          onConfirm={() => {
+            const snap = bulkConfirm;
+            setBulkConfirm(null);
+            if (snap.kind === "archive") {
+              void applyBulkUpdate(snap.boardId, snap.cardIds, { kind: "archive" }, "archived", true);
+            } else {
+              void applyBulkUpdate(
+                snap.boardId,
+                snap.cardIds,
+                { kind: "set_completed", completed: true },
+                "marked complete",
+                true,
+              );
+            }
+          }}
+        />
+      ) : null}
     </main>
     </div>
   );

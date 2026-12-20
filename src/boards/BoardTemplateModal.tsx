@@ -1,7 +1,15 @@
-import { useEffect, useId, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { ArrowDown, ArrowUp, Plus, Trash2, X } from "lucide-react";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
-import { errorMessage, useDesk, type BoardGroup, type BoardRecord, type BoardTemplate } from "../desk";
+import {
+  errorMessage,
+  useDesk,
+  type BoardColumn,
+  type BoardGroup,
+  type BoardRecord,
+  type BoardTemplate,
+} from "../desk";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import {
   BUILT_IN_BOARD_TEMPLATES,
@@ -9,10 +17,22 @@ import {
   validateCustomTemplateDraft,
 } from "./boardTemplates";
 
+export function formatDuplicateBoardName(sourceName: string): string {
+  const clean = sourceName.trim();
+  const suffix = " Copy";
+  const maxBase = 120 - suffix.length;
+  const base = clean.length > maxBase ? clean.slice(0, maxBase).trimEnd() : clean;
+  return `${base || "Board"}${suffix}`;
+}
+
 type BoardTemplateModalProps = {
   open: boolean;
   groups: readonly BoardGroup[];
+  boards: readonly BoardRecord[];
+  activeBoardId: number | null;
   initialGroupId: number | null;
+  initialTab?: "templates" | "duplicate";
+  initialSourceBoardId?: number | null;
   onClose: () => void;
   onCreated: (board: BoardRecord) => void;
 };
@@ -29,13 +49,25 @@ type DraftColumnItem = {
 export function BoardTemplateModal({
   open,
   groups,
+  boards,
+  activeBoardId,
   initialGroupId,
+  initialTab = "templates",
+  initialSourceBoardId = null,
   onClose,
   onCreated,
 }: BoardTemplateModalProps) {
   const desk = useDesk();
   const titleId = useId();
   const nameInputRef = useRef<HTMLInputElement>(null);
+  const mountedRef = useRef(true);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+    };
+  }, []);
 
   const defaultGroupId =
     initialGroupId ??
@@ -43,8 +75,31 @@ export function BoardTemplateModal({
     groups[0]?.id ??
     null;
 
-  const [boardName, setBoardName] = useState("New Board");
-  const [groupId, setGroupId] = useState<number | null>(defaultGroupId);
+  const defaultSourceBoardId =
+    initialSourceBoardId ??
+    (activeBoardId !== null && boards.some((b) => b.id === activeBoardId) ? activeBoardId : null) ??
+    boards[0]?.id ??
+    null;
+
+  const initialSourceBoard =
+    defaultSourceBoardId !== null ? boards.find((b) => b.id === defaultSourceBoardId) : undefined;
+
+  const [activeTab, setActiveTab] = useState<"templates" | "duplicate">(initialTab);
+  const [sourceBoardId, setSourceBoardId] = useState<number | null>(defaultSourceBoardId);
+  const [includeActiveCards, setIncludeActiveCards] = useState(false);
+  const [includeMeta, setIncludeMeta] = useState(false);
+  const [nameEdited, setNameEdited] = useState(false);
+  const [previewColumns, setPreviewColumns] = useState<BoardColumn[]>([]);
+  const [previewLoading, setPreviewLoading] = useState(false);
+  const [previewError, setPreviewError] = useState<string | null>(null);
+  const [boardName, setBoardName] = useState(() =>
+    initialTab === "duplicate" && initialSourceBoard
+      ? formatDuplicateBoardName(initialSourceBoard.name)
+      : "New Board",
+  );
+  const [groupId, setGroupId] = useState<number | null>(
+    initialTab === "duplicate" && initialSourceBoard ? initialSourceBoard.group_id : defaultGroupId,
+  );
   const [selected, setSelected] = useState<SelectedTemplate>({ kind: "builtin", id: "default" });
   const [customTemplates, setCustomTemplates] = useState<BoardTemplate[]>([]);
   const [manageOpen, setManageOpen] = useState(false);
@@ -58,6 +113,41 @@ export function BoardTemplateModal({
   const [newColInput, setNewColInput] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+
+  const groupNameById = useMemo(
+    () => new Map(groups.map((g) => [g.id, g.name])),
+    [groups],
+  );
+
+  useEffect(() => {
+    if (!open || activeTab !== "duplicate" || sourceBoardId === null) {
+      return;
+    }
+    let cancelled = false;
+    setPreviewLoading(true);
+    setPreviewError(null);
+    void desk
+      .listColumns(sourceBoardId)
+      .then((cols) => {
+        if (!cancelled) {
+          setPreviewColumns(cols);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setPreviewColumns([]);
+          setPreviewError(sanitizeDiagnosticsText(errorMessage(err)));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setPreviewLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [activeTab, desk, open, sourceBoardId]);
 
   useEffect(() => {
     if (!open) {
@@ -79,10 +169,43 @@ export function BoardTemplateModal({
     };
   }, [desk, open]);
 
-  useDismissLayer("board-template-modal", DISMISS_PRIORITY.blockingModal, open, onClose);
+  const handleSafeClose = () => {
+    if (!busy) {
+      onClose();
+    }
+  };
 
-  if (!open) {
+  useDismissLayer("board-template-modal", DISMISS_PRIORITY.blockingModal, open, handleSafeClose);
+
+  if (!open || typeof document === "undefined") {
     return null;
+  }
+
+  const effectiveSourceBoardId =
+    sourceBoardId !== null && boards.some((b) => b.id === sourceBoardId)
+      ? sourceBoardId
+      : (boards[0]?.id ?? null);
+
+  function switchTab(nextTab: "templates" | "duplicate") {
+    if (nextTab === activeTab) {
+      return;
+    }
+    setActiveTab(nextTab);
+    setError(null);
+    if (nextTab === "duplicate") {
+      const target =
+        effectiveSourceBoardId !== null
+          ? boards.find((b) => b.id === effectiveSourceBoardId)
+          : undefined;
+      if (target) {
+        if (!nameEdited) {
+          setBoardName(formatDuplicateBoardName(target.name));
+        }
+        setGroupId(target.group_id);
+      }
+    } else if (!nameEdited) {
+      setBoardName("New Board");
+    }
   }
 
   const effectiveGroupId =
@@ -108,13 +231,33 @@ export function BoardTemplateModal({
     setBusy(true);
     setError(null);
     try {
-      const created = await desk.createBoardWithColumns(clean, effectiveGroupId, selectedColumns());
+      let created: BoardRecord;
+      if (activeTab === "duplicate") {
+        if (effectiveSourceBoardId === null) {
+          setError("Choose a board to duplicate.");
+          setBusy(false);
+          return;
+        }
+        created = await desk.duplicateBoard(effectiveSourceBoardId, clean, effectiveGroupId, {
+          include_active_cards: includeActiveCards,
+          include_card_assignees_and_dates: includeActiveCards && includeMeta,
+        });
+      } else {
+        created = await desk.createBoardWithColumns(clean, effectiveGroupId, selectedColumns());
+      }
+      if (!mountedRef.current) {
+        return;
+      }
       onCreated(created);
       onClose();
     } catch (err: unknown) {
-      setError(sanitizeDiagnosticsText(errorMessage(err)));
+      if (mountedRef.current) {
+        setError(sanitizeDiagnosticsText(errorMessage(err)));
+      }
     } finally {
-      setBusy(false);
+      if (mountedRef.current) {
+        setBusy(false);
+      }
     }
   }
 
@@ -198,12 +341,12 @@ export function BoardTemplateModal({
     }
   }
 
-  return (
+  return createPortal(
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-background/60 p-4 backdrop-blur-[1px]"
       onMouseDown={(event) => {
         if (event.target === event.currentTarget) {
-          onClose();
+          handleSafeClose();
         }
       }}
     >
@@ -215,15 +358,45 @@ export function BoardTemplateModal({
       >
         <div className="flex items-center justify-between border-b border-border px-4 py-3">
           <h2 id={titleId} className="text-sm font-semibold">
-            New Board
+            {activeTab === "duplicate" ? "Duplicate Board" : "New Board"}
           </h2>
           <button
             type="button"
-            onClick={onClose}
+            disabled={busy}
+            onClick={handleSafeClose}
             aria-label="Close new board dialog"
-            className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground disabled:opacity-40"
           >
             <X size={15} aria-hidden="true" />
+          </button>
+        </div>
+
+        <div className="flex gap-1 border-b border-border px-4 py-2" role="tablist" aria-label="Board source">
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "templates"}
+            onClick={() => switchTab("templates")}
+            className={`rounded-[var(--desk-radius)] px-3 py-1 text-xs font-medium transition-colors ${
+              activeTab === "templates"
+                ? "bg-primary text-primary-foreground"
+                : "text-muted-foreground hover:bg-accent hover:text-foreground"
+            }`}
+          >
+            Templates
+          </button>
+          <button
+            type="button"
+            role="tab"
+            aria-selected={activeTab === "duplicate"}
+            onClick={() => switchTab("duplicate")}
+            className={`rounded-[var(--desk-radius)] px-3 py-1 text-xs font-medium transition-colors ${
+              activeTab === "duplicate"
+                ? "bg-primary text-primary-foreground"
+                : "text-muted-foreground hover:bg-accent hover:text-foreground"
+            }`}
+          >
+            Duplicate Existing
           </button>
         </div>
 
@@ -245,7 +418,10 @@ export function BoardTemplateModal({
                   ref={nameInputRef}
                   autoFocus
                   value={boardName}
-                  onChange={(e) => setBoardName(e.currentTarget.value)}
+                  onChange={(e) => {
+                    setNameEdited(true);
+                    setBoardName(e.currentTarget.value);
+                  }}
                   maxLength={120}
                   placeholder="Board name"
                   className="rounded-[var(--desk-radius)] border border-border bg-background px-2.5 py-1.5 text-xs outline-none focus:border-primary"
@@ -271,6 +447,126 @@ export function BoardTemplateModal({
               </label>
             </div>
 
+            {activeTab === "duplicate" ? (
+              <div className="space-y-3">
+                {boards.length === 0 ? (
+                  <p className="rounded-[var(--desk-radius)] border border-dashed border-border px-3 py-4 text-center text-xs text-muted-foreground">
+                    No boards to duplicate yet — create one from a template first.
+                  </p>
+                ) : (
+                  <>
+                    <label className="flex flex-col gap-1">
+                      <span className="text-[11px] font-medium text-muted-foreground">
+                        Source board
+                      </span>
+                      <select
+                        value={effectiveSourceBoardId ?? ""}
+                        onChange={(e) => {
+                          const nextId = Number(e.currentTarget.value);
+                          if (!Number.isFinite(nextId)) {
+                            return;
+                          }
+                          setSourceBoardId(nextId);
+                          const src = boards.find((b) => b.id === nextId);
+                          if (src) {
+                            setGroupId(src.group_id);
+                            if (!nameEdited) {
+                              setBoardName(formatDuplicateBoardName(src.name));
+                            }
+                          }
+                        }}
+                        className="rounded-[var(--desk-radius)] border border-border bg-background px-2 py-1.5 text-xs outline-none focus:border-primary"
+                      >
+                        {boards.map((b) => {
+                          const groupLabel = groupNameById.get(b.group_id) ?? "General";
+                          return (
+                            <option key={b.id} value={b.id}>
+                              {groupLabel} · {b.name}
+                            </option>
+                          );
+                        })}
+                      </select>
+                    </label>
+
+                    <div className="space-y-2 rounded-[var(--desk-radius)] border border-border bg-muted/20 p-3">
+                      <div className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+                        What to duplicate
+                      </div>
+                      <label className="flex items-start gap-2 text-xs text-foreground">
+                        <input
+                          type="checkbox"
+                          checked
+                          disabled
+                          className="mt-0.5 accent-primary"
+                        />
+                        <span className="flex-1">
+                          <span className="font-medium">Columns</span>
+                          <span className="ml-1.5 text-[10px] text-muted-foreground">
+                            (always included)
+                          </span>
+                          <span className="mt-1 flex flex-wrap gap-1">
+                            {previewLoading ? (
+                              <span className="text-[10px] text-muted-foreground">
+                                Loading columns…
+                              </span>
+                            ) : previewError ? (
+                              <span className="text-[10px] text-destructive">{previewError}</span>
+                            ) : previewColumns.length === 0 ? (
+                              <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
+                                0 columns
+                              </span>
+                            ) : (
+                              previewColumns.map((col) => (
+                                <span
+                                  key={col.id}
+                                  className="rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground"
+                                >
+                                  {col.name}
+                                </span>
+                              ))
+                            )}
+                          </span>
+                        </span>
+                      </label>
+
+                      <label className="flex items-center gap-2 text-xs text-foreground">
+                        <input
+                          type="checkbox"
+                          checked={includeActiveCards}
+                          onChange={(e) => {
+                            const checked = e.currentTarget.checked;
+                            setIncludeActiveCards(checked);
+                            if (!checked) {
+                              setIncludeMeta(false);
+                            }
+                          }}
+                          className="accent-primary"
+                        />
+                        <span>Active cards</span>
+                        <span className="text-[10px] text-muted-foreground">
+                          (skips completed, archived & history)
+                        </span>
+                      </label>
+
+                      <label
+                        className={`ml-5 flex items-center gap-2 text-xs ${
+                          includeActiveCards ? "text-foreground" : "text-muted-foreground/60"
+                        }`}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={includeActiveCards && includeMeta}
+                          disabled={!includeActiveCards}
+                          onChange={(e) => setIncludeMeta(e.currentTarget.checked)}
+                          className="accent-primary"
+                        />
+                        <span>Include assignees & dates</span>
+                      </label>
+                    </div>
+                  </>
+                )}
+              </div>
+            ) : (
             <div className="space-y-2">
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
@@ -499,26 +795,39 @@ export function BoardTemplateModal({
                 </div>
               </div>
             </div>
+            )}
           </div>
 
           <div className="flex items-center justify-end gap-2 border-t border-border px-4 py-3">
             <button
               type="button"
-              onClick={onClose}
-              className="rounded-[var(--desk-radius)] px-3 py-1.5 text-xs text-muted-foreground hover:bg-accent"
+              disabled={busy}
+              onClick={handleSafeClose}
+              className="rounded-[var(--desk-radius)] px-3 py-1.5 text-xs text-muted-foreground hover:bg-accent disabled:opacity-40"
             >
               Cancel
             </button>
             <button
               type="submit"
-              disabled={busy || !boardName.trim()}
+              disabled={
+                busy ||
+                !boardName.trim() ||
+                (activeTab === "duplicate" && effectiveSourceBoardId === null)
+              }
               className="rounded-[var(--desk-radius)] bg-primary px-3.5 py-1.5 text-xs font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
             >
-              {busy ? "Creating…" : "Create Board"}
+              {busy
+                ? activeTab === "duplicate"
+                  ? "Duplicating…"
+                  : "Creating…"
+                : activeTab === "duplicate"
+                  ? "Create Duplicate"
+                  : "Create Board"}
             </button>
           </div>
         </form>
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }
