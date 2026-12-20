@@ -180,7 +180,10 @@ impl VaultWatcherState {
                                 ClassifiedVaultEvent::DirectoryChanged(dir_path) => {
                                     saw_change = true;
                                     overflow = true;
-                                    if matches!(event.kind, EventKind::Remove(_)) {
+                                    if matches!(event.kind, EventKind::Remove(_))
+                                        || (matches!(event.kind, EventKind::Modify(ModifyKind::Name(_)))
+                                            && !dir_path.exists())
+                                    {
                                         unwatch_removed_subtree(&thread_watcher, &thread_dirs, &dir_path);
                                     } else if dir_path.is_dir() {
                                         let thread_diag = app.state::<DiagnosticsLog>();

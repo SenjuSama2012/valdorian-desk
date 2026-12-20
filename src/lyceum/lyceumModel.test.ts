@@ -250,6 +250,48 @@ describe("Markdown intelligence helpers", () => {
     expect(tree.children[0]?.children[0]?.items[0]?.title).toBe("Sub Note");
   });
 
+  test("buildFolderTree merges empty folders, sorts by mtime_desc, and filters descendants", () => {
+    const tree = buildFolderTree(
+      [
+        {
+          key: "a",
+          ref: { kind: "draft", draftId: 1 },
+          title: "Older",
+          folder: "Research",
+          readOnly: false,
+          mtimeMs: 100,
+        },
+        {
+          key: "b",
+          ref: { kind: "draft", draftId: 2 },
+          title: "Newer",
+          folder: "Research",
+          readOnly: false,
+          mtimeMs: 500,
+        },
+      ],
+      ["Research/Empty Sub"],
+      "mtime_desc",
+      "",
+    );
+    const research = tree.children[0];
+    expect(research?.name).toBe("Research");
+    expect(research?.children[0]?.name).toBe("Empty Sub");
+    expect(research?.items.map((i) => i.title)).toEqual(["Newer", "Older"]);
+
+    const filtered = buildFolderTree(
+      [
+        { key: "a", ref: { kind: "draft", draftId: 1 }, title: "Alpha", folder: "Research", readOnly: false },
+        { key: "b", ref: { kind: "draft", draftId: 2 }, title: "Beta", folder: "Other", readOnly: false },
+      ],
+      ["Research/Empty"],
+      "alpha_asc",
+      "research",
+    );
+    expect(filtered.children.map((c) => c.name)).toEqual(["Research"]);
+    expect(filtered.children[0]?.items.map((i) => i.title)).toEqual(["Alpha"]);
+  });
+
   test("computeWritingStats, renderTemplate, and stripForCleanMarkdown", () => {
     expect(computeWritingStats("one two three")).toEqual({ words: 3, chars: 13, readingMinutes: 1 });
     expect(computeWritingStats("   ")).toEqual({ words: 0, chars: 3, readingMinutes: 0 });

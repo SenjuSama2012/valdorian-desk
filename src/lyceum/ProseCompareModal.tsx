@@ -1,4 +1,5 @@
 import { useId } from "react";
+import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import { Markdown } from "../markdown";
@@ -39,7 +40,7 @@ export function ProseCompareModal({
     occludesWebview: true,
   });
 
-  return (
+  const modalNode = (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1px]"
       role="dialog"
@@ -107,4 +108,5 @@ export function ProseCompareModal({
       </div>
     </div>
   );
+  return typeof document !== "undefined" ? createPortal(modalNode, document.body) : modalNode;
 }

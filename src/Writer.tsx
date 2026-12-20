@@ -10,6 +10,12 @@ import {
 import { X } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router";
 import { isSafeNoteRelPath, parseEntityLinkTarget, resolveEntityLinkRoute } from "@/desk/entityLinks";
+import { useRoomUiState } from "@/desk/roomUiState";
+import {
+  readLyceumWordGoals,
+  setLyceumWordGoalEntry,
+  writeLyceumWordGoals,
+} from "@/desk/tierCHelpers";
 import { consumePendingWorkspaceModeAction } from "@/desk/workspaceModes";
 import { useDeskToast } from "@/components/ui/toast";
 import { useHasBlockingModal } from "@/hooks/use-global-shortcuts";
@@ -19,7 +25,7 @@ import {
   usePublishScope,
   useStoreRefresh,
 } from "./conclave/deskScope";
-import { useDesk, type BoardRecord, type DraftRecord, type MountedVault } from "./desk";
+import { errorMessage, useDesk, type BoardRecord, type DraftRecord, type MountedVault } from "./desk";
 import { hasFactionSkin } from "./faction/FactionSeam";
 import { useLook, wornName } from "./look";
 import type { CodeMirrorEditorHandle } from "./lyceum/CodeMirrorEditor";
@@ -31,10 +37,15 @@ import {
 import { LyceumEditorPanes } from "./lyceum/LyceumEditorPanes";
 import { LyceumInspectorRail, type RightTab } from "./lyceum/LyceumInspectorRail";
 import { defaultSplitRatios, loadSplitRatios, saveSplitRatios } from "./lyceum/lyceumLayout";
-import { LyceumModals } from "./lyceum/LyceumModals";
+import {
+  LyceumModals,
+  type DeleteVaultItemTarget,
+  type VaultActionDialogState,
+} from "./lyceum/LyceumModals";
 import {
   buildFolderTree,
   computeBacklinks,
+  docKey,
   extractHeadings,
   LYCEUM_EDITOR_ACTION_EVENT,
   NOTE_TEMPLATES,
@@ -52,6 +63,7 @@ import {
 } from "./lyceum/lyceumModel";
 import {
   exportBufferAsMarkdown,
+  isWikiLinkResolved,
   resolveWikiLinkTarget,
   selectAllDraftTags,
   selectAllIndexDocs,
@@ -65,6 +77,7 @@ import { createLyceumWorkspace, type LyceumWorkspace } from "./lyceum/lyceumWork
 import { ResearchBrowserPane } from "./lyceum/ResearchBrowserPane";
 import { useLyceumVaultSync } from "./lyceum/useLyceumVaultSync";
 import { useResearchBrowser } from "./lyceum/useResearchBrowser";
+import { parseWikiLinkRaw, sanitizeWikiSpawnPath } from "./lyceum/wikilinkModel";
 
 export function Writer() {
   const desk = useDesk();
@@ -77,15 +90,63 @@ export function Writer() {
   const hasBlockingModal = useHasBlockingModal();
 
   const [snapshotTick, setSnapshotTick] = useState(0);
+  const [wordGoals, setWordGoals] = useState<Record<string, number>>(() => readLyceumWordGoals());
+  const wordGoalsRef = useRef(wordGoals);
+  wordGoalsRef.current = wordGoals;
   const pushToastRef = useRef(pushToast);
   pushToastRef.current = pushToast;
+
+  const {
+    state: roomUiState,
+    setLyceumSidebarWidthPx,
+    setLyceumActiveVaultId,
+    toggleLyceumFolderCollapsed,
+    setLyceumFoldersCollapsedBulk,
+    setLyceumTreeSort,
+  } = useRoomUiState();
 
   const workspaceRef = useRef<LyceumWorkspace | null>(null);
   if (workspaceRef.current === null) {
     workspaceRef.current = createLyceumWorkspace({
       host: desk,
+      initialActiveVaultId: roomUiState.lyceumActiveVaultId,
       onToast: (msg, tone) => pushToastRef.current(msg, tone),
       onSnapshotSaved: () => setSnapshotTick((t) => t + 1),
+      onDocKeysRemapped: (pairs) => {
+        if (pairs.length === 0) return;
+        const map = new Map<string, string>(pairs);
+        setPinnedKeys((prev) => {
+          let changed = false;
+          const next = prev.map((k) => {
+            const mapped = map.get(k);
+            if (mapped) {
+              changed = true;
+              return mapped;
+            }
+            return k;
+          });
+          if (!changed) return prev;
+          writePinnedDocKeys(next);
+          return next;
+        });
+        const currentGoals = wordGoalsRef.current;
+        let goalsChanged = false;
+        const nextGoals: Record<string, number> = {};
+        for (const [k, v] of Object.entries(currentGoals)) {
+          const mapped = map.get(k);
+          if (mapped) {
+            nextGoals[mapped] = v;
+            goalsChanged = true;
+          } else {
+            nextGoals[k] = v;
+          }
+        }
+        if (goalsChanged) {
+          const persisted = writeLyceumWordGoals(nextGoals);
+          wordGoalsRef.current = persisted;
+          setWordGoals(persisted);
+        }
+      },
     });
   }
   const workspace = workspaceRef.current;
@@ -97,6 +158,7 @@ export function Writer() {
     vaults,
     activeVaultId,
     vaultFiles,
+    vaultFolders,
     loadingVault,
     buffers,
     panes,
@@ -126,6 +188,10 @@ export function Writer() {
   const [mountModalOpen, setMountModalOpen] = useState(false);
   const [boards, setBoards] = useState<BoardRecord[]>([]);
   const [confirmDeleteDraft, setConfirmDeleteDraft] = useState<DraftRecord | null>(null);
+  const [confirmDeleteVaultItem, setConfirmDeleteVaultItem] =
+    useState<DeleteVaultItemTarget | null>(null);
+  const [vaultActionDialog, setVaultActionDialog] = useState<VaultActionDialogState | null>(null);
+  const [treeFilterQuery, setTreeFilterQuery] = useState("");
   const [previewSnapshot, setPreviewSnapshot] = useState<DocSnapshot | null>(null);
   const [teachBackVeiled, setTeachBackVeiled] = useState(false);
 
@@ -212,8 +278,14 @@ export function Writer() {
   useEffect(() => {
     const requestedParam = searchParams.get("draft");
     const requestedId = requestedParam ? Number(requestedParam) : null;
+    const rawNote = searchParams.get("note");
+    const rawVault = searchParams.get("vault")?.trim() || null;
     void Promise.all([
-      workspace.loadInitial(requestedId),
+      workspace.loadInitial({
+        draftId: requestedId,
+        noteRelPath: rawNote && isSafeNoteRelPath(rawNote) ? rawNote : null,
+        noteVaultId: rawVault,
+      }),
       desk.listBoards().then(setBoards).catch(() => undefined),
     ]);
   }, [desk, searchParams, workspace]);
@@ -306,8 +378,29 @@ export function Writer() {
     () => selectTreeItems(activeVaultId, activeVault, drafts, selectedTag, vaultFiles),
     [activeVaultId, activeVault, drafts, selectedTag, vaultFiles],
   );
-  const folderTree = useMemo(() => buildFolderTree(treeItems), [treeItems]);
+  const folderTree = useMemo(
+    () =>
+      buildFolderTree(
+        treeItems,
+        activeVaultId !== "desk" ? (vaultFolders[activeVaultId] ?? []) : [],
+        roomUiState.lyceumTreeSort,
+        treeFilterQuery,
+      ),
+    [treeItems, activeVaultId, vaultFolders, roomUiState.lyceumTreeSort, treeFilterQuery],
+  );
   const wikiCandidates = useMemo(() => selectWikiCandidates(drafts, vaultFiles), [drafts, vaultFiles]);
+  const wikiVersion = useMemo(() => {
+    const draftSig = drafts.map((d) => `${d.id}:${d.title}`).join("|");
+    const vaultSig = vaults
+      .map((v) => `${v.id}:${(vaultFiles[v.id] ?? []).map((f) => f.rel_path).join(",")}`)
+      .join("|");
+    return `${activeVaultId}::${draftSig}::${vaultSig}`;
+  }, [activeVaultId, drafts, vaults, vaultFiles]);
+  const checkWikiLinkResolved = useCallback(
+    (rawTarget: string) =>
+      isWikiLinkResolved(rawTarget, drafts, vaults, vaultFiles, activeVaultId),
+    [drafts, vaults, vaultFiles, activeVaultId],
+  );
   const allIndexDocs = useMemo(() => selectAllIndexDocs(drafts, buffers), [drafts, buffers]);
   const activeHeadings = useMemo(
     () => (activeBuffer ? extractHeadings(activeBuffer.body) : []),
@@ -392,32 +485,147 @@ export function Writer() {
     }
   }, [searchParams, vaults, workspace]);
 
-  function handleWikiLinkClick(target: string, event?: ReactMouseEvent) {
-    const entity = parseEntityLinkTarget(target);
+  async function scrollPaneToHeading(paneId: string, refKey: string, body: string, headingText: string) {
+    const headings = extractHeadings(body);
+    const needle = headingText.trim().toLowerCase();
+    const match = headings.find(
+      (h) => h.text.toLowerCase() === needle || h.slug.toLowerCase() === needle,
+    );
+    if (match) {
+      workspace.queueScrollToLine(paneId, refKey, match.line);
+    }
+  }
+
+  function handleWikiLinkClick(
+    rawTarget: string,
+    event?: Pick<ReactMouseEvent, "ctrlKey" | "metaKey">,
+  ) {
+    const split = Boolean(event?.ctrlKey || event?.metaKey);
+    const parsed = parseWikiLinkRaw(rawTarget);
+
+    // 1. Desk entity links (including aliased [[card:#12|Task]])
+    const entity = parseEntityLinkTarget(parsed.target);
     if (entity) {
       if (entity.kind === "note") {
         const targetVaultId = entity.vaultId ?? vaults[0]?.id;
         if (targetVaultId && vaults.some((v) => v.id === targetVaultId)) {
           void workspace.openDocument(
             { kind: "vault", vaultId: targetVaultId, relPath: entity.relPath },
-            { split: event?.ctrlKey || event?.metaKey },
+            { split },
           );
           return;
         }
       } else {
-        const route = resolveEntityLinkRoute(target);
+        const route = resolveEntityLinkRoute(parsed.target);
         if (route) {
           void navigate(route);
           return;
         }
       }
     }
-    const resolved = resolveWikiLinkTarget(target, drafts, vaults, vaultFiles);
-    if (resolved) {
-      void workspace.openDocument(resolved, { split: event?.ctrlKey || event?.metaKey });
+
+    // 2. Intra-note [[#Heading]]
+    if (parsed.target === "" && parsed.heading && activePane && activeBuffer) {
+      void scrollPaneToHeading(activePane.id, activeBuffer.key, activeBuffer.body, parsed.heading);
       return;
     }
-    pushToast(`No note named "${target}" yet — click New Note to create it.`, "info");
+
+    // 3. Resolved note target
+    const resolved = resolveWikiLinkTarget(rawTarget, drafts, vaults, vaultFiles, activeVaultId);
+    if (resolved) {
+      void workspace.openDocument(resolved, { split }).then(() => {
+        const targetPaneId = workspace.getState().activePaneId;
+        if (parsed.heading && targetPaneId) {
+          const targetKey = docKey(resolved);
+          const buf = workspace.getState().buffers[targetKey];
+          if (buf) {
+            void scrollPaneToHeading(targetPaneId, targetKey, buf.body, parsed.heading);
+          }
+        }
+      });
+      return;
+    }
+
+    // 4. Unresolved note — explicit user-click auto-spawn in active writable storage
+    const activeNoteFolder =
+      activeBuffer &&
+      ((activeVaultId === "desk" && activeBuffer.ref.kind === "draft") ||
+        (activeVaultId !== "desk" &&
+          activeBuffer.ref.kind === "vault" &&
+          activeBuffer.ref.vaultId === activeVaultId))
+        ? activeBuffer.folder
+        : "";
+    const sanitized = sanitizeWikiSpawnPath(parsed.target, activeNoteFolder);
+    if (!sanitized.ok) {
+      pushToast(sanitized.reason, "error");
+      return;
+    }
+    if (activeVaultId !== "desk" && activeVault?.read_only) {
+      pushToast(
+        `Vault is Read-Only — unlock it in the sidebar to auto-create "${sanitized.title}".`,
+        "info",
+      );
+      return;
+    }
+    void workspace
+      .createNoteInFolder(sanitized.folder, sanitized.title, `# ${sanitized.title}\n\n`, {
+        exactFileName: true,
+        split,
+      })
+      .then(() => {
+        pushToast(`Created ${sanitized.relPath}`, "success");
+      });
+  }
+
+  async function handleSubmitVaultAction(
+    action: VaultActionDialogState,
+    value: string,
+  ): Promise<boolean> {
+    if (action.kind === "new-folder") {
+      const cleanName = value.trim().replace(/^\/+|\/+$/g, "");
+      if (!cleanName) return false;
+      const relFolder = action.parentFolder ? `${action.parentFolder}/${cleanName}` : cleanName;
+      return workspace.createVaultFolder(action.vaultId, relFolder);
+    }
+    if (action.kind === "new-note") {
+      await workspace.createNoteInFolder(action.folder, value.trim() || "Untitled", "");
+      return true;
+    }
+    if (action.kind === "rename-note") {
+      const cleanStem = value.trim().replace(/\.md$/i, "");
+      if (!cleanStem) return false;
+      const newRelPath = action.folder ? `${action.folder}/${cleanStem}.md` : `${cleanStem}.md`;
+      return workspace.renameVaultNote(action.vaultId, action.oldRelPath, newRelPath);
+    }
+    if (action.kind === "rename-folder") {
+      const cleanName = value.trim().replace(/^\/+|\/+$/g, "");
+      if (!cleanName) return false;
+      const newRelFolder = action.parentFolder ? `${action.parentFolder}/${cleanName}` : cleanName;
+      return workspace.renameVaultFolder(action.vaultId, action.oldRelFolder, newRelFolder);
+    }
+    if (action.kind === "move-note") {
+      const destFolder = value.trim().replace(/^\/+|\/+$/g, "");
+      const newRelPath = destFolder ? `${destFolder}/${action.fileName}` : action.fileName;
+      return workspace.renameVaultNote(action.vaultId, action.oldRelPath, newRelPath);
+    }
+    if (action.kind === "copy-to-vault") {
+      const created = await workspace.copyDraftToVault(action.draftId, value);
+      if (!created) return false;
+      pushToast(`Copied to "${created.rel_path}".`, "success", {
+        actionLabel: "Open",
+        onAction: () => {
+          workspace.setActiveVault(value);
+          setLyceumActiveVaultId(value);
+          void workspace.openDocument({
+            kind: "vault",
+            vaultId: value,
+            relPath: created.rel_path,
+          });
+        },
+      });
+      return true;
+    }
+    return false;
   }
 
   const canClipToNote = Boolean(
@@ -529,6 +737,7 @@ export function Writer() {
             searchingVault={searchingVault}
             onSelectVault={(id) => {
               workspace.setActiveVault(id);
+              setLyceumActiveVaultId(id);
               setSelectedTag(null);
             }}
             onOpenMountModal={() => setMountModalOpen(true)}
@@ -556,6 +765,107 @@ export function Writer() {
             onRequestDeleteDraft={setConfirmDeleteDraft}
             onSearchQueryChange={setSearchQuery}
             onSelectTag={setSelectedTag}
+            sidebarWidthPx={roomUiState.lyceumSidebarWidthPx}
+            onSidebarWidthChange={setLyceumSidebarWidthPx}
+            onSidebarResizeEnd={bumpLayoutEpochRaf}
+            treeFilterQuery={treeFilterQuery}
+            onTreeFilterChange={setTreeFilterQuery}
+            treeSortMode={roomUiState.lyceumTreeSort}
+            onToggleTreeSort={() =>
+              setLyceumTreeSort(roomUiState.lyceumTreeSort === "alpha_asc" ? "mtime_desc" : "alpha_asc")
+            }
+            collapsedFoldersMap={roomUiState.lyceumCollapsedFolders}
+            onToggleFolderCollapsed={toggleLyceumFolderCollapsed}
+            onSetAllFoldersCollapsed={(paths, collapsed) =>
+              setLyceumFoldersCollapsedBulk(activeVaultId, paths, collapsed)
+            }
+            onRequestNewFolder={(parentFolder) => {
+              if (activeVaultId === "desk") return;
+              setVaultActionDialog({ kind: "new-folder", vaultId: activeVaultId, parentFolder });
+            }}
+            onRequestNewNoteInFolder={(folder) => {
+              setVaultActionDialog({ kind: "new-note", folder });
+            }}
+            onRequestRenameFolder={(folderPath, name) => {
+              if (activeVaultId === "desk") return;
+              const slash = folderPath.lastIndexOf("/");
+              const parentFolder = slash >= 0 ? folderPath.slice(0, slash) : "";
+              setVaultActionDialog({
+                kind: "rename-folder",
+                vaultId: activeVaultId,
+                oldRelFolder: folderPath,
+                currentName: name,
+                parentFolder,
+              });
+            }}
+            onRequestDeleteFolder={(folderPath) => {
+              if (activeVaultId === "desk") return;
+              setConfirmDeleteVaultItem({ kind: "folder", vaultId: activeVaultId, relPath: folderPath });
+            }}
+            onRequestRenameVaultNote={(relPath, title, folder) => {
+              if (activeVaultId === "desk") return;
+              setVaultActionDialog({
+                kind: "rename-note",
+                vaultId: activeVaultId,
+                oldRelPath: relPath,
+                currentStem: title,
+                folder,
+              });
+            }}
+            onRequestMoveVaultNote={(relPath, folder) => {
+              if (activeVaultId === "desk") return;
+              const slash = relPath.lastIndexOf("/");
+              const fileName = slash >= 0 ? relPath.slice(slash + 1) : relPath;
+              setVaultActionDialog({
+                kind: "move-note",
+                vaultId: activeVaultId,
+                oldRelPath: relPath,
+                currentFolder: folder,
+                fileName,
+              });
+            }}
+            onRequestDeleteVaultNote={(relPath) => {
+              if (activeVaultId === "desk") return;
+              setConfirmDeleteVaultItem({ kind: "note", vaultId: activeVaultId, relPath });
+            }}
+            onRevealInOs={(relPath) => {
+              if (activeVaultId === "desk") return;
+              void desk.vaultRevealInOs(activeVaultId, relPath).catch((err: unknown) => {
+                pushToast(errorMessage(err), "error");
+              });
+            }}
+            onRequestCopyDraftToVault={(draft) => {
+              const rw = vaults.filter((v) => !v.read_only);
+              if (rw.length === 1 && rw[0]) {
+                const target = rw[0];
+                void workspace.copyDraftToVault(draft.id, target.id).then((created) => {
+                  if (!created) return;
+                  pushToast(`Copied to "${created.rel_path}".`, "success", {
+                    actionLabel: "Open",
+                    onAction: () => {
+                      workspace.setActiveVault(target.id);
+                      setLyceumActiveVaultId(target.id);
+                      void workspace.openDocument({
+                        kind: "vault",
+                        vaultId: target.id,
+                        relPath: created.rel_path,
+                      });
+                    },
+                  });
+                });
+              } else if (rw.length >= 2) {
+                setVaultActionDialog({
+                  kind: "copy-to-vault",
+                  draftId: draft.id,
+                  draftTitle: draft.title || "Untitled",
+                });
+              }
+            }}
+            onCopyVaultNoteToDrafts={(vaultId, relPath) => {
+              void workspace.copyVaultNoteToDrafts(vaultId, relPath).then((created) => {
+                if (created) setLyceumActiveVaultId("desk");
+              });
+            }}
           />
         ) : null}
 
@@ -586,6 +896,16 @@ export function Writer() {
             splitRatios={splitRatios}
             boards={boards}
             wikiCandidates={wikiCandidates}
+            isWikiLinkResolved={checkWikiLinkResolved}
+            wikiVersion={wikiVersion}
+            wordGoals={wordGoals}
+            onSaveWordGoal={(goalKey, targetWords) => {
+              const updated = writeLyceumWordGoals(
+                setLyceumWordGoalEntry(wordGoalsRef.current, goalKey, targetWords),
+              );
+              wordGoalsRef.current = updated;
+              setWordGoals(updated);
+            }}
             pendingEditorActions={pendingEditorActions}
             pendingScrolls={pendingScrolls}
             onResizeSplitRatios={handleResizeSplitRatios}
@@ -765,6 +1085,7 @@ export function Writer() {
         drafts={drafts}
         vaults={vaults}
         vaultFiles={vaultFiles}
+        vaultFolders={vaultFolders}
         quickSwitcherOpen={quickSwitcherOpen}
         onCloseQuickSwitcher={() => setQuickSwitcherOpen(false)}
         onSelectQuickItem={(ref, split) => void workspace.openDocument(ref, { split })}
@@ -773,6 +1094,19 @@ export function Writer() {
         onMountVault={async (name, path, readOnly) =>
           Boolean(await workspace.mountVault(name, path, readOnly))
         }
+        vaultActionDialog={vaultActionDialog}
+        onCloseVaultActionDialog={() => setVaultActionDialog(null)}
+        onSubmitVaultAction={handleSubmitVaultAction}
+        confirmDeleteVaultItem={confirmDeleteVaultItem}
+        onCancelDeleteVaultItem={() => setConfirmDeleteVaultItem(null)}
+        onConfirmDeleteVaultItem={(target) => {
+          setConfirmDeleteVaultItem(null);
+          if (target.kind === "folder") {
+            void workspace.deleteVaultFolder(target.vaultId, target.relPath);
+          } else {
+            void workspace.deleteVaultNote(target.vaultId, target.relPath);
+          }
+        }}
         previewSnapshot={previewSnapshot}
         activeBuffer={activeBuffer}
         onClosePreviewSnapshot={() => setPreviewSnapshot(null)}

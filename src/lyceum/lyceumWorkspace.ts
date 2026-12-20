@@ -5,12 +5,15 @@ import {
   type MountedVault,
   type VaultChangedPayload,
   type VaultFileEntry,
+  type VaultNoteContent,
 } from "@/desk";
+import { sanitizeRelativeVaultKey } from "@/desk/tierCHelpers";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import {
   docKey,
   parseFrontmatter,
   recombineFrontmatter,
+  renameDocSnapshots,
   saveDocSnapshot,
   type DocRef,
   type WorkspacePreset,
@@ -81,6 +84,7 @@ export type LyceumWorkspaceState = {
   vaults: MountedVault[];
   activeVaultId: string;
   vaultFiles: Record<string, VaultFileEntry[]>;
+  vaultFolders: Record<string, string[]>;
   loadingVault: boolean;
   buffers: Record<string, DocBuffer>;
   panes: PaneState[];
@@ -90,13 +94,21 @@ export type LyceumWorkspaceState = {
   pendingScrolls: Record<string, PendingScroll>;
 };
 
+export type LyceumInitialDeepLink = {
+  draftId?: number | null;
+  noteRelPath?: string | null;
+  noteVaultId?: string | null;
+};
+
 export type LyceumWorkspaceOptions = {
   host: DeskHost;
+  initialActiveVaultId?: string;
   schedule?: (fn: () => void, ms: number) => unknown;
   cancel?: (id: unknown) => void;
   debounceMs?: number;
   onToast?: (message: string, tone: "info" | "success" | "error") => void;
   onSnapshotSaved?: () => void;
+  onDocKeysRemapped?: (pairs: readonly (readonly [string, string])[]) => void;
 };
 
 type SaveOutcome = "saved" | "skipped" | "conflict" | "error";
@@ -170,8 +182,9 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
     error: null,
     drafts: [],
     vaults: [],
-    activeVaultId: "desk",
+    activeVaultId: options.initialActiveVaultId ?? "desk",
     vaultFiles: {},
+    vaultFolders: {},
     loadingVault: false,
     buffers: {},
     panes: [{ id: "pane-1", tabs: [], activeKey: null, mode: "live", focusDim: false }],
@@ -562,10 +575,14 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
   async function refreshVaultFiles(vaultId: string): Promise<void> {
     updateState((prev) => ({ ...prev, loadingVault: true }));
     try {
-      const entries = await host.vaultListFiles(vaultId);
+      const [entries, folders] = await Promise.all([
+        host.vaultListFiles(vaultId),
+        host.vaultListFolders(vaultId).catch((): string[] => []),
+      ]);
       updateState((prev) => ({
         ...prev,
         vaultFiles: { ...prev.vaultFiles, [vaultId]: entries },
+        vaultFolders: { ...prev.vaultFolders, [vaultId]: folders },
         loadingVault: false,
       }));
     } catch (err: unknown) {
@@ -577,23 +594,56 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
     }
   }
 
-  async function loadInitial(initialDraftId?: number | null): Promise<void> {
+  async function loadInitial(
+    initialDraftIdOrDeepLink?: number | null | LyceumInitialDeepLink,
+  ): Promise<void> {
+    const deepLink: LyceumInitialDeepLink =
+      typeof initialDraftIdOrDeepLink === "number"
+        ? { draftId: initialDraftIdOrDeepLink }
+        : (initialDraftIdOrDeepLink ?? {});
+    const requestedDraftId =
+      deepLink.draftId != null && Number.isFinite(deepLink.draftId) ? deepLink.draftId : null;
+    const requestedNotePath = deepLink.noteRelPath?.trim() || null;
+    const requestedNoteVault = deepLink.noteVaultId?.trim() || null;
+
     updateState((prev) => ({ ...prev, loading: true, error: null }));
     try {
       const [draftList, mountedVaults] = await Promise.all([
         host.listDrafts(""),
         host.vaultListMounted(),
       ]);
-      const chosen =
-        (initialDraftId != null && Number.isFinite(initialDraftId)
-          ? draftList.find((d) => d.id === initialDraftId)
-          : undefined) ?? draftList[0];
+
+      let nextActiveVaultId = "desk";
+      let openDeepNoteVault: string | null = null;
+      if (requestedNotePath) {
+        const matchedVault = requestedNoteVault
+          ? mountedVaults.find((v) => v.id === requestedNoteVault)
+          : mountedVaults[0];
+        if (matchedVault) {
+          nextActiveVaultId = matchedVault.id;
+          openDeepNoteVault = matchedVault.id;
+        }
+      } else if (requestedDraftId !== null) {
+        nextActiveVaultId = "desk";
+      } else {
+        const candidateVault = state.activeVaultId;
+        if (candidateVault !== "desk" && mountedVaults.some((v) => v.id === candidateVault)) {
+          nextActiveVaultId = candidateVault;
+        }
+      }
+
+      const chosenDraft =
+        nextActiveVaultId === "desk"
+          ? ((requestedDraftId !== null
+              ? draftList.find((d) => d.id === requestedDraftId)
+              : undefined) ?? draftList[0])
+          : undefined;
 
       updateState((prev) => {
         const nextBuffers = { ...prev.buffers };
         let nextPanes = prev.panes;
-        if (chosen) {
-          const buf = draftToBuffer(chosen);
+        if (chosenDraft) {
+          const buf = draftToBuffer(chosenDraft);
           nextBuffers[buf.key] = prev.buffers[buf.key] ?? buf;
           nextPanes = prev.panes.map((p, idx) =>
             idx === 0 && p.tabs.length === 0 ? { ...p, tabs: [buf.key], activeKey: buf.key } : p,
@@ -604,10 +654,22 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
           loading: false,
           drafts: draftList,
           vaults: mountedVaults,
+          activeVaultId: nextActiveVaultId,
           buffers: nextBuffers,
           panes: nextPanes,
         };
       });
+
+      if (nextActiveVaultId !== "desk") {
+        await refreshVaultFiles(nextActiveVaultId);
+      }
+      if (openDeepNoteVault && requestedNotePath) {
+        await openDocument({
+          kind: "vault",
+          vaultId: openDeepNoteVault,
+          relPath: requestedNotePath,
+        });
+      }
     } catch (err: unknown) {
       updateState((prev) => ({
         ...prev,
@@ -708,6 +770,73 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
     });
   }
 
+  function pickUniqueVaultRelPath(
+    existingFiles: readonly VaultFileEntry[],
+    folder: string,
+    baseFileName: string,
+  ): string {
+    const cleanFolder = folder.trim().replace(/^\/+|\/+$/g, "");
+    const stem = baseFileName.replace(/\.md$/i, "");
+    const existingLower = new Set(existingFiles.map((f) => f.rel_path.toLowerCase()));
+    const makePath = (suffix: string) =>
+      cleanFolder ? `${cleanFolder}/${stem}${suffix}.md` : `${stem}${suffix}.md`;
+    const primary = makePath("");
+    if (!existingLower.has(primary.toLowerCase())) {
+      return primary;
+    }
+    for (let i = 2; i < 1000; i += 1) {
+      const candidate = makePath(`-${i}`);
+      if (!existingLower.has(candidate.toLowerCase())) {
+        return candidate;
+      }
+    }
+    return makePath(`-${Date.now()}`);
+  }
+
+  async function createNoteInFolder(
+    folderPath: string,
+    title = "Untitled",
+    body = "",
+    opts?: { exactFileName?: boolean; split?: boolean },
+  ): Promise<void> {
+    const cleanFolder = folderPath.trim().replace(/^\/+|\/+$/g, "");
+    try {
+      if (state.activeVaultId !== "desk") {
+        const vault = state.vaults.find((v) => v.id === state.activeVaultId);
+        if (!vault) {
+          options.onToast?.("Vault is no longer mounted.", "error");
+          return;
+        }
+        if (vault.read_only) {
+          options.onToast?.("Vault is mounted Read-Only. Enable Write mode to create notes.", "info");
+          return;
+        }
+        const existingFiles = state.vaultFiles[vault.id] ?? (await host.vaultListFiles(vault.id));
+        const rawFileName = opts?.exactFileName ? `${title.trim().replace(/\.md$/i, "")}.md` : slugFilename(title);
+        const relPath = opts?.exactFileName
+          ? cleanFolder
+            ? `${cleanFolder}/${rawFileName}`
+            : rawFileName
+          : pickUniqueVaultRelPath(existingFiles, cleanFolder, rawFileName);
+        await host.vaultCreateNote(vault.id, relPath, body);
+        await refreshVaultFiles(vault.id);
+        await openDocument({ kind: "vault", vaultId: vault.id, relPath }, { split: opts?.split });
+        return;
+      }
+
+      const created = await host.saveDraftMeta(null, title, body, cleanFolder, []);
+      updateState((prev) => ({
+        ...prev,
+        drafts: [created, ...prev.drafts.filter((d) => d.id !== created.id)],
+      }));
+      await openDocument({ kind: "draft", draftId: created.id }, { split: opts?.split });
+    } catch (err: unknown) {
+      const msg = sanitizeDiagnosticsText(errorMessage(err));
+      updateState((prev) => ({ ...prev, error: msg }));
+      options.onToast?.(msg, "error");
+    }
+  }
+
   async function createNewNote(opts?: {
     title?: string;
     body?: string;
@@ -721,20 +850,7 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
 
     try {
       if (state.activeVaultId !== "desk") {
-        const vault = state.vaults.find((v) => v.id === state.activeVaultId);
-        if (!vault) {
-          options.onToast?.("Vault is no longer mounted.", "error");
-          return;
-        }
-        if (vault.read_only) {
-          options.onToast?.("Vault is mounted Read-Only. Enable Write mode to create notes.", "info");
-          return;
-        }
-        const filename = slugFilename(title);
-        const relPath = folder.trim() ? `${folder.trim().replace(/^\/+|\/+$/g, "")}/${filename}` : filename;
-        await host.vaultCreateNote(vault.id, relPath, body);
-        await refreshVaultFiles(vault.id);
-        await openDocument({ kind: "vault", vaultId: vault.id, relPath });
+        await createNoteInFolder(folder, title, body);
         return;
       }
 
@@ -748,6 +864,321 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
       const msg = sanitizeDiagnosticsText(errorMessage(err));
       updateState((prev) => ({ ...prev, error: msg }));
       options.onToast?.(msg, "error");
+    }
+  }
+
+  function applyDocKeyRemap(pairs: readonly (readonly [string, string])[], vaultId: string) {
+    if (pairs.length === 0) return;
+    const map = new Map<string, string>(pairs);
+    renameDocSnapshots(pairs);
+    updateState((prev) => {
+      const nextBuffers: Record<string, DocBuffer> = {};
+      for (const [k, buf] of Object.entries(prev.buffers)) {
+        const mapped = map.get(k);
+        if (mapped && buf.ref.kind === "vault") {
+          const nextRelPath = mapped.slice(`vault:${vaultId}:`.length);
+          const slash = nextRelPath.lastIndexOf("/");
+          const nextFolder = slash >= 0 ? nextRelPath.slice(0, slash) : "";
+          const nextTitle = (slash >= 0 ? nextRelPath.slice(slash + 1) : nextRelPath).replace(
+            /\.md$/i,
+            "",
+          );
+          nextBuffers[mapped] = {
+            ...buf,
+            key: mapped,
+            ref: { kind: "vault", vaultId, relPath: nextRelPath },
+            folder: nextFolder,
+            title: nextTitle,
+            savedTitle: nextTitle,
+          };
+        } else {
+          nextBuffers[k] = buf;
+        }
+      }
+
+      const nextConflicts: Record<string, ConflictState> = {};
+      for (const [k, c] of Object.entries(prev.conflicts)) {
+        const mapped = map.get(k);
+        nextConflicts[mapped ?? k] = mapped ? { ...c, key: mapped } : c;
+      }
+
+      const nextActions: Record<string, PendingEditorAction> = {};
+      for (const [paneId, act] of Object.entries(prev.pendingEditorActions)) {
+        const mapped = map.get(act.targetDocKey);
+        nextActions[paneId] = mapped ? { ...act, targetDocKey: mapped } : act;
+      }
+
+      const nextScrolls: Record<string, PendingScroll> = {};
+      for (const [paneId, scr] of Object.entries(prev.pendingScrolls)) {
+        const mapped = map.get(scr.targetDocKey);
+        nextScrolls[paneId] = mapped ? { ...scr, targetDocKey: mapped } : scr;
+      }
+
+      const nextPanes = prev.panes.map((pane) => ({
+        ...pane,
+        tabs: pane.tabs.map((t) => map.get(t) ?? t),
+        activeKey: pane.activeKey ? (map.get(pane.activeKey) ?? pane.activeKey) : null,
+      }));
+
+      return {
+        ...prev,
+        buffers: nextBuffers,
+        conflicts: nextConflicts,
+        pendingEditorActions: nextActions,
+        pendingScrolls: nextScrolls,
+        panes: nextPanes,
+      };
+    });
+    options.onDocKeysRemapped?.(pairs);
+    options.onSnapshotSaved?.();
+  }
+
+  async function createVaultFolder(vaultId: string, relFolder: string): Promise<boolean> {
+    try {
+      await host.vaultCreateFolder(vaultId, relFolder);
+      await refreshVaultFiles(vaultId);
+      options.onToast?.(`Created folder "${relFolder}".`, "success");
+      return true;
+    } catch (err: unknown) {
+      const msg = sanitizeDiagnosticsText(errorMessage(err));
+      updateState((prev) => ({ ...prev, error: msg }));
+      options.onToast?.(msg, "error");
+      return false;
+    }
+  }
+
+  async function renameVaultNote(
+    vaultId: string,
+    oldRelPath: string,
+    newRelPath: string,
+  ): Promise<boolean> {
+    const oldKey = docKey({ kind: "vault", vaultId, relPath: oldRelPath });
+    clearSaveTimer(oldKey);
+    pendingResave.delete(oldKey);
+    const pendingFlight = inFlightSaves.get(oldKey);
+    if (pendingFlight) {
+      const outcome = await pendingFlight;
+      if (outcome === "conflict" || outcome === "error") {
+        options.onToast?.("Resolve unsaved changes before renaming this note.", "error");
+        return false;
+      }
+    }
+    if (state.buffers[oldKey]?.dirty) {
+      const outcome = await flushBuffer(oldKey);
+      if (outcome === "conflict" || outcome === "error") {
+        options.onToast?.("Could not save changes before renaming this note.", "error");
+        return false;
+      }
+    }
+    try {
+      const renamed = await host.vaultRenameNote(vaultId, oldRelPath, newRelPath);
+      const newKey = docKey({ kind: "vault", vaultId, relPath: renamed.rel_path });
+      if (oldKey !== newKey) {
+        applyDocKeyRemap([[oldKey, newKey]], vaultId);
+      }
+      await refreshVaultFiles(vaultId);
+      options.onToast?.(`Moved to "${renamed.rel_path}".`, "success");
+      return true;
+    } catch (err: unknown) {
+      const msg = sanitizeDiagnosticsText(errorMessage(err));
+      updateState((prev) => ({ ...prev, error: msg }));
+      options.onToast?.(msg, "error");
+      return false;
+    }
+  }
+
+  async function renameVaultFolder(
+    vaultId: string,
+    oldRelFolder: string,
+    newRelFolder: string,
+  ): Promise<boolean> {
+    const oldPrefix = `${oldRelFolder}/`;
+    const matchingKeys = Object.keys(state.buffers).filter((key) => {
+      const buf = state.buffers[key];
+      return (
+        buf?.ref.kind === "vault" &&
+        buf.ref.vaultId === vaultId &&
+        buf.ref.relPath.startsWith(oldPrefix)
+      );
+    });
+    for (const key of matchingKeys) {
+      clearSaveTimer(key);
+      pendingResave.delete(key);
+      const flight = inFlightSaves.get(key);
+      if (flight) {
+        const outcome = await flight;
+        if (outcome === "conflict" || outcome === "error") {
+          options.onToast?.("Resolve unsaved changes before renaming this folder.", "error");
+          return false;
+        }
+      }
+      if (state.buffers[key]?.dirty) {
+        const outcome = await flushBuffer(key);
+        if (outcome === "conflict" || outcome === "error") {
+          options.onToast?.("Could not save open notes before renaming this folder.", "error");
+          return false;
+        }
+      }
+    }
+    try {
+      const nextFolder = await host.vaultRenameFolder(vaultId, oldRelFolder, newRelFolder);
+      const pairs: Array<[string, string]> = [];
+      for (const key of matchingKeys) {
+        const buf = state.buffers[key];
+        if (buf?.ref.kind !== "vault") continue;
+        const suffix = buf.ref.relPath.slice(oldPrefix.length);
+        const nextRel = `${nextFolder}/${suffix}`;
+        const nextKey = docKey({ kind: "vault", vaultId, relPath: nextRel });
+        if (nextKey !== key) {
+          pairs.push([key, nextKey]);
+        }
+      }
+      applyDocKeyRemap(pairs, vaultId);
+      await refreshVaultFiles(vaultId);
+      options.onToast?.(`Renamed folder to "${nextFolder}".`, "success");
+      return true;
+    } catch (err: unknown) {
+      const msg = sanitizeDiagnosticsText(errorMessage(err));
+      updateState((prev) => ({ ...prev, error: msg }));
+      options.onToast?.(msg, "error");
+      return false;
+    }
+  }
+
+  async function deleteVaultNote(vaultId: string, relPath: string): Promise<boolean> {
+    const targetKey = docKey({ kind: "vault", vaultId, relPath });
+    clearSaveTimer(targetKey);
+    pendingResave.delete(targetKey);
+    try {
+      await host.vaultDeleteNote(vaultId, relPath);
+      clearPendingForDocKey(targetKey);
+      updateState((prev) => {
+        const nextBuffers = { ...prev.buffers };
+        delete nextBuffers[targetKey];
+        const nextConflicts = { ...prev.conflicts };
+        delete nextConflicts[targetKey];
+        const nextPanes = prev.panes.map((pane) => {
+          const tabs = pane.tabs.filter((t) => t !== targetKey);
+          const activeKey =
+            pane.activeKey === targetKey ? (tabs[tabs.length - 1] ?? null) : pane.activeKey;
+          return { ...pane, tabs, activeKey };
+        });
+        return {
+          ...prev,
+          buffers: nextBuffers,
+          conflicts: nextConflicts,
+          panes: nextPanes,
+        };
+      });
+      await refreshVaultFiles(vaultId);
+      options.onToast?.(`Deleted "${relPath}".`, "info");
+      return true;
+    } catch (err: unknown) {
+      const msg = sanitizeDiagnosticsText(errorMessage(err));
+      updateState((prev) => ({ ...prev, error: msg }));
+      options.onToast?.(msg, "error");
+      return false;
+    }
+  }
+
+  async function deleteVaultFolder(vaultId: string, relFolder: string): Promise<boolean> {
+    try {
+      await host.vaultDeleteFolder(vaultId, relFolder);
+      await refreshVaultFiles(vaultId);
+      options.onToast?.(`Deleted empty folder "${relFolder}".`, "info");
+      return true;
+    } catch (err: unknown) {
+      const msg = sanitizeDiagnosticsText(errorMessage(err));
+      updateState((prev) => ({ ...prev, error: msg }));
+      options.onToast?.(msg, "error");
+      return false;
+    }
+  }
+
+  async function copyDraftToVault(
+    draftId: number,
+    targetVaultId: string,
+    targetFolder?: string,
+  ): Promise<VaultNoteContent | null> {
+    const vault = state.vaults.find((v) => v.id === targetVaultId);
+    if (!vault || vault.read_only) {
+      options.onToast?.("Target vault must be mounted and writable.", "error");
+      return null;
+    }
+    const openBuf = state.buffers[docKey({ kind: "draft", draftId })];
+    const draft = state.drafts.find((d) => d.id === draftId);
+    const title = (openBuf?.title ?? draft?.title ?? "Untitled").trim() || "Untitled";
+    const body = openBuf?.body ?? draft?.body ?? "";
+    const tags = openBuf
+      ? parseTagInput(openBuf.tagsText)
+      : (draft?.tags ?? []);
+    const rawFolder = targetFolder ?? openBuf?.folder ?? draft?.folder ?? "";
+    const safeFolder = sanitizeRelativeVaultKey(rawFolder) ?? "";
+    const safeFolderClean = safeFolder.split("/").some((s) => s.startsWith(".") || s.toLowerCase() === "node_modules")
+      ? ""
+      : safeFolder;
+
+    try {
+      const existingFiles = state.vaultFiles[targetVaultId] ?? (await host.vaultListFiles(targetVaultId));
+      const relPath = pickUniqueVaultRelPath(existingFiles, safeFolderClean, slugFilename(title));
+      const yamlHeader =
+        tags.length > 0
+          ? `---\ntags:\n${tags.map((t) => `  - ${JSON.stringify(t)}`).join("\n")}\n---\n`
+          : "";
+      const content = `${yamlHeader}# ${title}\n\n${body}`;
+      const created = await host.vaultCreateNote(targetVaultId, relPath, content);
+      await refreshVaultFiles(targetVaultId);
+      return created;
+    } catch (err: unknown) {
+      const msg = sanitizeDiagnosticsText(errorMessage(err));
+      updateState((prev) => ({ ...prev, error: msg }));
+      options.onToast?.(msg, "error");
+      return null;
+    }
+  }
+
+  async function copyVaultNoteToDrafts(vaultId: string, relPath: string): Promise<DraftRecord | null> {
+    try {
+      const key = docKey({ kind: "vault", vaultId, relPath });
+      const openBuf = state.buffers[key];
+      let title: string;
+      let body: string;
+      let rawTags = "";
+      let folder = "";
+      if (openBuf?.dirty) {
+        title = openBuf.title.trim() || "Untitled";
+        body = openBuf.body;
+        folder = openBuf.folder;
+        rawTags = openBuf.properties.find((p) => p.key.toLowerCase() === "tags")?.value ?? "";
+      } else {
+        const disk = await host.vaultReadNote(vaultId, relPath);
+        const parsed = parseFrontmatter(disk.body);
+        title = disk.title;
+        body = parsed.body;
+        const slash = disk.rel_path.lastIndexOf("/");
+        folder = slash >= 0 ? disk.rel_path.slice(0, slash) : "";
+        rawTags = parsed.properties.find((p) => p.key.toLowerCase() === "tags")?.value ?? "";
+      }
+      const cleanedTags = rawTags
+        .trim()
+        .replace(/^\[|\]$/g, "")
+        .split(",")
+        .map((t) => t.trim().replace(/^['"]|['"]$/g, ""))
+        .filter((t) => t.length > 0);
+      const created = await host.saveDraftMeta(null, title, body, folder, cleanedTags);
+      updateState((prev) => ({
+        ...prev,
+        activeVaultId: "desk",
+        drafts: [created, ...prev.drafts.filter((d) => d.id !== created.id)],
+      }));
+      await openDocument({ kind: "draft", draftId: created.id });
+      options.onToast?.(`Copied "${title}" to Desk Drafts.`, "success");
+      return created;
+    } catch (err: unknown) {
+      const msg = sanitizeDiagnosticsText(errorMessage(err));
+      updateState((prev) => ({ ...prev, error: msg }));
+      options.onToast?.(msg, "error");
+      return null;
     }
   }
 
@@ -1128,6 +1559,8 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
         }
         const nextVaultFiles = { ...prev.vaultFiles };
         delete nextVaultFiles[vaultId];
+        const nextVaultFolders = { ...prev.vaultFolders };
+        delete nextVaultFolders[vaultId];
         const nextPanes = prev.panes.map((pane) => {
           const tabs = pane.tabs.filter((t) => !t.startsWith(vaultPrefix));
           const activeKey =
@@ -1141,6 +1574,7 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
           vaults: remaining,
           activeVaultId: prev.activeVaultId === vaultId ? "desk" : prev.activeVaultId,
           vaultFiles: nextVaultFiles,
+          vaultFolders: nextVaultFolders,
           buffers: nextBuffers,
           conflicts: nextConflicts,
           panes: nextPanes,
@@ -1323,6 +1757,14 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
     loadInitial,
     openDocument,
     createNewNote,
+    createNoteInFolder,
+    createVaultFolder,
+    renameVaultNote,
+    renameVaultFolder,
+    deleteVaultNote,
+    deleteVaultFolder,
+    copyDraftToVault,
+    copyVaultNoteToDrafts,
     deleteDraft,
     editBuffer,
     flushBuffer,

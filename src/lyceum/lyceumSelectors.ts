@@ -1,9 +1,11 @@
 import { errorMessage, type DeskHost, type DraftRecord, type MountedVault, type VaultFileEntry } from "@/desk";
+import { parseEntityLinkTarget } from "@/desk/entityLinks";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { docKey, type DocRef, type IndexDoc, type TreeItem } from "./lyceumModel";
 import { slugFilename, type DocBuffer } from "./lyceumWorkspace";
 import type { DeskSearchHit } from "./LyceumSidebar";
 import type { QuickSwitcherItem } from "./LyceumModals";
+import { parseWikiLinkRaw } from "./wikilinkModel";
 
 export function selectDeskSearchHits(
   drafts: readonly DraftRecord[],
@@ -57,6 +59,7 @@ export function selectTreeItems(
       title: d.title.trim() || "Untitled Draft",
       folder: d.folder,
       readOnly: false,
+      mtimeMs: Date.parse(d.updated_at) || 0,
     }));
   }
   const ro = activeVault?.read_only ?? true;
@@ -66,6 +69,7 @@ export function selectTreeItems(
     title: f.title,
     folder: f.folder,
     readOnly: ro,
+    mtimeMs: f.mtime_ms,
   }));
 }
 
@@ -163,24 +167,84 @@ export function findVaultDailyNote(
   return { existing, dailyFolder };
 }
 
+function matchVaultFileTarget(
+  files: readonly VaultFileEntry[],
+  cleanLower: string,
+): VaultFileEntry | null {
+  const noExt = cleanLower.endsWith(".md") ? cleanLower.slice(0, -3) : cleanLower;
+  // 1. Exact rel_path match (with or without .md)
+  const byPath = files.find((f) => {
+    const p = f.rel_path.toLowerCase();
+    return p === cleanLower || p.replace(/\.md$/i, "") === noExt;
+  });
+  if (byPath) return byPath;
+  // 2. Exact title match
+  const byTitle = files.find((f) => f.title.toLowerCase() === noExt);
+  if (byTitle) return byTitle;
+  // 3. Suffix path match (e.g. Subfolder/Note)
+  if (noExt.includes("/")) {
+    const suffix = `/${noExt}.md`;
+    const bySuffix = files.find((f) => f.rel_path.toLowerCase().endsWith(suffix));
+    if (bySuffix) return bySuffix;
+  }
+  return null;
+}
+
 export function resolveWikiLinkTarget(
-  target: string,
+  rawInner: string,
   drafts: readonly DraftRecord[],
   vaults: readonly MountedVault[],
   vaultFiles: Readonly<Record<string, VaultFileEntry[]>>,
+  activeVaultId = "desk",
 ): DocRef | null {
-  const lower = target.trim().toLowerCase();
-  const matchedDraft = drafts.find((d) => d.title.trim().toLowerCase() === lower);
-  if (matchedDraft) {
-    return { kind: "draft", draftId: matchedDraft.id };
+  const parsed = parseWikiLinkRaw(rawInner);
+  const cleanLower = parsed.target.trim().toLowerCase();
+  if (!cleanLower) {
+    return null;
   }
+
+  const checkDrafts = (): DocRef | null => {
+    const matchedDraft = drafts.find((d) => d.title.trim().toLowerCase() === cleanLower);
+    return matchedDraft ? { kind: "draft", draftId: matchedDraft.id } : null;
+  };
+  const checkVault = (vaultId: string): DocRef | null => {
+    const hit = matchVaultFileTarget(vaultFiles[vaultId] ?? [], cleanLower);
+    return hit ? { kind: "vault", vaultId, relPath: hit.rel_path } : null;
+  };
+
+  if (activeVaultId === "desk") {
+    const dHit = checkDrafts();
+    if (dHit) return dHit;
+  } else {
+    const vHit = checkVault(activeVaultId);
+    if (vHit) return vHit;
+    const dHit = checkDrafts();
+    if (dHit) return dHit;
+  }
+
   for (const v of vaults) {
-    const matchFile = (vaultFiles[v.id] ?? []).find((f) => f.title.toLowerCase() === lower);
-    if (matchFile) {
-      return { kind: "vault", vaultId: v.id, relPath: matchFile.rel_path };
-    }
+    if (v.id === activeVaultId) continue;
+    const hit = checkVault(v.id);
+    if (hit) return hit;
   }
   return null;
+}
+
+export function isWikiLinkResolved(
+  rawInner: string,
+  drafts: readonly DraftRecord[],
+  vaults: readonly MountedVault[],
+  vaultFiles: Readonly<Record<string, VaultFileEntry[]>>,
+  activeVaultId = "desk",
+): boolean {
+  const parsed = parseWikiLinkRaw(rawInner);
+  if (parsed.target === "" && parsed.heading) {
+    return true;
+  }
+  if (parseEntityLinkTarget(parsed.target)) {
+    return true;
+  }
+  return resolveWikiLinkTarget(rawInner, drafts, vaults, vaultFiles, activeVaultId) !== null;
 }
 
 export async function exportBufferAsMarkdown(

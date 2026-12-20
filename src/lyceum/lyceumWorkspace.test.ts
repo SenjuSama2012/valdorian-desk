@@ -393,3 +393,63 @@ describe("LyceumWorkspace headless engine", () => {
     expect(ws.getState().buffers[docKey(ref2)]?.body).toBe("Two v2");
   });
 });
+
+describe("Wave 2 Vault Explorer & Storage Bridge", () => {
+  test("supports exactFileName create, initialActiveVaultId restore, rename remap, copy bridge, and delete-first", async () => {
+    const host = createPreviewDeskClient();
+    const v = await host.vaultMount("Bridge Vault", "/example/bridge", false);
+    const sched = createFakeScheduler();
+    const ws = createLyceumWorkspace({
+      host,
+      schedule: sched.schedule,
+      cancel: sched.cancel,
+    });
+    await ws.loadInitial();
+    ws.setActiveVault(v.id);
+    await ws.createVaultFolder(v.id, "Inbox");
+    await ws.createNoteInFolder("Inbox", "My Idea", "# My Idea\n", { exactFileName: true });
+    expect(ws.getState().vaultFiles[v.id]?.some((f) => f.title === "My Idea")).toBe(true);
+
+    const remapped: Array<readonly [string, string]> = [];
+    const ws2 = createLyceumWorkspace({
+      host,
+      initialActiveVaultId: v.id,
+      schedule: sched.schedule,
+      cancel: sched.cancel,
+      onDocKeysRemapped: (pairs) => remapped.push(...pairs),
+    });
+    await ws2.loadInitial();
+    expect(ws2.getState().activeVaultId).toBe(v.id);
+    await ws2.openDocument({ kind: "vault", vaultId: v.id, relPath: "Inbox/My Idea.md" });
+    expect(await ws2.renameVaultNote(v.id, "Inbox/My Idea.md", "Inbox/Renamed Idea.md")).toBe(true);
+    expect(remapped).toEqual([
+      [`vault:${v.id}:Inbox/My Idea.md`, `vault:${v.id}:Inbox/Renamed Idea.md`],
+    ]);
+    expect(ws2.getState().panes[0]?.activeKey).toBe(`vault:${v.id}:Inbox/Renamed Idea.md`);
+
+    // Bridge: Vault note -> Desk Draft (with YAML flow array tags)
+    await host.vaultWriteNote(
+      v.id,
+      "Inbox/Renamed Idea.md",
+      "---\ntags: [stoic, notes]\n---\nHello bridge",
+    );
+    const createdDraft = await ws2.copyVaultNoteToDrafts(v.id, "Inbox/Renamed Idea.md");
+    expect(createdDraft?.tags).toEqual(["stoic", "notes"]);
+    expect(createdDraft?.body.trim()).toBe("Hello bridge");
+
+    // Bridge: Desk Draft -> Vault
+    expect(createdDraft).not.toBeNull();
+    if (createdDraft) {
+      const copied = await ws2.copyDraftToVault(createdDraft.id, v.id, "Archive");
+      expect(copied?.rel_path).toMatch(/^Archive\/renamed-idea.*\.md$/);
+      expect(copied?.body).toContain("tags:");
+    }
+
+    // Delete-first keeps tab intact when backend delete rejects
+    await ws2.openDocument({ kind: "vault", vaultId: v.id, relPath: "Inbox/Renamed Idea.md" });
+    expect(await ws2.deleteVaultNote(v.id, "Inbox/Missing.md")).toBe(false);
+    expect(ws2.getState().panes[0]?.tabs.includes(`vault:${v.id}:Inbox/Renamed Idea.md`)).toBe(true);
+    expect(await ws2.deleteVaultNote(v.id, "Inbox/Renamed Idea.md")).toBe(true);
+    expect(ws2.getState().panes[0]?.tabs.includes(`vault:${v.id}:Inbox/Renamed Idea.md`)).toBe(false);
+  });
+});

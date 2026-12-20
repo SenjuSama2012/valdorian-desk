@@ -1,8 +1,12 @@
-import { useState, type RefObject } from "react";
+import { useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import {
+  ArrowDownAZ,
   CalendarDays,
   ChevronDown,
   ChevronRight,
+  Clock,
+  ChevronsDownUp,
+  ChevronsUpDown,
   FilePlus2,
   FileText,
   Folder,
@@ -15,6 +19,7 @@ import {
   RefreshCw,
   Trash2,
   Unlock,
+  X,
 } from "lucide-react";
 import { DeskContextMenuWrapper, type DeskContextAction } from "@/components/ui/context-menu";
 import { Skeleton } from "@/components/ui/skeleton";
@@ -23,6 +28,11 @@ import { useOpenAgentDrawer } from "@/conclave/deskScope";
 import { isoDate } from "@/calendar/calendarModel";
 import { errorMessage, useDesk, type DraftRecord, type MountedVault, type VaultSearchHit } from "@/desk";
 import { formatEntityLink } from "@/desk/entityLinks";
+import {
+  LYCEUM_SIDEBAR_WIDTH_DEFAULT,
+  clampLyceumSidebarWidth,
+  type LyceumTreeSortMode,
+} from "@/desk/roomUiState";
 import { FactionCorners } from "@/faction/FactionSeam";
 import type { PaintId } from "@/look";
 import {
@@ -82,7 +92,35 @@ export type LyceumSidebarProps = {
   onRequestDeleteDraft: (draft: DraftRecord) => void;
   onSearchQueryChange: (query: string) => void;
   onSelectTag: (tag: string | null) => void;
+  sidebarWidthPx?: number;
+  onSidebarWidthChange?: (widthPx: number) => void;
+  onSidebarResizeEnd?: () => void;
+  treeFilterQuery?: string;
+  onTreeFilterChange?: (q: string) => void;
+  treeSortMode?: LyceumTreeSortMode;
+  onToggleTreeSort?: () => void;
+  collapsedFoldersMap?: Readonly<Record<string, boolean>>;
+  onToggleFolderCollapsed?: (folderKey: string) => void;
+  onSetAllFoldersCollapsed?: (folderPaths: readonly string[], collapsed: boolean) => void;
+  onRequestNewFolder?: (parentFolder: string) => void;
+  onRequestNewNoteInFolder?: (folder: string) => void;
+  onRequestRenameFolder?: (folderPath: string, name: string) => void;
+  onRequestDeleteFolder?: (folderPath: string) => void;
+  onRequestRenameVaultNote?: (relPath: string, title: string, folder: string) => void;
+  onRequestMoveVaultNote?: (relPath: string, folder: string) => void;
+  onRequestDeleteVaultNote?: (relPath: string) => void;
+  onRevealInOs?: (relPath: string | null) => void;
+  onRequestCopyDraftToVault?: (draft: DraftRecord) => void;
+  onCopyVaultNoteToDrafts?: (vaultId: string, relPath: string) => void;
 };
+
+function collectFolderPaths(node: FolderNode, out: string[] = []): string[] {
+  for (const child of node.children) {
+    out.push(child.path);
+    collectFolderPaths(child, out);
+  }
+  return out;
+}
 
 export function LyceumSidebar({
   paint,
@@ -118,12 +156,104 @@ export function LyceumSidebar({
   onRequestDeleteDraft,
   onSearchQueryChange,
   onSelectTag,
+  sidebarWidthPx = LYCEUM_SIDEBAR_WIDTH_DEFAULT,
+  onSidebarWidthChange,
+  onSidebarResizeEnd,
+  treeFilterQuery = "",
+  onTreeFilterChange,
+  treeSortMode = "alpha_asc",
+  onToggleTreeSort,
+  collapsedFoldersMap = {},
+  onToggleFolderCollapsed,
+  onSetAllFoldersCollapsed,
+  onRequestNewFolder,
+  onRequestNewNoteInFolder,
+  onRequestRenameFolder,
+  onRequestDeleteFolder,
+  onRequestRenameVaultNote,
+  onRequestMoveVaultNote,
+  onRequestDeleteVaultNote,
+  onRevealInOs,
+  onRequestCopyDraftToVault,
+  onCopyVaultNoteToDrafts,
 }: LyceumSidebarProps) {
   const desk = useDesk();
   const { pushToast } = useDeskToast();
   const openAgentDrawer = useOpenAgentDrawer();
-  const [collapsedFolders, setCollapsedFolders] = useState<ReadonlySet<string>>(() => new Set());
   const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
+  const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
+
+  const isVaultView = activeVaultId !== "desk" && activeVault !== null;
+  const isVaultWritable = isVaultView && !activeVault.read_only;
+  const hasWritableVault = vaults.some((v) => !v.read_only);
+  const allFolderPaths = collectFolderPaths(folderTree);
+  const hasAnyCollapsed = allFolderPaths.some(
+    (p) => collapsedFoldersMap[`${activeVaultId}:${p}`] === true,
+  );
+  const filterActive = treeFilterQuery.trim().length > 0;
+
+  function handleResizePointerDown(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!onSidebarWidthChange || isCompact) return;
+    event.preventDefault();
+    event.currentTarget.setPointerCapture(event.pointerId);
+    dragRef.current = { startX: event.clientX, startWidth: sidebarWidthPx };
+  }
+
+  function handleResizePointerMove(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!dragRef.current || !onSidebarWidthChange) return;
+    const delta = event.clientX - dragRef.current.startX;
+    const next = clampLyceumSidebarWidth(dragRef.current.startWidth + delta, window.innerWidth);
+    onSidebarWidthChange(next);
+  }
+
+  function handleResizePointerUp(event: ReactPointerEvent<HTMLDivElement>) {
+    if (!dragRef.current) return;
+    dragRef.current = null;
+    try {
+      event.currentTarget.releasePointerCapture(event.pointerId);
+    } catch {
+      // Ignore if pointer capture already released
+    }
+    onSidebarResizeEnd?.();
+  }
+
+  function folderContextActions(node: FolderNode): DeskContextAction[] {
+    const actions: DeskContextAction[] = [];
+    if (!isVaultView || isVaultWritable) {
+      actions.push({
+        id: "new-note-here",
+        label: "New Note Here",
+        onSelect: () => onRequestNewNoteInFolder?.(node.path),
+      });
+    }
+    if (isVaultWritable) {
+      actions.push({
+        id: "new-subfolder",
+        label: "New Subfolder",
+        onSelect: () => onRequestNewFolder?.(node.path),
+      });
+      actions.push({
+        id: "rename-folder",
+        label: "Rename Folder",
+        onSelect: () => onRequestRenameFolder?.(node.path, node.name),
+      });
+    }
+    if (isVaultView && desk.isDesktop) {
+      actions.push({
+        id: "reveal-folder",
+        label: "Reveal in File Manager",
+        onSelect: () => onRevealInOs?.(node.path),
+      });
+    }
+    if (isVaultWritable) {
+      actions.push({
+        id: "delete-folder",
+        label: "Delete Empty Folder",
+        onSelect: () => onRequestDeleteFolder?.(node.path),
+      });
+    }
+    return actions;
+  }
 
   function treeItemContextActions(item: TreeItem): DeskContextAction[] {
     const deskLink =
@@ -134,7 +264,7 @@ export function LyceumSidebar({
             relPath: item.ref.relPath,
           })
         : `/lyceum?draft=${item.ref.draftId}`;
-    return [
+    const actions: DeskContextAction[] = [
       {
         id: "open-split",
         label: "Open in Split",
@@ -166,32 +296,84 @@ export function LyceumSidebar({
         },
       },
     ];
+
+    if (item.ref.kind === "vault") {
+      const ref = item.ref;
+      if (!item.readOnly) {
+        actions.push({
+          id: "rename-vault-note",
+          label: "Rename",
+          onSelect: () => onRequestRenameVaultNote?.(ref.relPath, item.title, item.folder),
+        });
+        actions.push({
+          id: "move-vault-note",
+          label: "Move to Folder…",
+          onSelect: () => onRequestMoveVaultNote?.(ref.relPath, item.folder),
+        });
+      }
+      actions.push({
+        id: "copy-to-drafts",
+        label: "Copy to Desk Drafts",
+        onSelect: () => onCopyVaultNoteToDrafts?.(ref.vaultId, ref.relPath),
+      });
+      if (desk.isDesktop) {
+        actions.push({
+          id: "reveal-note",
+          label: "Reveal in File Manager",
+          onSelect: () => onRevealInOs?.(ref.relPath),
+        });
+      }
+      if (!item.readOnly) {
+        actions.push({
+          id: "delete-vault-note",
+          label: "Delete",
+          onSelect: () => onRequestDeleteVaultNote?.(ref.relPath),
+        });
+      }
+    } else {
+      const draftId = item.ref.draftId;
+      const draftObj = drafts.find((d) => d.id === draftId);
+      if (draftObj && hasWritableVault) {
+        actions.push({
+          id: "copy-to-vault",
+          label: "Copy to Vault…",
+          onSelect: () => onRequestCopyDraftToVault?.(draftObj),
+        });
+      }
+      if (draftObj) {
+        actions.push({
+          id: "delete-draft",
+          label: "Delete",
+          onSelect: () => onRequestDeleteDraft(draftObj),
+        });
+      }
+    }
+    return actions;
   }
 
   function renderFolderNode(node: FolderNode, depth = 0) {
     return (
       <div key={node.path || "root"}>
         {node.children.map((child) => {
-          const collapsed = collapsedFolders.has(child.path);
+          const folderKey = `${activeVaultId}:${child.path}`;
+          const collapsed = !filterActive && collapsedFoldersMap[folderKey] === true;
+          const isEmpty = child.children.length === 0 && child.items.length === 0;
           return (
             <div key={child.path}>
-              <button
-                type="button"
-                onClick={() =>
-                  setCollapsedFolders((prev) => {
-                    const next = new Set(prev);
-                    if (next.has(child.path)) next.delete(child.path);
-                    else next.add(child.path);
-                    return next;
-                  })
-                }
-                style={{ paddingLeft: `${depth * 10 + 6}px` }}
-                className="flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs font-medium text-muted-foreground hover:bg-accent/40 hover:text-foreground"
-              >
-                {collapsed ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
-                {collapsed ? <Folder size={12} /> : <FolderOpen size={12} />}
-                <span className="truncate">{child.name}</span>
-              </button>
+              <DeskContextMenuWrapper actions={folderContextActions(child)}>
+                <button
+                  type="button"
+                  onClick={() => onToggleFolderCollapsed?.(folderKey)}
+                  style={{ paddingLeft: `${depth * 10 + 6}px` }}
+                  className={`flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs font-medium hover:bg-accent/40 hover:text-foreground ${
+                    isEmpty ? "text-muted-foreground/75" : "text-muted-foreground"
+                  }`}
+                >
+                  {collapsed ? <ChevronRight size={11} /> : <ChevronDown size={11} />}
+                  {collapsed ? <Folder size={12} /> : <FolderOpen size={12} />}
+                  <span className="truncate">{child.name}</span>
+                </button>
+              </DeskContextMenuWrapper>
               {!collapsed ? renderFolderNode(child, depth + 1) : null}
             </div>
           );
@@ -253,11 +435,42 @@ export function LyceumSidebar({
 
   return (
     <aside
-      className={`flex w-64 max-w-[85vw] shrink-0 flex-col border-r border-border bg-card ${
-        isCompact ? "absolute inset-y-0 left-0 z-20 shadow-xl" : "relative bg-card/75"
+      style={!isCompact ? { width: `${sidebarWidthPx}px` } : undefined}
+      className={`flex shrink-0 flex-col border-r border-border bg-card ${
+        isCompact ? "absolute inset-y-0 left-0 z-20 w-64 max-w-[85vw] shadow-xl" : "relative bg-card/75"
       }`}
       aria-label="Vaults and files"
     >
+      {!isCompact && onSidebarWidthChange ? (
+        <div
+          role="separator"
+          aria-orientation="vertical"
+          aria-label="Resize vault explorer sidebar"
+          aria-valuenow={sidebarWidthPx}
+          aria-valuemin={220}
+          aria-valuemax={480}
+          tabIndex={0}
+          onPointerDown={handleResizePointerDown}
+          onPointerMove={handleResizePointerMove}
+          onPointerUp={handleResizePointerUp}
+          onDoubleClick={() => {
+            onSidebarWidthChange(LYCEUM_SIDEBAR_WIDTH_DEFAULT);
+            onSidebarResizeEnd?.();
+          }}
+          onKeyDown={(event) => {
+            if (event.key === "ArrowLeft") {
+              event.preventDefault();
+              onSidebarWidthChange(clampLyceumSidebarWidth(sidebarWidthPx - 16, window.innerWidth));
+              onSidebarResizeEnd?.();
+            } else if (event.key === "ArrowRight") {
+              event.preventDefault();
+              onSidebarWidthChange(clampLyceumSidebarWidth(sidebarWidthPx + 16, window.innerWidth));
+              onSidebarResizeEnd?.();
+            }
+          }}
+          className="absolute inset-y-0 -right-1 z-20 w-2 cursor-col-resize hover:bg-primary/25 focus-visible:bg-primary/35 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        />
+      ) : null}
       <FactionCorners paint={paint} />
       {/* Vault Switcher */}
       <div className="space-y-1.5 border-b border-border p-2 text-xs">
@@ -348,7 +561,7 @@ export function LyceumSidebar({
       <div className="min-h-0 flex-1 overflow-y-auto p-2 text-xs">
         {leftTab === "files" ? (
           <div className="space-y-3">
-            <div className="flex items-center gap-1">
+            <div className="flex flex-wrap items-center gap-1">
               <button
                 type="button"
                 disabled={activeVault?.read_only === true}
@@ -358,6 +571,17 @@ export function LyceumSidebar({
                 <FilePlus2 size={12} aria-hidden="true" />
                 New Note
               </button>
+              {isVaultWritable ? (
+                <button
+                  type="button"
+                  title="New folder"
+                  aria-label="New folder"
+                  onClick={() => onRequestNewFolder?.("")}
+                  className="rounded border border-border bg-background p-1.5 hover:bg-accent"
+                >
+                  <FolderPlus size={12} aria-hidden="true" />
+                </button>
+              ) : null}
               <button
                 type="button"
                 title="Open or create today's Daily Note"
@@ -376,6 +600,59 @@ export function LyceumSidebar({
                 Template
               </button>
             </div>
+
+            {onTreeFilterChange ? (
+              <div className="flex items-center gap-1">
+                <div className="relative min-w-0 flex-1">
+                  <input
+                    type="search"
+                    value={treeFilterQuery}
+                    onChange={(e) => onTreeFilterChange(e.target.value)}
+                    placeholder="Filter files…"
+                    aria-label="Filter files and folders"
+                    className="w-full rounded border border-border bg-background px-2 py-1 pr-6 text-[11px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                  />
+                  {filterActive ? (
+                    <button
+                      type="button"
+                      aria-label="Clear filter"
+                      onClick={() => onTreeFilterChange("")}
+                      className="absolute right-1 top-1/2 -translate-y-1/2 rounded p-0.5 text-muted-foreground hover:text-foreground"
+                    >
+                      <X size={10} aria-hidden="true" />
+                    </button>
+                  ) : null}
+                </div>
+                <button
+                  type="button"
+                  title={treeSortMode === "mtime_desc" ? "Sorted by Modified (click for A–Z)" : "Sorted A–Z (click for Modified)"}
+                  aria-label="Toggle file sort order"
+                  onClick={() => onToggleTreeSort?.()}
+                  className="rounded border border-border bg-background p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  {treeSortMode === "mtime_desc" ? (
+                    <Clock size={12} aria-hidden="true" />
+                  ) : (
+                    <ArrowDownAZ size={12} aria-hidden="true" />
+                  )}
+                </button>
+                {allFolderPaths.length > 0 ? (
+                  <button
+                    type="button"
+                    title={hasAnyCollapsed ? "Expand all folders" : "Collapse all folders"}
+                    aria-label={hasAnyCollapsed ? "Expand all folders" : "Collapse all folders"}
+                    onClick={() => onSetAllFoldersCollapsed?.(allFolderPaths, !hasAnyCollapsed)}
+                    className="rounded border border-border bg-background p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                  >
+                    {hasAnyCollapsed ? (
+                      <ChevronsUpDown size={12} aria-hidden="true" />
+                    ) : (
+                      <ChevronsDownUp size={12} aria-hidden="true" />
+                    )}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
 
             {templateMenuOpen ? (
               <div className="space-y-1 rounded border border-border bg-background p-1.5">
@@ -432,8 +709,10 @@ export function LyceumSidebar({
                 <Skeleton className="h-5 w-4/5" />
                 <Skeleton className="h-5 w-3/4" />
               </div>
-            ) : treeItems.length === 0 ? (
-              <p className="px-1 text-muted-foreground">No notes in this view yet.</p>
+            ) : folderTree.children.length === 0 && folderTree.items.length === 0 ? (
+              <p className="px-1 text-muted-foreground">
+                {filterActive ? "No matching notes or folders." : "No notes in this view yet."}
+              </p>
             ) : (
               renderFolderNode(folderTree)
             )}

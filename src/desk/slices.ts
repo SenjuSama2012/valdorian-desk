@@ -529,6 +529,21 @@ export interface LyceumHost {
   vaultSetReadOnly(vaultId: string, readOnly: boolean): Promise<MountedVault>;
   vaultUnmount(vaultId: string): Promise<MountedVault[]>;
   vaultListFiles(vaultId: string): Promise<VaultFileEntry[]>;
+  vaultListFolders(vaultId: string): Promise<string[]>;
+  vaultCreateFolder(vaultId: string, relFolder: string): Promise<string>;
+  vaultRenameNote(
+    vaultId: string,
+    oldRelPath: string,
+    newRelPath: string,
+  ): Promise<VaultFileEntry>;
+  vaultRenameFolder(
+    vaultId: string,
+    oldRelFolder: string,
+    newRelFolder: string,
+  ): Promise<string>;
+  vaultDeleteNote(vaultId: string, relPath: string): Promise<void>;
+  vaultDeleteFolder(vaultId: string, relFolder: string): Promise<void>;
+  vaultRevealInOs(vaultId: string, relPath?: string | null): Promise<void>;
   vaultReadNote(vaultId: string, relPath: string): Promise<VaultNoteContent>;
   vaultWriteNote(
     vaultId: string,
