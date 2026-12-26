@@ -162,6 +162,67 @@ pub struct BookAudiobookState {
     pub audio_bookmarks: Vec<AudioBookmark>,
 }
 
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct BookXRayPatch {
+    pub classification: Option<String>,
+    pub whole_summary: Option<String>,
+    pub skeleton_outline: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct FourQuestionsPatch {
+    pub q1_whole: Option<String>,
+    pub q2_detail: Option<String>,
+    pub q3_truth: Option<String>,
+    pub q4_significance: Option<String>,
+    pub understood_claimed: Option<bool>,
+    pub verdict: Option<String>,
+    pub criteria: Option<Vec<String>>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct BookTermPatch {
+    pub id: Option<String>,
+    pub term: String,
+    pub meaning: Option<String>,
+    pub location: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct BookArgumentPatch {
+    pub id: Option<String>,
+    pub premise: String,
+    pub conclusion: String,
+    pub location: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct ReturnPinPatch {
+    pub id: Option<String>,
+    pub label: String,
+    pub location: Option<String>,
+    pub resolved: Option<bool>,
+    pub created_at: Option<String>,
+}
+
+/// Partial study-metadata patch applied atomically by `LibraryAdlerStore::merge_book_study`.
+/// Leaves non-study fields (`pinned`, `description`, `cover_data_url`, `adler_level`, `genre`,
+/// `pyramid_tier`, `last_location`, `progress_percent`, `sittings`, `mark_metas`, `audiobook`) untouched.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub(crate) struct BookStudyPatch {
+    pub xray: Option<BookXRayPatch>,
+    pub four_questions: Option<FourQuestionsPatch>,
+    pub terms: Option<Vec<BookTermPatch>>,
+    pub arguments: Option<Vec<BookArgumentPatch>>,
+    pub return_pins: Option<Vec<ReturnPinPatch>>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct DetachAudiobookResult {
@@ -530,6 +591,119 @@ impl LibraryAdlerStore {
         self.persist_snapshot(&staged)?;
         *guard = staged;
         Ok(book_state)
+    }
+
+    /// Atomically merge a partial study patch into one book's Adler state while holding
+    /// `self.state.lock()` across merge, validation, and persistence. Leaves non-study
+    /// fields (`pinned`, `description`, `cover_data_url`, `adler_level`, `genre`, `pyramid_tier`,
+    /// `last_location`, `progress_percent`, `sittings`, `mark_metas`, `audiobook`) untouched.
+    pub(crate) fn merge_book_study(
+        &self,
+        book_id: i64,
+        patch: BookStudyPatch,
+    ) -> Result<BookAdlerState, String> {
+        if book_id <= 0 {
+            return Err("Invalid book ID.".to_string());
+        }
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| "Library study store lock poisoned.".to_string())?;
+        let mut staged = guard.clone();
+        staged.schema_version = SCHEMA_VERSION;
+        let entry = staged.books.entry(book_id).or_default();
+
+        if let Some(xray) = patch.xray {
+            if let Some(v) = xray.classification {
+                entry.xray.classification = v;
+            }
+            if let Some(v) = xray.whole_summary {
+                entry.xray.whole_summary = v;
+            }
+            if let Some(v) = xray.skeleton_outline {
+                entry.xray.skeleton_outline = v;
+            }
+        }
+
+        if let Some(fq) = patch.four_questions {
+            if let Some(v) = fq.q1_whole {
+                entry.four_questions.q1_whole = v;
+            }
+            if let Some(v) = fq.q2_detail {
+                entry.four_questions.q2_detail = v;
+            }
+            if let Some(v) = fq.q3_truth {
+                entry.four_questions.q3_truth = v;
+            }
+            if let Some(v) = fq.q4_significance {
+                entry.four_questions.q4_significance = v;
+            }
+            if let Some(v) = fq.understood_claimed {
+                entry.four_questions.understood_claimed = v;
+            }
+            if let Some(v) = fq.verdict {
+                entry.four_questions.verdict = v;
+            }
+            if let Some(v) = fq.criteria {
+                entry.four_questions.criteria = v;
+            }
+        }
+
+        if let Some(terms) = patch.terms {
+            entry.terms = terms
+                .into_iter()
+                .map(|t| BookTerm {
+                    id: t
+                        .id
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+                    term: t.term,
+                    meaning: t.meaning.unwrap_or_default(),
+                    location: t.location.unwrap_or_default(),
+                })
+                .collect();
+        }
+
+        if let Some(arguments) = patch.arguments {
+            entry.arguments = arguments
+                .into_iter()
+                .map(|a| BookArgument {
+                    id: a
+                        .id
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+                    premise: a.premise,
+                    conclusion: a.conclusion,
+                    location: a.location.unwrap_or_default(),
+                })
+                .collect();
+        }
+
+        if let Some(pins) = patch.return_pins {
+            let now = crate::mcp::trust::utc_now_iso();
+            entry.return_pins = pins
+                .into_iter()
+                .map(|p| ReturnPin {
+                    id: p
+                        .id
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| uuid::Uuid::new_v4().to_string()),
+                    label: p.label,
+                    location: p.location.unwrap_or_default(),
+                    resolved: p.resolved.unwrap_or(false),
+                    created_at: p
+                        .created_at
+                        .filter(|s| !s.trim().is_empty())
+                        .unwrap_or_else(|| now.clone()),
+                })
+                .collect();
+        }
+
+        validate_book_state(entry)?;
+        let updated = entry.clone();
+        self.persist_snapshot(&staged)?;
+        *guard = staged;
+        Ok(updated)
     }
 
     pub fn attach_audiobook(
@@ -1406,6 +1580,71 @@ mod tests {
         let reopened = LibraryAdlerStore::open(&dir, None);
         assert!(reopened.calibre_config().primary_url.is_empty());
         assert!(reopened.calibre_config().lan_url.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn merge_book_study_preserves_non_study_fields_and_generates_ids() {
+        let dir = std::env::temp_dir().join(format!(
+            "valdorian-adler-merge-{}-{}",
+            std::process::id(),
+            random_suffix()
+        ));
+        fs::create_dir_all(&dir).expect("mkdir");
+        let store = LibraryAdlerStore::open(&dir, None);
+
+        let initial = BookAdlerState {
+            pinned: true,
+            description: "Keep me".to_string(),
+            adler_level: "analytical".to_string(),
+            genre: "history".to_string(),
+            pyramid_tier: "masterpiece".to_string(),
+            last_location: "ch3".to_string(),
+            progress_percent: 42.5,
+            xray: BookXRay {
+                classification: "practical".to_string(),
+                whole_summary: "Old summary".to_string(),
+                skeleton_outline: "Old outline".to_string(),
+            },
+            ..Default::default()
+        };
+        store.save_book(7, initial).expect("seed");
+
+        // Reject unknown nested fields fail-closed.
+        let bad: Result<BookStudyPatch, _> =
+            serde_json::from_str(r#"{"xray":{"wholeSummary":"x","unknownKey":true}}"#);
+        assert!(bad.is_err());
+
+        let patch: BookStudyPatch = serde_json::from_str(
+            r#"{
+                "xray": { "wholeSummary": "New summary" },
+                "fourQuestions": { "q1Whole": "What it is about" },
+                "terms": [{ "term": "Logos", "meaning": "Reason" }],
+                "arguments": [{ "premise": "A", "conclusion": "B" }],
+                "returnPins": [{ "label": "Revisit p.10" }]
+            }"#,
+        )
+        .expect("parse patch");
+        let merged = store.merge_book_study(7, patch).expect("merge");
+
+        assert!(merged.pinned);
+        assert_eq!(merged.description, "Keep me");
+        assert_eq!(merged.adler_level, "analytical");
+        assert_eq!(merged.genre, "history");
+        assert_eq!(merged.pyramid_tier, "masterpiece");
+        assert_eq!(merged.last_location, "ch3");
+        assert!((merged.progress_percent - 42.5).abs() < f64::EPSILON);
+        assert_eq!(merged.xray.classification, "practical");
+        assert_eq!(merged.xray.whole_summary, "New summary");
+        assert_eq!(merged.xray.skeleton_outline, "Old outline");
+        assert_eq!(merged.four_questions.q1_whole, "What it is about");
+        assert_eq!(merged.terms.len(), 1);
+        assert!(!merged.terms[0].id.is_empty());
+        assert_eq!(merged.arguments.len(), 1);
+        assert!(!merged.arguments[0].id.is_empty());
+        assert_eq!(merged.return_pins.len(), 1);
+        assert!(!merged.return_pins[0].id.is_empty());
 
         let _ = fs::remove_dir_all(&dir);
     }

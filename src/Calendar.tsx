@@ -26,6 +26,7 @@ import { DeskContextMenuWrapper, type DeskContextAction } from "@/components/ui/
 import { useDeskToast } from "@/components/ui/toast";
 import { formatEntityLink } from "@/desk/entityLinks";
 import { parseQuickCapture } from "@/desk/quickCapture";
+import { useRoomUiState } from "@/desk/roomUiState";
 import {
   DISMISS_PRIORITY,
   useDismissLayer,
@@ -125,10 +126,11 @@ export function Calendar() {
   const tomorrow = isoDate(addDays(now, 1));
   const currentMinuteOfDay = now.getHours() * 60 + now.getMinutes();
 
+  const { state: roomUi, setCalendarView } = useRoomUiState();
   const [cursor, setCursor] = useState(() => new Date());
   const [miniMonthCursor, setMiniMonthCursor] = useState(() => new Date());
   const [selected, setSelected] = useState(() => isoDate(new Date()));
-  const [view, setView] = useState<CalendarView>("month");
+  const view: CalendarView = roomUi.calendarView;
   const [layer, setLayer] = useState<CalendarLayerFilter>("all");
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [trayOpen, setTrayOpen] = useState(false);
@@ -306,15 +308,18 @@ export function Calendar() {
     return () => window.removeEventListener("valdorian:calendar-changed", onCalendarChanged);
   }, [loadAll, selectDay]);
 
-  function switchView(nextView: CalendarView) {
-    setView(nextView);
-    const parsed = parseIsoDate(selected);
-    if (parsed) {
-      setCursor(parsed);
-    }
-  }
+  const switchView = useCallback(
+    (nextView: CalendarView) => {
+      setCalendarView(nextView);
+      const parsed = parseIsoDate(selected);
+      if (parsed) {
+        setCursor(parsed);
+      }
+    },
+    [selected, setCalendarView],
+  );
 
-  function jumpToday() {
+  const jumpToday = useCallback(() => {
     const current = new Date();
     setNow(current);
     const day = isoDate(current);
@@ -322,23 +327,26 @@ export function Calendar() {
     setCursor(current);
     cancelEdit();
     setError(null);
-  }
+  }, [cancelEdit]);
 
-  function shift(direction: -1 | 1) {
-    if (view === "month") {
-      setCursor(new Date(cursor.getFullYear(), cursor.getMonth() + direction, 1));
-      return;
-    }
-    if (view === "week") {
-      setCursor(addDays(cursor, direction * 7));
-      return;
-    }
-    const base = parseIsoDate(selected) ?? cursor;
-    const next = addDays(base, direction);
-    setCursor(next);
-    setSelected(isoDate(next));
-    cancelEdit();
-  }
+  const shift = useCallback(
+    (direction: -1 | 1) => {
+      if (view === "month") {
+        setCursor(new Date(cursor.getFullYear(), cursor.getMonth() + direction, 1));
+        return;
+      }
+      if (view === "week") {
+        setCursor(addDays(cursor, direction * 7));
+        return;
+      }
+      const base = parseIsoDate(selected) ?? cursor;
+      const next = addDays(base, direction);
+      setCursor(next);
+      setSelected(isoDate(next));
+      cancelEdit();
+    },
+    [cancelEdit, cursor, selected, view],
+  );
 
   function handleHourSlotClick(day: string, hour: number) {
     const hh = `${String(hour).padStart(2, "0")}:00`;
@@ -518,7 +526,7 @@ export function Calendar() {
       .then((queued) => {
         setQueuedCards(queued);
         if (queued.length === 0) {
-          pushToast("No board cards are currently queued for Diablo.", "info");
+          pushToast("No board cards are currently queued for Hermes Calendar.", "info");
           return;
         }
         setConfirm({ kind: "sync-diablo", cards: queued });
@@ -533,7 +541,7 @@ export function Calendar() {
       .then((result) => {
         if (result.failures.length === 0) {
           pushToast(
-            `Synced ${result.synced} card${result.synced === 1 ? "" : "s"} with Diablo.`,
+            `Synced ${result.synced} card${result.synced === 1 ? "" : "s"} with Hermes.`,
             "success",
           );
         } else {
@@ -601,7 +609,7 @@ export function Calendar() {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  }, [confirm, hasBlockingModal, jumpToday, shift, switchView]);
 
   const monthDays = monthGridDays(cursor);
   const miniMonthDays = monthGridDays(miniMonthCursor);
@@ -652,7 +660,7 @@ export function Calendar() {
     }
 
     const { event: entry } = item;
-    const deskLink = `/calendar?day=${entry.day}`;
+    const deskLink = `/calendar?date=${entry.day}`;
     const focusText = entry.at_time ? `${entry.at_time} ${entry.text}` : entry.text;
     return [
       {
@@ -716,7 +724,7 @@ export function Calendar() {
             {card.diablo_marked_at !== null ? (
               <span
                 className="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"
-                title="Queued for Diablo"
+                title="Queued for Hermes Calendar"
                 aria-hidden="true"
               />
             ) : null}
@@ -1028,7 +1036,7 @@ export function Calendar() {
               aria-hidden="true"
             />
             {syncingQueued
-              ? "Syncing with Diablo…"
+              ? "Syncing with Hermes…"
               : `Sync queued cards (${queuedCards.length})`}
           </button>
 
@@ -1066,7 +1074,7 @@ export function Calendar() {
             }
           >
             <Bot size={13} strokeWidth={1.5} aria-hidden="true" />
-            Ask Diablo
+            Ask Hermes
           </button>
         </div>
       </div>
@@ -1814,7 +1822,7 @@ export function Calendar() {
                                   ) : null}
                                   {card.diablo_marked_at !== null ? (
                                     <span className="rounded bg-muted px-1.5 py-0.5 text-muted-foreground">
-                                      Queued for Diablo
+                                      Queued for Hermes Calendar
                                     </span>
                                   ) : null}
                                 </div>
@@ -1992,7 +2000,7 @@ export function Calendar() {
           title={
             confirm.kind === "delete-event"
               ? `Delete “${confirm.text}”?`
-              : `Sync ${confirm.cards.length} queued card${confirm.cards.length === 1 ? "" : "s"} with Diablo?`
+              : `Sync ${confirm.cards.length} queued card${confirm.cards.length === 1 ? "" : "s"} with Hermes?`
           }
           body={
             confirm.kind === "delete-event"
@@ -2001,7 +2009,7 @@ export function Calendar() {
                   .map((card) => `• ${card.title}${card.card_date ? ` (${card.card_date})` : ""}`)
                   .join("\n")
           }
-          confirmLabel={confirm.kind === "delete-event" ? "Delete" : "Send to Diablo"}
+          confirmLabel={confirm.kind === "delete-event" ? "Delete" : "Send to Hermes"}
           destructive={confirm.kind === "delete-event"}
           onCancel={() => setConfirm(null)}
           onConfirm={() => {

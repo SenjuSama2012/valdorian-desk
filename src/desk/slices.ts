@@ -54,8 +54,11 @@ import type {
   MasteryItem,
   MasteryItemInput,
   MasteryRating,
+  McpAuditEntry,
+  McpAuditLogOptions,
   McpTrustPolicyView,
   McpTrustTier,
+  PendingMcpProposal,
   MediaAction,
   MediaStatusSnapshot,
   MountedVault,
@@ -660,10 +663,14 @@ export interface SystemHost {
   createMcpPairingCode(): Promise<{ code: string; expires_in_secs: number }>;
   mcpTrustGetPolicy(): Promise<McpTrustPolicyView>;
   mcpTrustSetGlobalTier(tier: McpTrustTier): Promise<McpTrustPolicyView>;
+  mcpTrustSetAllowVaultRead(enabled: boolean): Promise<McpTrustPolicyView>;
   mcpTrustCreateAgentToken(agentId: number, tier: McpTrustTier): Promise<CreatedAgentToken>;
   mcpTrustRevokeAgentToken(agentId: number): Promise<boolean>;
   mcpTrustCreateExternalToken(label: string, tier?: McpTrustTier): Promise<CreatedExternalToken>;
   mcpTrustRevokeExternalToken(id: string): Promise<boolean>;
+  listPendingMcpProposals(): Promise<PendingMcpProposal[]>;
+  listMcpAuditLog(options?: McpAuditLogOptions): Promise<McpAuditEntry[]>;
+  listMcpAuditActors(): Promise<string[]>;
 
   // Diagnostics, error logs & desktop lifecycle
   logFrontendError(

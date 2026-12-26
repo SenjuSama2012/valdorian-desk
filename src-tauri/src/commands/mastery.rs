@@ -10,7 +10,7 @@ pub(crate) fn mastery_list_items(
     limit: Option<i64>,
 ) -> Result<Vec<focus_core::MasteryItem>, String> {
     app_lock.require_unlocked()?;
-    state.with_store(|store| store.list_mastery_items(limit))
+    state.with_store_read(|store| store.list_mastery_items(limit))
 }
 
 #[tauri::command]
@@ -21,7 +21,7 @@ pub(crate) fn mastery_list_due_items(
     limit: Option<i64>,
 ) -> Result<Vec<focus_core::MasteryItem>, String> {
     app_lock.require_unlocked()?;
-    state.with_store(|store| store.list_due_mastery_items(&now_iso, limit))
+    state.with_store_read(|store| store.list_due_mastery_items(&now_iso, limit))
 }
 
 #[tauri::command]

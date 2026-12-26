@@ -78,16 +78,15 @@ export function DeskStatusBar() {
   const closePopover = useCallback(() => setOpenWidget(null), []);
 
   const toggleCompact = useCallback(() => {
-    setCompact((prev) => {
-      const next = !prev;
-      try {
-        localStorage.setItem(STATUS_BAR_COMPACT_KEY, next ? "1" : "0");
-      } catch {
-        // Ignore storage errors
-      }
-      return next;
-    });
-  }, []);
+    const next = !compact;
+    setCompact(next);
+    try {
+      localStorage.setItem(STATUS_BAR_COMPACT_KEY, next ? "1" : "0");
+    } catch {
+      // Ignore storage errors
+    }
+    window.dispatchEvent(new Event("valdorian:status-bar-compact"));
+  }, [compact]);
 
   const handleMove = useCallback((id: StatusWidgetId, delta: -1 | 1) => {
     setOrder((current) => {

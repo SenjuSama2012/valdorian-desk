@@ -570,43 +570,49 @@ export function compileSyntopicalTopicMarkdown(group: SyntopicalTopicGroup): str
   return `${lines.join("\n").trim()}\n`;
 }
 
-export const RAPHAEL_PROMPT_CHIPS: ReadonlyArray<{ label: string; build: (ctx: string) => string }> = [
+export const STUDY_COACH_PROMPT_CHIPS: ReadonlyArray<{
+  label: string;
+  build: (ctx: string, agentLabel?: string) => string;
+}> = [
   {
     label: "Quiz my Q1/Q2",
-    build: (ctx) =>
-      `[Adler Socratic Check — Raphael]\n${ctx}\n\nPress my understanding with 3 sharp questions based ONLY on what I've read and stated so far. Do not summarize ahead.`,
+    build: (ctx, agentLabel = "Study Coach") =>
+      `[Adler Socratic Check — ${agentLabel}]\n${ctx}\n\nPress my understanding with 3 sharp questions based ONLY on what I've read and stated so far. Do not summarize ahead.`,
   },
   {
     label: "Hidden premises",
-    build: (ctx) =>
-      `[Hidden Premises — Raphael]\n${ctx}\n\nWhat unstated premises or assumptions is the author relying on here? Ask me 2 questions to test whether I accept them.`,
+    build: (ctx, agentLabel = "Study Coach") =>
+      `[Hidden Premises — ${agentLabel}]\n${ctx}\n\nWhat unstated premises or assumptions is the author relying on here? Ask me 2 questions to test whether I accept them.`,
   },
   {
     label: "Steelman claim",
-    build: (ctx) =>
-      `[Steelman — Raphael]\n${ctx}\n\nHelp me steelman the author's strongest version of this argument before I critique it (Rule 9).`,
+    build: (ctx, agentLabel = "Study Coach") =>
+      `[Steelman — ${agentLabel}]\n${ctx}\n\nHelp me steelman the author's strongest version of this argument before I critique it (Rule 9).`,
   },
   {
     label: "Challenge objection",
-    build: (ctx) =>
-      `[Challenge Objection — Raphael]\n${ctx}\n\nTest my objection using Adler's four criteria (uninformed, misinformed, illogical, incomplete). Where might I be misreading the author?`,
+    build: (ctx, agentLabel = "Study Coach") =>
+      `[Challenge Objection — ${agentLabel}]\n${ctx}\n\nTest my objection using Adler's four criteria (uninformed, misinformed, illogical, incomplete). Where might I be misreading the author?`,
   },
 ];
 
-export const LUMINOUS_PROMPT_CHIPS: ReadonlyArray<{ label: string; build: (ctx: string) => string }> = [
+export const RESEARCH_PROMPT_CHIPS: ReadonlyArray<{
+  label: string;
+  build: (ctx: string, agentLabel?: string) => string;
+}> = [
   {
     label: "Cross-ref wiki",
-    build: (ctx) =>
-      `[Wiki Retrieval — Luminous]\n${ctx}\n\nSearch my Obsidian wiki for notes, concepts, or past sources that connect to this passage. Cite exact note titles.`,
+    build: (ctx, agentLabel = "Research Assistant") =>
+      `[Wiki Retrieval — ${agentLabel}]\n${ctx}\n\nSearch my Obsidian wiki for notes, concepts, or past sources that connect to this passage. Cite exact note titles.`,
   },
   {
     label: "Check Term note",
-    build: (ctx) =>
-      `[Term Check — Luminous]\n${ctx}\n\nDo I already have a definition or concept note in my wiki for the key terms here? Show any differences in how this author uses them.`,
+    build: (ctx, agentLabel = "Research Assistant") =>
+      `[Term Check — ${agentLabel}]\n${ctx}\n\nDo I already have a definition or concept note in my wiki for the key terms here? Show any differences in how this author uses them.`,
   },
   {
     label: "Contradicting sources",
-    build: (ctx) =>
-      `[Dialectical Sources — Luminous]\n${ctx}\n\nWhich notes or authors in my wiki take a contrasting stance on this issue? List them side-by-side without choosing a winner.`,
+    build: (ctx, agentLabel = "Research Assistant") =>
+      `[Dialectical Sources — ${agentLabel}]\n${ctx}\n\nWhich notes or authors in my wiki take a contrasting stance on this issue? List them side-by-side without choosing a winner.`,
   },
 ];

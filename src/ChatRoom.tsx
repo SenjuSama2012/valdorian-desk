@@ -12,6 +12,7 @@ import {
   MessageSquare,
   PanelRightClose,
   PanelRightOpen,
+  Pencil,
   Plus,
   RotateCcw,
   Scale,
@@ -22,6 +23,7 @@ import {
   Users,
   X,
 } from "lucide-react";
+import { useSearchParams } from "react-router";
 import type { DeskContextAction } from "@/components/ui/context-menu";
 import { useDeskToast } from "@/components/ui/toast";
 import { useOpenAgentDrawer } from "./conclave/deskScope";
@@ -242,6 +244,7 @@ export function ChatRoom() {
   const { paint } = useLook();
   const { pushToast } = useDeskToast();
   const openAgentDrawer = useOpenAgentDrawer();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { getTargetStatus } = useTurnAlerts();
   const { chatSelection: selection, setChatSelection: setSelection } = useTurnNavigation();
   const { state: roomUi, toggleChatHost, setChatAgentSort } = useRoomUiState();
@@ -274,6 +277,9 @@ export function ChatRoom() {
 
   const [roomName, setRoomName] = useState("");
   const [creatingRoom, setCreatingRoom] = useState(false);
+  const [renamingRoom, setRenamingRoom] = useState(false);
+  const [renameRoomDraft, setRenameRoomDraft] = useState("");
+  const [savingRoomRename, setSavingRoomRename] = useState(false);
   const [mentionError, setMentionError] = useState<string | null>(null);
   const [retry, setRetry] = useState<Retry | null>(null);
   const [localError, setLocalError] = useState<string | null>(null);
@@ -351,6 +357,67 @@ export function ChatRoom() {
       cancelled = true;
     };
   }, [desk, setSelection]);
+
+  const requestedAgentParam = searchParams.get("agent");
+  const requestedRoomParam = searchParams.get("room");
+  useEffect(() => {
+    if (requestedAgentParam === null && requestedRoomParam === null) {
+      return;
+    }
+    if (agents.length === 0 && rooms.length === 0) {
+      return;
+    }
+    const parsedAgent = requestedAgentParam ? Number(requestedAgentParam) : Number.NaN;
+    const parsedRoom = requestedRoomParam ? Number(requestedRoomParam) : Number.NaN;
+    if (Number.isSafeInteger(parsedAgent) && parsedAgent > 0 && agents.some((a) => a.id === parsedAgent)) {
+      setChatMode("chat");
+      setSelection({ kind: "agent", id: parsedAgent });
+    } else if (
+      Number.isSafeInteger(parsedRoom) &&
+      parsedRoom > 0 &&
+      rooms.some((r) => r.id === parsedRoom)
+    ) {
+      setChatMode("chat");
+      setSelection({ kind: "room", id: parsedRoom });
+    }
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete("agent");
+        next.delete("room");
+        return next;
+      },
+      { replace: true },
+    );
+  }, [requestedAgentParam, requestedRoomParam, agents, rooms, setSelection, setSearchParams]);
+
+  useEffect(() => {
+    setRenamingRoom(false);
+    setRenameRoomDraft("");
+  }, [selection]);
+
+  async function saveRoomRename(room: RoomSummary) {
+    const trimmed = renameRoomDraft.trim();
+    if (!trimmed) {
+      pushToast("Room name cannot be empty.", "error");
+      return;
+    }
+    if (trimmed === room.name) {
+      setRenamingRoom(false);
+      return;
+    }
+    setSavingRoomRename(true);
+    try {
+      const updated = await desk.renameRoom(room.id, trimmed);
+      setRooms((current) => current.map((item) => (item.id === updated.id ? updated : item)));
+      setRenamingRoom(false);
+      pushToast(`Renamed room to "${updated.name}".`, "success");
+    } catch (err: unknown) {
+      pushToast(sanitizeDiagnosticsText(errorMessage(err)), "error");
+    } finally {
+      setSavingRoomRename(false);
+    }
+  }
 
   useEffect(() => {
     setLocalError(null);
@@ -1372,12 +1439,68 @@ export function ChatRoom() {
                       </span>
                     </>
                   ) : selectedRoom ? (
-                    <>
-                      <span>{selectedRoom.name}</span>
-                      <span className="rounded-[calc(var(--desk-radius)*0.6)] border border-border/60 bg-muted/70 px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground">
-                        {seatedAgents.length} seated
+                    renamingRoom ? (
+                      <span className="inline-flex min-w-0 items-center gap-1.5">
+                        <input
+                          type="text"
+                          autoFocus
+                          maxLength={120}
+                          disabled={savingRoomRename}
+                          value={renameRoomDraft}
+                          aria-label="Rename room"
+                          onChange={(e) => setRenameRoomDraft(e.currentTarget.value)}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") {
+                              e.preventDefault();
+                              void saveRoomRename(selectedRoom);
+                            } else if (e.key === "Escape") {
+                              e.preventDefault();
+                              setRenamingRoom(false);
+                              setRenameRoomDraft("");
+                            }
+                          }}
+                          className="h-6 min-w-0 rounded border border-primary bg-background px-2 text-xs font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        />
+                        <button
+                          type="button"
+                          disabled={savingRoomRename}
+                          onClick={() => void saveRoomRename(selectedRoom)}
+                          className="rounded border border-border bg-primary px-2 py-0.5 text-[10px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
+                        >
+                          Save
+                        </button>
+                        <button
+                          type="button"
+                          disabled={savingRoomRename}
+                          onClick={() => {
+                            setRenamingRoom(false);
+                            setRenameRoomDraft("");
+                          }}
+                          className="rounded border border-border bg-background px-2 py-0.5 text-[10px] font-medium text-muted-foreground hover:bg-accent"
+                        >
+                          Cancel
+                        </button>
                       </span>
-                    </>
+                    ) : (
+                      <>
+                        <span className="truncate">{selectedRoom.name}</span>
+                        <button
+                          type="button"
+                          aria-label="Rename room"
+                          title="Rename room"
+                          onClick={() => {
+                            setRenameRoomDraft(selectedRoom.name);
+                            setRenamingRoom(true);
+                          }}
+                          className="inline-flex h-5 w-5 shrink-0 items-center justify-center rounded border border-transparent text-muted-foreground hover:border-border hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <Pencil size={11} aria-hidden="true" />
+                        </button>
+                        <span className="rounded-[calc(var(--desk-radius)*0.6)] border border-border/60 bg-muted/70 px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground">
+                          {seatedAgents.length} seated
+                        </span>
+                      </>
+                    )
                   ) : selectedArchive ? (
                     <span>{selectedArchive.title} (Archive)</span>
                   ) : (

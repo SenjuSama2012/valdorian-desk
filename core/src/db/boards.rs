@@ -8,10 +8,6 @@ use super::*;
 
 const MAX_BOARD_TEMPLATES: i64 = 100;
 
-enum CloneBoardMode {
-    LegacyCopy,
-}
-
 fn db_board_err(_err: rusqlite::Error) -> String {
     "Board database operation failed.".to_string()
 }
@@ -590,13 +586,10 @@ impl Store {
 
     /// A new board in `group_id` with the same columns and cards. History stays on the original.
     pub fn copy_board(&self, id: i64, group_id: i64) -> Result<Board, String> {
-        let source = self.board(id)?;
-        self.clone_board_inner(
-            id,
-            &source.name,
-            group_id,
-            CloneBoardMode::LegacyCopy,
-        )
+        run_immediate_tx(&self.conn, || {
+            let source = self.board(id)?;
+            self.clone_board_inner(id, &source.name, group_id)
+        })
     }
 
     /// Duplicates a board inside an explicit `BEGIN IMMEDIATE` transaction with
@@ -628,7 +621,7 @@ impl Store {
                     [target_group_id],
                     |row| row.get(0),
                 )
-                .map_err(|err| err.to_string())?;
+                .map_err(db_board_err)?;
             if group_exists == 0 {
                 return Err("That group is gone.".to_string());
             }
@@ -640,7 +633,7 @@ impl Store {
                     [target_group_id],
                     |row| row.get(0),
                 )
-                .map_err(|err| err.to_string())?;
+                .map_err(db_board_err)?;
 
             self.conn
                 .execute(
@@ -648,7 +641,7 @@ impl Store {
                      VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
                     params![trimmed, target_group_id, position],
                 )
-                .map_err(|err| err.to_string())?;
+                .map_err(db_board_err)?;
             let new_id = self.conn.last_insert_rowid();
 
             let mut column_map: std::collections::HashMap<i64, (i64, String)> =
@@ -661,7 +654,7 @@ impl Store {
                          VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
                         params![new_id, column.name, column.position],
                     )
-                    .map_err(|err| err.to_string())?;
+                    .map_err(db_board_err)?;
                 let new_col_id = self.conn.last_insert_rowid();
                 column_map.insert(column.id, (new_col_id, column.name.clone()));
                 new_col_ids.push(new_col_id);
@@ -721,7 +714,7 @@ impl Store {
                                 card.priority,
                             ],
                         )
-                        .map_err(|err| err.to_string())?;
+                        .map_err(db_board_err)?;
                     new_card_ids.push(self.conn.last_insert_rowid());
                 }
             }
@@ -744,7 +737,6 @@ impl Store {
         id: i64,
         name: &str,
         group_id: i64,
-        _mode: CloneBoardMode,
     ) -> Result<Board, String> {
         let group_exists: i64 = self
             .conn
@@ -753,7 +745,7 @@ impl Store {
                 [group_id],
                 |row| row.get(0),
             )
-            .map_err(|err| err.to_string())?;
+            .map_err(db_board_err)?;
         if group_exists == 0 {
             return Err("That group is gone.".to_string());
         }
@@ -766,103 +758,81 @@ impl Store {
                 [group_id],
                 |row| row.get(0),
             )
-            .map_err(|err| err.to_string())?;
+            .map_err(db_board_err)?;
         self.conn
-            .execute("SAVEPOINT copy_board", [])
-            .map_err(|err| err.to_string())?;
-        let created = (|| -> Result<i64, String> {
+            .execute(
+                "INSERT INTO boards (name, group_id, position, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                params![name, group_id, position],
+            )
+            .map_err(db_board_err)?;
+        let new_id = self.conn.last_insert_rowid();
+        let mut column_ids = std::collections::HashMap::new();
+        let mut new_col_ids: Vec<i64> = Vec::with_capacity(columns.len());
+        for column in &columns {
             self.conn
                 .execute(
-                    "INSERT INTO boards (name, group_id, position, created_at, updated_at)
+                    "INSERT INTO board_columns (board_id, name, position, created_at, updated_at)
                      VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-                    params![name, group_id, position],
+                    params![new_id, column.name, column.position],
                 )
-                .map_err(|err| err.to_string())?;
-            let new_id = self.conn.last_insert_rowid();
-            let mut column_ids = std::collections::HashMap::new();
-            for column in &columns {
-                self.conn
-                    .execute(
-                        "INSERT INTO board_columns (board_id, name, position, created_at, updated_at)
-                         VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-                        params![new_id, column.name, column.position],
-                    )
-                    .map_err(|err| err.to_string())?;
-                column_ids.insert(column.id, self.conn.last_insert_rowid());
+                .map_err(db_board_err)?;
+            let new_col_id = self.conn.last_insert_rowid();
+            column_ids.insert(column.id, new_col_id);
+            new_col_ids.push(new_col_id);
+        }
+        let mut new_card_ids: Vec<i64> = Vec::with_capacity(cards.len());
+        for card in &cards {
+            let column_id = match column_ids.get(&card.column_id).copied() {
+                Some(column_id) => column_id,
+                None => return Err("A card lost its column.".to_string()),
+            };
+            self.conn
+                .execute(
+                    "INSERT INTO board_cards (
+                        lane, title, position, board_id, column_id, card_date, at_time, description,
+                        card_type, completed_at, archived_at, diablo_marked_at, remind_minutes,
+                        reminded_at, cadence, assignee, assignees_json, priority, forgejo_ref,
+                        created_at, updated_at
+                     ) VALUES (
+                        ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
+                        strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                     )",
+                    params![
+                        card.lane,
+                        card.title,
+                        card.position,
+                        new_id,
+                        column_id,
+                        card.card_date,
+                        card.at_time,
+                        card.description,
+                        card.card_type,
+                        card.completed_at,
+                        card.archived_at,
+                        card.diablo_marked_at,
+                        card.remind_minutes,
+                        card.reminded_at,
+                        card.cadence,
+                        card.assignee,
+                        card.assignees_json,
+                        card.priority,
+                        card.forgejo_ref,
+                    ],
+                )
+                .map_err(db_board_err)?;
+            new_card_ids.push(self.conn.last_insert_rowid());
+        }
+        if let Some(device_id) = self.sync_device_id_strict()? {
+            self.enqueue_sync_upsert_inner(EntityType::Board, new_id, &device_id)?;
+            for cid in &new_col_ids {
+                self.enqueue_sync_upsert_inner(EntityType::BoardColumn, *cid, &device_id)?;
             }
-            for card in &cards {
-                let column_id = match column_ids.get(&card.column_id).copied() {
-                    Some(column_id) => column_id,
-                    None => return Err("A card lost its column.".to_string()),
-                };
-                self.conn
-                    .execute(
-                        "INSERT INTO board_cards (
-                            lane, title, position, board_id, column_id, card_date, at_time, description,
-                            card_type, completed_at, archived_at, diablo_marked_at, remind_minutes,
-                            reminded_at, cadence, assignee, assignees_json, priority, forgejo_ref,
-                            created_at, updated_at
-                         ) VALUES (
-                            ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19,
-                            strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
-                         )",
-                        params![
-                            card.lane,
-                            card.title,
-                            card.position,
-                            new_id,
-                            column_id,
-                            card.card_date,
-                            card.at_time,
-                            card.description,
-                            card.card_type,
-                            card.completed_at,
-                            card.archived_at,
-                            card.diablo_marked_at,
-                            card.remind_minutes,
-                            card.reminded_at,
-                            card.cadence,
-                            card.assignee,
-                            card.assignees_json,
-                            card.priority,
-                            card.forgejo_ref,
-                        ],
-                    )
-                    .map_err(|err| err.to_string())?;
-            }
-            Ok(new_id)
-        })();
-        match created {
-            Ok(new_id) => {
-                self.conn
-                    .execute("RELEASE copy_board", [])
-                    .map_err(|err| err.to_string())?;
-                self.maybe_enqueue_sync_upsert("board", new_id);
-                for col in self.list_columns(new_id)? {
-                    self.maybe_enqueue_sync_upsert("board_column", col.id);
-                }
-                if self.is_sync_active() {
-                    let mut cstmt = self
-                        .conn
-                        .prepare("SELECT id FROM board_cards WHERE board_id = ?1 AND deleted_at IS NULL")
-                        .map_err(|err| err.to_string())?;
-                    let cids: Vec<i64> = cstmt
-                        .query_map([new_id], |r| r.get(0))
-                        .map_err(|err| err.to_string())?
-                        .filter_map(Result::ok)
-                        .collect();
-                    for cid in cids {
-                        self.maybe_enqueue_sync_upsert("board_card", cid);
-                    }
-                }
-                self.board(new_id)
-            }
-            Err(err) => {
-                let _ = self.conn.execute("ROLLBACK TO copy_board", []);
-                let _ = self.conn.execute("RELEASE copy_board", []);
-                Err(err)
+            for card_id in &new_card_ids {
+                self.enqueue_sync_upsert_inner(EntityType::BoardCard, *card_id, &device_id)?;
             }
         }
+        self.board(new_id)
     }
 
     fn card_snapshots_filtered(

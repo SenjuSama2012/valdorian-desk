@@ -683,7 +683,7 @@ export function AgentDrawer({
             aria-label="Open full Conclave"
             onClick={() => {
               onClose();
-              void navigate("/chat");
+              void navigate(agentId !== null ? `/chat?agent=${agentId}` : "/chat");
             }}
             className="inline-flex h-7 items-center gap-1 rounded-[var(--desk-radius)] border border-border bg-background px-2 text-[10px] text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
           >

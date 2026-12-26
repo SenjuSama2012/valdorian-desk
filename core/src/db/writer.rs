@@ -5,72 +5,24 @@ use super::*;
 const BOARD_LANES: &[&str] = &["today", "week", "routines"];
 
 fn parse_tags_json(raw: &str) -> Vec<String> {
-    let trimmed = raw.trim();
-    let inner = trimmed
-        .strip_prefix('[')
-        .and_then(|s| s.strip_suffix(']'))
-        .unwrap_or("")
-        .trim();
-    if inner.is_empty() {
-        return Vec::new();
-    }
-    let mut tags = Vec::new();
-    let mut current = String::new();
-    let mut in_quotes = false;
-    let mut escaped = false;
-    for ch in inner.chars() {
-        if escaped {
-            current.push(ch);
-            escaped = false;
-            continue;
-        }
-        if in_quotes {
-            if ch == '\\' {
-                escaped = true;
-            } else if ch == '"' {
-                in_quotes = false;
-                let clean = current.trim().to_string();
-                if !clean.is_empty() {
-                    tags.push(clean);
-                }
-                current.clear();
-            } else {
-                current.push(ch);
-            }
-        } else if ch == '"' {
-            in_quotes = true;
-        }
-    }
-    tags
+    serde_json::from_str::<Vec<String>>(raw)
+        .map(|items| {
+            items
+                .into_iter()
+                .map(|tag| tag.trim().to_string())
+                .filter(|tag| !tag.is_empty())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 fn encode_tags(tags: &[String]) -> String {
-    let mut out = String::from("[");
-    let mut first = true;
-    for tag in tags {
-        let clean = tag.trim();
-        if clean.is_empty() {
-            continue;
-        }
-        if !first {
-            out.push(',');
-        }
-        first = false;
-        out.push('"');
-        for ch in clean.chars() {
-            match ch {
-                '\\' => out.push_str("\\\\"),
-                '"' => out.push_str("\\\""),
-                '\n' => out.push_str("\\n"),
-                '\r' => out.push_str("\\r"),
-                '\t' => out.push_str("\\t"),
-                other => out.push(other),
-            }
-        }
-        out.push('"');
-    }
-    out.push(']');
-    out
+    let cleaned: Vec<&str> = tags
+        .iter()
+        .map(|tag| tag.trim())
+        .filter(|tag| !tag.is_empty())
+        .collect();
+    serde_json::to_string(&cleaned).unwrap_or_else(|_| "[]".to_string())
 }
 
 fn draft_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Draft> {
@@ -159,6 +111,68 @@ impl Store {
             }
         }
         self.save_draft_meta(id, title, body, "", &[])
+    }
+
+    /// Create or update one Lyceum draft with tri-state `folder` and `tags` patches.
+    /// Fails closed when `id` is `Some(missing_id)` instead of silently inserting a new row.
+    pub fn patch_draft(
+        &self,
+        id: Option<i64>,
+        title: &str,
+        body: &str,
+        folder: FieldPatch<String>,
+        tags: FieldPatch<Vec<String>>,
+    ) -> Result<Draft, String> {
+        run_immediate_tx(&self.conn, || {
+            let sync_device = self.sync_device_id_strict()?;
+            if let Some(existing_id) = id {
+                let existing = self.draft(existing_id)?;
+                let next_folder = match folder {
+                    FieldPatch::Unchanged => existing.folder,
+                    FieldPatch::Clear => String::new(),
+                    FieldPatch::Set(value) => value.trim().to_string(),
+                };
+                let next_tags_json = match tags {
+                    FieldPatch::Unchanged => encode_tags(&existing.tags),
+                    FieldPatch::Clear => "[]".to_string(),
+                    FieldPatch::Set(list) => encode_tags(&list),
+                };
+                self.conn
+                    .execute(
+                        "UPDATE drafts
+                         SET title = ?1, body = ?2, folder = ?3, tags_json = ?4,
+                             updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                         WHERE id = ?5 AND deleted_at IS NULL",
+                        params![title, body, next_folder, next_tags_json, existing_id],
+                    )
+                    .map_err(|err| err.to_string())?;
+                if let Some(ref device_id) = sync_device {
+                    self.enqueue_sync_upsert_inner(EntityType::Draft, existing_id, device_id)?;
+                }
+                return self.draft(existing_id);
+            }
+            let next_folder = match folder {
+                FieldPatch::Unchanged | FieldPatch::Clear => String::new(),
+                FieldPatch::Set(value) => value.trim().to_string(),
+            };
+            let next_tags_json = match tags {
+                FieldPatch::Unchanged | FieldPatch::Clear => "[]".to_string(),
+                FieldPatch::Set(list) => encode_tags(&list),
+            };
+            self.conn
+                .execute(
+                    "INSERT INTO drafts (title, body, folder, tags_json, created_at, updated_at)
+                     SELECT ?1, ?2, ?3, ?4, stamp, stamp
+                     FROM (SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS stamp)",
+                    params![title, body, next_folder, next_tags_json],
+                )
+                .map_err(|err| err.to_string())?;
+            let new_id = self.conn.last_insert_rowid();
+            if let Some(ref device_id) = sync_device {
+                self.enqueue_sync_upsert_inner(EntityType::Draft, new_id, device_id)?;
+            }
+            self.draft(new_id)
+        })
     }
 
     /// Create or update one Lyceum draft with folder and tag metadata.

@@ -2,11 +2,14 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { Navigate, Route, Routes } from "react-router";
 import "./App.css";
 import { AppLockOverlay } from "./components/AppLockOverlay";
+import { clearCommandPaletteCache } from "./components/CommandPalette";
 import { ErrorBoundary } from "./components/RoomErrorBoundary";
 import { useDesk, type AuthStatusDto, type DeskHost, type OnboardingStateDto } from "./desk";
 import { sanitizeDiagnosticsText } from "./diagnosticsFormat";
 import { DismissStackProvider } from "./hooks/use-global-shortcuts";
-import { Home } from "./Home";
+import { Home, clearHomeVaultReviewCache } from "./Home";
+import { CouncilStoreProvider } from "./conclave/councilStore";
+import { McpApprovalProvider } from "./mcpApprovalContext";
 import { McpApprovalHost } from "./McpApprovalHost";
 import { shouldTriggerIdleLock } from "./settings/accountSecurityModel";
 import { purgeChatDraftsFromSessionStorage } from "./conclave/conversationModel";
@@ -21,6 +24,28 @@ const OnboardingWizard = lazy(() =>
 );
 
 let lockDeskInFlight: Promise<void> | null = null;
+const beforeDeskLockListeners = new Set<() => void>();
+
+/**
+ * Registers a synchronous cleanup callback invoked immediately when `lockDeskNow` begins
+ * (before native webviews close or Rust locks state).
+ */
+export function registerBeforeDeskLock(cb: () => void): () => void {
+  beforeDeskLockListeners.add(cb);
+  return () => {
+    beforeDeskLockListeners.delete(cb);
+  };
+}
+
+function runBeforeDeskLockListeners(): void {
+  for (const cb of [...beforeDeskLockListeners]) {
+    try {
+      cb();
+    } catch {
+      // Never block locking on a listener error
+    }
+  }
+}
 
 /**
  * Re-entrancy-guarded lock helper: closes native child webviews (`research` + `calibre`)
@@ -31,6 +56,9 @@ export function lockDeskNow(host: DeskHost): Promise<void> {
     return lockDeskInFlight;
   }
   const run = (async () => {
+    runBeforeDeskLockListeners();
+    clearCommandPaletteCache();
+    clearHomeVaultReviewCache();
     void clearSecretClipboardNow();
     purgeChatDraftsFromSessionStorage();
     purgeVoxBellFromSessionStorage();
@@ -116,6 +144,8 @@ export default function App() {
     try {
       const auth = await desk.authGetStatus();
       if (auth.is_locked) {
+        clearCommandPaletteCache();
+        clearHomeVaultReviewCache();
         void clearSecretClipboardNow();
         purgeChatDraftsFromSessionStorage();
         purgeVoxBellFromSessionStorage();
@@ -154,6 +184,8 @@ export default function App() {
     const unsubOnboarding = desk.subscribe("onboarding-updated", onRefresh);
     const unsubAuth = desk.subscribe("auth-updated", (payload) => {
       if (payload?.locked === true) {
+        clearCommandPaletteCache();
+        clearHomeVaultReviewCache();
         void clearSecretClipboardNow();
         purgeChatDraftsFromSessionStorage();
         purgeVoxBellFromSessionStorage();
@@ -367,28 +399,33 @@ export default function App() {
 
   return (
     <DismissStackProvider>
-      <McpApprovalHost />
-      <Routes>
-        <Route
-          element={
-            <Shell
-              localLockEnabled={boot.auth.local_lock_enabled}
-              onLockNow={() => void handleLockNow()}
-            />
-          }
-        >
-          <Route path="/" element={<RoomRoute id="home" />} />
-          <Route path="/focus" element={<RoomRoute id="focus" />} />
-          <Route path="/boards" element={<RoomRoute id="boards" />} />
-          <Route path="/lyceum" element={<RoomRoute id="writing-desk" />} />
-          <Route path="/writing-desk" element={<Navigate to="/lyceum" replace />} />
-          <Route path="/library" element={<RoomRoute id="library" />} />
-          <Route path="/chat" element={<RoomRoute id="chat" />} />
-          <Route path="/calendar" element={<RoomRoute id="calendar" />} />
-          <Route path="/settings" element={<RoomRoute id="settings" />} />
-          <Route path="/themes" element={<RoomRoute id="themes" />} />
-        </Route>
-      </Routes>
+      <CouncilStoreProvider>
+        <McpApprovalProvider>
+          <McpApprovalHost />
+          <Routes>
+            <Route
+              element={
+                <Shell
+                  localLockEnabled={boot.auth.local_lock_enabled}
+                  onLockNow={() => void handleLockNow()}
+                />
+              }
+            >
+              <Route path="/" element={<RoomRoute id="home" />} />
+              <Route path="/focus" element={<RoomRoute id="focus" />} />
+              <Route path="/boards" element={<RoomRoute id="boards" />} />
+              <Route path="/lyceum" element={<RoomRoute id="writing-desk" />} />
+              <Route path="/writing-desk" element={<Navigate to="/lyceum" replace />} />
+              <Route path="/library" element={<RoomRoute id="library" />} />
+              <Route path="/chat" element={<RoomRoute id="chat" />} />
+              <Route path="/calendar" element={<RoomRoute id="calendar" />} />
+              <Route path="/settings" element={<RoomRoute id="settings" />} />
+              <Route path="/themes" element={<RoomRoute id="themes" />} />
+              <Route path="*" element={<Navigate to="/" replace />} />
+            </Route>
+          </Routes>
+        </McpApprovalProvider>
+      </CouncilStoreProvider>
     </DismissStackProvider>
   );
 }

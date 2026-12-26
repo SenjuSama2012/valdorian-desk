@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   Activity,
   AlertTriangle,
@@ -8,12 +8,14 @@ import {
   ChevronRight,
   Copy,
   Cpu,
+  FolderSearch,
   KeyRound,
   Lock,
   MessageSquare,
   Plug,
   Radar,
   RefreshCw,
+  ScrollText,
   ShieldCheck,
   Sparkles,
   Trash2,
@@ -34,6 +36,7 @@ import {
   type CreatedAgentToken,
   type CreatedExternalToken,
   type ExternalTokenView,
+  type McpAuditEntry,
   type McpTrustPolicyView,
   type McpTrustTier,
 } from "../desk";
@@ -82,6 +85,41 @@ function trustTierLabel(tier: McpTrustTier): string {
 function formatTelemetryElapsed(ms: number): string {
   if (!Number.isFinite(ms) || ms <= 0) return "0.0s";
   return `${(ms / 1000).toFixed(1)}s`;
+}
+
+const AUDIT_PAGE_SIZE = 25;
+const AUDIT_OUTCOME_OPTIONS: readonly string[] = [
+  "All",
+  "ok",
+  "pending",
+  "approved",
+  "denied",
+  "stale",
+  "error",
+];
+
+function formatAuditTime(iso: string): string {
+  if (iso.length >= 19 && iso.includes("T")) {
+    return `${iso.slice(0, 19).replace("T", " ")} UTC`;
+  }
+  return iso;
+}
+
+function auditOutcomeBadgeClass(outcome: string): string {
+  switch (outcome) {
+    case "ok":
+    case "approved":
+      return "border-emerald-500/40 bg-emerald-500/10 text-emerald-700 dark:text-emerald-300";
+    case "pending":
+      return "border-amber-500/40 bg-amber-500/15 text-amber-800 dark:text-amber-200";
+    case "denied":
+    case "error":
+      return "border-destructive/40 bg-destructive/10 text-destructive";
+    case "stale":
+      return "border-border bg-muted text-muted-foreground";
+    default:
+      return "border-border bg-muted text-foreground";
+  }
 }
 
 function buildHermesMcpSnippet(url: string, target: SetupTarget): string {
@@ -173,6 +211,22 @@ export function McpSection() {
   );
   const [confirmRevokeExternalId, setConfirmRevokeExternalId] = useState<string | null>(null);
 
+  // Wave 3 Slice 4: Opt-in read-only vault toggle & paginated MCP Audit Log Viewer
+  const [vaultReadBusy, setVaultReadBusy] = useState(false);
+  const [vaultReadError, setVaultReadError] = useState<string | null>(null);
+  const [vaultReadNote, setVaultReadNote] = useState<string | null>(null);
+
+  const [showAuditLog, setShowAuditLog] = useState(false);
+  const [auditRows, setAuditRows] = useState<McpAuditEntry[]>([]);
+  const [auditActors, setAuditActors] = useState<string[]>([]);
+  const [auditOutcome, setAuditOutcome] = useState<string>("All");
+  const [auditActor, setAuditActor] = useState<string>("All");
+  const [auditLoading, setAuditLoading] = useState(false);
+  const [auditLoadingMore, setAuditLoadingMore] = useState(false);
+  const [auditError, setAuditError] = useState<string | null>(null);
+  const [auditHasMore, setAuditHasMore] = useState(false);
+  const auditRequestSeqRef = useRef(0);
+
   const agentGatewayGroups = useMemo(
     () => groupAgentsByGateway(registeredAgents, homelabHosts),
     [homelabHosts, registeredAgents],
@@ -199,6 +253,80 @@ export function McpSection() {
   useEffect(() => {
     void loadTrustAndTelemetry();
   }, [loadTrustAndTelemetry]);
+
+  const loadAuditLog = useCallback(
+    async (
+      mode: "reset" | "older",
+      outcomeFilter: string,
+      actorFilter: string,
+      beforeId?: number,
+    ) => {
+      const seq = auditRequestSeqRef.current + 1;
+      auditRequestSeqRef.current = seq;
+      if (mode === "reset") {
+        setAuditLoading(true);
+      } else {
+        setAuditLoadingMore(true);
+      }
+      setAuditError(null);
+      const outcomeParam = outcomeFilter === "All" ? null : outcomeFilter;
+      const actorParam = actorFilter === "All" ? null : actorFilter;
+      try {
+        if (mode === "reset") {
+          const [rows, actors] = await Promise.all([
+            desk.listMcpAuditLog({
+              limit: AUDIT_PAGE_SIZE,
+              outcome: outcomeParam,
+              actor: actorParam,
+            }),
+            desk.listMcpAuditActors().catch((): string[] => []),
+          ]);
+          if (auditRequestSeqRef.current !== seq) {
+            return;
+          }
+          setAuditRows(rows);
+          setAuditActors(actors);
+          setAuditHasMore(rows.length === AUDIT_PAGE_SIZE);
+        } else {
+          const rows = await desk.listMcpAuditLog({
+            limit: AUDIT_PAGE_SIZE,
+            beforeId: beforeId ?? null,
+            outcome: outcomeParam,
+            actor: actorParam,
+          });
+          if (auditRequestSeqRef.current !== seq) {
+            return;
+          }
+          setAuditRows((prev) => {
+            const seen = new Set(prev.map((row) => row.id));
+            return [...prev, ...rows.filter((row) => !seen.has(row.id))];
+          });
+          setAuditHasMore(rows.length === AUDIT_PAGE_SIZE);
+        }
+      } catch (err: unknown) {
+        if (auditRequestSeqRef.current !== seq) {
+          return;
+        }
+        setAuditError(sanitizeDiagnosticsText(errorMessage(err)));
+      } finally {
+        if (auditRequestSeqRef.current === seq) {
+          if (mode === "reset") {
+            setAuditLoading(false);
+          } else {
+            setAuditLoadingMore(false);
+          }
+        }
+      }
+    },
+    [desk],
+  );
+
+  useEffect(() => {
+    if (!showAuditLog) {
+      return;
+    }
+    void loadAuditLog("reset", auditOutcome, auditActor);
+  }, [auditActor, auditOutcome, loadAuditLog, showAuditLog]);
 
   useEffect(() => {
     let cancelled = false;
@@ -403,6 +531,29 @@ export function McpSection() {
       setTrustError(sanitizeDiagnosticsText(errorMessage(err)));
     } finally {
       setTrustBusy(false);
+    }
+  }
+
+  async function handleToggleAllowVaultRead() {
+    if (!trustPolicy || vaultReadBusy) {
+      return;
+    }
+    const nextEnabled = !trustPolicy.allowVaultRead;
+    setVaultReadBusy(true);
+    setVaultReadError(null);
+    setVaultReadNote(null);
+    try {
+      const updated = await desk.mcpTrustSetAllowVaultRead(nextEnabled);
+      setTrustPolicy(updated);
+      setVaultReadNote(
+        updated.allowVaultRead
+          ? "Read-only MCP vault access enabled."
+          : "Read-only MCP vault access disabled.",
+      );
+    } catch (err: unknown) {
+      setVaultReadError(sanitizeDiagnosticsText(errorMessage(err)));
+    } finally {
+      setVaultReadBusy(false);
     }
   }
 
@@ -1295,6 +1446,63 @@ export function McpSection() {
           ) : null}
         </div>
 
+        {/* ALLOW MCP VAULT READ (READ-ONLY) */}
+        <div className="space-y-2.5 rounded border border-border/80 bg-background/40 p-4">
+          <div className="flex flex-wrap items-start justify-between gap-3">
+            <div className="min-w-0 flex-1 space-y-1">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                <FolderSearch size={13} className="text-primary" aria-hidden="true" />
+                Allow MCP Vault Read (Read-Only)
+              </div>
+              <p className="text-[11px] leading-relaxed text-muted-foreground">
+                Lets authenticated MCP agents list, search, and read files inside your mounted
+                Lyceum vaults. Writes and deletes stay blocked.
+              </p>
+            </div>
+            <div className="flex shrink-0 items-center gap-2">
+              <span className="text-[11px] font-medium text-muted-foreground">
+                {trustPolicy?.allowVaultRead ? "Enabled" : "Off"}
+              </span>
+              <button
+                type="button"
+                role="switch"
+                aria-label="Allow MCP Vault Read (Read-Only)"
+                aria-checked={trustPolicy?.allowVaultRead ?? false}
+                disabled={vaultReadBusy || trustPolicy === null}
+                onClick={() => void handleToggleAllowVaultRead()}
+                className={`relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary disabled:opacity-50 ${
+                  trustPolicy?.allowVaultRead
+                    ? "border-primary bg-primary"
+                    : "border-border bg-muted"
+                }`}
+              >
+                <span
+                  aria-hidden="true"
+                  className={`inline-block h-3.5 w-3.5 rounded-full bg-background shadow-xs transition-transform ${
+                    trustPolicy?.allowVaultRead ? "translate-x-4" : "translate-x-0.5"
+                  }`}
+                />
+              </button>
+            </div>
+          </div>
+          {vaultReadNote ? (
+            <p
+              role="status"
+              className="rounded border border-emerald-500/30 bg-emerald-500/10 px-3 py-1.5 text-[11px] text-emerald-700 dark:text-emerald-300"
+            >
+              {vaultReadNote}
+            </p>
+          ) : null}
+          {vaultReadError ? (
+            <p
+              role="alert"
+              className="rounded border border-destructive/40 bg-destructive/10 px-3 py-1.5 text-[11px] text-destructive"
+            >
+              {vaultReadError}
+            </p>
+          ) : null}
+        </div>
+
         {/* EXTERNAL HARNESS TOKENS (#213) */}
         <div className="space-y-3 rounded border border-border/80 bg-background/40 p-4">
           <div className="flex flex-wrap items-start justify-between gap-2">
@@ -1596,6 +1804,179 @@ export function McpSection() {
               </table>
             </div>
           )}
+            </div>
+          ) : null}
+        </div>
+
+        {/* MCP ACTIVITY & AUDIT LOG */}
+        <div className="rounded border border-border/80 bg-background/40">
+          <button
+            type="button"
+            aria-expanded={showAuditLog}
+            onClick={() => setShowAuditLog((prev) => !prev)}
+            className="flex w-full flex-wrap items-center justify-between gap-2 p-4 text-left hover:bg-accent/30"
+          >
+            <div className="space-y-0.5">
+              <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+                {showAuditLog ? (
+                  <ChevronDown size={13} className="text-muted-foreground" aria-hidden="true" />
+                ) : (
+                  <ChevronRight size={13} className="text-muted-foreground" aria-hidden="true" />
+                )}
+                <ScrollText size={13} className="text-primary" aria-hidden="true" />
+                MCP Activity &amp; Audit Log
+              </div>
+              <p className="pl-5 text-[11px] text-muted-foreground">
+                Paginated history of Desk MCP mutations, confirmations, and outcomes with redacted
+                metadata previews.
+              </p>
+            </div>
+            <span className="rounded-full border border-border bg-card px-2.5 py-0.5 text-[10px] font-medium text-muted-foreground tabular-nums">
+              {auditRows.length > 0 ? `${auditRows.length} loaded` : "View log"}
+            </span>
+          </button>
+
+          {showAuditLog ? (
+            <div className="space-y-3 border-t border-border/60 p-4">
+              <div className="flex flex-wrap items-end justify-between gap-2">
+                <div className="flex flex-wrap items-end gap-2">
+                  <label className="space-y-1">
+                    <span className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                      Outcome
+                    </span>
+                    <select
+                      aria-label="Filter MCP audit log by outcome"
+                      value={auditOutcome}
+                      onChange={(event) => setAuditOutcome(event.currentTarget.value)}
+                      className="rounded border border-border bg-card px-2 py-1 text-[11px] text-foreground outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/40"
+                    >
+                      {AUDIT_OUTCOME_OPTIONS.map((opt) => (
+                        <option key={opt} value={opt}>
+                          {opt}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+
+                  <label className="space-y-1">
+                    <span className="block text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
+                      Actor
+                    </span>
+                    <select
+                      aria-label="Filter MCP audit log by actor"
+                      value={auditActor}
+                      onChange={(event) => setAuditActor(event.currentTarget.value)}
+                      className="rounded border border-border bg-card px-2 py-1 text-[11px] text-foreground outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/40"
+                    >
+                      <option value="All">All</option>
+                      <option value="__shared__">Shared</option>
+                      {auditActors.map((actor) => (
+                        <option key={actor} value={actor}>
+                          {actor}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </div>
+
+                <button
+                  type="button"
+                  disabled={auditLoading || auditLoadingMore}
+                  onClick={() => void loadAuditLog("reset", auditOutcome, auditActor)}
+                  className="inline-flex items-center gap-1 rounded border border-border bg-card px-2.5 py-1 text-[11px] font-medium hover:border-primary hover:bg-accent disabled:opacity-50"
+                >
+                  <RefreshCw size={11} aria-hidden="true" />
+                  {auditLoading ? "Refreshing…" : "Refresh"}
+                </button>
+              </div>
+
+              {auditError ? (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded border border-destructive/40 bg-destructive/10 px-3 py-2 text-[11px] text-destructive"
+                >
+                  <span>{auditError}</span>
+                  <button
+                    type="button"
+                    onClick={() => void loadAuditLog("reset", auditOutcome, auditActor)}
+                    className="rounded border border-destructive/40 bg-card px-2 py-0.5 text-[11px] font-medium text-destructive hover:bg-destructive/15"
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : null}
+
+              {auditLoading && auditRows.length === 0 ? (
+                <p role="status" className="text-[11px] text-muted-foreground">
+                  Loading MCP activity…
+                </p>
+              ) : !auditError && auditRows.length === 0 ? (
+                <p className="text-[11px] text-muted-foreground">
+                  No MCP activity recorded yet
+                </p>
+              ) : auditRows.length > 0 ? (
+                <>
+                  <div className="overflow-x-auto rounded border border-border bg-card">
+                    <table className="w-full border-collapse text-left text-[11px]">
+                      <thead>
+                        <tr className="border-b border-border bg-muted/40 text-[10px] uppercase tracking-wider text-muted-foreground">
+                          <th className="px-3 py-2 font-semibold">Time</th>
+                          <th className="px-3 py-2 font-semibold">Actor</th>
+                          <th className="px-3 py-2 font-semibold">Tool</th>
+                          <th className="px-3 py-2 font-semibold">Outcome</th>
+                          <th className="px-3 py-2 font-semibold">Details</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {auditRows.map((entry) => (
+                          <tr
+                            key={entry.id}
+                            className="border-b border-border/60 align-top last:border-b-0"
+                          >
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[10px] text-muted-foreground tabular-nums">
+                              {formatAuditTime(entry.created_at)}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 text-foreground">
+                              {entry.actor ?? "Shared"}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2 font-mono text-[10px] font-medium text-foreground">
+                              {entry.tool_name}
+                            </td>
+                            <td className="whitespace-nowrap px-3 py-2">
+                              <span
+                                className={`inline-block rounded border px-1.5 py-0.5 text-[10px] font-medium ${auditOutcomeBadgeClass(entry.outcome)}`}
+                              >
+                                {entry.outcome}
+                              </span>
+                            </td>
+                            <td className="max-w-md break-all px-3 py-2 font-mono text-[10px] text-muted-foreground">
+                              {entry.args_json}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {auditHasMore ? (
+                    <div className="flex justify-center">
+                      <button
+                        type="button"
+                        disabled={auditLoadingMore}
+                        onClick={() => {
+                          const lastRow = auditRows[auditRows.length - 1];
+                          if (lastRow) {
+                            void loadAuditLog("older", auditOutcome, auditActor, lastRow.id);
+                          }
+                        }}
+                        className="rounded border border-border bg-card px-3 py-1.5 text-[11px] font-medium text-foreground hover:border-primary hover:bg-accent disabled:opacity-50"
+                      >
+                        {auditLoadingMore ? "Loading older…" : "Load Older"}
+                      </button>
+                    </div>
+                  ) : null}
+                </>
+              ) : null}
             </div>
           ) : null}
         </div>

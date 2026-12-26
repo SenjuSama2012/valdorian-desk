@@ -908,7 +908,7 @@ pub(crate) fn mcp_deny(
 
 #[tauri::command]
 pub(crate) fn desk_settings(state: tauri::State<'_, HostState>) -> Result<focus_core::DeskSettings, String> {
-    state.with_store(|store| store.desk_settings())
+    state.with_store_read(|store| store.desk_settings())
 }
 
 #[tauri::command]
@@ -1038,7 +1038,7 @@ pub(crate) fn mcp_trust_create_agent_token(
     tier: mcp::McpTrustTier,
 ) -> Result<mcp::CreatedAgentToken, String> {
     app_lock.require_unlocked()?;
-    let exists = state.with_store(|store| {
+    let exists = state.with_store_read(|store| {
         Ok(store.list_agents()?.iter().any(|agent| agent.id == agent_id))
     })?;
     if !exists {
@@ -1076,6 +1076,65 @@ pub(crate) fn mcp_trust_revoke_external_token(
 ) -> Result<bool, String> {
     app_lock.require_unlocked()?;
     trust.revoke_external_token(&id)
+}
+
+#[tauri::command]
+pub(crate) fn mcp_trust_set_allow_vault_read(
+    trust: tauri::State<'_, std::sync::Arc<mcp::McpTrustStore>>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    enabled: bool,
+) -> Result<mcp::McpTrustPolicyView, String> {
+    app_lock.require_unlocked()?;
+    trust.set_allow_vault_read(enabled)
+}
+
+#[tauri::command]
+pub(crate) fn list_pending_mcp_proposals(
+    proposals: tauri::State<'_, mcp::ProposalEngine>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<Vec<mcp::PendingProposalView>, String> {
+    app_lock.require_unlocked()?;
+    proposals.list_pending()
+}
+
+pub(crate) fn scrub_audit_args_preview(raw: &str) -> String {
+    diagnostics::redact_secrets(raw)
+        .chars()
+        .take(240)
+        .collect()
+}
+
+#[tauri::command]
+pub(crate) fn list_mcp_audit_log(
+    state: tauri::State<'_, HostState>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    limit: Option<i64>,
+    before_id: Option<i64>,
+    outcome: Option<String>,
+    actor: Option<String>,
+) -> Result<Vec<focus_core::McpAuditEntry>, String> {
+    app_lock.require_unlocked()?;
+    let mut rows = state.with_store_read(|store| {
+        store.list_mcp_audit_log(
+            limit.unwrap_or(25),
+            before_id,
+            outcome.as_deref(),
+            actor.as_deref(),
+        )
+    })?;
+    for entry in &mut rows {
+        entry.args_json = scrub_audit_args_preview(&entry.args_json);
+    }
+    Ok(rows)
+}
+
+#[tauri::command]
+pub(crate) fn list_mcp_audit_actors(
+    state: tauri::State<'_, HostState>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<Vec<String>, String> {
+    app_lock.require_unlocked()?;
+    state.with_store_read(|store| store.list_mcp_audit_actors())
 }
 
 #[tauri::command]
@@ -1129,7 +1188,6 @@ pub(crate) fn set_board_card_forgejo_ref(
     let card = state.with_store(|store| {
         store.set_board_card_forgejo_ref(card_id, forgejo_ref.as_deref())
     })?;
-    state.notify_sync_write();
     Ok(card)
 }
 
@@ -1154,7 +1212,7 @@ pub(crate) fn list_offline_outbox(
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<Vec<focus_core::OfflineOutboxItem>, String> {
     app_lock.require_unlocked()?;
-    state.with_store(|store| store.list_offline_outbox())
+    state.with_store_read(|store| store.list_offline_outbox())
 }
 
 #[tauri::command]

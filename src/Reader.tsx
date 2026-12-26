@@ -1,7 +1,9 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useSearchParams } from "react-router";
 import { useDeskToast } from "@/components/ui/toast";
+import { registerBeforeDeskLock } from "./App";
 import { useCommandUndo } from "@/desk/commandUndo";
+import { useRoomUiState } from "@/desk/roomUiState";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { useAudiobookPlayer } from "./focus/audiobookPlayer";
 import { ConfirmDialog } from "./ConfirmDialog";
@@ -9,6 +11,7 @@ import { useOpenAgentDrawer, usePublishScope, useStoreRefresh } from "./conclave
 import {
   useDesk,
   errorMessage,
+  type AgentSummary,
   type AudioBookmark,
   type BoardRecord,
   type BookAdlerState,
@@ -25,6 +28,11 @@ import {
 import { AthenaeumHall } from "./library/AthenaeumHall";
 import { extractBookCoverDataUrl } from "./library/coverUtils";
 import { ExportDossierModal } from "./library/ExportDossierModal";
+import {
+  libraryAgentRoleLabel,
+  resolveLibraryAgents,
+  type LibraryAgentRole,
+} from "./library/libraryAgents";
 import {
   DEFAULT_CALIBRE_CONFIG,
   defaultLocationForMode,
@@ -62,6 +70,7 @@ export function Reader() {
   const openAgentDrawer = useOpenAgentDrawer();
   const audiobook = useAudiobookPlayer();
   const [searchParams, setSearchParams] = useSearchParams();
+  const { state: roomUi } = useRoomUiState();
 
   const [space, setSpace] = useState<LibrarySpace>("hall");
   const [carrelSource, setCarrelSource] = useState<CarrelSourceMode>("local");
@@ -73,11 +82,14 @@ export function Reader() {
   const [notes, setNotes] = useState<ReaderNote[]>([]);
   const [marks, setMarks] = useState<ReaderHighlight[]>([]);
   const [boards, setBoards] = useState<BoardRecord[]>([]);
+  const [agents, setAgents] = useState<AgentSummary[]>([]);
 
   const [adlerByBook, setAdlerByBook] = useState<Record<string, BookAdlerState>>({});
   const latestAdlerRef = useRef<Record<string, BookAdlerState>>({});
   latestAdlerRef.current = adlerByBook;
   const saveTimersRef = useRef<Map<number, number>>(new Map());
+  const pendingPayloadsRef = useRef<Map<number, BookAdlerState>>(new Map());
+  const lockedRef = useRef(false);
 
   const [calibreConfig, setCalibreConfig] = useState<CalibreConfig>(DEFAULT_CALIBRE_CONFIG);
   const [search, setSearch] = useState("");
@@ -88,15 +100,17 @@ export function Reader() {
 
   const loadInitial = useCallback(async () => {
     try {
-      const [bookList, adlerSnap, boardList] = await Promise.all([
+      const [bookList, adlerSnap, boardList, agentList] = await Promise.all([
         desk.listBooks(),
         desk.libraryAdlerLoad(),
         desk.listBoards(),
+        desk.listAgents().catch((): AgentSummary[] => []),
       ]);
       setBooks(bookList);
       setAdlerByBook(adlerSnap.books);
       setCalibreConfig(adlerSnap.calibre);
       setBoards(boardList);
+      setAgents(agentList);
       setBookId((cur) => {
         if (cur !== null && bookList.some((b) => b.id === cur)) {
           return cur;
@@ -106,7 +120,7 @@ export function Reader() {
     } catch (err: unknown) {
       setError(safeError(err));
     }
-  }, []);
+  }, [desk]);
 
   useEffect(() => {
     void loadInitial();
@@ -136,16 +150,45 @@ export function Reader() {
     }
   }, [requestedBookParam, books, searchParams, setSearchParams]);
 
-  // Unmount cleanup: clear pending timers (Calibre-Web child webview is closed by EmbeddedWebviewDock)
+  // Keep a synchronous lock guard so unmount flush never writes against a locked host
+  useEffect(() => {
+    const cancelPending = () => {
+      lockedRef.current = true;
+      for (const id of saveTimersRef.current.values()) {
+        window.clearTimeout(id);
+      }
+      saveTimersRef.current.clear();
+      pendingPayloadsRef.current.clear();
+    };
+    const unsubBeforeLock = registerBeforeDeskLock(cancelPending);
+    const unsubAuth = desk.subscribe("auth-updated", (payload) => {
+      if (payload?.locked === true) {
+        cancelPending();
+      }
+    });
+    return () => {
+      unsubBeforeLock();
+      unsubAuth();
+    };
+  }, [desk]);
+
+  // Unmount cleanup: flush pending debounced Adler saves when unlocked, swallowing lock races
   useEffect(() => {
     const timers = saveTimersRef.current;
+    const pending = pendingPayloadsRef.current;
     return () => {
       for (const id of timers.values()) {
         window.clearTimeout(id);
       }
       timers.clear();
+      if (!lockedRef.current && pending.size > 0) {
+        for (const [id, payload] of pending.entries()) {
+          void desk.libraryAdlerSaveBook(id, payload).catch(() => undefined);
+        }
+      }
+      pending.clear();
     };
-  }, []);
+  }, [desk]);
 
   // Load notes & highlights for the active book
   useEffect(() => {
@@ -170,7 +213,7 @@ export function Reader() {
     return () => {
       cancelled = true;
     };
-  }, [bookId]);
+  }, [bookId, desk]);
 
   // Debounced Library search
   useEffect(() => {
@@ -186,7 +229,7 @@ export function Reader() {
         .catch((err: unknown) => setError(safeError(err)));
     }, 150);
     return () => window.clearTimeout(timer);
-  }, [search]);
+  }, [desk, search]);
 
   const activeBook = books.find((b) => b.id === bookId) ?? null;
   const activeAdler = activeBook ? getBookAdler(adlerByBook, activeBook.id) : null;
@@ -215,18 +258,22 @@ export function Reader() {
       if (existing !== undefined) {
         window.clearTimeout(existing);
       }
+      pendingPayloadsRef.current.set(targetBookId, next);
       const timer = window.setTimeout(() => {
         saveTimersRef.current.delete(targetBookId);
-        const toSave = latestAdlerRef.current[String(targetBookId)];
-        if (toSave) {
+        const toSave = pendingPayloadsRef.current.get(targetBookId);
+        pendingPayloadsRef.current.delete(targetBookId);
+        if (toSave && !lockedRef.current) {
           void desk.libraryAdlerSaveBook(targetBookId, toSave).catch((err: unknown) => {
-            pushToast(safeError(err), "error");
+            if (!lockedRef.current) {
+              pushToast(safeError(err), "error");
+            }
           });
         }
       }, 350);
       saveTimersRef.current.set(targetBookId, timer);
     },
-    [pushToast],
+    [desk, pushToast],
   );
 
   const handlePositionChange = useCallback(
@@ -578,11 +625,24 @@ export function Reader() {
     [desk, pushToast, registerUndo],
   );
 
+  const resolvedAgents = useMemo(
+    () => resolveLibraryAgents(agents, roomUi),
+    [agents, roomUi],
+  );
+  const studyCoachLabel = libraryAgentRoleLabel("study_coach", resolvedAgents);
+  const researchLabel = libraryAgentRoleLabel("research", resolvedAgents);
+
   const handleAskAgent = useCallback(
-    (agentName: "Raphael" | "Luminous", prompt: string) => {
-      openAgentDrawer(prompt, { preferredAgentName: agentName });
+    (role: LibraryAgentRole, prompt: string) => {
+      const targetAgent =
+        role === "study_coach" ? resolvedAgents.studyCoach : resolvedAgents.research;
+      if (targetAgent) {
+        openAgentDrawer(prompt, { preferredAgentName: targetAgent.name });
+      } else {
+        openAgentDrawer(prompt);
+      }
     },
-    [openAgentDrawer],
+    [openAgentDrawer, resolvedAgents],
   );
 
   return (
@@ -635,6 +695,8 @@ export function Reader() {
           onUpdateAdler={updateBookAdler}
           onOpenExport={() => setExportOpen(true)}
           onAskAgent={handleAskAgent}
+          studyCoachLabel={studyCoachLabel}
+          researchLabel={researchLabel}
         />
       ) : (
         <ReadingCarrel
@@ -670,6 +732,8 @@ export function Reader() {
           onOpenExport={() => setExportOpen(true)}
           onRelocateBook={() => void handleRelocateActiveBook()}
           onAskAgent={handleAskAgent}
+          studyCoachLabel={studyCoachLabel}
+          researchLabel={researchLabel}
         />
       )}
 
@@ -700,6 +764,7 @@ export function Reader() {
                   window.clearTimeout(pending);
                   saveTimersRef.current.delete(target.id);
                 }
+                pendingPayloadsRef.current.delete(target.id);
                 await desk.deleteBook(target.id);
                 const remainingBooks = booksRef.current.filter((b) => b.id !== target.id);
                 booksRef.current = remainingBooks;

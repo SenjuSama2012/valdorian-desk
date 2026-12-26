@@ -70,6 +70,9 @@ Each line is the method name, what it does in plain words, and the day it appear
 
 - `append_mcp_audit` — Appends one row to the MCP audit log and returns the log, oldest first. Landed 2026-12-07.
 - `append_mcp_audit_with_actor` — Appends one row to the MCP audit log with an optional redacted caller actor label and returns the log, oldest first. Landed 2026-12-15.
+- `record_mcp_audit` — Inserts one validated MCP audit log row without scanning the table and returns its row id. Landed 2026-12-26.
+- `list_mcp_audit_log` — Lists paginated MCP audit log rows newest first with optional `before_id`, validated `outcome`, and `actor` (`"__shared__"` for `NULL`) filters (limit `1..=100`, default `25`). Landed 2026-12-26.
+- `list_mcp_audit_actors` — Lists up to 100 distinct non-null actor labels from the MCP audit log. Landed 2026-12-26.
 - `mcp_guard` — Reads one row's updated time, its child count, and the newest child stamp for an MCP confirm check. Landed 2026-12-07.
 
 ## Boards
@@ -125,6 +128,8 @@ Each line is the method name, what it does in plain words, and the day it appear
 - `sync_kanban_snapshot` — Reconciles up to 50 externally mirrored tasks onto a board in one atomic transaction with O(N+M) per-column position shifting and safe archival of missing tasks. Landed 2026-12-10.
 - `duplicate_board` — Duplicates a board's columns (and optionally active cards, assignees, and dates) inside one `BEGIN IMMEDIATE` transaction with fresh sync IDs, clearing mirrored/Diablo/reminder/Forgejo metadata. Landed 2026-12-20.
 - `bulk_update_board_cards` — Atomically moves, reprioritizes, updates assignees (add/replace/clear), completes (advancing recurring dates), or archives up to 200 active cards on one board inside `BEGIN IMMEDIATE` with parent-before-child transactional outbox enqueueing. Landed 2026-12-20.
+- `patch_board_card` — Atomically applies a multi-field tri-state patch to one board card inside `BEGIN IMMEDIATE`, preserving co-assignees 2–5 on column moves unless `assignees` is provided, preserving stored date/time on type toggles, advancing recurring cards on completion, recording card events, and enqueueing transactional sync deltas. Landed 2026-12-26.
+- `search_board_cards` — Searches board cards across boards by escaped case-insensitive `LIKE` query (max 200 chars) with optional board, assignee, completion, and archive filters (limit `1..=100`, default `50`). Landed 2026-12-26.
 - `set_board_card_priority` — Sets a card's priority to 1 through 99, or clears it. Landed 2026-12-04.
 - `set_board_card_forgejo_ref` — Sets or clears a card's validated Forgejo issue/PR reference (`owner/repo#number`) and captures a sync delta. Landed 2026-12-15.
 - `set_board_card_completed` — Completes a card, or advances the same card when it repeats and has a date. Landed 2026-12-01.
@@ -150,10 +155,12 @@ Each line is the method name, what it does in plain words, and the day it appear
 ## Calendar
 
 - `list_calendar_events` — Lists the calendar notes and tasks (including optional duration_minutes). Landed 2026-12-01 (duration_minutes 2026-12-12).
+- `list_calendar_events_range` — Lists calendar notes and tasks within optional inclusive `YYYY-MM-DD` bounds with limit clamped to `1..=500` (default `200`). Landed 2026-12-26.
 - `add_calendar_event` — Adds a calendar note or task. Landed 2026-12-01.
 - `add_calendar_event_with_duration` — Adds a calendar note or task with a validated optional duration in minutes (1..=1440). Landed 2026-12-12.
 - `update_calendar_event` — Updates a calendar note or task. Landed 2026-12-01.
 - `update_calendar_event_with_duration` — Updates a calendar note or task including its validated optional duration in minutes (1..=1440). Landed 2026-12-12.
+- `patch_calendar_event` — Patches one calendar event inside `BEGIN IMMEDIATE`, supporting optional `day` reschedule while preserving omitted fields and clearing nullable fields on `FieldPatch::Clear`. Landed 2026-12-26.
 - `delete_calendar_event` — Deletes a calendar note or task. Landed 2026-12-01.
 
 ## Chat
@@ -171,6 +178,7 @@ Each line is the method name, what it does in plain words, and the day it appear
 - `list_drafts` — Lists Lyceum drafts newest first with optional search across title, body, folder, and tags. Landed 2026-12-08.
 - `get_draft` — Loads one Lyceum draft by id. Landed 2026-12-08.
 - `save_draft_meta` — Creates or updates a Lyceum draft with folder and tags. Landed 2026-12-08.
+- `patch_draft` — Creates or updates a Lyceum draft inside `BEGIN IMMEDIATE` with tri-state `folder` and `tags` patches, failing closed if an explicit `id` is missing or deleted. Landed 2026-12-26.
 - `delete_draft` — Deletes one Lyceum draft by id. Landed 2026-12-08.
 - `push_draft_to_board_column` — Copies a Lyceum draft title and optional body excerpt onto a chosen board and column. Landed 2026-12-08.
 

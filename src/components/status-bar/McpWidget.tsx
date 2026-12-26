@@ -1,5 +1,6 @@
 import { Cpu } from "lucide-react";
 import { useNavigate } from "react-router";
+import { useMcpApproval } from "@/mcpApprovalContext";
 import type { SharedWidgetProps } from "./HermesWidget";
 import { WidgetPopover } from "./WidgetPopover";
 
@@ -19,6 +20,10 @@ export function McpWidget({
   onDragEnd,
 }: SharedWidgetProps) {
   const navigate = useNavigate();
+  const { queue, reopen } = useMcpApproval();
+  const pendingCount = queue.length;
+  const pendingLabel =
+    pendingCount === 1 ? "1 pending approval" : `${pendingCount} pending approvals`;
 
   return (
     <>
@@ -38,6 +43,21 @@ export function McpWidget({
         <Cpu size={12} aria-hidden="true" />
         <span>Desk MCP</span>
       </button>
+
+      {pendingCount > 0 ? (
+        <button
+          type="button"
+          onClick={reopen}
+          aria-label={`${pendingLabel}. Click to review.`}
+          className="inline-flex shrink-0 items-center gap-1.5 rounded-full border border-amber-500/50 bg-amber-500/15 px-2 py-0.5 text-[11px] font-medium text-amber-800 hover:bg-amber-500/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-amber-500/60 dark:text-amber-200 motion-safe:animate-pulse"
+        >
+          <span
+            className="h-1.5 w-1.5 shrink-0 rounded-full bg-amber-500"
+            aria-hidden="true"
+          />
+          <span className="tabular-nums">{pendingLabel}</span>
+        </button>
+      ) : null}
 
       <WidgetPopover
         open={open}

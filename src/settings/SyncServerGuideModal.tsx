@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Check, Copy, MessageSquare, Server, ShieldCheck, Terminal, X } from "lucide-react";
 import { Button } from "../components/ui/button";
 import { DISMISS_PRIORITY, useDismissLayer } from "../hooks/use-global-shortcuts";
@@ -112,7 +113,9 @@ export function SyncServerGuideModal({
   const dialogRef = useRef<HTMLDivElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
 
-  useDismissLayer("sync-server-guide-modal", DISMISS_PRIORITY.blockingModal, open, onClose);
+  useDismissLayer("sync-server-guide-modal", DISMISS_PRIORITY.blockingModal, open, onClose, {
+    occludesWebview: true,
+  });
 
   useEffect(() => {
     if (open) {
@@ -146,13 +149,8 @@ export function SyncServerGuideModal({
 
   const activeDistro = DISTRO_INSTALL[distro];
 
-  return (
+  const modal = (
     <div
-      ref={dialogRef}
-      tabIndex={-1}
-      role="dialog"
-      aria-modal="true"
-      aria-labelledby="sync-guide-title"
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 outline-none"
       onClick={(e) => {
         if (e.target === e.currentTarget) {
@@ -160,7 +158,14 @@ export function SyncServerGuideModal({
         }
       }}
     >
-      <div className="flex max-h-[88vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-xl">
+      <div
+        ref={dialogRef}
+        tabIndex={-1}
+        role="dialog"
+        aria-modal="true"
+        aria-labelledby="sync-guide-title"
+        className="flex max-h-[85vh] w-full max-w-3xl flex-col overflow-hidden rounded-2xl border border-border bg-card shadow-xl outline-none"
+      >
         {/* Header */}
         <div className="flex items-center justify-between border-b border-border px-6 py-4">
           <div className="flex items-center gap-2.5">
@@ -596,4 +601,6 @@ export function SyncServerGuideModal({
       </div>
     </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(modal, document.body) : modal;
 }
