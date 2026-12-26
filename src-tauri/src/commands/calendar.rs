@@ -5,7 +5,7 @@ use crate::{coordinator, HermesState, HostState};
 pub(crate) fn list_calendar_events(
     state: tauri::State<'_, HostState>,
 ) -> Result<Vec<focus_core::CalendarEvent>, String> {
-    state.with_store(|store| store.list_calendar_events())
+    state.with_store_read(|store| store.list_calendar_events())
 }
 
 #[tauri::command]

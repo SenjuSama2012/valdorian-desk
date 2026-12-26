@@ -122,6 +122,32 @@ export function isFieldManualSectionId(value: unknown): value is FieldManualSect
 export const FIELD_MANUAL_ENTRIES: readonly FieldManualEntry[] = [
   // Quick Start
   {
+    id: "qs-mcp-ergonomics-and-audit",
+    section: "quick-start",
+    title: "Desk MCP Ergonomics, Audit Log & Non-Destructive Approvals",
+    summary:
+      "Give Hermes and external coding agents single-call workspace overviews, inspect every agent action in Settings, and defer approval prompts without accidentally denying them.",
+    steps: [
+      "Open Settings → Desk MCP to toggle Allow MCP Vault Read (off by default) if you want connected agents to search and read your mounted Lyceum vaults safely.",
+      "Expand MCP Activity & Audit Log in Settings → Desk MCP to filter past agent actions by outcome or caller.",
+      "When an MCP approval dialog pops up while you are typing, press Esc or click Decide Later to minimize it to the pulsing Desk Status Bar badge until you are ready to Approve or Deny.",
+    ],
+    sinceVersion: "0.12.0",
+  },
+  {
+    id: "qs-workspace-continuity-and-roles",
+    section: "quick-start",
+    title: "Lyceum Tab Memory, Council Persistence & Library Agent Roles",
+    summary:
+      "Switch rooms freely without losing open Lyceum tabs, active Conclave Council debates, or your timed Focus task, and choose which Hermes agents power your Library study rail.",
+    steps: [
+      "Lyceum automatically restores your open tabs and split panes per vault or Desk Drafts when you return.",
+      "Conclave Council debates keep streaming in the background across room switches with a Stop Run button and a 10-run session history.",
+      "In Library's Adler Study Rail header, pick your preferred Study Coach and Research Assistant from your Hermes roster.",
+    ],
+    sinceVersion: "0.12.0",
+  },
+  {
     id: "qs-update-channels-and-recovery",
     section: "quick-start",
     title: "Stable vs. Nightly Update Channels & Crash Recovery",

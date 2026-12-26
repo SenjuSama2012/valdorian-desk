@@ -62,6 +62,7 @@ import {
   type ReaderNote,
 } from "../desk";
 import { AdlerStudyRail } from "./AdlerStudyRail";
+import type { LibraryAgentRole } from "./libraryAgents";
 import { LocalBookViewer, type ReaderSelectionCapture } from "./LocalBookViewer";
 
 export type CarrelSourceMode = "local" | "calibre";
@@ -103,7 +104,9 @@ type ReadingCarrelProps = {
   onDeleteAudioBookmark: (bookId: number, bookmark: AudioBookmark) => Promise<void>;
   onOpenExport: () => void;
   onRelocateBook: () => void;
-  onAskAgent: (agentName: "Raphael" | "Luminous", prompt: string) => void;
+  onAskAgent: (role: LibraryAgentRole, prompt: string) => void;
+  studyCoachLabel: string;
+  researchLabel: string;
 };
 
 export function ReadingCarrel({
@@ -130,6 +133,8 @@ export function ReadingCarrel({
   onOpenExport,
   onRelocateBook,
   onAskAgent,
+  studyCoachLabel,
+  researchLabel,
 }: ReadingCarrelProps) {
   const host = useDesk();
   const { pushToast } = useDeskToast();
@@ -279,13 +284,13 @@ export function ReadingCarrel({
   );
 
   const handleAskFromSelection = useCallback(
-    (agentName: "Raphael" | "Luminous", capture: ReaderSelectionCapture) => {
+    (role: LibraryAgentRole, capture: ReaderSelectionCapture) => {
       const title = activeBook?.title ?? "Current Book";
       const prompt =
-        agentName === "Raphael"
+        role === "study_coach"
           ? `[Passage from "${title}" (${capture.location})]\n> ${capture.text}\n\nPress my understanding of this passage with 2-3 Socratic questions. Do not summarize ahead.`
           : `[Passage from "${title}" (${capture.location})]\n> ${capture.text}\n\nSearch my Obsidian wiki for notes, terms, or sources connected to this passage.`;
-      onAskAgent(agentName, prompt);
+      onAskAgent(role, prompt);
     },
     [activeBook, onAskAgent],
   );
@@ -714,6 +719,8 @@ export function ReadingCarrel({
               onCaptureQuote={handleCaptureQuote}
               onCaptureTerm={handleCaptureTerm}
               onAskAgent={handleAskFromSelection}
+              studyCoachLabel={studyCoachLabel}
+              researchLabel={researchLabel}
               onRelocate={onRelocateBook}
             />
           ) : (

@@ -45,6 +45,8 @@ import {
 } from "./calendar/calendarModel";
 import { useOpenAgentDrawer, useStoreRefresh } from "./conclave/deskScope";
 import { useOptionalHomelabHealth } from "./conclave/homelabHealth";
+import { useTurnAlerts } from "./conclave/turnRegistry";
+import { registerBeforeDeskLock } from "./App";
 import { formatStoredDate, formatStoredTime, readDateStyle, readMilitaryTime } from "./dates";
 import {
   useDesk,
@@ -103,6 +105,21 @@ type CaptureTarget = "focus" | "board" | "hermes";
 const FOCUS_PREVIEW_LIMIT = 5;
 const PRIORITY_LIMIT = 5;
 const SCHEDULE_PREVIEW_LIMIT = 6;
+const VAULT_REVIEW_CACHE_TTL_MS = 60_000;
+
+export type VaultDueDecision = {
+  id: string;
+  title: string;
+  reviewDate: string;
+  vaultId: string;
+  relPath: string;
+};
+
+let vaultReviewCache: { entries: VaultDueDecision[]; fetchedAt: number } | null = null;
+
+export function clearHomeVaultReviewCache(): void {
+  vaultReviewCache = null;
+}
 
 export function Home() {
   const desk = useDesk();
@@ -110,6 +127,7 @@ export function Home() {
   const navigate = useNavigate();
   const { pushToast } = useDeskToast();
   const openAgentDrawer = useOpenAgentDrawer();
+  const { getTargetStatus } = useTurnAlerts();
   const hasBlockingModal = useHasBlockingModal();
   const focusTimer = useFocusTimer();
   const homelabHealth = useOptionalHomelabHealth();
@@ -135,9 +153,7 @@ export function Home() {
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [dueCards, setDueCards] = useState<BoardCard[]>([]);
   const [dueMasteryItems, setDueMasteryItems] = useState<MasteryItem[]>([]);
-  const [vaultDueDecisions, setVaultDueDecisions] = useState<
-    Array<{ id: string; title: string; reviewDate: string }>
-  >([]);
+  const [vaultDueDecisions, setVaultDueDecisions] = useState<VaultDueDecision[]>([]);
 
   // Calendar mini-grid state
   const [calendarCursor, setCalendarCursor] = useState(() => new Date());
@@ -202,31 +218,44 @@ export function Home() {
             desk.listDueMasteryItems(new Date().toISOString(), 50).catch((): MasteryItem[] => []),
           ]);
         const cardBatches = await Promise.all(boardList.map((b) => desk.listBoardCards(b.id)));
-        const mountedVaults = await desk.vaultListMounted().catch(() => []);
-        const vaultDecisionEntries: Array<{ id: string; title: string; reviewDate: string }> = [];
-        await Promise.all(
-          mountedVaults.map(async (vault) => {
-            const hits = await desk.vaultSearchFiles(vault.id, "reviewDate:", 50).catch(() => []);
-            const seenPaths = new Set<string>();
-            for (const hit of hits) {
-              if (seenPaths.has(hit.rel_path)) continue;
-              seenPaths.add(hit.rel_path);
-              const note = await desk.vaultReadNote(vault.id, hit.rel_path).catch(() => null);
-              if (!note) continue;
-              const match = /^reviewDate:\s*(\d{4}-\d{2}-\d{2})/m.exec(note.body);
-              const reviewDate = match?.[1] ?? null;
-              if (reviewDate) {
-                const fileTitle =
-                  hit.rel_path.split("/").pop()?.replace(/\.md$/i, "") || hit.rel_path;
-                vaultDecisionEntries.push({
-                  id: `vault:${vault.id}:${hit.rel_path}`,
-                  title: fileTitle,
-                  reviewDate,
-                });
+        const nowMs = Date.now();
+        let vaultDecisionEntries: VaultDueDecision[];
+        if (vaultReviewCache && nowMs - vaultReviewCache.fetchedAt < VAULT_REVIEW_CACHE_TTL_MS) {
+          vaultDecisionEntries = vaultReviewCache.entries;
+        } else {
+          const mountedVaults = await desk.vaultListMounted().catch(() => []);
+          const scanned: VaultDueDecision[] = [];
+          await Promise.all(
+            mountedVaults.map(async (vault) => {
+              const hits = await desk.vaultSearchFiles(vault.id, "reviewDate:", 50).catch(() => []);
+              const seenPaths = new Set<string>();
+              for (const hit of hits) {
+                if (seenPaths.has(hit.rel_path)) continue;
+                seenPaths.add(hit.rel_path);
+                const note = await desk.vaultReadNote(vault.id, hit.rel_path).catch(() => null);
+                if (!note) continue;
+                const match = /^reviewDate:\s*(\d{4}-\d{2}-\d{2})/m.exec(note.body);
+                const reviewDate = match?.[1] ?? null;
+                if (reviewDate) {
+                  const fileTitle =
+                    hit.rel_path.split("/").pop()?.replace(/\.md$/i, "") || hit.rel_path;
+                  scanned.push({
+                    id: `vault:${vault.id}:${hit.rel_path}`,
+                    title: fileTitle,
+                    reviewDate,
+                    vaultId: vault.id,
+                    relPath: hit.rel_path,
+                  });
+                }
               }
-            }
-          }),
-        );
+            }),
+          );
+          if (seq !== loadSeqRef.current) {
+            return;
+          }
+          vaultReviewCache = { entries: scanned, fetchedAt: Date.now() };
+          vaultDecisionEntries = scanned;
+        }
         if (seq !== loadSeqRef.current) {
           return;
         }
@@ -268,12 +297,38 @@ export function Home() {
         }
       }
     },
-    [pushToast],
+    [desk, pushToast],
   );
 
   useEffect(() => {
     void loadDashboard();
   }, [loadDashboard]);
+
+  // Invalidate cached vault reviewDate scan on vault/lyceum/draft changes and clear on lock
+  useEffect(() => {
+    const unsubBeforeLock = registerBeforeDeskLock(clearHomeVaultReviewCache);
+    const unsubAuth = desk.subscribe("auth-updated", (payload) => {
+      if (payload?.locked === true) {
+        clearHomeVaultReviewCache();
+        setVaultDueDecisions([]);
+      }
+    });
+    const unsubVault = desk.subscribe("vault-changed", () => {
+      clearHomeVaultReviewCache();
+      void loadDashboard({ silent: true });
+    });
+    const unsubStore = desk.subscribe("store-changed", (note) => {
+      if (note && (note.domain === "lyceum" || note.domain === "drafts")) {
+        clearHomeVaultReviewCache();
+      }
+    });
+    return () => {
+      unsubBeforeLock();
+      unsubAuth();
+      unsubVault();
+      unsubStore();
+    };
+  }, [desk, loadDashboard]);
 
   useStoreRefresh(() => {
     void loadDashboard({ silent: true });
@@ -480,8 +535,28 @@ export function Home() {
         return;
       }
       const { title, cardDescription } = deriveScratchpadPromotion(scratchpad);
-      await desk.addBoardCardWithDetails(targetBoardId, targetColId, title, cardDescription, null, null);
-      pushToast(`Promoted "${title}" to ${boardsLabel}.`, "success");
+      const prevIds = new Set(allActiveCards.map((c) => c.id));
+      const updatedCards = await desk.addBoardCardWithDetails(
+        targetBoardId,
+        targetColId,
+        title,
+        cardDescription,
+        null,
+        null,
+      );
+      const createdCard = updatedCards.find(
+        (c) => c.board_id === targetBoardId && !prevIds.has(c.id),
+      );
+      pushToast(`Promoted "${title}" to ${boardsLabel}.`, "success", {
+        actionLabel: "Open",
+        onAction: () => {
+          void navigate(
+            createdCard
+              ? `/boards?board=${targetBoardId}&card=${createdCard.id}`
+              : `/boards?board=${targetBoardId}`,
+          );
+        },
+      });
       await loadDashboard({ silent: true });
     } catch (err: unknown) {
       const message = sanitizeDiagnosticsText(errorMessage(err));
@@ -500,8 +575,13 @@ export function Home() {
     setActionError(null);
     try {
       const { title, body } = deriveScratchpadPromotion(scratchpad);
-      await desk.saveDraft(null, title, body);
-      pushToast(`Saved "${title}" as a Lyceum draft.`, "success");
+      const saved = await desk.saveDraft(null, title, body);
+      pushToast(`Saved "${title}" as a Lyceum draft.`, "success", {
+        actionLabel: "Open",
+        onAction: () => {
+          void navigate(`/lyceum?draft=${saved.id}`);
+        },
+      });
       await loadDashboard({ silent: true });
     } catch (err: unknown) {
       const message = sanitizeDiagnosticsText(errorMessage(err));
@@ -810,14 +890,39 @@ export function Home() {
           <p className="mb-3 text-xs text-muted-foreground">No agents configured.</p>
         ) : (
           <div className="mb-3 flex flex-wrap items-center gap-1.5">
-            {agents.slice(0, 3).map((agent) => (
-              <span
-                key={agent.id}
-                className="rounded border border-border bg-background/80 px-2 py-0.5 text-xs font-medium"
-              >
-                {agent.name}
-              </span>
-            ))}
+            {agents.slice(0, 3).map((agent) => {
+              const liveStatus = getTargetStatus({ kind: "agent", id: agent.id });
+              const dotClass =
+                liveStatus === "approval"
+                  ? "bg-amber-500"
+                  : liveStatus === "running"
+                    ? "bg-emerald-500 animate-pulse"
+                    : "bg-muted-foreground/45";
+              const statusText =
+                liveStatus === "approval"
+                  ? "awaiting approval"
+                  : liveStatus === "running"
+                    ? "running"
+                    : "idle";
+              return (
+                <button
+                  key={agent.id}
+                  type="button"
+                  title={`Open ${agent.name} (${statusText})`}
+                  aria-label={`Open ${agent.name} drawer (${statusText})`}
+                  onClick={() => openAgentDrawer(undefined, { preferredAgentName: agent.name })}
+                  className="inline-flex items-center gap-1.5 rounded border border-border bg-background/80 px-2 py-0.5 text-xs font-medium text-foreground transition-colors hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${dotClass}`} aria-hidden="true" />
+                  <span className="truncate">{agent.name}</span>
+                  {liveStatus !== "idle" ? (
+                    <span className="text-[10px] font-normal text-muted-foreground">
+                      {liveStatus === "approval" ? "approval" : "live"}
+                    </span>
+                  ) : null}
+                </button>
+              );
+            })}
             {agents.length > 3 ? (
               <span className="text-xs text-muted-foreground">+{agents.length - 3}</span>
             ) : null}
@@ -1068,16 +1173,30 @@ export function Home() {
                 const match = /^reviewDate:\s*(\d{4}-\d{2}-\d{2})/m.exec(d.body);
                 const reviewDate = match?.[1] ?? null;
                 return reviewDate && reviewDate <= todayIso
-                  ? { id: `draft:${d.id}`, title: d.title || "Decision", reviewDate }
+                  ? {
+                      id: `draft:${d.id}`,
+                      title: d.title || "Decision",
+                      reviewDate,
+                      href: `/lyceum?draft=${d.id}`,
+                    }
                   : null;
               })
               .filter(
-                (entry): entry is { id: string; title: string; reviewDate: string } =>
+                (
+                  entry,
+                ): entry is { id: string; title: string; reviewDate: string; href: string } =>
                   entry !== null,
               );
             const dueDecisions = [
               ...draftDueDecisions,
-              ...vaultDueDecisions.filter((d) => d.reviewDate <= todayIso),
+              ...vaultDueDecisions
+                .filter((d) => d.reviewDate <= todayIso)
+                .map((d) => ({
+                  id: d.id,
+                  title: d.title,
+                  reviewDate: d.reviewDate,
+                  href: `/lyceum?vault=${encodeURIComponent(d.vaultId)}&note=${encodeURIComponent(d.relPath)}`,
+                })),
             ];
             const todayEvents = events.filter((e) => e.day === todayIso);
             const topPriorities = selectPriorityCards(allActiveCards, 5);
@@ -1137,6 +1256,15 @@ export function Home() {
                         )}
                       </button>
                     </div>
+                    {focusTimer.activeTaskRef ? (
+                      <Link
+                        to="/focus"
+                        title={focusTimer.activeTaskRef.title}
+                        className="truncate rounded border border-primary/25 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-primary/15"
+                      >
+                        {focusTimer.activeTaskRef.title}
+                      </Link>
+                    ) : null}
                   </div>
 
                   {/* Continue Reading / Writing Quick-Resume */}
@@ -1229,19 +1357,24 @@ export function Home() {
                     aria-label="Due Decision Reviews"
                     className="flex flex-wrap items-center justify-between gap-2 rounded-[var(--desk-radius)] border border-amber-500/40 bg-amber-500/10 px-3.5 py-2 text-xs"
                   >
-                    <div className="flex items-center gap-2">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Scale size={14} className="text-amber-600 dark:text-amber-400" aria-hidden="true" />
                       <span className="font-medium text-foreground">
                         {dueDecisions.length} Decision Review{dueDecisions.length === 1 ? "" : "s"} due:
                       </span>
-                      <span className="text-muted-foreground">
-                        {dueDecisions
-                          .slice(0, 3)
-                          .map((d) => `${d.title} (${d.reviewDate})`)
-                          .join(" · ")}
-                      </span>
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {dueDecisions.slice(0, 3).map((d) => (
+                          <Link
+                            key={d.id}
+                            to={d.href}
+                            className="rounded border border-amber-500/35 bg-background/70 px-1.5 py-0.5 text-foreground hover:bg-accent hover:underline"
+                          >
+                            {d.title} ({d.reviewDate})
+                          </Link>
+                        ))}
+                      </div>
                     </div>
-                    <Link to="/lyceum" className="font-medium text-primary hover:underline">
+                    <Link to={dueDecisions[0]?.href ?? "/lyceum"} className="font-medium text-primary hover:underline">
                       Review in Lyceum →
                     </Link>
                   </section>

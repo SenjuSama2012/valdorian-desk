@@ -5,7 +5,9 @@ import type {
   LinuxGraphicsMode,
   LinuxGraphicsModeStatusDto,
   McpAgentTokenInfo,
+  McpAuditEntry,
   McpTrustTier,
+  PendingMcpProposal,
   UpdateChannel,
   UpdateStatusInfo,
 } from "../types";
@@ -20,6 +22,14 @@ const NETBIRD_RANGE_ERROR =
   "Mesh VPN bind address must be inside the RFC 6598 range (Tailscale / NetBird).";
 const MAX_EXTERNAL_TOKENS = 64;
 const MAX_EXTERNAL_LABEL_CHARS = 64;
+const VALID_AUDIT_OUTCOMES: ReadonlySet<string> = new Set([
+  "ok",
+  "pending",
+  "approved",
+  "denied",
+  "stale",
+  "error",
+]);
 const DOCKED_SLOT_ALLOWLIST: ReadonlySet<string> = new Set([
   "lyceum-research",
   "library-calibre",
@@ -107,8 +117,36 @@ export function createPreviewSystemHost(state: PreviewState): SystemHost {
   let mcpPort = 14210;
   let netbirdBindIp: string | null = null;
   let mcpGlobalTier: McpTrustTier = "standard";
+  let mcpAllowVaultRead = false;
   let mcpAgentTokens: McpAgentTokenInfo[] = [];
   let mcpExternalTokens: ExternalTokenView[] = [];
+  const previewPendingProposals: PendingMcpProposal[] = [];
+  const previewAuditLog: McpAuditEntry[] = [
+    {
+      id: 3,
+      tool_name: "patch_board_card",
+      args_json: '{"id":1,"fields":["priority"]}',
+      outcome: "ok",
+      created_at: "2026-12-20T14:22:10Z",
+      actor: "Agent #1",
+    },
+    {
+      id: 2,
+      tool_name: "delete_board_card",
+      args_json: '{"id":4}',
+      outcome: "denied",
+      created_at: "2026-12-20T14:18:05Z",
+      actor: "External: Claude Code",
+    },
+    {
+      id: 1,
+      tool_name: "add_board_card",
+      args_json: '{"board_id":1,"column_id":1,"has_description":false}',
+      outcome: "ok",
+      created_at: "2026-12-20T14:10:00Z",
+      actor: null,
+    },
+  ];
   let nextExternalTokenSeq = 1;
   let diagLogs: string[] = [];
   let previewLinuxGraphicsMode: LinuxGraphicsMode = "auto";
@@ -184,6 +222,7 @@ export function createPreviewSystemHost(state: PreviewState): SystemHost {
     async mcpTrustGetPolicy() {
       return {
         globalTier: mcpGlobalTier,
+        allowVaultRead: mcpAllowVaultRead,
         agentTokens: mcpAgentTokens.map((entry) => ({ ...entry })),
         externalTokens: mcpExternalTokens.map((entry) => ({ ...entry })),
       };
@@ -193,6 +232,17 @@ export function createPreviewSystemHost(state: PreviewState): SystemHost {
       mcpGlobalTier = tier;
       return {
         globalTier: mcpGlobalTier,
+        allowVaultRead: mcpAllowVaultRead,
+        agentTokens: mcpAgentTokens.map((entry) => ({ ...entry })),
+        externalTokens: mcpExternalTokens.map((entry) => ({ ...entry })),
+      };
+    },
+
+    async mcpTrustSetAllowVaultRead(enabled) {
+      mcpAllowVaultRead = Boolean(enabled);
+      return {
+        globalTier: mcpGlobalTier,
+        allowVaultRead: mcpAllowVaultRead,
         agentTokens: mcpAgentTokens.map((entry) => ({ ...entry })),
         externalTokens: mcpExternalTokens.map((entry) => ({ ...entry })),
       };
@@ -248,6 +298,56 @@ export function createPreviewSystemHost(state: PreviewState): SystemHost {
       const before = mcpExternalTokens.length;
       mcpExternalTokens = mcpExternalTokens.filter((entry) => entry.id !== id);
       return mcpExternalTokens.length < before;
+    },
+
+    async listPendingMcpProposals() {
+      const nowMs = Date.now();
+      return previewPendingProposals
+        .filter((entry) => {
+          const expiresMs = Date.parse(entry.expiresAt);
+          return !Number.isFinite(expiresMs) || expiresMs > nowMs;
+        })
+        .map((entry) => ({ ...entry }));
+    },
+
+    async listMcpAuditLog(options) {
+      const rawLimit = options?.limit ?? 25;
+      const limit = Math.min(100, Math.max(1, Math.trunc(rawLimit)));
+      const beforeId = options?.beforeId ?? null;
+      const outcome = options?.outcome ? options.outcome.trim() : null;
+      if (outcome && !VALID_AUDIT_OUTCOMES.has(outcome)) {
+        throw new Error(`Invalid MCP audit outcome filter: ${outcome}`);
+      }
+      const actor = options?.actor ? options.actor.trim() : null;
+
+      return previewAuditLog
+        .filter((entry) => {
+          if (beforeId !== null && entry.id >= beforeId) {
+            return false;
+          }
+          if (outcome && entry.outcome !== outcome) {
+            return false;
+          }
+          if (actor === "__shared__") {
+            return entry.actor === null;
+          }
+          if (actor && entry.actor !== actor) {
+            return false;
+          }
+          return true;
+        })
+        .slice(0, limit)
+        .map((entry) => ({ ...entry }));
+    },
+
+    async listMcpAuditActors() {
+      const actors = new Set<string>();
+      for (const entry of previewAuditLog) {
+        if (entry.actor !== null && entry.actor.length > 0) {
+          actors.add(entry.actor);
+        }
+      }
+      return [...actors].sort().slice(0, 100);
     },
 
     async logFrontendError(level, source, message, stack) {

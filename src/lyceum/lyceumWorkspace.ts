@@ -7,6 +7,15 @@ import {
   type VaultFileEntry,
   type VaultNoteContent,
 } from "@/desk";
+import {
+  LYCEUM_DRAFTS_STORAGE_KEY,
+  MAX_LYCEUM_SESSION_PANES,
+  MAX_LYCEUM_SESSION_TABS,
+  parseLyceumTabRef,
+  type LyceumPaneSession,
+  type LyceumStorageSession,
+  type LyceumTabRef,
+} from "@/desk/roomUiState";
 import { sanitizeRelativeVaultKey } from "@/desk/tierCHelpers";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import {
@@ -103,6 +112,8 @@ export type LyceumInitialDeepLink = {
 export type LyceumWorkspaceOptions = {
   host: DeskHost;
   initialActiveVaultId?: string;
+  initialSessions?: Readonly<Record<string, LyceumStorageSession>>;
+  onSessionChange?: (storageKey: string, session: LyceumStorageSession) => void;
   schedule?: (fn: () => void, ms: number) => unknown;
   cancel?: (id: unknown) => void;
   debounceMs?: number;
@@ -110,6 +121,50 @@ export type LyceumWorkspaceOptions = {
   onSnapshotSaved?: () => void;
   onDocKeysRemapped?: (pairs: readonly (readonly [string, string])[]) => void;
 };
+
+export function lyceumStorageKeyForVault(activeVaultId: string): string {
+  return activeVaultId === "desk" ? LYCEUM_DRAFTS_STORAGE_KEY : activeVaultId;
+}
+
+export function serializeLyceumPanesSession(
+  panes: readonly PaneState[],
+  buffers: Readonly<Record<string, DocBuffer>>,
+): LyceumStorageSession {
+  const outPanes: LyceumPaneSession[] = [];
+  let totalTabs = 0;
+  for (const pane of panes) {
+    if (outPanes.length >= MAX_LYCEUM_SESSION_PANES) {
+      break;
+    }
+    const tabs: LyceumTabRef[] = [];
+    const seen = new Set<string>();
+    for (const key of pane.tabs) {
+      if (totalTabs >= MAX_LYCEUM_SESSION_TABS) {
+        break;
+      }
+      const buf = Object.prototype.hasOwnProperty.call(buffers, key) ? buffers[key] : undefined;
+      const validRef = buf ? parseLyceumTabRef(buf.ref) : null;
+      if (!validRef) {
+        continue;
+      }
+      const refKey = docKey(validRef);
+      if (seen.has(refKey)) {
+        continue;
+      }
+      seen.add(refKey);
+      tabs.push(validRef);
+      totalTabs += 1;
+    }
+    const activeKey =
+      pane.activeKey !== null && seen.has(pane.activeKey)
+        ? pane.activeKey
+        : tabs[0]
+          ? docKey(tabs[0])
+          : null;
+    outPanes.push({ tabs, activeKey });
+  }
+  return { panes: outPanes };
+}
 
 type SaveOutcome = "saved" | "skipped" | "conflict" | "error";
 
@@ -198,6 +253,20 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
   const saveTimers = new Map<string, unknown>();
   const inFlightSaves = new Map<string, Promise<SaveOutcome>>();
   const pendingResave = new Set<string>();
+  const sessionsByStorage = new Map<string, LyceumStorageSession>();
+  if (options.initialSessions) {
+    for (const [storageKey, session] of Object.entries(options.initialSessions)) {
+      if (
+        storageKey !== "__proto__" &&
+        storageKey !== "constructor" &&
+        storageKey !== "prototype"
+      ) {
+        sessionsByStorage.set(storageKey, session);
+      }
+    }
+  }
+  let sessionHydrated = false;
+  let lastSerializedSig = "";
   let actionNonce = 0;
   let scrollNonce = 0;
   let paneSeq = 2;
@@ -208,8 +277,28 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
     }
   }
 
+  function persistCurrentSession(target: LyceumWorkspaceState) {
+    if (!sessionHydrated) {
+      return;
+    }
+    const storageKey = lyceumStorageKeyForVault(target.activeVaultId);
+    const serialized = serializeLyceumPanesSession(target.panes, target.buffers);
+    const sig = `${storageKey}::${JSON.stringify(serialized)}`;
+    if (sig === lastSerializedSig) {
+      return;
+    }
+    lastSerializedSig = sig;
+    sessionsByStorage.set(storageKey, serialized);
+    options.onSessionChange?.(storageKey, serialized);
+  }
+
   function updateState(updater: (prev: LyceumWorkspaceState) => LyceumWorkspaceState) {
-    state = updater(state);
+    const prev = state;
+    const next = updater(prev);
+    state = next;
+    if (next.panes !== prev.panes) {
+      persistCurrentSession(next);
+    }
     emit();
   }
 
@@ -594,6 +683,104 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
     }
   }
 
+  async function hydrateSessionTabs(
+    storageKey: string,
+    draftList: readonly DraftRecord[],
+    mountedVaults: readonly MountedVault[],
+  ): Promise<{ buffers: Record<string, DocBuffer>; panes: PaneState[] } | null> {
+    const saved = sessionsByStorage.get(storageKey);
+    if (!saved || saved.panes.length === 0) {
+      return null;
+    }
+    const draftById = new Map<number, DraftRecord>(draftList.map((d) => [d.id, d]));
+    const vaultById = new Map<string, MountedVault>(mountedVaults.map((v) => [v.id, v]));
+    const loadedBuffers: Record<string, DocBuffer> = {};
+    const restoredPanes: PaneState[] = [];
+
+    for (const savedPane of saved.panes.slice(0, MAX_LYCEUM_SESSION_PANES)) {
+      const validKeys: string[] = [];
+      for (const tabRef of savedPane.tabs) {
+        const key = docKey(tabRef);
+        if (Object.prototype.hasOwnProperty.call(loadedBuffers, key)) {
+          if (!validKeys.includes(key)) validKeys.push(key);
+          continue;
+        }
+        if (Object.prototype.hasOwnProperty.call(state.buffers, key)) {
+          const existing = state.buffers[key];
+          if (existing) {
+            loadedBuffers[key] = existing;
+            if (!validKeys.includes(key)) validKeys.push(key);
+            continue;
+          }
+        }
+        if (tabRef.kind === "draft") {
+          const draft = draftById.get(tabRef.draftId);
+          if (!draft) {
+            // Silently drop deleted draft
+            continue;
+          }
+          loadedBuffers[key] = draftToBuffer(draft);
+          validKeys.push(key);
+        } else {
+          const vault = vaultById.get(tabRef.vaultId);
+          if (!vault) {
+            // Silently drop unmounted vault tab
+            continue;
+          }
+          try {
+            const content = await host.vaultReadNote(tabRef.vaultId, tabRef.relPath);
+            const parsed = parseFrontmatter(content.body);
+            loadedBuffers[key] = {
+              key,
+              ref: tabRef,
+              title: content.title,
+              body: parsed.body,
+              rawFrontmatter: parsed.rawFrontmatter,
+              properties: parsed.properties,
+              folder: tabRef.relPath.includes("/")
+                ? tabRef.relPath.split("/").slice(0, -1).join("/")
+                : "",
+              tagsText: "",
+              readOnly: vault.read_only,
+              vaultName: vault.name,
+              mtimeMs: content.mtime_ms,
+              dirty: false,
+              saving: false,
+              savedTitle: content.title,
+              savedBody: parsed.body,
+              savedFolder: "",
+              savedTagsText: "",
+            };
+            validKeys.push(key);
+          } catch {
+            // Silently drop deleted/missing vault note
+          }
+        }
+      }
+      if (validKeys.length === 0) {
+        continue;
+      }
+      const activeKey =
+        savedPane.activeKey !== null && validKeys.includes(savedPane.activeKey)
+          ? savedPane.activeKey
+          : (validKeys[0] ?? null);
+      const activeBuf = activeKey ? loadedBuffers[activeKey] : undefined;
+      const paneId = restoredPanes.length === 0 ? "pane-1" : `pane-${paneSeq++}`;
+      restoredPanes.push({
+        id: paneId,
+        tabs: validKeys,
+        activeKey,
+        mode: activeBuf?.readOnly ? "read" : "live",
+        focusDim: false,
+      });
+    }
+
+    if (restoredPanes.length === 0) {
+      return null;
+    }
+    return { buffers: loadedBuffers, panes: restoredPanes };
+  }
+
   async function loadInitial(
     initialDraftIdOrDeepLink?: number | null | LyceumInitialDeepLink,
   ): Promise<void> {
@@ -632,17 +819,27 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
         }
       }
 
+      const hasDeepLink = requestedDraftId !== null || openDeepNoteVault !== null;
+      const targetStorageKey = lyceumStorageKeyForVault(nextActiveVaultId);
+      const restored = !hasDeepLink
+        ? await hydrateSessionTabs(targetStorageKey, draftList, mountedVaults)
+        : null;
+
       const chosenDraft =
-        nextActiveVaultId === "desk"
+        !restored && nextActiveVaultId === "desk"
           ? ((requestedDraftId !== null
               ? draftList.find((d) => d.id === requestedDraftId)
               : undefined) ?? draftList[0])
           : undefined;
 
       updateState((prev) => {
-        const nextBuffers = { ...prev.buffers };
+        const nextBuffers = { ...prev.buffers, ...(restored?.buffers ?? {}) };
         let nextPanes = prev.panes;
-        if (chosenDraft) {
+        let nextActivePaneId = prev.activePaneId;
+        if (restored) {
+          nextPanes = restored.panes;
+          nextActivePaneId = restored.panes[0]?.id ?? "pane-1";
+        } else if (chosenDraft) {
           const buf = draftToBuffer(chosenDraft);
           nextBuffers[buf.key] = prev.buffers[buf.key] ?? buf;
           nextPanes = prev.panes.map((p, idx) =>
@@ -657,6 +854,7 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
           activeVaultId: nextActiveVaultId,
           buffers: nextBuffers,
           panes: nextPanes,
+          activePaneId: nextActivePaneId,
         };
       });
 
@@ -670,6 +868,8 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
           relPath: requestedNotePath,
         });
       }
+      sessionHydrated = true;
+      persistCurrentSession(state);
     } catch (err: unknown) {
       updateState((prev) => ({
         ...prev,
@@ -1588,7 +1788,30 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
   }
 
   function setActiveVault(vaultId: string) {
+    if (vaultId === state.activeVaultId) {
+      return;
+    }
+    if (sessionHydrated) {
+      const currentStorageKey = lyceumStorageKeyForVault(state.activeVaultId);
+      const currentSession = serializeLyceumPanesSession(state.panes, state.buffers);
+      sessionsByStorage.set(currentStorageKey, currentSession);
+      options.onSessionChange?.(currentStorageKey, currentSession);
+    }
     updateState((prev) => ({ ...prev, activeVaultId: vaultId }));
+    if (sessionHydrated) {
+      const nextKey = lyceumStorageKeyForVault(vaultId);
+      void hydrateSessionTabs(nextKey, state.drafts, state.vaults).then((restored) => {
+        if (!restored || state.activeVaultId !== vaultId) {
+          return;
+        }
+        updateState((prev) => ({
+          ...prev,
+          buffers: { ...prev.buffers, ...restored.buffers },
+          panes: restored.panes,
+          activePaneId: restored.panes[0]?.id ?? "pane-1",
+        }));
+      });
+    }
   }
 
   async function toggleVaultReadOnly(vaultId: string, readOnly: boolean): Promise<void> {

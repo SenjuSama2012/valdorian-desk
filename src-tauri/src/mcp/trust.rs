@@ -38,9 +38,10 @@ pub(crate) struct McpCaller {
 
 impl McpCaller {
     pub(crate) fn actor_label(&self) -> Option<String> {
-        self.external_label
-            .as_ref()
-            .map(|label| format!("External: {label}"))
+        if let Some(label) = self.external_label.as_ref() {
+            return Some(format!("External: {label}"));
+        }
+        self.agent_id.map(|id| format!("Agent #{id}"))
     }
 }
 
@@ -65,6 +66,8 @@ pub(crate) struct ExternalTokenRecord {
 struct McpTrustDiskFile {
     #[serde(default)]
     global_tier: McpTrustTier,
+    #[serde(default)]
+    allow_vault_read: bool,
     #[serde(default)]
     agent_tokens: Vec<AgentTokenRecord>,
     #[serde(default)]
@@ -92,6 +95,7 @@ pub(crate) struct ExternalTokenView {
 #[serde(rename_all = "camelCase")]
 pub(crate) struct McpTrustPolicyView {
     pub(crate) global_tier: McpTrustTier,
+    pub(crate) allow_vault_read: bool,
     pub(crate) agent_tokens: Vec<AgentTokenView>,
     pub(crate) external_tokens: Vec<ExternalTokenView>,
 }
@@ -111,29 +115,39 @@ pub(crate) struct CreatedExternalToken {
     pub(crate) record: ExternalTokenView,
 }
 
-/// Exact static write allowlist for `McpTrustTier::BoardsCalendarWrite` (Phase 11 spec Section 2.2).
+/// Exact static write allowlist for `McpTrustTier::BoardsCalendarWrite`.
+/// Excludes `set_board_card_assignee` and `place_board_card` to prevent empty-string clears
+/// and co-assignee 2–5 wipe loopholes (`move_board_card` + `add_board_card_assignee` remain).
 pub(crate) const BOARDS_CALENDAR_WRITE_ALLOWLIST: &[&str] = &[
     "create_board_group",
     "rename_board_group",
     "move_board_to_group",
     "move_board_group",
     "create_board_with_columns",
+    "rename_board",
+    "duplicate_board",
+    "create_column",
+    "rename_column",
+    "move_column",
+    "create_board_template",
+    "create_board_assignee",
     "add_board_card",
     "add_board_card_with_details",
     "update_board_card",
+    "patch_board_card",
+    "bulk_update_board_cards",
     "move_board_card",
     "move_board_card_to_board",
-    "place_board_card",
     "set_board_card_date",
     "set_board_card_time",
     "set_board_card_description",
     "set_board_card_type",
     "set_board_card_cadence",
-    "set_board_card_assignee",
     "set_board_card_priority",
     "set_board_card_completed",
     "set_board_card_reminder",
     "set_board_card_diablo_mark",
+    "set_board_card_forgejo_ref",
     "dismiss_board_card_reminder",
     "restore_board_card",
     "add_board_card_assignee",
@@ -141,6 +155,23 @@ pub(crate) const BOARDS_CALENDAR_WRITE_ALLOWLIST: &[&str] = &[
     "sync_kanban_snapshot",
     "add_calendar_event",
     "update_calendar_event",
+];
+
+const PATCH_BOARD_CARD_BCW_ALLOWED_KEYS: &[&str] = &[
+    "id",
+    "title",
+    "description",
+    "card_type",
+    "day",
+    "at",
+    "cadence",
+    "priority",
+    "remind_minutes",
+    "completed",
+    "diablo_marked",
+    "forgejo_ref",
+    "column_id",
+    "index",
 ];
 
 pub(crate) fn sha256_hex(input: &str) -> String {
@@ -257,6 +288,7 @@ fn fail_closed_disk_file(
     }
     McpTrustDiskFile {
         global_tier: McpTrustTier::ReadOnly,
+        allow_vault_read: false,
         agent_tokens: Vec::new(),
         external_tokens: Vec::new(),
     }
@@ -415,6 +447,7 @@ impl McpTrustStore {
     fn view_from(data: &McpTrustDiskFile) -> McpTrustPolicyView {
         McpTrustPolicyView {
             global_tier: data.global_tier,
+            allow_vault_read: data.allow_vault_read,
             agent_tokens: data
                 .agent_tokens
                 .iter()
@@ -442,6 +475,25 @@ impl McpTrustStore {
             .inner
             .read()
             .map_err(|_| "MCP trust policy lock poisoned.".to_string())?;
+        Ok(Self::view_from(&guard))
+    }
+
+    pub(crate) fn allow_vault_read(&self) -> bool {
+        self.inner
+            .read()
+            .map(|guard| guard.allow_vault_read)
+            .unwrap_or(false)
+    }
+
+    pub(crate) fn set_allow_vault_read(&self, enabled: bool) -> Result<McpTrustPolicyView, String> {
+        let mut guard = self
+            .inner
+            .write()
+            .map_err(|_| "MCP trust policy lock poisoned.".to_string())?;
+        let mut next = guard.clone();
+        next.allow_vault_read = enabled;
+        persist_disk_file(&self.path, &next)?;
+        *guard = next;
         Ok(Self::view_from(&guard))
     }
 
@@ -635,13 +687,44 @@ impl McpTrustStore {
     }
 }
 
-/// Enforces `McpCaller.tier` against a tool name, `ToolClass`, and JSON arguments.
+fn check_bulk_patch_allowed_for_bcw(args: &serde_json::Map<String, Value>) -> bool {
+    let Some(patch) = args.get("patch").and_then(Value::as_object) else {
+        return false;
+    };
+    let Some(kind) = patch.get("kind").and_then(Value::as_str) else {
+        return false;
+    };
+    match kind {
+        "move_column" => patch
+            .keys()
+            .all(|key| key == "kind" || key == "column_id"),
+        "set_priority" => patch
+            .keys()
+            .all(|key| key == "kind" || key == "priority"),
+        "set_completed" => patch
+            .keys()
+            .all(|key| key == "kind" || key == "completed"),
+        "update_assignees" => {
+            patch
+                .keys()
+                .all(|key| key == "kind" || key == "mode" || key == "assignees")
+                && patch.get("mode").and_then(Value::as_str) == Some("add")
+        }
+        _ => false,
+    }
+}
+
+/// Enforces `allow_vault_read` and `McpCaller.tier` against a tool name, `ToolClass`, and JSON arguments.
 pub(crate) fn check_tool_allowed(
     caller: &McpCaller,
     name: &str,
     class: ToolClass,
     args: &Value,
+    allow_vault_read: bool,
 ) -> Result<(), String> {
+    if name.starts_with("vault_") && !allow_vault_read {
+        return Err("MCP vault read tools are disabled by trust policy".to_string());
+    }
     if class == ToolClass::Read {
         return Ok(());
     }
@@ -649,25 +732,39 @@ pub(crate) fn check_tool_allowed(
         McpTrustTier::Standard => Ok(()),
         McpTrustTier::ReadOnly => Err("MCP tool denied by read_only trust policy".to_string()),
         McpTrustTier::BoardsCalendarWrite => {
-            if class == ToolClass::Confirm {
-                return Err(
-                    "MCP tool denied by boards_calendar_write trust policy".to_string()
-                );
+            let denied = || "MCP tool denied by boards_calendar_write trust policy".to_string();
+            if class == ToolClass::Confirm || !BOARDS_CALENDAR_WRITE_ALLOWLIST.contains(&name) {
+                return Err(denied());
             }
-            if !BOARDS_CALENDAR_WRITE_ALLOWLIST.contains(&name) {
-                return Err(
-                    "MCP tool denied by boards_calendar_write trust policy".to_string()
-                );
-            }
-            if name == "sync_kanban_snapshot"
-                && !matches!(
-                    args.get("archive_missing"),
+            if name == "sync_kanban_snapshot" {
+                let Some(obj) = args.as_object() else {
+                    return Err(denied());
+                };
+                if !matches!(
+                    obj.get("archive_missing"),
                     None | Some(Value::Null) | Some(Value::Bool(false))
-                )
-            {
-                return Err(
-                    "MCP tool denied by boards_calendar_write trust policy".to_string()
-                );
+                ) {
+                    return Err(denied());
+                }
+            } else if name == "patch_board_card" {
+                let Some(obj) = args.as_object() else {
+                    return Err(denied());
+                };
+                if obj.contains_key("assignees")
+                    || obj.contains_key("assignee")
+                    || !obj
+                        .keys()
+                        .all(|key| PATCH_BOARD_CARD_BCW_ALLOWED_KEYS.contains(&key.as_str()))
+                {
+                    return Err(denied());
+                }
+            } else if name == "bulk_update_board_cards" {
+                let Some(obj) = args.as_object() else {
+                    return Err(denied());
+                };
+                if !check_bulk_patch_allowed_for_bcw(obj) {
+                    return Err(denied());
+                }
             }
             Ok(())
         }
@@ -704,74 +801,191 @@ mod tests {
             external_label: None,
             tier: McpTrustTier::ReadOnly,
         };
-        assert!(check_tool_allowed(&ro, "list_boards", ToolClass::Read, &json!({})).is_ok());
+        assert_eq!(ro.actor_label().as_deref(), Some("Agent #1"));
+        assert!(check_tool_allowed(&ro, "list_boards", ToolClass::Read, &json!({}), false).is_ok());
         assert_eq!(
-            check_tool_allowed(&ro, "add_board_card", ToolClass::Write, &json!({})).unwrap_err(),
+            check_tool_allowed(&ro, "vault_list_mounted", ToolClass::Read, &json!({}), false)
+                .unwrap_err(),
+            "MCP vault read tools are disabled by trust policy"
+        );
+        assert!(
+            check_tool_allowed(&ro, "vault_list_mounted", ToolClass::Read, &json!({}), true).is_ok()
+        );
+        assert_eq!(
+            check_tool_allowed(&ro, "add_board_card", ToolClass::Write, &json!({}), false)
+                .unwrap_err(),
             "MCP tool denied by read_only trust policy"
         );
         assert_eq!(
-            check_tool_allowed(&ro, "delete_book", ToolClass::Confirm, &json!({})).unwrap_err(),
+            check_tool_allowed(&ro, "delete_book", ToolClass::Confirm, &json!({}), false)
+                .unwrap_err(),
             "MCP tool denied by read_only trust policy"
         );
+
+        let shared = McpCaller {
+            agent_id: None,
+            external_label: None,
+            tier: McpTrustTier::Standard,
+        };
+        assert_eq!(shared.actor_label(), None);
 
         let bcw = McpCaller {
             agent_id: Some(2),
             external_label: None,
             tier: McpTrustTier::BoardsCalendarWrite,
         };
-        assert!(check_tool_allowed(&bcw, "add_board_card", ToolClass::Write, &json!({})).is_ok());
-        assert!(
-            check_tool_allowed(&bcw, "create_board_group", ToolClass::Write, &json!({})).is_ok()
+        assert_eq!(
+            check_tool_allowed(&bcw, "vault_read_note", ToolClass::Read, &json!({}), false)
+                .unwrap_err(),
+            "MCP vault read tools are disabled by trust policy"
         );
         assert!(
-            check_tool_allowed(&bcw, "rename_board_group", ToolClass::Write, &json!({})).is_ok()
+            check_tool_allowed(&bcw, "vault_read_note", ToolClass::Read, &json!({}), true).is_ok()
+        );
+        assert!(check_tool_allowed(&bcw, "add_board_card", ToolClass::Write, &json!({}), false).is_ok());
+        assert!(
+            check_tool_allowed(&bcw, "create_board_group", ToolClass::Write, &json!({}), false)
+                .is_ok()
         );
         assert!(
-            check_tool_allowed(&bcw, "move_board_to_group", ToolClass::Write, &json!({})).is_ok()
+            check_tool_allowed(&bcw, "rename_board_group", ToolClass::Write, &json!({}), false)
+                .is_ok()
         );
         assert!(
-            check_tool_allowed(&bcw, "move_board_group", ToolClass::Write, &json!({})).is_ok()
+            check_tool_allowed(&bcw, "move_board_to_group", ToolClass::Write, &json!({}), false)
+                .is_ok()
         );
-        assert!(check_tool_allowed(&bcw, "add_calendar_event", ToolClass::Write, &json!({})).is_ok());
         assert!(
-            check_tool_allowed(&bcw, "sync_kanban_snapshot", ToolClass::Write, &json!({})).is_ok()
+            check_tool_allowed(&bcw, "move_board_group", ToolClass::Write, &json!({}), false)
+                .is_ok()
+        );
+        for added_tool in [
+            "create_column",
+            "rename_column",
+            "move_column",
+            "rename_board",
+            "duplicate_board",
+            "create_board_template",
+            "create_board_assignee",
+            "set_board_card_forgejo_ref",
+            "move_board_card",
+            "add_board_card_assignee",
+        ] {
+            assert!(
+                check_tool_allowed(&bcw, added_tool, ToolClass::Write, &json!({}), false).is_ok(),
+                "{added_tool} should be allowed for BoardsCalendarWrite"
+            );
+        }
+        assert!(
+            check_tool_allowed(&bcw, "add_calendar_event", ToolClass::Write, &json!({}), false)
+                .is_ok()
+        );
+        assert!(
+            check_tool_allowed(&bcw, "sync_kanban_snapshot", ToolClass::Write, &json!({}), false)
+                .is_ok()
         );
         assert!(check_tool_allowed(
             &bcw,
             "sync_kanban_snapshot",
             ToolClass::Write,
-            &json!({"archive_missing": false})
+            &json!({"archive_missing": false}),
+            false,
         )
         .is_ok());
         assert!(check_tool_allowed(
             &bcw,
             "sync_kanban_snapshot",
             ToolClass::Write,
-            &json!({"archive_missing": null})
+            &json!({"archive_missing": null}),
+            false,
         )
         .is_ok());
 
         for bad_args in [
+            json!("not-an-object"),
             json!({"archive_missing": true}),
             json!({"archive_missing": "false"}),
             json!({"archive_missing": 1}),
         ] {
             assert_eq!(
-                check_tool_allowed(&bcw, "sync_kanban_snapshot", ToolClass::Write, &bad_args)
+                check_tool_allowed(&bcw, "sync_kanban_snapshot", ToolClass::Write, &bad_args, false)
                     .unwrap_err(),
                 "MCP tool denied by boards_calendar_write trust policy"
             );
         }
 
+        // patch_board_card: allowed keys ok; assignees, assignee, unknown keys, non-object denied
+        assert!(check_tool_allowed(
+            &bcw,
+            "patch_board_card",
+            ToolClass::Write,
+            &json!({"id": 1, "title": "Updated", "day": "2026-12-26", "column_id": 2, "index": 0}),
+            false,
+        )
+        .is_ok());
+        for bad_patch in [
+            json!("not-an-object"),
+            json!({"id": 1, "assignees": ["me"]}),
+            json!({"id": 1, "assignee": "me"}),
+            json!({"id": 1, "assignee": null}),
+            json!({"id": 1, "unknown_field": true}),
+        ] {
+            assert_eq!(
+                check_tool_allowed(&bcw, "patch_board_card", ToolClass::Write, &bad_patch, false)
+                    .unwrap_err(),
+                "MCP tool denied by boards_calendar_write trust policy"
+            );
+        }
+
+        // bulk_update_board_cards: positive allowlist over patch
+        for ok_bulk in [
+            json!({"board_id": 1, "card_ids": [1], "patch": {"kind": "move_column", "column_id": 2}}),
+            json!({"board_id": 1, "card_ids": [1], "patch": {"kind": "set_priority", "priority": 3}}),
+            json!({"board_id": 1, "card_ids": [1], "patch": {"kind": "set_completed", "completed": true}}),
+            json!({"board_id": 1, "card_ids": [1], "patch": {"kind": "update_assignees", "mode": "add", "assignees": ["me"]}}),
+        ] {
+            assert!(
+                check_tool_allowed(&bcw, "bulk_update_board_cards", ToolClass::Write, &ok_bulk, false)
+                    .is_ok(),
+                "expected allowed: {ok_bulk}"
+            );
+        }
+        for bad_bulk in [
+            json!("not-an-object"),
+            json!({"board_id": 1, "card_ids": [1]}),
+            json!({"board_id": 1, "card_ids": [1], "patch": {"kind": "archive"}}),
+            json!({"board_id": 1, "card_ids": [1], "patch": {"kind": "update_assignees", "mode": "replace", "assignees": []}}),
+            json!({"board_id": 1, "card_ids": [1], "patch": {"kind": "update_assignees", "mode": "clear", "assignees": []}}),
+            json!({"board_id": 1, "card_ids": [1], "patch": {"kind": "update_assignees", "mode": "ADD", "assignees": ["me"]}}),
+            json!({"board_id": 1, "card_ids": [1], "patch": {"kind": "update_assignees", "mode": "add", "assignees": ["me"], "extra": 1}}),
+            json!({"board_id": 1, "card_ids": [1], "patch": {"kind": "MoveColumn", "column_id": 2}}),
+            json!({"board_id": 1, "card_ids": [1], "patch": {"kind": 123}}),
+            json!({"board_id": 1, "card_ids": [1], "patch": {"kind": "set_completed", "completed": true, "extra": 1}}),
+        ] {
+            assert_eq!(
+                check_tool_allowed(&bcw, "bulk_update_board_cards", ToolClass::Write, &bad_bulk, false)
+                    .unwrap_err(),
+                "MCP tool denied by boards_calendar_write trust policy",
+                "expected denied: {bad_bulk}"
+            );
+        }
+
+        // Removed assignee/wipe tools + non-allowlisted tools + Confirm tools denied
         for denied in [
+            ("set_board_card_assignee", ToolClass::Write),
+            ("place_board_card", ToolClass::Write),
             ("archive_board_card", ToolClass::Write),
             ("remove_board_card_assignee", ToolClass::Write),
             ("set_board_card_assignees", ToolClass::Write),
             ("save_draft", ToolClass::Write),
             ("delete_book", ToolClass::Confirm),
+            ("delete_board_template", ToolClass::Confirm),
+            ("delete_board_assignee", ToolClass::Confirm),
+            ("delete_focus_line", ToolClass::Confirm),
+            ("delete_mastery_item", ToolClass::Confirm),
         ] {
             assert_eq!(
-                check_tool_allowed(&bcw, denied.0, denied.1, &json!({})).unwrap_err(),
+                check_tool_allowed(&bcw, denied.0, denied.1, &json!({}), false).unwrap_err(),
                 "MCP tool denied by boards_calendar_write trust policy"
             );
         }
@@ -821,10 +1035,18 @@ mod tests {
         assert!(store.revoke_agent_token(7).expect("revoke"));
         assert_eq!(store.resolve_caller(&created.token, &legacy), None);
 
-        // Reload from disk preserves global tier and revoked state
+        // Default allow_vault_read is false; toggling persists atomically
+        assert!(!store.allow_vault_read());
+        assert!(!store.policy_view().expect("view").allow_vault_read);
+        let updated_view = store.set_allow_vault_read(true).expect("enable vault read");
+        assert!(updated_view.allow_vault_read);
+        assert!(store.allow_vault_read());
+
+        // Reload from disk preserves global tier, allow_vault_read, and revoked state
         let reloaded = McpTrustStore::open(&dir, None);
         let view = reloaded.policy_view().expect("view");
         assert_eq!(view.global_tier, McpTrustTier::BoardsCalendarWrite);
+        assert!(view.allow_vault_read);
         assert!(view.agent_tokens.is_empty());
 
         let _ = std::fs::remove_dir_all(&dir);
@@ -1046,9 +1268,10 @@ mod tests {
         assert_eq!(view.external_tokens.len(), 1);
         assert_eq!(view.external_tokens[0].label, "Valid Client");
 
-        // Fail-closed disk file clears external_tokens too
+        // Fail-closed disk file clears external_tokens and disables allow_vault_read
         let fc = fail_closed_disk_file(None, "test fail-closed");
         assert_eq!(fc.global_tier, McpTrustTier::ReadOnly);
+        assert!(!fc.allow_vault_read);
         assert!(fc.agent_tokens.is_empty());
         assert!(fc.external_tokens.is_empty());
 

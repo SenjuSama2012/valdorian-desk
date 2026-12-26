@@ -24,6 +24,7 @@ import {
 } from "lucide-react";
 import { createBoardCardWithDescription } from "@/boards/BoardTargetPicker";
 import { useDeskToast } from "@/components/ui/toast";
+import { useRoomUiState } from "@/desk/roomUiState";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { Markdown } from "@/markdown";
 import { isoDate } from "../calendar/calendarModel";
@@ -65,12 +66,17 @@ import {
   formatCitation,
   genreLabels,
   highlightMetaKey,
-  LUMINOUS_PROMPT_CHIPS,
   MARK_INK_OPTIONS,
   MARK_ROLE_OPTIONS,
   PYRAMID_TIER_OPTIONS,
-  RAPHAEL_PROMPT_CHIPS,
+  RESEARCH_PROMPT_CHIPS,
+  STUDY_COACH_PROMPT_CHIPS,
 } from "./libraryModel";
+import {
+  libraryAgentRoleLabel,
+  resolveLibraryAgents,
+  type LibraryAgentRole,
+} from "./libraryAgents";
 
 type RailTab = "xray" | "marks" | "terms" | "pins";
 
@@ -96,7 +102,7 @@ type AdlerStudyRailProps = {
   onAddNote: (content: string, location: string) => Promise<void>;
   onDeleteNote: (id: number) => Promise<void>;
   onJumpLocation: (location: string) => void;
-  onAskAgent: (agentName: "Raphael" | "Luminous", prompt: string) => void;
+  onAskAgent: (role: LibraryAgentRole, prompt: string) => void;
   onCloseCompact?: () => void;
 };
 
@@ -128,6 +134,11 @@ export function AdlerStudyRail({
   const { paint } = useLook();
   const custodes = hasFactionSkin(paint);
   const { pushToast } = useDeskToast();
+  const {
+    state: roomUi,
+    setLibraryStudyCoachAgentId,
+    setLibraryResearchAgentId,
+  } = useRoomUiState();
   const labels = genreLabels(adler.genre);
 
   const [tab, setTab] = useState<RailTab>("marks");
@@ -196,11 +207,14 @@ export function AdlerStudyRail({
 
   const levelCoachActions = actionsForAdlerLevel(adler.adlerLevel);
 
+  const resolvedAgents = resolveLibraryAgents(agents, roomUi);
+  const studyCoachLabel = libraryAgentRoleLabel("study_coach", resolvedAgents);
+  const researchLabel = libraryAgentRoleLabel("research", resolvedAgents);
+
   async function runAdlerCoach(actionId: AdlerCoachActionId) {
-    const agent =
-      agents.find((a) => a.name.toLowerCase() === "raphael") ?? agents[0];
+    const agent = resolvedAgents.studyCoach;
     if (!agent) {
-      pushToast("No Hermes agent configured for Adler Coach.", "error");
+      pushToast("No Hermes agent configured for Study Coach.", "error");
       return;
     }
     const action = levelCoachActions.find((a) => a.id === actionId) ?? levelCoachActions[0];
@@ -709,15 +723,75 @@ export function AdlerStudyRail({
           ) : null}
         </div>
 
-        {/* Dual-Track Raphael (Socratic) & Luminous (Wiki) Prompt Chips */}
+        {/* Configurable Library Agent Roles (Study Coach + Research Assistant) */}
+        <div className="grid grid-cols-2 gap-1.5 pt-0.5">
+          <label className="space-y-0.5">
+            <span className="block text-[10px] font-medium text-muted-foreground">
+              Study Coach
+            </span>
+            <select
+              aria-label="Study Coach agent"
+              disabled={agents.length === 0}
+              value={resolvedAgents.studyCoach?.id ?? ""}
+              onChange={(e) => {
+                const parsed = Number(e.currentTarget.value);
+                setLibraryStudyCoachAgentId(
+                  Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null,
+                );
+              }}
+              className="w-full rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-foreground disabled:opacity-50"
+            >
+              {agents.length === 0 ? (
+                <option value="">No agents</option>
+              ) : (
+                agents.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
+                ))
+              )}
+            </select>
+          </label>
+          <label className="space-y-0.5">
+            <span className="block text-[10px] font-medium text-muted-foreground">
+              Research Assistant
+            </span>
+            <select
+              aria-label="Research Assistant agent"
+              disabled={agents.length === 0}
+              value={resolvedAgents.research?.id ?? ""}
+              onChange={(e) => {
+                const parsed = Number(e.currentTarget.value);
+                setLibraryResearchAgentId(
+                  Number.isSafeInteger(parsed) && parsed > 0 ? parsed : null,
+                );
+              }}
+              className="w-full rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-foreground disabled:opacity-50"
+            >
+              {agents.length === 0 ? (
+                <option value="">No agents</option>
+              ) : (
+                agents.map((a) => (
+                  <option key={a.id} value={a.id}>
+                    {a.name}
+                  </option>
+                ))
+              )}
+            </select>
+          </label>
+        </div>
+
+        {/* Dual-Track Study Coach (Socratic) & Research Assistant (Wiki) Prompt Chips */}
         <div className="space-y-1 pt-0.5">
           <div className="flex flex-wrap items-center gap-1">
-            <span className="text-[10px] font-semibold text-primary">Raphael:</span>
-            {RAPHAEL_PROMPT_CHIPS.map((chip) => (
+            <span className="text-[10px] font-semibold text-primary">{studyCoachLabel}:</span>
+            {STUDY_COACH_PROMPT_CHIPS.map((chip) => (
               <button
                 key={chip.label}
                 type="button"
-                onClick={() => onAskAgent("Raphael", chip.build(bookContextSummary))}
+                onClick={() =>
+                  onAskAgent("study_coach", chip.build(bookContextSummary, studyCoachLabel))
+                }
                 className="rounded border border-border bg-background px-1.5 py-0.5 text-[10px] hover:bg-accent"
               >
                 {chip.label}
@@ -725,12 +799,16 @@ export function AdlerStudyRail({
             ))}
           </div>
           <div className="flex flex-wrap items-center gap-1">
-            <span className="text-[10px] font-semibold text-muted-foreground">Luminous:</span>
-            {LUMINOUS_PROMPT_CHIPS.map((chip) => (
+            <span className="text-[10px] font-semibold text-muted-foreground">
+              {researchLabel}:
+            </span>
+            {RESEARCH_PROMPT_CHIPS.map((chip) => (
               <button
                 key={chip.label}
                 type="button"
-                onClick={() => onAskAgent("Luminous", chip.build(bookContextSummary))}
+                onClick={() =>
+                  onAskAgent("research", chip.build(bookContextSummary, researchLabel))
+                }
                 className="rounded border border-border bg-background px-1.5 py-0.5 text-[10px] hover:bg-accent"
               >
                 {chip.label}
@@ -960,11 +1038,11 @@ export function AdlerStudyRail({
                         </button>
                         <button
                           type="button"
-                          title="Ask Raphael"
-                          aria-label="Ask Raphael about quote"
+                          title={`Ask ${studyCoachLabel}`}
+                          aria-label={`Ask ${studyCoachLabel} about quote`}
                           onClick={() =>
                             onAskAgent(
-                              "Raphael",
+                              "study_coach",
                               `[Passage from "${book.title}" (${h.location})]\n> ${h.text}\n\nPress my understanding of this passage without summarizing ahead.`,
                             )
                           }
@@ -974,11 +1052,11 @@ export function AdlerStudyRail({
                         </button>
                         <button
                           type="button"
-                          title="Ask Luminous"
-                          aria-label="Ask Luminous about quote"
+                          title={`Ask ${researchLabel}`}
+                          aria-label={`Ask ${researchLabel} about quote`}
                           onClick={() =>
                             onAskAgent(
-                              "Luminous",
+                              "research",
                               `[Passage from "${book.title}" (${h.location})]\n> ${h.text}\n\nSearch my Obsidian wiki for related or contrasting notes.`,
                             )
                           }
@@ -1530,14 +1608,14 @@ export function AdlerStudyRail({
                     type="button"
                     onClick={() =>
                       onAskAgent(
-                        "Raphael",
+                        "study_coach",
                         `[Argument Check — "${book.title}"]\nPremise: ${a.premise}\nConclusion: ${a.conclusion}\n\nWhat hidden or omitted premise is the author relying on here?`,
                       )
                     }
                     className="inline-flex items-center gap-1 text-[10px] text-primary hover:underline"
                   >
                     <Sparkles size={10} aria-hidden="true" />
-                    Ask Raphael: Hidden premises?
+                    Ask {studyCoachLabel}: Hidden premises?
                   </button>
                   <button
                     type="button"

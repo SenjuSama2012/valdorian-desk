@@ -237,7 +237,7 @@ impl Store {
             let active: i64 = self
                 .conn
                 .query_row(
-                    "SELECT COUNT(*) FROM board_cards WHERE id = ?1 AND archived_at IS NULL",
+                    "SELECT COUNT(*) FROM board_cards WHERE id = ?1 AND archived_at IS NULL AND deleted_at IS NULL",
                     [id],
                     |row| row.get(0),
                 )
@@ -277,39 +277,56 @@ impl Store {
         lines: &[(String, bool)],
         sitting_body: &str,
     ) -> Result<Vec<FocusLine>, String> {
-        self.ensure_focus_sitting_row()?;
-        let existing = self.list_focus_lines()?;
-        let mut max_pos = existing
-            .iter()
-            .map(|line| line.position)
-            .max()
-            .unwrap_or(-1);
-        for (raw_text, done) in lines {
-            let trimmed = raw_text.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let duplicate = existing
+        run_immediate_tx(&self.conn, || {
+            self.ensure_focus_sitting_row()?;
+            let existing = self.list_focus_lines()?;
+            let mut max_pos = existing
                 .iter()
-                .any(|line| line.text.eq_ignore_ascii_case(trimmed));
-            if duplicate {
-                continue;
+                .map(|line| line.position)
+                .max()
+                .unwrap_or(-1);
+            let sync_device = self.sync_device_id_strict()?;
+            for (raw_text, done) in lines {
+                let trimmed = raw_text.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let duplicate = existing
+                    .iter()
+                    .any(|line| line.text.eq_ignore_ascii_case(trimmed));
+                if duplicate {
+                    continue;
+                }
+                max_pos += 1;
+                self.conn
+                    .execute(
+                        "INSERT INTO focus_lines (text, done, position, created_at, updated_at)
+                         SELECT ?1, ?2, ?3, stamp, stamp
+                         FROM (SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS stamp)",
+                        params![trimmed, i64::from(*done), max_pos],
+                    )
+                    .map_err(|err| err.to_string())?;
+                let line_id = self.conn.last_insert_rowid();
+                if let Some(ref device_id) = sync_device {
+                    self.enqueue_sync_upsert_inner(EntityType::FocusLine, line_id, device_id)?;
+                }
             }
-            max_pos += 1;
-            self.conn
-                .execute(
-                    "INSERT INTO focus_lines (text, done, position, created_at, updated_at)
-                     SELECT ?1, ?2, ?3, stamp, stamp
-                     FROM (SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now') AS stamp)",
-                    params![trimmed, i64::from(*done), max_pos],
-                )
-                .map_err(|err| err.to_string())?;
-        }
-        let current = self.focus_sitting()?;
-        if current.body.trim().is_empty() && !sitting_body.trim().is_empty() {
-            self.save_focus_sitting(sitting_body)?;
-        }
-        self.list_focus_lines()
+            let current = self.focus_sitting()?;
+            if current.body.trim().is_empty() && !sitting_body.trim().is_empty() {
+                self.conn
+                    .execute(
+                        "UPDATE focus_sittings
+                         SET body = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                         WHERE id = 1",
+                        [sitting_body],
+                    )
+                    .map_err(|err| err.to_string())?;
+                if let Some(ref device_id) = sync_device {
+                    self.enqueue_sync_upsert_inner(EntityType::FocusSitting, 1, device_id)?;
+                }
+            }
+            self.list_focus_lines()
+        })
     }
 
     fn focus_line(&self, id: i64) -> Result<FocusLine, String> {

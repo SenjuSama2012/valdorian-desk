@@ -21,6 +21,7 @@ import {
   Trash2,
 } from "lucide-react";
 import { useNavigate } from "react-router";
+import type { LibraryAgentRole } from "./libraryAgents";
 import { DeskContextMenuWrapper, type DeskContextAction } from "@/components/ui/context-menu";
 import { useDeskToast } from "@/components/ui/toast";
 import { useOpenAgentDrawer } from "@/conclave/deskScope";
@@ -99,7 +100,9 @@ type AthenaeumHallProps = {
   onUpdateDescription: (bookId: number, description: string) => void;
   onUpdateAdler: (bookId: number, updater: (cur: BookAdlerState) => BookAdlerState) => void;
   onOpenExport: () => void;
-  onAskAgent: (agentName: "Raphael" | "Luminous", prompt: string) => void;
+  onAskAgent: (role: LibraryAgentRole, prompt: string) => void;
+  studyCoachLabel: string;
+  researchLabel: string;
 };
 
 export function AthenaeumHall({
@@ -126,6 +129,8 @@ export function AthenaeumHall({
   onUpdateAdler,
   onOpenExport,
   onAskAgent,
+  studyCoachLabel,
+  researchLabel,
 }: AthenaeumHallProps) {
   const desk = useDesk();
   const { paint } = useLook();
@@ -1170,27 +1175,27 @@ export function AthenaeumHall({
                         type="button"
                         onClick={() =>
                           onAskAgent(
-                            "Raphael",
+                            "study_coach",
                             `[Book Dossier — "${selectedBook.title}"]\nAdler Level: ${selectedAdler.adlerLevel}\nQ1: ${selectedAdler.fourQuestions.q1Whole || "(not written yet)"}\n\nPress my understanding with 3 Socratic questions without summarizing the book.`,
                           )
                         }
                         className="inline-flex flex-1 items-center justify-center gap-1 rounded border border-border bg-background px-2 py-1 hover:bg-accent"
                       >
                         <Sparkles size={12} aria-hidden="true" />
-                        Ask Raphael
+                        Ask {studyCoachLabel}
                       </button>
                       <button
                         type="button"
                         onClick={() =>
                           onAskAgent(
-                            "Luminous",
+                            "research",
                             `[Book Dossier — "${selectedBook.title}" by ${selectedBook.author}]\nSearch my Obsidian wiki for notes or references related to this book.`,
                           )
                         }
                         className="inline-flex flex-1 items-center justify-center gap-1 rounded border border-border bg-background px-2 py-1 hover:bg-accent"
                       >
                         <BookOpen size={12} aria-hidden="true" />
-                        Ask Luminous
+                        Ask {researchLabel}
                       </button>
                       {selectedBook.source_url ? (
                         <button

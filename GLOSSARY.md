@@ -55,7 +55,7 @@ A month, a week, or a day of Calendar. A day is the 24 hours of that calendar.
 _Avoid_: a fourth span
 
 **Talk to Diablo**:
-A talk inside Calendar, with Diablo. It is not Chat, and it is not mail.
+Legacy name for the agent conversation inside Calendar (kept in internal DB columns and MCP tool names for backward compatibility). User-facing Calendar labels now say **Hermes** to match Home, Boards, and Chat.
 _Avoid_: Chat
 
 **Themes**:
@@ -331,3 +331,19 @@ _Avoid_: file picker, drawer list
 **Wikilink Auto-Spawn**:
 Clicking an unresolved `[[Note]]` link in Lyceum to create the target note in the active writable storage (active Read-Write vault's current folder or Desk Drafts) with strict path sanitization and open it immediately.
 _Avoid_: dead link toast, silent file creation
+
+**Composite MCP Read**:
+A single read-only Desk MCP tool that returns a bounded, structured multi-entity slice (such as all groups, boards, and columns, one full board snapshot, or a daily brief) so agents avoid sequential N+1 tool round-trips.
+_Avoid_: mega dump, raw SQL query
+
+**MCP Tool Annotations**:
+Standard MCP `2025-03-26` per-tool metadata hints (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) emitted in `tools/list` alongside caller trust-tier filtering.
+_Avoid_: custom safety tags
+
+**MCP Audit Log**:
+The local append-only SQLite record (`mcp_audit_log`) of every mutating or confirm-gated Desk MCP call storing tool name, outcome, redacted metadata-only argument summary (never raw prose or secrets), actor label, and timestamp.
+_Avoid_: raw tool log, telemetry dump
+
+**Library Agent Roles**:
+The two user-configurable per-device Library study slots (**Study Coach** and **Research Assistant**) persisted in `RoomUiState` to replace hardcoded agent names, auto-defaulting to matching `Raphael` / `Luminous` when present or falling back to the first registered agent.
+_Avoid_: hardcoded tutor names

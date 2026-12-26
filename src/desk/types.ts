@@ -763,6 +763,36 @@ export type DeskMcpProposal = {
   proposalId: string;
   summary: string;
   tool: string;
+  actor?: string | null;
+  createdAt?: string;
+  expiresAt?: string;
+};
+
+export type PendingMcpProposal = {
+  proposalId: string;
+  tool: string;
+  summary: string;
+  actor: string | null;
+  createdAt: string;
+  expiresAt: string;
+};
+
+export type McpAuditOutcome = "ok" | "pending" | "approved" | "denied" | "stale" | "error";
+
+export type McpAuditEntry = {
+  id: number;
+  tool_name: string;
+  args_json: string;
+  outcome: string;
+  created_at: string;
+  actor: string | null;
+};
+
+export type McpAuditLogOptions = {
+  limit?: number;
+  beforeId?: number | null;
+  outcome?: string | null;
+  actor?: string | null;
 };
 
 export type VaultChangedPayload = {
@@ -824,6 +854,7 @@ export type ExternalTokenView = {
 
 export type McpTrustPolicyView = {
   globalTier: McpTrustTier;
+  allowVaultRead: boolean;
   agentTokens: McpAgentTokenInfo[];
   externalTokens: ExternalTokenView[];
 };

@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowDown,
   ArrowUp,
@@ -33,9 +34,10 @@ import {
   VolumeX,
   X,
 } from "lucide-react";
-import { useNavigate } from "react-router";
+import { useNavigate, useSearchParams } from "react-router";
 import { Skeleton } from "@/components/ui/skeleton";
 import { BoardTargetPicker } from "@/boards/BoardTargetPicker";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { useDeskToast } from "@/components/ui/toast";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import { useOpenAgentDrawer, useStoreRefresh } from "./conclave/deskScope";
@@ -114,6 +116,7 @@ export function FocusRoom() {
   const desk = useDesk();
   const { paint, subFaction } = useLook();
   const navigate = useNavigate();
+  const [searchParams, setSearchParams] = useSearchParams();
   const { pushToast } = useDeskToast();
   const openAgentDrawer = useOpenAgentDrawer();
   const timer = useFocusTimer();
@@ -171,7 +174,7 @@ export function FocusRoom() {
   const [estimates, setEstimates] = useState<Record<string, SittingEstimate>>(() =>
     readFocusEstimates(),
   );
-  const [activeTaskId, setActiveTaskId] = useState<number | null>(null);
+  const [confirmClearCompleted, setConfirmClearCompleted] = useState(false);
 
   // Graduate to board state
   const [graduatingId, setGraduatingId] = useState<number | null>(null);
@@ -240,7 +243,7 @@ export function FocusRoom() {
         }
       }
     },
-    [pushToast],
+    [desk, pushToast],
   );
 
   useEffect(() => {
@@ -275,7 +278,7 @@ export function FocusRoom() {
       }
       timersMap.clear();
     };
-  }, []);
+  }, [desk]);
 
   const cancelEdit = useCallback(() => {
     setEditingId(null);
@@ -297,15 +300,21 @@ export function FocusRoom() {
     }
   }, [desk, pushToast]);
 
+  const requestedAction = searchParams.get("action");
   useEffect(() => {
-    function onOpenDigest() {
-      void openWeeklyDigest();
+    if (requestedAction !== "weekly-digest") {
+      return;
     }
-    window.addEventListener("valdorian:open-weekly-digest", onOpenDigest);
-    return () => {
-      window.removeEventListener("valdorian:open-weekly-digest", onOpenDigest);
-    };
-  }, [openWeeklyDigest]);
+    void openWeeklyDigest();
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete("action");
+        return next;
+      },
+      { replace: true },
+    );
+  }, [openWeeklyDigest, requestedAction, setSearchParams]);
 
   const digestCloseBtnRef = useRef<HTMLButtonElement | null>(null);
   const digestPreviousFocusRef = useRef<HTMLElement | null>(null);
@@ -352,10 +361,18 @@ export function FocusRoom() {
     () => filterFocusLines(lines, filter, celebratingIds),
     [lines, filter, celebratingIds],
   );
-  const activeTaskLine = useMemo(
-    () => (activeTaskId === null ? null : lines.find((l) => l.id === activeTaskId) ?? null),
-    [activeTaskId, lines],
-  );
+  const activeTaskId = timer.activeTaskRef?.id ?? null;
+  const activeTaskLine = useMemo(() => {
+    if (!timer.activeTaskRef) {
+      return null;
+    }
+    return (
+      lines.find((l) => l.id === timer.activeTaskRef?.id) ?? {
+        id: timer.activeTaskRef.id,
+        text: timer.activeTaskRef.title,
+      }
+    );
+  }, [timer.activeTaskRef, lines]);
 
   const manifest = getFactionManifest(paint);
   const hasSkin = hasFactionSkin(paint);
@@ -471,6 +488,7 @@ export function FocusRoom() {
       setLines((current) => current.map((item) => (item.id === updated.id ? updated : item)));
       if (nextDone) {
         triggerCelebration(updated.id);
+        timer.clearActiveTaskIfId(updated.id);
       }
     } catch (err: unknown) {
       const message = safeError(err);
@@ -497,7 +515,7 @@ export function FocusRoom() {
   }
 
   function handlePlayTask(line: FocusLineRecord) {
-    setActiveTaskId(line.id);
+    timer.setActiveTaskRef({ kind: "focus_line", id: line.id, title: line.text });
     if (timer.running) {
       pushToast(`Timer linked to "${line.text}".`, "info");
       return;
@@ -560,6 +578,7 @@ export function FocusRoom() {
     try {
       await desk.deleteFocusLine(id);
       setLines((current) => current.filter((item) => item.id !== id));
+      timer.clearActiveTaskIfId(id);
       if (editingId === id) {
         cancelEdit();
       }
@@ -592,6 +611,7 @@ export function FocusRoom() {
         await desk.deleteFocusLine(line.id);
         deletedCount += 1;
         setLines((current) => current.filter((item) => item.id !== line.id));
+        timer.clearActiveTaskIfId(line.id);
       }
       pushToast(
         `Cleared ${deletedCount} completed item${deletedCount === 1 ? "" : "s"}.`,
@@ -601,8 +621,6 @@ export function FocusRoom() {
       const message = safeError(err);
       setActionError(message);
       pushToast(message, "error");
-      if (deletedCount > 0) {
-        }
     } finally {
       setClearingDone(false);
     }
@@ -1058,7 +1076,7 @@ export function FocusRoom() {
                       <button
                         type="button"
                         disabled={clearingDone}
-                        onClick={() => void clearCompletedLines()}
+                        onClick={() => setConfirmClearCompleted(true)}
                         className="rounded border border-border bg-background px-2 py-1 text-xs text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:opacity-40"
                       >
                         {clearingDone ? "Clearing…" : `Clear done (${doneLinesCount})`}
@@ -1618,7 +1636,7 @@ export function FocusRoom() {
                     <button
                       type="button"
                       aria-label="Unlink active focus task"
-                      onClick={() => setActiveTaskId(null)}
+                      onClick={() => timer.setActiveTaskRef(null)}
                       className="shrink-0 rounded p-0.5 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                     >
                       <X size={12} aria-hidden="true" />
@@ -2605,8 +2623,9 @@ export function FocusRoom() {
         onQueueUpdated={setTodayQueueIds}
       />
 
-      {digestOpen ? (
-        <div
+      {digestOpen
+        ? createPortal(
+            <div
           className="fixed inset-0 z-50 flex items-center justify-center bg-black/55 p-4 backdrop-blur-[2px]"
           onMouseDown={(event) => {
             if (event.target === event.currentTarget) {
@@ -2741,7 +2760,22 @@ export function FocusRoom() {
               </button>
             </footer>
           </div>
-        </div>
+        </div>,
+            document.body,
+          )
+        : null}
+      {confirmClearCompleted ? (
+        <ConfirmDialog
+          title={`Clear ${doneLinesCount} completed item${doneLinesCount === 1 ? "" : "s"}?`}
+          body="This permanently removes completed Focus lines from today's sheet."
+          confirmLabel="Clear Completed"
+          destructive
+          onCancel={() => setConfirmClearCompleted(false)}
+          onConfirm={() => {
+            setConfirmClearCompleted(false);
+            void clearCompletedLines();
+          }}
+        />
       ) : null}
     </main>
   );

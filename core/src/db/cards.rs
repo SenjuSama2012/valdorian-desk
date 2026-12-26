@@ -2082,8 +2082,12 @@ impl Store {
                             BulkAssigneeMode::Add => {
                                 let mut merged = card.assignees.clone();
                                 for slug in &normalized_patch {
-                                    if !merged.iter().any(|existing| existing == slug) {
-                                        merged.push(slug.clone());
+                                    let lower = slug.to_ascii_lowercase();
+                                    if !merged
+                                        .iter()
+                                        .any(|existing| existing.to_ascii_lowercase() == lower)
+                                    {
+                                        merged.push(lower);
                                     }
                                 }
                                 if merged.len() > MAX_CARD_ASSIGNEES {
@@ -2256,6 +2260,447 @@ impl Store {
                 cards: self.list_board_cards(board_id)?,
             })
         })
+    }
+
+    /// Atomically patch multiple fields on one board card inside `BEGIN IMMEDIATE`.
+    /// Preserves all co-assignees 2–5 on `column_id` moves unless `patch.assignees` is `Some(...)`,
+    /// never clears stored `card_date`/`at_time` on `card_type` toggles, advances recurring cards
+    /// when `completed: Some(true)` with a date, and enqueues strict transactional sync deltas.
+    pub fn patch_board_card(&self, id: i64, patch: &BoardCardPatch) -> Result<BoardCard, String> {
+        run_immediate_tx(&self.conn, || {
+            let current = self.board_card(id)?;
+            let sync_device = self.sync_device_id_strict()?;
+
+            let next_title = match &patch.title {
+                Some(raw) => {
+                    let trimmed = raw.trim();
+                    let len = trimmed.chars().count();
+                    if len == 0 {
+                        return Err("A card needs a title.".to_string());
+                    }
+                    if len > 200 {
+                        return Err("Card title must be 200 characters or fewer.".to_string());
+                    }
+                    trimmed.to_string()
+                }
+                None => current.title.clone(),
+            };
+
+            let next_description = match &patch.description {
+                Some(raw) => {
+                    let trimmed = raw.trim();
+                    if trimmed.chars().count() > 10_000 {
+                        return Err("Card description must be 10,000 characters or fewer.".to_string());
+                    }
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(trimmed.to_string())
+                    }
+                }
+                None => current.description.clone(),
+            };
+
+            let next_card_type = match &patch.card_type {
+                Some(raw) => {
+                    let trimmed = raw.trim();
+                    if trimmed != "simple" && trimmed != "advanced" {
+                        return Err("A card is simple or advanced.".to_string());
+                    }
+                    trimmed.to_string()
+                }
+                None => current.card_type.clone(),
+            };
+
+            let mut next_card_date = match &patch.card_date {
+                super::FieldPatch::Unchanged => current.card_date.clone(),
+                super::FieldPatch::Clear => None,
+                super::FieldPatch::Set(raw) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        calendar_day(trimmed)?;
+                        Some(trimmed.to_string())
+                    }
+                }
+            };
+
+            let next_at_time = match &patch.at_time {
+                super::FieldPatch::Unchanged => current.at_time.clone(),
+                super::FieldPatch::Clear => None,
+                super::FieldPatch::Set(raw) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        calendar_time(trimmed)?;
+                        Some(trimmed.to_string())
+                    }
+                }
+            };
+
+            let next_cadence = match &patch.cadence {
+                super::FieldPatch::Unchanged => current.cadence.clone(),
+                super::FieldPatch::Clear => None,
+                super::FieldPatch::Set(raw) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else if matches!(trimmed, "day" | "week" | "month") {
+                        Some(trimmed.to_string())
+                    } else {
+                        return Err("Cadence is day, week, or month.".to_string());
+                    }
+                }
+            };
+
+            let next_priority = match patch.priority {
+                super::FieldPatch::Unchanged => current.priority,
+                super::FieldPatch::Clear => None,
+                super::FieldPatch::Set(value) => {
+                    if !(1..=99).contains(&value) {
+                        return Err("Priority must be between 1 and 99.".to_string());
+                    }
+                    Some(value)
+                }
+            };
+
+            let next_remind_minutes = match patch.remind_minutes {
+                super::FieldPatch::Unchanged => current.remind_minutes,
+                super::FieldPatch::Clear => None,
+                super::FieldPatch::Set(minutes) => {
+                    if minutes < 0 {
+                        return Err("A reminder cannot be after the card.".to_string());
+                    }
+                    Some(minutes)
+                }
+            };
+
+            let next_forgejo_ref = match &patch.forgejo_ref {
+                super::FieldPatch::Unchanged => current.forgejo_ref.clone(),
+                super::FieldPatch::Clear => None,
+                super::FieldPatch::Set(raw) => {
+                    let trimmed = raw.trim();
+                    if trimmed.is_empty() {
+                        None
+                    } else {
+                        Some(validate_forgejo_ref(trimmed)?)
+                    }
+                }
+            };
+
+            let next_assignees = match &patch.assignees {
+                Some(list) => normalize_assignees(list)?,
+                None => current.assignees.clone(),
+            };
+            let next_primary_assignee = next_assignees.first().cloned();
+            let next_assignees_json = encode_assignees_json(&next_assignees)?;
+
+            let mut next_reminded_at = current.reminded_at.clone();
+            if next_card_date != current.card_date
+                || next_at_time != current.at_time
+                || next_remind_minutes != current.remind_minutes
+            {
+                next_reminded_at = None;
+            }
+
+            let mut next_completed_at = current.completed_at.clone();
+            let mut advanced_recurring_from: Option<(String, String)> = None;
+            if let Some(completed) = patch.completed {
+                if completed {
+                    if let (Some(cadence), Some(day)) =
+                        (next_cadence.as_deref(), next_card_date.as_deref())
+                    {
+                        let next_day = advance_date(day, cadence)?;
+                        advanced_recurring_from = Some((day.to_string(), next_day.clone()));
+                        next_card_date = Some(next_day);
+                        next_completed_at = None;
+                        next_reminded_at = None;
+                    } else if next_completed_at.is_none() {
+                        let now_ts: String = self
+                            .conn
+                            .query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |r| {
+                                r.get(0)
+                            })
+                            .map_err(db_card_err)?;
+                        next_completed_at = Some(now_ts);
+                    }
+                } else {
+                    next_completed_at = None;
+                }
+            }
+
+            let next_diablo_marked_at = match patch.diablo_marked {
+                Some(true) => {
+                    if current.diablo_marked_at.is_some() {
+                        current.diablo_marked_at.clone()
+                    } else {
+                        let now_ts: String = self
+                            .conn
+                            .query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |r| {
+                                r.get(0)
+                            })
+                            .map_err(db_card_err)?;
+                        Some(now_ts)
+                    }
+                }
+                Some(false) => None,
+                None => current.diablo_marked_at.clone(),
+            };
+
+            let target_column_id = patch.column_id.unwrap_or(current.column_id);
+            let target_column = self.column(target_column_id)?;
+            if target_column.board_id != current.board_id {
+                return Err("A card stays on its board.".to_string());
+            }
+
+            let mut moved_neighbors: Vec<i64> = Vec::new();
+            let next_position = if target_column_id != current.column_id || patch.position.is_some() {
+                let rows = self.column_card_rows(target_column_id)?;
+                let mut placed = Vec::new();
+                let mut seen_open = 0_i64;
+                let mut inserted = false;
+                for (card_id, archived) in rows {
+                    if card_id == id {
+                        continue;
+                    }
+                    if let Some(slot) = patch.position {
+                        if !inserted && !archived && seen_open == slot {
+                            placed.push(id);
+                            inserted = true;
+                        }
+                    }
+                    if !archived {
+                        seen_open += 1;
+                    }
+                    placed.push(card_id);
+                }
+                if patch.position.is_none() || !inserted {
+                    placed.push(id);
+                }
+                let mut target_pos = current.position;
+                for (idx, cid) in placed.iter().enumerate() {
+                    let pos = i64::try_from(idx)
+                        .map_err(|_| "A column holds too many cards.".to_string())?;
+                    if *cid == id {
+                        target_pos = pos;
+                    } else {
+                        self.conn
+                            .execute(
+                                "UPDATE board_cards SET position = ?1 WHERE id = ?2",
+                                params![pos, cid],
+                            )
+                            .map_err(db_card_err)?;
+                        moved_neighbors.push(*cid);
+                    }
+                }
+                target_pos
+            } else {
+                current.position
+            };
+
+            self.conn
+                .execute(
+                    "UPDATE board_cards
+                     SET column_id = ?1,
+                         lane = ?2,
+                         position = ?3,
+                         title = ?4,
+                         description = ?5,
+                         card_type = ?6,
+                         card_date = ?7,
+                         at_time = ?8,
+                         cadence = ?9,
+                         priority = ?10,
+                         remind_minutes = ?11,
+                         reminded_at = ?12,
+                         completed_at = ?13,
+                         diablo_marked_at = ?14,
+                         forgejo_ref = ?15,
+                         assignee = ?16,
+                         assignees_json = ?17,
+                         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                     WHERE id = ?18",
+                    params![
+                        target_column_id,
+                        target_column.name,
+                        next_position,
+                        next_title,
+                        next_description,
+                        next_card_type,
+                        next_card_date,
+                        next_at_time,
+                        next_cadence,
+                        next_priority,
+                        next_remind_minutes,
+                        next_reminded_at,
+                        next_completed_at,
+                        next_diablo_marked_at,
+                        next_forgejo_ref,
+                        next_primary_assignee,
+                        next_assignees_json,
+                        id,
+                    ],
+                )
+                .map_err(db_card_err)?;
+
+            let mut event_ids: Vec<i64> = Vec::new();
+            let mut push_event = |field: &str, old: Option<&str>, new: Option<&str>| -> Result<(), String> {
+                if let Some(eid) = self.record_event_in_tx(id, field, old, new)? {
+                    event_ids.push(eid);
+                }
+                Ok(())
+            };
+
+            if next_title != current.title {
+                push_event("title", Some(&current.title), Some(&next_title))?;
+            }
+            if next_description != current.description {
+                push_event(
+                    "description",
+                    current.description.as_deref(),
+                    next_description.as_deref(),
+                )?;
+            }
+            if next_card_type != current.card_type {
+                push_event("type", Some(&current.card_type), Some(&next_card_type))?;
+            }
+            if let Some((old_d, new_d)) = advanced_recurring_from {
+                push_event("date", Some(&old_d), Some(&new_d))?;
+            } else if next_card_date != current.card_date {
+                push_event("date", current.card_date.as_deref(), next_card_date.as_deref())?;
+            }
+            if next_at_time != current.at_time {
+                push_event("time", current.at_time.as_deref(), next_at_time.as_deref())?;
+            }
+            if next_cadence != current.cadence {
+                push_event("cadence", current.cadence.as_deref(), next_cadence.as_deref())?;
+            }
+            if next_priority != current.priority {
+                let old_p = current.priority.map(|p| p.to_string());
+                let new_p = next_priority.map(|p| p.to_string());
+                push_event("priority", old_p.as_deref(), new_p.as_deref())?;
+            }
+            if next_remind_minutes != current.remind_minutes {
+                let old_r = current.remind_minutes.map(|m| m.to_string());
+                let new_r = next_remind_minutes.map(|m| m.to_string());
+                push_event("reminder", old_r.as_deref(), new_r.as_deref())?;
+            }
+            if next_completed_at != current.completed_at {
+                push_event(
+                    "completion",
+                    current.completed_at.as_deref(),
+                    next_completed_at.as_deref(),
+                )?;
+            }
+            if next_diablo_marked_at != current.diablo_marked_at {
+                push_event(
+                    "diablo_mark",
+                    current.diablo_marked_at.as_deref(),
+                    next_diablo_marked_at.as_deref(),
+                )?;
+            }
+            if next_forgejo_ref != current.forgejo_ref {
+                push_event(
+                    "forgejo_ref",
+                    current.forgejo_ref.as_deref(),
+                    next_forgejo_ref.as_deref(),
+                )?;
+            }
+            if next_assignees != current.assignees {
+                let old_a = format_assignees_event(&current.assignees);
+                let new_a = format_assignees_event(&next_assignees);
+                push_event("assignee", old_a.as_deref(), new_a.as_deref())?;
+            }
+            if target_column_id != current.column_id {
+                let old_c = current.column_id.to_string();
+                let new_c = target_column_id.to_string();
+                push_event("column", Some(&old_c), Some(&new_c))?;
+            }
+            if next_position != current.position {
+                let old_pos = current.position.to_string();
+                let new_pos = next_position.to_string();
+                push_event("position", Some(&old_pos), Some(&new_pos))?;
+            }
+
+            if let Some(ref device_id) = sync_device {
+                self.enqueue_sync_upsert_inner(EntityType::BoardCard, id, device_id)?;
+                for neighbor_id in moved_neighbors {
+                    self.enqueue_sync_upsert_inner(EntityType::BoardCard, neighbor_id, device_id)?;
+                }
+                for eid in event_ids {
+                    self.enqueue_sync_upsert_inner(EntityType::BoardCardEvent, eid, device_id)?;
+                }
+            }
+
+            self.board_card(id)
+        })
+    }
+
+    /// Search board cards across boards using parameterized SQL `LIKE ... ESCAPE '\'`.
+    /// Clamps `limit` to `1..=100` (default `50`) and rejects queries longer than 200 chars.
+    pub fn search_board_cards(
+        &self,
+        query: &str,
+        board_id: Option<i64>,
+        assignee: Option<&str>,
+        include_completed: bool,
+        include_archived: bool,
+        limit: i64,
+    ) -> Result<Vec<BoardCard>, String> {
+        let trimmed = query.trim();
+        if trimmed.chars().count() > 200 {
+            return Err("Search query must be 200 characters or fewer.".to_string());
+        }
+        let effective_limit = if limit <= 0 {
+            50
+        } else {
+            limit.clamp(1, 100)
+        };
+        let escaped_needle = trimmed
+            .to_lowercase()
+            .replace('\\', "\\\\")
+            .replace('%', "\\%")
+            .replace('_', "\\_");
+        let like_pattern = format!("%{escaped_needle}%");
+        let assignee_filter = match assignee.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => Some(normalize_assignee_key(raw)?),
+            None => None,
+        };
+        let mut statement = self
+            .conn
+            .prepare(card_sql!(
+                "WHERE c.deleted_at IS NULL AND b.deleted_at IS NULL
+                   AND (?1 = '' OR LOWER(c.title) LIKE ?2 ESCAPE '\\' OR LOWER(COALESCE(c.description, '')) LIKE ?2 ESCAPE '\\')
+                   AND (?3 IS NULL OR c.board_id = ?3)
+                   AND (?4 IS NULL OR LOWER(COALESCE(c.assignee, '')) = ?4 OR LOWER(COALESCE(c.assignees_json, '')) LIKE ?5 ESCAPE '\\')
+                   AND (?6 = 1 OR c.completed_at IS NULL)
+                   AND (?7 = 1 OR c.archived_at IS NULL)
+                 ORDER BY c.updated_at DESC, c.id DESC
+                 LIMIT ?8"
+            ))
+            .map_err(db_card_err)?;
+        let assignee_json_pattern = assignee_filter
+            .as_deref()
+            .map(|slug| format!("%\"{}\"%", slug.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
+        let rows = statement
+            .query_map(
+                params![
+                    trimmed,
+                    like_pattern,
+                    board_id,
+                    assignee_filter,
+                    assignee_json_pattern,
+                    i64::from(include_completed),
+                    i64::from(include_archived),
+                    effective_limit,
+                ],
+                map_card,
+            )
+            .map_err(db_card_err)?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(db_card_err)
     }
 
     fn record_event_in_tx(

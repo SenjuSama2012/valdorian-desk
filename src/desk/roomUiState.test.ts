@@ -11,12 +11,17 @@ import {
   AGENT_DRAWER_WIDTH_DEFAULT,
   AGENT_DRAWER_WIDTH_MAX,
   AGENT_DRAWER_WIDTH_MIN,
+  LYCEUM_DRAFTS_STORAGE_KEY,
   LYCEUM_SIDEBAR_WIDTH_DEFAULT,
   LYCEUM_SIDEBAR_WIDTH_MAX,
   LYCEUM_SIDEBAR_WIDTH_MIN,
+  MAX_LYCEUM_SESSION_PANES,
+  MAX_LYCEUM_SESSION_TABS,
   clampAgentDrawerWidth,
   clampAppZoom,
   clampLyceumSidebarWidth,
+  parseLyceumSessionByStorage,
+  parseLyceumTabRef,
   parseRoomUiState,
   recordRecentCard,
   safeParseRecord,
@@ -119,6 +124,10 @@ describe("roomUiState prototype-pollution & schema hardening", () => {
       lyceumActiveVaultId: "desk",
       lyceumCollapsedFolders: {},
       lyceumTreeSort: "alpha_asc",
+      lyceumSessionByStorage: {},
+      libraryStudyCoachAgentId: null,
+      libraryResearchAgentId: null,
+      calendarView: "month",
     };
 
     expect(parseRoomUiState(null)).toEqual(expected);
@@ -397,5 +406,105 @@ describe("system tray previewAdapter & eventBus parsers", () => {
 
     const fallback = parseRoomUiState(JSON.stringify({ lyceumTreeSort: "invalid" }));
     expect(fallback.lyceumTreeSort).toBe("alpha_asc");
+  });
+
+  test("validates lyceumSessionByStorage (panes, tab caps, traversal, prototype keys)", () => {
+    expect(parseLyceumTabRef({ kind: "draft", draftId: 7 })).toEqual({ kind: "draft", draftId: 7 });
+    expect(parseLyceumTabRef({ kind: "draft", draftId: 0 })).toBeNull();
+    expect(parseLyceumTabRef({ kind: "draft", draftId: -3 })).toBeNull();
+    expect(parseLyceumTabRef({ kind: "draft", draftId: 1.5 })).toBeNull();
+    expect(parseLyceumTabRef({ kind: "vault", vaultId: "v1", relPath: "notes/a.md" })).toEqual({
+      kind: "vault",
+      vaultId: "v1",
+      relPath: "notes/a.md",
+    });
+    expect(parseLyceumTabRef({ kind: "vault", vaultId: "", relPath: "a.md" })).toBeNull();
+    expect(parseLyceumTabRef({ kind: "vault", vaultId: "__proto__", relPath: "a.md" })).toBeNull();
+    expect(parseLyceumTabRef({ kind: "vault", vaultId: "v1", relPath: "../secret.md" })).toBeNull();
+    expect(parseLyceumTabRef({ kind: "vault", vaultId: "v1", relPath: "/etc/passwd" })).toBeNull();
+    expect(parseLyceumTabRef({ kind: "vault", vaultId: "v1", relPath: "a\\b.md" })).toBeNull();
+    expect(parseLyceumTabRef({ kind: "vault", vaultId: "v1", relPath: "a\u0000b.md" })).toBeNull();
+    expect(parseLyceumTabRef({ kind: "vault", vaultId: "v1", relPath: "a//b.md" })).toBeNull();
+
+    const manyTabs = Array.from({ length: 30 }, (_, i) => ({ kind: "draft", draftId: i + 1 }));
+    const raw = JSON.parse(
+      JSON.stringify({
+        __proto__: { panes: [] },
+        constructor: { panes: [] },
+        prototype: { panes: [] },
+        [LYCEUM_DRAFTS_STORAGE_KEY]: {
+          panes: [
+            { tabs: manyTabs.slice(0, 14), activeKey: "draft:3" },
+            { tabs: manyTabs.slice(14, 24), activeKey: "draft:999" },
+            { tabs: manyTabs.slice(24, 28), activeKey: "draft:25" },
+            { tabs: [{ kind: "draft", draftId: 99 }], activeKey: "draft:99" },
+          ],
+        },
+        "vault-a": {
+          panes: [
+            {
+              tabs: [
+                { kind: "vault", vaultId: "vault-a", relPath: "dir/ok.md" },
+                { kind: "vault", vaultId: "vault-a", relPath: "dir/ok.md" },
+                { kind: "vault", vaultId: "vault-a", relPath: "../bad.md" },
+              ],
+              activeKey: "vault:vault-a:dir/ok.md",
+            },
+          ],
+        },
+      }),
+    );
+    const parsed = parseLyceumSessionByStorage(raw);
+    expect(Object.hasOwn(parsed, "__proto__")).toBe(false);
+    expect(Object.hasOwn(parsed, "constructor")).toBe(false);
+    expect(Object.hasOwn(parsed, "prototype")).toBe(false);
+
+    const draftsSession = parsed[LYCEUM_DRAFTS_STORAGE_KEY];
+    expect(draftsSession).toBeDefined();
+    expect(draftsSession?.panes.length).toBe(MAX_LYCEUM_SESSION_PANES);
+    const totalDraftTabs = draftsSession?.panes.reduce((sum, p) => sum + p.tabs.length, 0) ?? 0;
+    expect(totalDraftTabs).toBe(MAX_LYCEUM_SESSION_TABS);
+    expect(draftsSession?.panes[0]?.activeKey).toBe("draft:3");
+    // Missing activeKey falls back to first retained tab in pane
+    expect(draftsSession?.panes[1]?.activeKey).toBe("draft:15");
+    // Third pane hit total cap of 24 so tabs are empty and activeKey is null
+    expect(draftsSession?.panes[2]?.tabs).toEqual([]);
+    expect(draftsSession?.panes[2]?.activeKey).toBeNull();
+
+    expect(parsed["vault-a"]?.panes[0]?.tabs).toEqual([
+      { kind: "vault", vaultId: "vault-a", relPath: "dir/ok.md" },
+    ]);
+    expect(parsed["vault-a"]?.panes[0]?.activeKey).toBe("vault:vault-a:dir/ok.md");
+  });
+
+  test("validates library agent role IDs and calendarView in RoomUiState", () => {
+    const valid = parseRoomUiState(
+      JSON.stringify({
+        libraryStudyCoachAgentId: 4,
+        libraryResearchAgentId: 9,
+        calendarView: "week",
+      }),
+    );
+    expect(valid.libraryStudyCoachAgentId).toBe(4);
+    expect(valid.libraryResearchAgentId).toBe(9);
+    expect(valid.calendarView).toBe("week");
+
+    const invalid = parseRoomUiState(
+      JSON.stringify({
+        libraryStudyCoachAgentId: 0,
+        libraryResearchAgentId: -2,
+        calendarView: "year",
+      }),
+    );
+    expect(invalid.libraryStudyCoachAgentId).toBeNull();
+    expect(invalid.libraryResearchAgentId).toBeNull();
+    expect(invalid.calendarView).toBe("month");
+
+    expect(
+      parseRoomUiState(JSON.stringify({ libraryStudyCoachAgentId: 2.5 })).libraryStudyCoachAgentId,
+    ).toBeNull();
+    expect(
+      parseRoomUiState(JSON.stringify({ calendarView: "day" })).calendarView,
+    ).toBe("day");
   });
 });

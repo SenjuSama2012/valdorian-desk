@@ -18,11 +18,12 @@ import {
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import { useDesk, errorMessage, normalizeSafeHttpUrl, type ReaderBook } from "../desk";
 import { setPdfTwoPageSpread, useRoomUiState } from "../desk/roomUiState";
-import { DISMISS_PRIORITY, useDismissLayer } from "../hooks/use-global-shortcuts";
+import { DISMISS_PRIORITY, useDismissLayer, useHasBlockingModal } from "../hooks/use-global-shortcuts";
 import { isEditableKeyboardEvent } from "../home/homeModel";
 import { Markdown } from "../markdown";
 import { parseMarkdownBlocks } from "../markdown/parser";
 import { extractCoverFromBlobUrl, resizeCanvasToCoverDataUrl } from "./coverUtils";
+import type { LibraryAgentRole } from "./libraryAgents";
 import { flattenPdfOutline, type PdfOutlineEntry } from "./pdfOutlineUtils";
 
 const MAX_MD_RENDER_BYTES = 5 * 1024 * 1024;
@@ -112,23 +113,29 @@ type LocalBookViewerProps = {
   onCoverExtracted: (dataUrl: string) => void;
   onCaptureQuote: (capture: ReaderSelectionCapture) => void;
   onCaptureTerm: (capture: ReaderSelectionCapture) => void;
-  onAskAgent: (agentName: "Raphael" | "Luminous", capture: ReaderSelectionCapture) => void;
+  onAskAgent: (role: LibraryAgentRole, capture: ReaderSelectionCapture) => void;
+  studyCoachLabel: string;
+  researchLabel: string;
   onRelocate: () => void;
 };
 
 function FloatingSelectionBar({
   selection,
+  studyCoachLabel,
+  researchLabel,
   onSaveQuote,
   onMarkTerm,
-  onAskRaphael,
-  onAskLuminous,
+  onAskStudyCoach,
+  onAskResearch,
   onClear,
 }: {
   selection: ReaderSelectionCapture;
+  studyCoachLabel: string;
+  researchLabel: string;
   onSaveQuote: () => void;
   onMarkTerm: () => void;
-  onAskRaphael: () => void;
-  onAskLuminous: () => void;
+  onAskStudyCoach: () => void;
+  onAskResearch: () => void;
   onClear: () => void;
 }) {
   return (
@@ -155,19 +162,19 @@ function FloatingSelectionBar({
         </button>
         <button
           type="button"
-          onClick={onAskRaphael}
+          onClick={onAskStudyCoach}
           className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent"
         >
           <Sparkles size={11} aria-hidden="true" />
-          Ask Raphael
+          Ask {studyCoachLabel}
         </button>
         <button
           type="button"
-          onClick={onAskLuminous}
+          onClick={onAskResearch}
           className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent"
         >
           <BookOpen size={11} aria-hidden="true" />
-          Ask Luminous
+          Ask {researchLabel}
         </button>
         <button
           type="button"
@@ -284,6 +291,8 @@ function PdfViewer({
   onCaptureQuote,
   onCaptureTerm,
   onAskAgent,
+  studyCoachLabel,
+  researchLabel,
 }: {
   bytes: Uint8Array;
   initialLocation: string;
@@ -293,9 +302,12 @@ function PdfViewer({
   onCoverExtracted: (dataUrl: string) => void;
   onCaptureQuote: (capture: ReaderSelectionCapture) => void;
   onCaptureTerm: (capture: ReaderSelectionCapture) => void;
-  onAskAgent: (agentName: "Raphael" | "Luminous", capture: ReaderSelectionCapture) => void;
+  onAskAgent: (role: LibraryAgentRole, capture: ReaderSelectionCapture) => void;
+  studyCoachLabel: string;
+  researchLabel: string;
 }) {
   const { state: roomUi } = useRoomUiState();
+  const hasBlockingModal = useHasBlockingModal();
   const effectiveSpread =
     roomUi.pdfTwoPageSpread !== null ? roomUi.pdfTwoPageSpread : roomUi.ultrawideStudio;
 
@@ -573,7 +585,7 @@ function PdfViewer({
   // Keyboard ArrowLeft / ArrowRight paging (spread-aware step)
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (isEditableKeyboardEvent(event)) return;
+      if (hasBlockingModal() || isEditableKeyboardEvent(event)) return;
       if (event.key === "ArrowLeft") {
         const next = Math.max(1, pageNumRef.current - stepSize);
         setPageNum(next);
@@ -593,7 +605,7 @@ function PdfViewer({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [pageCount, effectiveSpread, stepSize]);
+  }, [pageCount, effectiveSpread, stepSize, hasBlockingModal]);
 
   if (error) {
     return (
@@ -740,12 +752,14 @@ function PdfViewer({
               onCaptureTerm(selection);
               setSelection(null);
             }}
-            onAskRaphael={() => {
-              onAskAgent("Raphael", selection);
+            studyCoachLabel={studyCoachLabel}
+            researchLabel={researchLabel}
+            onAskStudyCoach={() => {
+              onAskAgent("study_coach", selection);
               setSelection(null);
             }}
-            onAskLuminous={() => {
-              onAskAgent("Luminous", selection);
+            onAskResearch={() => {
+              onAskAgent("research", selection);
               setSelection(null);
             }}
             onClear={() => setSelection(null)}
@@ -947,6 +961,8 @@ function EpubViewer({
   onCaptureQuote,
   onCaptureTerm,
   onAskAgent,
+  studyCoachLabel,
+  researchLabel,
 }: {
   bytes: Uint8Array;
   initialLocation: string;
@@ -957,10 +973,15 @@ function EpubViewer({
   onCoverExtracted: (dataUrl: string) => void;
   onCaptureQuote: (capture: ReaderSelectionCapture) => void;
   onCaptureTerm: (capture: ReaderSelectionCapture) => void;
-  onAskAgent: (agentName: "Raphael" | "Luminous", capture: ReaderSelectionCapture) => void;
+  onAskAgent: (role: LibraryAgentRole, capture: ReaderSelectionCapture) => void;
+  studyCoachLabel: string;
+  researchLabel: string;
 }) {
   const desk = useDesk();
   const { state: roomUi } = useRoomUiState();
+  const hasBlockingModal = useHasBlockingModal();
+  const hasBlockingModalRef = useRef(hasBlockingModal);
+  hasBlockingModalRef.current = hasBlockingModal;
   const appZoom = roomUi.appZoom;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const renditionRef = useRef<{
@@ -1118,7 +1139,7 @@ function EpubViewer({
         });
 
         rendition.on("keydown", (event: unknown) => {
-          if (destroyed || typeof event !== "object" || event === null || !("key" in event)) return;
+          if (destroyed || hasBlockingModalRef.current() || typeof event !== "object" || event === null || !("key" in event)) return;
           const key = event.key;
           if (key === "ArrowLeft") {
             void rendition.prev().catch(() => undefined);
@@ -1376,7 +1397,7 @@ function EpubViewer({
   // Parent window keyboard shortcuts
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (isEditableKeyboardEvent(event)) return;
+      if (hasBlockingModal() || isEditableKeyboardEvent(event)) return;
       if (event.altKey && event.key === "ArrowLeft") {
         event.preventDefault();
         goBackStack();
@@ -1390,7 +1411,7 @@ function EpubViewer({
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [goBackStack]);
+  }, [goBackStack, hasBlockingModal]);
 
   if (error) {
     return (
@@ -1544,12 +1565,14 @@ function EpubViewer({
               onCaptureTerm(selection);
               clearEpubSelection();
             }}
-            onAskRaphael={() => {
-              onAskAgent("Raphael", selection);
+            studyCoachLabel={studyCoachLabel}
+            researchLabel={researchLabel}
+            onAskStudyCoach={() => {
+              onAskAgent("study_coach", selection);
               clearEpubSelection();
             }}
-            onAskLuminous={() => {
-              onAskAgent("Luminous", selection);
+            onAskResearch={() => {
+              onAskAgent("research", selection);
               clearEpubSelection();
             }}
             onClear={clearEpubSelection}
@@ -1632,11 +1655,15 @@ function MarkdownBookViewer({
   onCaptureQuote,
   onCaptureTerm,
   onAskAgent,
+  studyCoachLabel,
+  researchLabel,
 }: {
   bytes: Uint8Array;
   onCaptureQuote: (capture: ReaderSelectionCapture) => void;
   onCaptureTerm: (capture: ReaderSelectionCapture) => void;
-  onAskAgent: (agentName: "Raphael" | "Luminous", capture: ReaderSelectionCapture) => void;
+  onAskAgent: (role: LibraryAgentRole, capture: ReaderSelectionCapture) => void;
+  studyCoachLabel: string;
+  researchLabel: string;
 }) {
   const [focusDim, setFocusDim] = useState(false);
   const [tocOpen, setTocOpen] = useState(false);
@@ -1697,12 +1724,14 @@ function MarkdownBookViewer({
               onCaptureTerm(selection);
               setSelection(null);
             }}
-            onAskRaphael={() => {
-              onAskAgent("Raphael", selection);
+            studyCoachLabel={studyCoachLabel}
+            researchLabel={researchLabel}
+            onAskStudyCoach={() => {
+              onAskAgent("study_coach", selection);
               setSelection(null);
             }}
-            onAskLuminous={() => {
-              onAskAgent("Luminous", selection);
+            onAskResearch={() => {
+              onAskAgent("research", selection);
               setSelection(null);
             }}
             onClear={() => setSelection(null)}
@@ -1758,6 +1787,8 @@ export function LocalBookViewer({
   onCaptureQuote,
   onCaptureTerm,
   onAskAgent,
+  studyCoachLabel,
+  researchLabel,
   onRelocate,
 }: LocalBookViewerProps) {
   const desk = useDesk();
@@ -1846,6 +1877,8 @@ export function LocalBookViewer({
         onCaptureQuote={onCaptureQuote}
         onCaptureTerm={onCaptureTerm}
         onAskAgent={onAskAgent}
+        studyCoachLabel={studyCoachLabel}
+        researchLabel={researchLabel}
       />
     );
   }
@@ -1863,6 +1896,8 @@ export function LocalBookViewer({
         onCaptureQuote={onCaptureQuote}
         onCaptureTerm={onCaptureTerm}
         onAskAgent={onAskAgent}
+        studyCoachLabel={studyCoachLabel}
+        researchLabel={researchLabel}
       />
     );
   }
@@ -1873,6 +1908,8 @@ export function LocalBookViewer({
       onCaptureQuote={onCaptureQuote}
       onCaptureTerm={onCaptureTerm}
       onAskAgent={onAskAgent}
+      studyCoachLabel={studyCoachLabel}
+      researchLabel={researchLabel}
     />
   );
 }

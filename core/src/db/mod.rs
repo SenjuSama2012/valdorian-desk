@@ -27,6 +27,7 @@ pub use mastery::{
 };
 pub use onboarding::OnboardingStateRow;
 pub use outbox::OfflineOutboxItem;
+pub use reader::is_valid_book_status;
 pub use sync::{
     ApplyOutcome, DecryptedRemoteDelta, OutboxDelta, SyncCursorState, SyncQuarantineRecord,
     clamp_remote_hlc, next_hlc,
@@ -385,6 +386,35 @@ pub enum BulkAssigneeMode {
     Clear,
 }
 
+/// Tri-state patch value distinguishing omitted fields (`Unchanged`),
+/// explicit JSON `null` (`Clear`), and replacement values (`Set`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum FieldPatch<T> {
+    #[default]
+    Unchanged,
+    Clear,
+    Set(T),
+}
+
+/// Multi-field patch applied atomically by `Store::patch_board_card`.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct BoardCardPatch {
+    pub title: Option<String>,
+    pub description: Option<String>,
+    pub card_type: Option<String>,
+    pub card_date: FieldPatch<String>,
+    pub at_time: FieldPatch<String>,
+    pub cadence: FieldPatch<String>,
+    pub priority: FieldPatch<i64>,
+    pub remind_minutes: FieldPatch<i64>,
+    pub completed: Option<bool>,
+    pub diablo_marked: Option<bool>,
+    pub forgejo_ref: FieldPatch<String>,
+    pub column_id: Option<i64>,
+    pub position: Option<i64>,
+    pub assignees: Option<Vec<String>>,
+}
+
 /// Tagged bulk mutation applied atomically by `Store::bulk_update_board_cards`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -653,9 +683,14 @@ pub struct McpGuard {
 pub enum McpGuardTarget {
     Board,
     BoardGroup,
+    BoardTemplate,
+    BoardAssignee,
     Column,
     BoardCard,
     CalendarEvent,
+    FocusLine,
+    FocusSitting,
+    MasteryItem,
     Room,
     Agent,
     ScopedThread,
@@ -670,9 +705,14 @@ impl McpGuardTarget {
         match name {
             "board" => Ok(Self::Board),
             "board_group" => Ok(Self::BoardGroup),
+            "board_template" => Ok(Self::BoardTemplate),
+            "board_assignee" => Ok(Self::BoardAssignee),
             "column" => Ok(Self::Column),
             "board_card" => Ok(Self::BoardCard),
             "calendar_event" => Ok(Self::CalendarEvent),
+            "focus_line" => Ok(Self::FocusLine),
+            "focus_sitting" => Ok(Self::FocusSitting),
+            "mastery_item" => Ok(Self::MasteryItem),
             "room" => Ok(Self::Room),
             "agent" => Ok(Self::Agent),
             "scoped_thread" => Ok(Self::ScopedThread),
@@ -3822,5 +3862,420 @@ mod tests {
         let _ = std::fs::remove_file(&path);
         let _ = std::fs::remove_file(path.with_extension("db-wal"));
         let _ = std::fs::remove_file(path.with_extension("db-shm"));
+    }
+
+    fn temp_wave3_store(label: &str) -> (Store, std::path::PathBuf) {
+        let path = std::env::temp_dir().join(format!(
+            "focus-wave3-s1-{label}-{}.db",
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&path).expect("open store");
+        (store, path)
+    }
+
+    fn cleanup_wave3_store(path: &std::path::Path) {
+        let _ = std::fs::remove_file(path);
+        let _ = std::fs::remove_file(path.with_extension("db-wal"));
+        let _ = std::fs::remove_file(path.with_extension("db-shm"));
+    }
+
+    #[test]
+    fn wave3_schema_v42_creates_expected_indexes() {
+        let (store, path) = temp_wave3_store("v42");
+        let version: i64 = store
+            .conn
+            .pragma_query_value(None, "user_version", |r| r.get(0))
+            .expect("user_version");
+        assert_eq!(version, 42);
+        for idx in [
+            "idx_board_cards_board_id",
+            "idx_boards_group_id",
+            "idx_mcp_audit_log_outcome_id",
+        ] {
+            let exists: i64 = store
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name = ?1",
+                    [idx],
+                    |r| r.get(0),
+                )
+                .expect("query index");
+            assert_eq!(exists, 1, "missing index {idx}");
+        }
+        cleanup_wave3_store(&path);
+    }
+
+    #[test]
+    fn wave3_mcp_audit_record_paginate_filter_and_actors() {
+        let (store, path) = temp_wave3_store("audit");
+        assert!(store.record_mcp_audit("t", "{}", "bogus", None).is_err());
+        let id1 = store.record_mcp_audit("t1", "{}", "ok", None).expect("r1");
+        let id2 = store
+            .record_mcp_audit("t2", "{}", "pending", Some("Agent #3"))
+            .expect("r2");
+        let id3 = store
+            .record_mcp_audit("t3", "{}", "stale", Some("External: ci"))
+            .expect("r3");
+        let _id4 = store
+            .record_mcp_audit("t4", "{}", "ok", Some("Agent #3"))
+            .expect("r4");
+        assert!(id1 < id2 && id2 < id3);
+
+        let page1 = store
+            .list_mcp_audit_log(2, None, None, None)
+            .expect("page1");
+        assert_eq!(page1.len(), 2);
+        assert_eq!(page1[0].tool_name, "t4");
+        assert_eq!(page1[1].tool_name, "t3");
+
+        let page2 = store
+            .list_mcp_audit_log(2, Some(page1[1].id), None, None)
+            .expect("page2");
+        assert_eq!(page2.len(), 2);
+        assert_eq!(page2[0].tool_name, "t2");
+        assert_eq!(page2[1].tool_name, "t1");
+
+        let shared = store
+            .list_mcp_audit_log(25, None, None, Some("__shared__"))
+            .expect("shared");
+        assert_eq!(shared.len(), 1);
+        assert_eq!(shared[0].tool_name, "t1");
+
+        let pending = store
+            .list_mcp_audit_log(25, None, Some("pending"), None)
+            .expect("pending");
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].actor.as_deref(), Some("Agent #3"));
+
+        assert!(store
+            .list_mcp_audit_log(25, None, Some("invalid"), None)
+            .is_err());
+
+        let actors = store.list_mcp_audit_actors().expect("actors");
+        assert_eq!(actors, vec!["Agent #3", "External: ci"]);
+        cleanup_wave3_store(&path);
+    }
+
+    #[test]
+    fn wave3_mcp_guard_covers_five_new_targets_and_rejects_soft_deleted() {
+        let (store, path) = temp_wave3_store("guards");
+        let tpl = store
+            .create_board_template("Sprint", &["Todo".to_string(), "Done".to_string()])
+            .expect("tpl");
+        let assignee = store
+            .create_board_assignee("Alex Rivera", Some("person"))
+            .expect("assignee");
+        let focus_line = store.add_focus_line("Ship Wave 3").expect("focus line");
+        let _sitting = store.save_focus_sitting("Deep work").expect("sitting");
+        let mastery = store
+            .upsert_mastery_item(&crate::MasteryItemInput {
+                id: None,
+                title: "FSRS".to_string(),
+                prompt: "What is stability?".to_string(),
+                reference_answer: Some("Interval length at R=0.9".to_string()),
+                source_ref: None,
+                rung: Some(1),
+            })
+            .expect("mastery");
+
+        for (name, id) in [
+            ("board_template", tpl.id),
+            ("board_assignee", assignee.id),
+            ("focus_line", focus_line.id),
+            ("focus_sitting", 1),
+            ("mastery_item", mastery.id),
+        ] {
+            let target = McpGuardTarget::from_name(name).expect("target");
+            let guard = store.mcp_guard(target, id).expect("guard live");
+            assert!(!guard.updated_at.is_empty(), "empty stamp for {name}");
+            assert_eq!(guard.child_count, 0);
+        }
+
+        // Enable sync so deletes soft-delete rows with deleted_at IS NOT NULL.
+        store
+            .set_sync_account_state(&crate::SyncAccountState {
+                server_url: "https://sync.example.invalid".to_string(),
+                account_id: "acct-1".to_string(),
+                username: "owner".to_string(),
+                device_id: "dev-1".to_string(),
+                device_name: "Desk".to_string(),
+                is_owner: true,
+                totp_enabled: false,
+                using_local_http: false,
+                signed_in_at: "2026-12-26T00:00:00.000Z".to_string(),
+            })
+            .expect("sync state");
+        store.delete_board_template(tpl.id).expect("del tpl");
+        store.delete_board_assignee(assignee.id).expect("del assignee");
+        store.delete_focus_line(focus_line.id).expect("del focus");
+        store.delete_mastery_item(mastery.id).expect("del mastery");
+
+        assert!(store.mcp_guard(McpGuardTarget::BoardTemplate, tpl.id).is_err());
+        assert!(store.mcp_guard(McpGuardTarget::BoardAssignee, assignee.id).is_err());
+        assert!(store.mcp_guard(McpGuardTarget::FocusLine, focus_line.id).is_err());
+        assert!(store.mcp_guard(McpGuardTarget::MasteryItem, mastery.id).is_err());
+        cleanup_wave3_store(&path);
+    }
+
+    #[test]
+    fn wave3_focus_pinned_card_rejects_deleted_and_legacy_import_enqueues_sync() {
+        let (store, path) = temp_wave3_store("focus");
+        let board = store.create_board("Focus").expect("board");
+        let col = store.list_columns(board.id).expect("cols")[0].id;
+        let card = store.add_board_card(board.id, col, "Pinned").expect("card");
+        store
+            .conn
+            .execute(
+                "UPDATE board_cards SET deleted_at = '2026-12-26T00:00:00.000Z' WHERE id = ?1",
+                [card.id],
+            )
+            .expect("soft delete");
+        assert!(store.set_focus_pinned_card(Some(card.id)).is_err());
+
+        store
+            .set_sync_account_state(&crate::SyncAccountState {
+                server_url: "https://sync.example.invalid".to_string(),
+                account_id: "acct-2".to_string(),
+                username: "owner".to_string(),
+                device_id: "dev-2".to_string(),
+                device_name: "Desk".to_string(),
+                is_owner: true,
+                totp_enabled: false,
+                using_local_http: false,
+                signed_in_at: "2026-12-26T00:00:00.000Z".to_string(),
+            })
+            .expect("sync state");
+        let imported = store
+            .import_focus_legacy(
+                &[
+                    ("First legacy".to_string(), false),
+                    ("Second legacy".to_string(), true),
+                ],
+                "Sitting note",
+            )
+            .expect("import");
+        assert_eq!(imported.len(), 2);
+        let deltas = store.list_outbox_batch(50).expect("outbox");
+        let focus_line_count = deltas.iter().filter(|d| d.entity_type == "focus_line").count();
+        let sitting_count = deltas.iter().filter(|d| d.entity_type == "focus_sitting").count();
+        assert_eq!(focus_line_count, 2);
+        assert_eq!(sitting_count, 1);
+        cleanup_wave3_store(&path);
+    }
+
+    #[test]
+    fn wave3_copy_board_enqueues_parent_before_child_outbox_deltas() {
+        let (store, path) = temp_wave3_store("copy-board");
+        let board = store.create_board("Orig").expect("board");
+        let col = store.list_columns(board.id).expect("cols")[0].id;
+        let _ = store.add_board_card(board.id, col, "Task A").expect("card");
+        store
+            .set_sync_account_state(&crate::SyncAccountState {
+                server_url: "https://sync.example.invalid".to_string(),
+                account_id: "acct-3".to_string(),
+                username: "owner".to_string(),
+                device_id: "dev-3".to_string(),
+                device_name: "Desk".to_string(),
+                is_owner: true,
+                totp_enabled: false,
+                using_local_http: false,
+                signed_in_at: "2026-12-26T00:00:00.000Z".to_string(),
+            })
+            .expect("sync state");
+        let copied = store.copy_board(board.id, board.group_id).expect("copy");
+        assert_ne!(copied.id, board.id);
+        let deltas = store.list_outbox_batch(50).expect("outbox");
+        let b_idx = deltas.iter().position(|d| d.entity_type == "board").expect("board");
+        let c_idx = deltas
+            .iter()
+            .position(|d| d.entity_type == "board_column")
+            .expect("col");
+        let card_idx = deltas
+            .iter()
+            .position(|d| d.entity_type == "board_card")
+            .expect("card");
+        assert!(b_idx < c_idx && c_idx < card_idx);
+        cleanup_wave3_store(&path);
+    }
+
+    #[test]
+    fn wave3_patch_board_card_and_search_board_cards_and_bulk_case_dedupe() {
+        let (store, path) = temp_wave3_store("cards");
+        let board = store.create_board("Work").expect("board");
+        let cols = store.list_columns(board.id).expect("cols");
+        let card = store.add_board_card(board.id, cols[0].id, "Initial 100%_done\\now").expect("card");
+        let card = store
+            .set_board_card_assignees(
+                card.id,
+                &["alpha".to_string(), "beta".to_string(), "gamma".to_string()],
+            )
+            .expect("assignees");
+        assert_eq!(card.assignees, vec!["alpha", "beta", "gamma"]);
+
+        // Move column without assignees preserves co-assignees 2-5.
+        let patched = store
+            .patch_board_card(
+                card.id,
+                &super::BoardCardPatch {
+                    column_id: Some(cols[1].id),
+                    card_type: Some("advanced".to_string()),
+                    card_date: super::FieldPatch::Set("2026-12-26".to_string()),
+                    at_time: super::FieldPatch::Set("09:30".to_string()),
+                    cadence: super::FieldPatch::Set("week".to_string()),
+                    priority: super::FieldPatch::Set(5),
+                    ..Default::default()
+                },
+            )
+            .expect("patch 1");
+        assert_eq!(patched.column_id, cols[1].id);
+        assert_eq!(patched.assignees, vec!["alpha", "beta", "gamma"]);
+        assert_eq!(patched.card_date.as_deref(), Some("2026-12-26"));
+        assert_eq!(patched.at_time.as_deref(), Some("09:30"));
+
+        // Toggling card_type back to simple never clears stored date/time.
+        let toggled = store
+            .patch_board_card(
+                card.id,
+                &super::BoardCardPatch {
+                    card_type: Some("simple".to_string()),
+                    completed: Some(true), // recurring week card advances date instead of completing
+                    ..Default::default()
+                },
+            )
+            .expect("patch 2");
+        assert_eq!(toggled.card_type, "simple");
+        assert_eq!(toggled.card_date.as_deref(), Some("2027-01-02"));
+        assert_eq!(toggled.at_time.as_deref(), Some("09:30"));
+        assert!(toggled.completed_at.is_none());
+
+        // Case-insensitive Add dedupe in bulk_update_board_cards.
+        store
+            .conn
+            .execute(
+                "UPDATE board_cards SET assignee = 'Alpha', assignees_json = '[\"Alpha\",\"Beta\"]' WHERE id = ?1",
+                [card.id],
+            )
+            .expect("legacy mixed case");
+        let bulk = store
+            .bulk_update_board_cards(
+                board.id,
+                &[card.id],
+                crate::BulkCardPatch::UpdateAssignees {
+                    mode: crate::BulkAssigneeMode::Add,
+                    assignees: vec!["ALPHA".to_string(), "delta".to_string()],
+                },
+            )
+            .expect("bulk add");
+        assert_eq!(bulk.updated_count, 1);
+        let reloaded = store.board_card(card.id).expect("reload");
+        assert_eq!(reloaded.assignees, vec!["alpha", "beta", "delta"]);
+
+        // Escaped search matches literal 100%_done\now and rejects >200 chars.
+        let hits = store
+            .search_board_cards("100%_done\\now", Some(board.id), Some("delta"), false, false, 10)
+            .expect("search");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].id, card.id);
+        let miss = store
+            .search_board_cards("100XXdone", Some(board.id), None, false, false, 10)
+            .expect("search miss");
+        assert!(miss.is_empty());
+        assert!(store
+            .search_board_cards(&"x".repeat(201), None, None, false, false, 10)
+            .is_err());
+
+        // Explicit empty assignees clears.
+        let cleared = store
+            .patch_board_card(
+                card.id,
+                &super::BoardCardPatch {
+                    assignees: Some(Vec::new()),
+                    ..Default::default()
+                },
+            )
+            .expect("clear assignees");
+        assert!(cleared.assignees.is_empty());
+        cleanup_wave3_store(&path);
+    }
+
+    #[test]
+    fn wave3_calendar_draft_and_reader_fixes() {
+        let (store, path) = temp_wave3_store("misc");
+        let ev = store
+            .add_calendar_event_with_duration("2026-12-26", "task", "Standup", Some("09:00"), Some(30))
+            .expect("ev");
+        let moved = store
+            .patch_calendar_event(
+                ev.id,
+                Some("2026-12-27"),
+                None,
+                super::FieldPatch::Unchanged,
+                super::FieldPatch::Clear,
+            )
+            .expect("patch ev");
+        assert_eq!(moved.day, "2026-12-27");
+        assert_eq!(moved.text, "Standup");
+        assert_eq!(moved.at_time.as_deref(), Some("09:00"));
+        assert_eq!(moved.duration_minutes, None);
+
+        let range = store
+            .list_calendar_events_range(Some("2026-12-27"), Some("2026-12-27"), 10)
+            .expect("range");
+        assert_eq!(range.len(), 1);
+        let empty_range = store
+            .list_calendar_events_range(Some("2026-12-26"), Some("2026-12-26"), 10)
+            .expect("empty range");
+        assert!(empty_range.is_empty());
+
+        // Draft patch preserves omitted metadata, errors on missing explicit id, and round-trips special chars.
+        let draft = store
+            .patch_draft(
+                None,
+                "Note",
+                "Body",
+                super::FieldPatch::Set("Journal".to_string()),
+                super::FieldPatch::Set(vec!["a\"b".to_string(), "c\\d".to_string()]),
+            )
+            .expect("draft create");
+        assert_eq!(draft.folder, "Journal");
+        assert_eq!(draft.tags, vec!["a\"b", "c\\d"]);
+        let draft2 = store
+            .patch_draft(
+                Some(draft.id),
+                "Note 2",
+                "Body 2",
+                super::FieldPatch::Unchanged,
+                super::FieldPatch::Unchanged,
+            )
+            .expect("draft preserve");
+        assert_eq!(draft2.folder, "Journal");
+        assert_eq!(draft2.tags, vec!["a\"b", "c\\d"]);
+        assert!(store
+            .patch_draft(
+                Some(999_999),
+                "Missing",
+                "Body",
+                super::FieldPatch::Unchanged,
+                super::FieldPatch::Unchanged,
+            )
+            .is_err());
+
+        // Book status allowlist enforced inside update_book.
+        let book = store.add_book("Dune", "Frank Herbert").expect("book");
+        assert!(store
+            .update_book(book.id, "Dune", "Frank Herbert", "bogus", None, None)
+            .is_err());
+        let updated = store
+            .update_book(book.id, "Dune", "Frank Herbert", "finished", None, None)
+            .expect("valid status");
+        assert_eq!(updated.status, "finished");
+        let note = store.add_book_note(book.id, "Spice", "Ch 1").expect("note");
+        assert_eq!(note.content, "Spice");
+        let hl = store
+            .add_book_highlight(book.id, "Fear is the mind-killer", "Ch 1")
+            .expect("hl");
+        assert_eq!(hl.text, "Fear is the mind-killer");
+
+        cleanup_wave3_store(&path);
     }
 }

@@ -1,5 +1,5 @@
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
@@ -7,10 +7,20 @@ use std::time::UNIX_EPOCH;
 
 use serde::{Deserialize, Serialize};
 
+use crate::diagnostics::DiagnosticsLog;
+
 const MAX_SCAN_FILES: usize = 5_000;
 const MAX_SCAN_DIRS: usize = 2_000;
 const MAX_FILE_BYTES: u64 = 5 * 1024 * 1024;
+const MAX_VAULTS_REGISTRY_BYTES: u64 = 256 * 1024;
+const MAX_SEARCH_QUERY_CHARS: usize = 200;
+const MAX_SEARCH_SCAN_FILES: usize = 500;
+const MAX_SEARCH_READ_BYTES: u64 = 32 * 1024 * 1024;
 static TEMP_NONCE: AtomicU64 = AtomicU64::new(1);
+
+pub(crate) fn sanitize_vault_error(default: &str) -> String {
+    default.to_string()
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MountedVault {
@@ -51,15 +61,85 @@ pub struct VaultRegistry {
 }
 
 impl VaultRegistry {
-    pub fn open(app_data_dir: &Path) -> Self {
+    pub fn open(app_data_dir: &Path, diag: Option<&DiagnosticsLog>) -> Self {
         let store_path = app_data_dir.join("vaults.json");
-        let loaded = fs::read_to_string(&store_path)
-            .ok()
-            .and_then(|raw| serde_json::from_str::<Vec<MountedVault>>(&raw).ok())
-            .unwrap_or_default();
+        let loaded = Self::load_from_disk(&store_path, diag);
         Self {
             store_path,
             vaults: Mutex::new(loaded),
+        }
+    }
+
+    fn load_from_disk(store_path: &Path, diag: Option<&DiagnosticsLog>) -> Vec<MountedVault> {
+        let mut opts = fs::OpenOptions::new();
+        opts.read(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            let flag = crate::mcp::trust::unix_o_nofollow_flag();
+            if flag != 0 {
+                opts.custom_flags(flag);
+            }
+        }
+        let file = match opts.open(store_path) {
+            Ok(file) => file,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Vec::new(),
+            Err(_) => {
+                if let Some(log) = diag {
+                    log.record(
+                        "WARN",
+                        "vaults",
+                        "vaults.json failed safe open (symlink or permission error); starting empty.",
+                    );
+                }
+                return Vec::new();
+            }
+        };
+        let meta = match file.metadata() {
+            Ok(meta) => meta,
+            Err(_) => {
+                if let Some(log) = diag {
+                    log.record("WARN", "vaults", "vaults.json metadata unreadable; starting empty.");
+                }
+                return Vec::new();
+            }
+        };
+        if !meta.is_file() || meta.len() > MAX_VAULTS_REGISTRY_BYTES {
+            if let Some(log) = diag {
+                log.record(
+                    "WARN",
+                    "vaults",
+                    "vaults.json rejected (non-regular file or exceeds 256 KiB cap); starting empty.",
+                );
+            }
+            return Vec::new();
+        }
+        let mut raw = Vec::new();
+        if file
+            .take(MAX_VAULTS_REGISTRY_BYTES + 1)
+            .read_to_end(&mut raw)
+            .is_err()
+            || (raw.len() as u64) > MAX_VAULTS_REGISTRY_BYTES
+        {
+            if let Some(log) = diag {
+                log.record("WARN", "vaults", "vaults.json exceeded 256 KiB cap or failed to read.");
+            }
+            return Vec::new();
+        }
+        match serde_json::from_slice::<Vec<MountedVault>>(&raw) {
+            Ok(parsed) => parsed,
+            Err(_) => {
+                let backup = store_path.with_file_name("vaults.json.corrupt");
+                let _ = fs::rename(store_path, &backup);
+                if let Some(log) = diag {
+                    log.record(
+                        "WARN",
+                        "vaults",
+                        "vaults.json was corrupt and moved aside to vaults.json.corrupt.",
+                    );
+                }
+                Vec::new()
+            }
         }
     }
 
@@ -437,26 +517,125 @@ fn atomic_write_file(target: &Path, bytes: &[u8]) -> Result<(), String> {
     let nonce = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
     let tmp_path = parent.join(format!(".lyceum-{}-{nonce}.tmp", std::process::id()));
     let write_res = (|| -> Result<(), String> {
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
+        let mut opts = fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut file = opts
             .open(&tmp_path)
-            .map_err(|err| format!("Could not open temp file: {err}"))?;
+            .map_err(|_| "Could not open temp file.".to_string())?;
         file.write_all(bytes)
-            .map_err(|err| format!("Could not write temp file: {err}"))?;
+            .map_err(|_| "Could not write temp file.".to_string())?;
         file.sync_all()
-            .map_err(|err| format!("Could not sync temp file: {err}"))?;
+            .map_err(|_| "Could not sync temp file.".to_string())?;
         Ok(())
     })();
     if let Err(err) = write_res {
         let _ = fs::remove_file(&tmp_path);
         return Err(err);
     }
-    if let Err(err) = fs::rename(&tmp_path, target) {
+    if fs::rename(&tmp_path, target).is_err() {
         let _ = fs::remove_file(&tmp_path);
-        return Err(format!("Could not finalize file write: {err}"));
+        return Err("Could not finalize file write.".to_string());
     }
     Ok(())
+}
+
+/// Opens a regular markdown file confined to `canonical_root` with dirfd-anchored
+/// `O_DIRECTORY | O_NOFOLLOW` traversal on Unix and `O_NOFOLLOW | O_NONBLOCK` on the leaf,
+/// reading at most `max_bytes` bytes and failing closed on overflow (never silently truncating).
+pub(crate) fn open_confined_regular_file_capped(
+    canonical_root: &Path,
+    clean_rel: &Path,
+    max_bytes: u64,
+) -> Result<(String, fs::Metadata), String> {
+    let components: Vec<_> = clean_rel.components().collect();
+    if components.is_empty() {
+        return Err("Vault path cannot be empty.".to_string());
+    }
+    for component in &components {
+        let Component::Normal(seg) = component else {
+            return Err("Path traversal is not permitted.".to_string());
+        };
+        let Some(seg_str) = seg.to_str() else {
+            return Err("Invalid UTF-8 path segment.".to_string());
+        };
+        if is_skipped_segment(seg_str) {
+            return Err("Hidden or system directories are not accessible inside vaults.".to_string());
+        }
+    }
+
+    #[cfg(unix)]
+    let file: fs::File = {
+        use rustix::fs::{Mode, OFlags, CWD, openat};
+        let mut dir_fd = openat(
+            CWD,
+            canonical_root,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| sanitize_vault_error("Vault root unavailable."))?;
+
+        let last_idx = components.len() - 1;
+        for component in &components[..last_idx] {
+            let Component::Normal(seg) = component else {
+                return Err("Path traversal is not permitted.".to_string());
+            };
+            dir_fd = openat(
+                &dir_fd,
+                *seg,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|_| sanitize_vault_error("Vault parent folder unavailable or symlinked."))?;
+        }
+        let Component::Normal(leaf) = components[last_idx] else {
+            return Err("Path traversal is not permitted.".to_string());
+        };
+        let leaf_fd = openat(
+            &dir_fd,
+            leaf,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| sanitize_vault_error("Vault note unavailable or symlinked."))?;
+        fs::File::from(leaf_fd)
+    };
+
+    #[cfg(not(unix))]
+    let file: fs::File = {
+        let target = verify_no_symlink_ancestors(canonical_root, clean_rel)?;
+        let sym_meta = fs::symlink_metadata(&target)
+            .map_err(|_| sanitize_vault_error("Vault note not found on disk."))?;
+        if sym_meta.file_type().is_symlink() || !sym_meta.is_file() {
+            return Err(sanitize_vault_error("Target path is not a regular file."));
+        }
+        fs::File::open(&target).map_err(|_| sanitize_vault_error("Could not open vault note."))?
+    };
+
+    let meta = file
+        .metadata()
+        .map_err(|_| sanitize_vault_error("Could not inspect vault note."))?;
+    if !meta.is_file() {
+        return Err(sanitize_vault_error("Target path is not a regular file."));
+    }
+    if meta.len() > max_bytes {
+        return Err(sanitize_vault_error("Vault note exceeds the allowed size limit."));
+    }
+    let mut buf = Vec::new();
+    let cap = max_bytes.saturating_add(1);
+    file.take(cap)
+        .read_to_end(&mut buf)
+        .map_err(|_| sanitize_vault_error("Could not read vault note."))?;
+    if (buf.len() as u64) > max_bytes {
+        return Err(sanitize_vault_error("Vault note exceeds the allowed size limit."));
+    }
+    let body = String::from_utf8(buf)
+        .map_err(|_| sanitize_vault_error("Vault note is not valid UTF-8."))?;
+    Ok((body, meta))
 }
 
 fn walk_vault_md(
@@ -523,6 +702,9 @@ pub fn list_folders_for_vault(vault: &MountedVault) -> Result<Vec<String>, Strin
             continue;
         };
         for entry in entries.flatten() {
+            if folders.len() >= MAX_SCAN_DIRS {
+                break;
+            }
             let Ok(ft) = entry.file_type() else {
                 continue;
             };
@@ -767,10 +949,10 @@ pub fn list_files_for_vault(vault: &MountedVault) -> Result<Vec<VaultFileEntry>,
 }
 
 pub fn read_note_for_vault(vault: &MountedVault, rel_path: &str) -> Result<VaultNoteContent, String> {
-    let (target, meta) = resolve_vault_file(Path::new(&vault.root_path), rel_path)?;
-    let body = fs::read_to_string(&target)
-        .map_err(|err| format!("Could not read vault note: {err}"))?;
+    let canonical_root =
+        fs::canonicalize(&vault.root_path).map_err(|_| sanitize_vault_error("Vault root unavailable."))?;
     let clean_rel = validate_rel_path(rel_path)?;
+    let (body, meta) = open_confined_regular_file_capped(&canonical_root, &clean_rel, MAX_FILE_BYTES)?;
     Ok(VaultNoteContent {
         rel_path: clean_rel.to_string_lossy().replace('\\', "/"),
         title: note_title_from_rel(&clean_rel),
@@ -839,26 +1021,34 @@ pub fn search_files_for_vault(
     query: &str,
     limit: usize,
 ) -> Result<Vec<VaultSearchHit>, String> {
-    let needle = query.trim().to_lowercase();
+    let trimmed = query.trim();
+    if trimmed.chars().count() > MAX_SEARCH_QUERY_CHARS {
+        return Err("Search query must be 200 characters or fewer.".to_string());
+    }
+    let needle = trimmed.to_lowercase();
     if needle.is_empty() || limit == 0 {
         return Ok(Vec::new());
     }
     let canonical_root = fs::canonicalize(&vault.root_path)
-        .map_err(|err| format!("Vault root unavailable: {err}"))?;
+        .map_err(|_| sanitize_vault_error("Vault root unavailable."))?;
     let mut found = Vec::new();
     walk_vault_md(&canonical_root, &canonical_root, &mut found);
 
     let mut hits = Vec::new();
-    for (rel, abs, meta) in found {
-        if hits.len() >= limit {
+    let mut scanned_files: usize = 0;
+    let mut remaining_budget: u64 = MAX_SEARCH_READ_BYTES;
+    for (rel, _abs, _meta) in found {
+        if hits.len() >= limit || scanned_files >= MAX_SEARCH_SCAN_FILES || remaining_budget == 0 {
             break;
         }
-        if meta.len() > MAX_FILE_BYTES {
-            continue;
-        }
-        let Ok(content) = fs::read_to_string(&abs) else {
+        scanned_files += 1;
+        let file_cap = MAX_FILE_BYTES.min(remaining_budget);
+        let Ok((content, _fresh_meta)) =
+            open_confined_regular_file_capped(&canonical_root, &rel, file_cap)
+        else {
             continue;
         };
+        remaining_budget = remaining_budget.saturating_sub(content.len() as u64);
         let rel_str = rel.to_string_lossy().replace('\\', "/");
         let title = note_title_from_rel(&rel);
         for (idx, line) in content.lines().enumerate() {
@@ -913,7 +1103,7 @@ mod tests {
     fn read_only_lock_mtime_conflict_and_nested_create_work_safely() {
         let app_dir = temp_dir("registry");
         let vault_dir = temp_dir("vault-rw");
-        let registry = VaultRegistry::open(&app_dir);
+        let registry = VaultRegistry::open(&app_dir, None);
 
         let ro_vault = registry
             .mount("Karpathy Wiki", vault_dir.to_str().expect("utf8"), true)
@@ -1080,5 +1270,73 @@ mod tests {
         assert!(vault_dir.join("Real/note.md").exists());
 
         let _ = fs::remove_dir_all(&vault_dir);
+    }
+
+    #[test]
+    fn list_folders_respects_max_scan_dirs_cap() {
+        let vault_dir = temp_dir("max-scan-dirs");
+        for i in 0..(MAX_SCAN_DIRS + 25) {
+            fs::create_dir(vault_dir.join(format!("d{i:04}"))).expect("mkdir");
+        }
+        let vault = MountedVault {
+            id: "v-cap".to_string(),
+            name: "Cap".to_string(),
+            root_path: vault_dir.to_string_lossy().into_owned(),
+            read_only: true,
+        };
+        let folders = list_folders_for_vault(&vault).expect("list folders");
+        assert_eq!(folders.len(), MAX_SCAN_DIRS);
+        let _ = fs::remove_dir_all(&vault_dir);
+    }
+
+    #[test]
+    fn vault_registry_quarantines_corrupt_json_and_blocks_oversized_or_symlink() {
+        let app_dir = temp_dir("corrupt-reg");
+        let reg_path = app_dir.join("vaults.json");
+        fs::write(&reg_path, "{ not valid json").expect("write corrupt");
+        let diag = DiagnosticsLog::open(&app_dir);
+        let reg = VaultRegistry::open(&app_dir, Some(&diag));
+        assert!(reg.list().expect("list").is_empty());
+        assert!(app_dir.join("vaults.json.corrupt").exists());
+        assert!(!reg_path.exists());
+
+        let oversized = vec![b' '; (MAX_VAULTS_REGISTRY_BYTES as usize) + 16];
+        fs::write(&reg_path, oversized).expect("write oversized");
+        let reg2 = VaultRegistry::open(&app_dir, Some(&diag));
+        assert!(reg2.list().expect("list2").is_empty());
+
+        let _ = fs::remove_dir_all(&app_dir);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn confined_opener_blocks_symlink_parent_and_size_overflow() {
+        use std::os::unix::fs::symlink;
+        let vault_dir = temp_dir("confined-op");
+        let outside = temp_dir("confined-out");
+        fs::write(outside.join("secret.md"), "nope").expect("write secret");
+        fs::create_dir_all(vault_dir.join("sub")).expect("mkdir sub");
+        fs::write(vault_dir.join("sub/ok.md"), "0123456789").expect("write ok");
+        symlink(&outside, vault_dir.join("linkdir")).expect("symlink dir");
+        symlink(outside.join("secret.md"), vault_dir.join("link.md")).expect("symlink file");
+
+        let canon = fs::canonicalize(&vault_dir).expect("canon");
+        assert!(open_confined_regular_file_capped(&canon, Path::new("linkdir/secret.md"), 64).is_err());
+        assert!(open_confined_regular_file_capped(&canon, Path::new("link.md"), 64).is_err());
+        assert!(open_confined_regular_file_capped(&canon, Path::new("sub/ok.md"), 5).is_err());
+        let (body, _) =
+            open_confined_regular_file_capped(&canon, Path::new("sub/ok.md"), 10).expect("exact fit");
+        assert_eq!(body, "0123456789");
+
+        let vault = MountedVault {
+            id: "v-q".to_string(),
+            name: "Q".to_string(),
+            root_path: vault_dir.to_string_lossy().into_owned(),
+            read_only: true,
+        };
+        assert!(search_files_for_vault(&vault, &"a".repeat(201), 10).is_err());
+
+        let _ = fs::remove_dir_all(&vault_dir);
+        let _ = fs::remove_dir_all(&outside);
     }
 }

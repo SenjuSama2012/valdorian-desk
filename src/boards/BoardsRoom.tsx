@@ -1054,9 +1054,37 @@ export function BoardsRoom() {
         }
       })
       .catch(() => undefined);
-  }, [boardId, cards]);
+  }, [boardId, cards, desk]);
 
-  // Card activity history & Diablo thread when inspector opens
+  const openCardRevisionKey = useMemo(() => {
+    if (!openCard) {
+      return "";
+    }
+    return [
+      openCard.id,
+      openCard.column_id,
+      openCard.position,
+      openCard.title,
+      openCard.description ?? "",
+      openCard.card_type,
+      openCard.card_date ?? "",
+      openCard.at_time ?? "",
+      openCard.completed_at ?? "",
+      openCard.archived_at ?? "",
+      openCard.diablo_marked_at ?? "",
+      openCard.remind_minutes ?? "",
+      openCard.cadence ?? "",
+      openCard.assignee ?? "",
+      openCard.assignees.join(","),
+      openCard.priority ?? "",
+      openCard.forgejo_ref ?? "",
+      openCard.agent_pulse ?? "",
+      openCard.pulse_note ?? "",
+      openCard.pulse_updated_at ?? "",
+    ].join("\0");
+  }, [openCard]);
+
+  // Card activity history & Diablo thread when inspector opens or the open card changes
   useEffect(() => {
     if (panelId === null) {
       setHistory([]);
@@ -1086,7 +1114,7 @@ export function BoardsRoom() {
     return () => {
       cancelled = true;
     };
-  }, [panelId, cards]);
+  }, [panelId, openCardRevisionKey, desk]);
 
   function switchView(nextView: BoardView) {
     setView(nextView);
@@ -1810,7 +1838,20 @@ export function BoardsRoom() {
     }
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  });
+  }, [
+    ask,
+    bulkConfirm,
+    hasBlockingModal,
+    hasOpenOverlay,
+    inspector,
+    inspectorMode,
+    openCard,
+    openColumnCardIds,
+    panelId,
+    queuePromptCard,
+    swimlaneViews,
+    view,
+  ]);
 
   const panelLines = openCard ? (diabloThreads[openCard.id] ?? []) : [];
   const panelLatestDiablo = [...panelLines].reverse().find((l) => l.role !== "user") ?? null;
@@ -3680,6 +3721,14 @@ export function BoardsRoom() {
                     </div>
                   </div>
 
+                  {/* Forgejo Issue/PR Link (available on both Simple and Advanced cards) */}
+                  <ForgejoRefEditor
+                    key={`${openCard.id}:${openCard.forgejo_ref ?? ""}`}
+                    cardTitle={openCard.title}
+                    initialRef={openCard.forgejo_ref ?? null}
+                    onSave={(nextRef) => setForgejoRef(openCard.id, nextRef)}
+                  />
+
                   {/* Edit: Advanced Scheduling & Diablo */}
                   {openCard.card_type === "advanced" ? (
                     <div className="space-y-3 rounded border border-border bg-background/60 p-3">
@@ -3743,13 +3792,6 @@ export function BoardsRoom() {
                           {cadenceLabel(openCard.cadence)} — add a date or completing it will just finish.
                         </p>
                       ) : null}
-
-                      <ForgejoRefEditor
-                        key={`${openCard.id}:${openCard.forgejo_ref ?? ""}`}
-                        cardTitle={openCard.title}
-                        initialRef={openCard.forgejo_ref ?? null}
-                        onSave={(nextRef) => setForgejoRef(openCard.id, nextRef)}
-                      />
 
                       <div className="space-y-2 border-t border-border pt-2">
                         <div className="flex flex-wrap items-center gap-2">

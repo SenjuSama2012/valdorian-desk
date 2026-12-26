@@ -3,7 +3,7 @@ use crate::{library_files, research_browser, vault_watcher, vaults, HostState};
 
 #[tauri::command]
 pub(crate) fn latest_draft(state: tauri::State<'_, HostState>) -> Result<Option<focus_core::Draft>, String> {
-    state.with_store(|store| store.latest_draft())
+    state.with_store_read(|store| store.latest_draft())
 }
 
 #[tauri::command]
@@ -22,12 +22,12 @@ pub(crate) fn list_drafts(
     state: tauri::State<'_, HostState>,
     query: Option<String>,
 ) -> Result<Vec<focus_core::Draft>, String> {
-    state.with_store(|store| store.list_drafts(query.as_deref()))
+    state.with_store_read(|store| store.list_drafts(query.as_deref()))
 }
 
 #[tauri::command]
 pub(crate) fn get_draft(state: tauri::State<'_, HostState>, id: i64) -> Result<focus_core::Draft, String> {
-    state.with_store(|store| store.get_draft(id))
+    state.with_store_read(|store| store.get_draft(id))
 }
 
 #[tauri::command]
@@ -68,7 +68,7 @@ pub(crate) fn export_draft_markdown(app: tauri::AppHandle, path: String, content
 
 #[tauri::command]
 pub(crate) fn vault_list_mounted(
-    registry: tauri::State<'_, vaults::VaultRegistry>,
+    registry: tauri::State<'_, std::sync::Arc<vaults::VaultRegistry>>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<Vec<vaults::MountedVault>, String> {
     app_lock.require_unlocked()?;
@@ -77,7 +77,7 @@ pub(crate) fn vault_list_mounted(
 
 #[tauri::command]
 pub(crate) fn vault_mount(
-    registry: tauri::State<'_, vaults::VaultRegistry>,
+    registry: tauri::State<'_, std::sync::Arc<vaults::VaultRegistry>>,
     name: String,
     root_path: String,
     read_only: bool,
@@ -89,7 +89,7 @@ pub(crate) fn vault_mount(
 
 #[tauri::command]
 pub(crate) fn vault_set_read_only(
-    registry: tauri::State<'_, vaults::VaultRegistry>,
+    registry: tauri::State<'_, std::sync::Arc<vaults::VaultRegistry>>,
     vault_id: String,
     read_only: bool,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
@@ -100,7 +100,7 @@ pub(crate) fn vault_set_read_only(
 
 #[tauri::command]
 pub(crate) fn vault_unmount(
-    registry: tauri::State<'_, vaults::VaultRegistry>,
+    registry: tauri::State<'_, std::sync::Arc<vaults::VaultRegistry>>,
     watcher: tauri::State<'_, vault_watcher::VaultWatcherState>,
     vault_id: String,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
@@ -113,7 +113,7 @@ pub(crate) fn vault_unmount(
 #[tauri::command]
 pub(crate) fn vault_watch_start(
     app: tauri::AppHandle,
-    registry: tauri::State<'_, vaults::VaultRegistry>,
+    registry: tauri::State<'_, std::sync::Arc<vaults::VaultRegistry>>,
     watcher: tauri::State<'_, vault_watcher::VaultWatcherState>,
     vault_id: String,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
@@ -133,7 +133,7 @@ pub(crate) fn vault_watch_stop(
 
 #[tauri::command]
 pub(crate) async fn vault_list_files(
-    registry: tauri::State<'_, vaults::VaultRegistry>,
+    registry: tauri::State<'_, std::sync::Arc<vaults::VaultRegistry>>,
     vault_id: String,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<Vec<vaults::VaultFileEntry>, String> {
@@ -146,7 +146,7 @@ pub(crate) async fn vault_list_files(
 
 #[tauri::command]
 pub(crate) async fn vault_read_note(
-    registry: tauri::State<'_, vaults::VaultRegistry>,
+    registry: tauri::State<'_, std::sync::Arc<vaults::VaultRegistry>>,
     vault_id: String,
     rel_path: String,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
@@ -160,7 +160,7 @@ pub(crate) async fn vault_read_note(
 
 #[tauri::command]
 pub(crate) async fn vault_write_note(
-    registry: tauri::State<'_, vaults::VaultRegistry>,
+    registry: tauri::State<'_, std::sync::Arc<vaults::VaultRegistry>>,
     vault_id: String,
     rel_path: String,
     body: String,
@@ -178,7 +178,7 @@ pub(crate) async fn vault_write_note(
 
 #[tauri::command]
 pub(crate) async fn vault_create_note(
-    registry: tauri::State<'_, vaults::VaultRegistry>,
+    registry: tauri::State<'_, std::sync::Arc<vaults::VaultRegistry>>,
     vault_id: String,
     rel_path: String,
     body: String,
@@ -195,7 +195,7 @@ pub(crate) async fn vault_create_note(
 
 #[tauri::command]
 pub(crate) async fn vault_search_files(
-    registry: tauri::State<'_, vaults::VaultRegistry>,
+    registry: tauri::State<'_, std::sync::Arc<vaults::VaultRegistry>>,
     vault_id: String,
     query: String,
     limit: Option<usize>,
@@ -211,7 +211,7 @@ pub(crate) async fn vault_search_files(
 
 #[tauri::command]
 pub(crate) async fn vault_list_folders(
-    registry: tauri::State<'_, vaults::VaultRegistry>,
+    registry: tauri::State<'_, std::sync::Arc<vaults::VaultRegistry>>,
     vault_id: String,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<Vec<String>, String> {
@@ -224,7 +224,7 @@ pub(crate) async fn vault_list_folders(
 
 #[tauri::command]
 pub(crate) async fn vault_create_folder(
-    registry: tauri::State<'_, vaults::VaultRegistry>,
+    registry: tauri::State<'_, std::sync::Arc<vaults::VaultRegistry>>,
     vault_id: String,
     rel_folder: String,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
@@ -238,7 +238,7 @@ pub(crate) async fn vault_create_folder(
 
 #[tauri::command]
 pub(crate) async fn vault_rename_note(
-    registry: tauri::State<'_, vaults::VaultRegistry>,
+    registry: tauri::State<'_, std::sync::Arc<vaults::VaultRegistry>>,
     vault_id: String,
     old_rel_path: String,
     new_rel_path: String,
@@ -255,7 +255,7 @@ pub(crate) async fn vault_rename_note(
 
 #[tauri::command]
 pub(crate) async fn vault_rename_folder(
-    registry: tauri::State<'_, vaults::VaultRegistry>,
+    registry: tauri::State<'_, std::sync::Arc<vaults::VaultRegistry>>,
     vault_id: String,
     old_rel_folder: String,
     new_rel_folder: String,
@@ -272,7 +272,7 @@ pub(crate) async fn vault_rename_folder(
 
 #[tauri::command]
 pub(crate) async fn vault_delete_note(
-    registry: tauri::State<'_, vaults::VaultRegistry>,
+    registry: tauri::State<'_, std::sync::Arc<vaults::VaultRegistry>>,
     vault_id: String,
     rel_path: String,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
@@ -286,7 +286,7 @@ pub(crate) async fn vault_delete_note(
 
 #[tauri::command]
 pub(crate) async fn vault_delete_folder(
-    registry: tauri::State<'_, vaults::VaultRegistry>,
+    registry: tauri::State<'_, std::sync::Arc<vaults::VaultRegistry>>,
     vault_id: String,
     rel_folder: String,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
@@ -301,7 +301,7 @@ pub(crate) async fn vault_delete_folder(
 #[tauri::command]
 pub(crate) async fn vault_reveal_in_os(
     app: tauri::AppHandle,
-    registry: tauri::State<'_, vaults::VaultRegistry>,
+    registry: tauri::State<'_, std::sync::Arc<vaults::VaultRegistry>>,
     vault_id: String,
     rel_path: Option<String>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,

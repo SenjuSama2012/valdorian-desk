@@ -3,6 +3,7 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, SystemTime};
 
 use rand::RngCore;
+use serde::Serialize;
 use serde_json::{Value, json};
 use tauri::{AppHandle, Emitter};
 
@@ -131,6 +132,29 @@ pub(crate) struct Proposal {
     pub(crate) actor: Option<String>,
 }
 
+pub(crate) fn system_time_to_rfc3339(time: SystemTime) -> String {
+    let secs = time
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let ts = focus_core::UtcTimestamp {
+        unix_secs: secs,
+        millis: 0,
+    };
+    ts.to_rfc3339()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct PendingProposalView {
+    pub(crate) proposal_id: String,
+    pub(crate) tool: String,
+    pub(crate) summary: String,
+    pub(crate) actor: Option<String>,
+    pub(crate) created_at: String,
+    pub(crate) expires_at: String,
+}
+
 pub(crate) struct ProposalQueue {
     order: VecDeque<String>,
     by_id: HashMap<String, Proposal>,
@@ -244,6 +268,30 @@ impl ProposalQueue {
         }
     }
 
+    pub(crate) fn list_pending(&mut self, now: SystemTime) -> Vec<PendingProposalView> {
+        self.expire(now);
+        let mut items = Vec::new();
+        for id in &self.order {
+            if let Some(proposal) = self.by_id.get(id)
+                && matches!(
+                    proposal.phase,
+                    ProposalPhase::Pending | ProposalPhase::Approving
+                )
+            {
+                let expires = proposal.created + PROPOSAL_TTL;
+                items.push(PendingProposalView {
+                    proposal_id: proposal.id.clone(),
+                    tool: proposal.tool.clone(),
+                    summary: proposal.summary.clone(),
+                    actor: proposal.actor.clone(),
+                    created_at: system_time_to_rfc3339(proposal.created),
+                    expires_at: system_time_to_rfc3339(expires),
+                });
+            }
+        }
+        items
+    }
+
     #[cfg(test)]
     pub(crate) fn pending_ids(&mut self, now: SystemTime) -> Vec<String> {
         self.expire(now);
@@ -354,19 +402,28 @@ impl ProposalEngine {
         self.with_queue(|q| Ok(q.status_json(id, now)))
     }
 
+    pub(crate) fn list_pending(&self) -> Result<Vec<PendingProposalView>, String> {
+        let now = self.now();
+        self.with_queue(|q| Ok(q.list_pending(now)))
+    }
+
     pub(crate) fn propose(
         &self,
         name: &str,
         args: &Value,
         actor: Option<&str>,
     ) -> Result<String, String> {
-        let mut draft = self.host.with_store(|store| prepare_confirm(store, name, args))?;
+        let mut draft = self
+            .host
+            .with_store_read(|store| prepare_confirm(store, name, args))?;
         draft.actor = actor.map(str::to_string);
         let summary = draft.summary.clone();
         let args_json = draft.args_json.clone();
         let now = self.now();
+        let created_at = system_time_to_rfc3339(now);
+        let expires_at = system_time_to_rfc3339(now + PROPOSAL_TTL);
         let id = self.with_queue(|queue| queue.push(draft, now))?;
-        let _ = self.host.with_store(|store| {
+        let _ = self.host.with_store_local_write(|store| {
             audit(store, name, &args_json, "pending", actor);
             Ok(())
         });
@@ -374,6 +431,8 @@ impl ProposalEngine {
             "proposalId": id,
             "summary": summary,
             "tool": name,
+            "createdAt": created_at,
+            "expiresAt": expires_at,
         });
         if let Some(actor_label) = actor {
             payload["actor"] = Value::String(actor_label.to_string());
@@ -400,6 +459,16 @@ impl ProposalEngine {
             }
             Err(ConfirmFail::Stale) => {
                 self.with_queue(|queue| queue.finish(&proposal.id, ProposalPhase::Stale))?;
+                let _ = self.host.with_store_local_write(|store| {
+                    audit(
+                        store,
+                        &proposal.tool,
+                        &proposal.args_json,
+                        "stale",
+                        proposal.actor.as_deref(),
+                    );
+                    Ok(())
+                });
                 Err("The record changed before it could be approved.".to_string())
             }
             Err(ConfirmFail::Message(message)) => {
@@ -497,6 +566,16 @@ impl ProposalEngine {
                     Ok(make_change(&proposal))
                 },
             ),
+            "delete_board_template"
+            | "delete_board_assignee"
+            | "delete_focus_line"
+            | "delete_mastery_item" => match self
+                .host
+                .with_store(|store| Ok(apply_delete_direct(store, &proposal)))
+            {
+                Ok(res) => res,
+                Err(err) => Err(ConfirmFail::Message(err)),
+            },
             _ => match self
                 .host
                 .with_store(|store| Ok(apply_delete_direct(store, &proposal)))
@@ -550,7 +629,7 @@ impl ProposalEngine {
 
     pub(crate) fn deny(&self, id: &str) -> Result<Value, String> {
         let proposal = self.begin(id)?;
-        let _ = self.host.with_store(|store| {
+        let _ = self.host.with_store_local_write(|store| {
             audit(
                 store,
                 &proposal.tool,

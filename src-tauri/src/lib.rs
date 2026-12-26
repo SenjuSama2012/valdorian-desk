@@ -35,6 +35,7 @@ struct HostStateInner {
     sync_write_notify: Option<Arc<tokio::sync::Notify>>,
     adler: Option<Arc<library_adler::LibraryAdlerStore>>,
     mcp_trust: Option<Arc<mcp::McpTrustStore>>,
+    vaults: Option<Arc<vaults::VaultRegistry>>,
 }
 
 #[derive(Clone)]
@@ -54,6 +55,7 @@ impl HostState {
             sync_write_notify: None,
             adler: None,
             mcp_trust: None,
+            vaults: None,
         }))
     }
 
@@ -93,6 +95,15 @@ impl HostState {
         Self(Arc::new(inner))
     }
 
+    pub(crate) fn with_vaults(self, vaults: Arc<vaults::VaultRegistry>) -> Self {
+        let mut inner = match Arc::try_unwrap(self.0) {
+            Ok(inner) => inner,
+            Err(_) => unreachable!("with_vaults must be called before cloning HostState"),
+        };
+        inner.vaults = Some(vaults);
+        Self(Arc::new(inner))
+    }
+
     pub(crate) fn active_runs(&self) -> Arc<turn_engine::ActiveRunRegistry> {
         Arc::clone(&self.0.active_runs)
     }
@@ -103,6 +114,10 @@ impl HostState {
 
     pub(crate) fn mcp_trust(&self) -> Option<Arc<mcp::McpTrustStore>> {
         self.0.mcp_trust.as_ref().map(Arc::clone)
+    }
+
+    pub(crate) fn vaults(&self) -> Option<Arc<vaults::VaultRegistry>> {
+        self.0.vaults.as_ref().map(Arc::clone)
     }
 
     pub(crate) fn notify_sync_write(&self) {
@@ -154,6 +169,24 @@ impl HostState {
         let res = self.lock_store(f)??;
         self.notify_sync_write();
         Ok(res)
+    }
+
+    /// Run a strictly read-only SQLite operation without waking the background sync loop.
+    pub fn with_store_read<T>(
+        &self,
+        f: impl FnOnce(&focus_core::Store) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.0.app_lock.require_unlocked()?;
+        self.lock_store(f)?
+    }
+
+    /// Run a local-only unsynced SQLite write (e.g. `mcp_audit_log`) without waking the sync loop.
+    pub fn with_store_local_write<T>(
+        &self,
+        f: impl FnOnce(&focus_core::Store) -> Result<T, String>,
+    ) -> Result<T, String> {
+        self.0.app_lock.require_unlocked()?;
+        self.lock_store(f)?
     }
 
     pub(crate) fn with_store_bypass_lock<T>(
@@ -263,6 +296,7 @@ pub fn run() -> Result<(), tauri::Error> {
             let focus_notify = sync_state.focus_notifier();
             let adler_store = Arc::new(library_adler::LibraryAdlerStore::open(&dir, Some(&diag)));
             let mcp_trust = Arc::new(mcp::McpTrustStore::open(&dir, Some(&diag)));
+            let vault_registry = Arc::new(vaults::VaultRegistry::open(&dir, Some(&diag)));
             let forgejo_badges = Arc::new(forgejo::ForgejoBadgeState::new(dir.clone()));
             let tray_file = tray::read_tray_settings(&dir, Some(&diag));
             let tray_state = Arc::new(tray::TrayState::new(tray_file.close_to_tray));
@@ -276,7 +310,8 @@ pub fn run() -> Result<(), tauri::Error> {
                 .with_app_lock(app_lock.clone())
                 .with_sync_notify(write_notify.clone())
                 .with_adler(Arc::clone(&adler_store))
-                .with_mcp_trust(Arc::clone(&mcp_trust));
+                .with_mcp_trust(Arc::clone(&mcp_trust))
+                .with_vaults(Arc::clone(&vault_registry));
             let proposal_engine = mcp::ProposalEngine::new(
                 state.clone(),
                 Arc::new(mcp::TauriDeskEvents(app.handle().clone())) as Arc<dyn mcp::DeskEvents>,
@@ -291,7 +326,7 @@ pub fn run() -> Result<(), tauri::Error> {
             app.manage(proposal_engine);
             app.manage(mcp::McpRuntime::new());
             app.manage(mcp_trust);
-            app.manage(vaults::VaultRegistry::open(&dir));
+            app.manage(vault_registry);
             app.manage(vault_watcher::VaultWatcherState::new());
             app.manage(adler_store);
             app.manage(forgejo_badges);
@@ -675,6 +710,10 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::system::mcp_trust_revoke_agent_token,
             commands::system::mcp_trust_create_external_token,
             commands::system::mcp_trust_revoke_external_token,
+            commands::system::mcp_trust_set_allow_vault_read,
+            commands::system::list_pending_mcp_proposals,
+            commands::system::list_mcp_audit_log,
+            commands::system::list_mcp_audit_actors,
             commands::system::get_forgejo_badge_config,
             commands::system::set_forgejo_badge_config,
             commands::system::clear_forgejo_badge_config,
@@ -894,6 +933,49 @@ mod host_tests {
         assert_eq!(err, "App is locked");
         lock.set_locked(false);
         assert!(host.with_store(|s| s.list_boards()).is_ok());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn with_store_read_and_local_write_enforce_lock_and_skip_sync_notify() {
+        let dir = unique_temp_dir("host-read-local");
+        let lock = std::sync::Arc::new(crate::auth::AppLockState::new(true));
+        let notify = std::sync::Arc::new(tokio::sync::Notify::new());
+        let host = HostState::open(&dir)
+            .expect("open host")
+            .with_app_lock(lock.clone())
+            .with_sync_notify(notify.clone());
+
+        assert!(host.with_store_read(|s| s.list_boards()).is_err());
+        assert!(host
+            .with_store_local_write(|s| s.record_mcp_audit("t", "{}", "ok", None))
+            .is_err());
+
+        lock.set_locked(false);
+        let rt = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .expect("rt");
+        rt.block_on(async {
+            assert!(host.with_store_read(|s| s.list_boards()).is_ok());
+            assert!(host
+                .with_store_local_write(|s| s.record_mcp_audit("t", "{}", "ok", None))
+                .is_ok());
+            let notified = tokio::time::timeout(
+                std::time::Duration::from_millis(50),
+                notify.notified(),
+            )
+            .await;
+            assert!(notified.is_err(), "read/local_write must not wake sync loop");
+
+            assert!(host.with_store(|s| s.list_boards()).is_ok());
+            let notified = tokio::time::timeout(
+                std::time::Duration::from_millis(100),
+                notify.notified(),
+            )
+            .await;
+            assert!(notified.is_ok(), "with_store must wake sync loop");
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

@@ -18,7 +18,36 @@ import {
 export const VOX_BELL_STORAGE_KEY = "desk-vox-bell-v1";
 export const VOX_BELL_MAX_ITEMS = 100;
 export const SAFE_VOX_ROUTE_RE =
-  /^\/(home|focus|boards|calendar|lyceum|library|chat|settings)(\?[a-zA-Z0-9_=&%-]{0,256})?$/;
+  /^\/(?:focus|boards|calendar|lyceum|library|chat|settings|themes)?(\?[a-zA-Z0-9_.=&%-]{0,256})?$/;
+
+const MAX_QUERY_DECODE_PASSES = 5;
+const ASCII_CONTROL_RE = /[\x00-\x1f\x7f]/;
+
+function decodeQueryComponentSafely(raw: string): string | null {
+  let current = raw;
+  for (let i = 0; i < MAX_QUERY_DECODE_PASSES; i += 1) {
+    let next: string;
+    try {
+      next = decodeURIComponent(current);
+    } catch {
+      return null;
+    }
+    if (next === current) {
+      return current;
+    }
+    current = next;
+  }
+  return null;
+}
+
+function hasUnsafeDecodedSegment(decoded: string): boolean {
+  return (
+    decoded.includes("..") ||
+    decoded.includes("//") ||
+    decoded.includes("\\") ||
+    ASCII_CONTROL_RE.test(decoded)
+  );
+}
 
 export type VoxBellItem = VoxBellEventPayload & {
   read: boolean;
@@ -35,7 +64,33 @@ export type PushVoxBellInput = {
 };
 
 export function isSafeVoxRoute(route: unknown): route is string {
-  return typeof route === "string" && SAFE_VOX_ROUTE_RE.test(route);
+  if (typeof route !== "string" || !SAFE_VOX_ROUTE_RE.test(route)) {
+    return false;
+  }
+  const qIndex = route.indexOf("?");
+  if (qIndex < 0) {
+    return true;
+  }
+  const query = route.slice(qIndex + 1);
+  if (query.length === 0) {
+    return true;
+  }
+  for (const part of query.split("&")) {
+    const eqIndex = part.indexOf("=");
+    const rawKey = eqIndex >= 0 ? part.slice(0, eqIndex) : part;
+    const rawValue = eqIndex >= 0 ? part.slice(eqIndex + 1) : "";
+    const decodedKey = decodeQueryComponentSafely(rawKey);
+    if (decodedKey === null || hasUnsafeDecodedSegment(decodedKey)) {
+      return false;
+    }
+    if (rawValue.length > 0) {
+      const decodedValue = decodeQueryComponentSafely(rawValue);
+      if (decodedValue === null || hasUnsafeDecodedSegment(decodedValue)) {
+        return false;
+      }
+    }
+  }
+  return true;
 }
 
 function scrubField(raw: string, maxLen: number): string {

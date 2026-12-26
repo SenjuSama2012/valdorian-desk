@@ -4,7 +4,7 @@ use crate::{audiobook, media, HostState};
 
 #[tauri::command]
 pub(crate) fn list_focus_lines(state: tauri::State<'_, HostState>) -> Result<Vec<focus_core::FocusLine>, String> {
-    state.with_store(|store| store.list_focus_lines())
+    state.with_store_read(|store| store.list_focus_lines())
 }
 
 #[tauri::command]
@@ -48,7 +48,7 @@ pub(crate) fn reorder_focus_lines(
 
 #[tauri::command]
 pub(crate) fn focus_sitting(state: tauri::State<'_, HostState>) -> Result<focus_core::FocusSitting, String> {
-    state.with_store(|store| store.focus_sitting())
+    state.with_store_read(|store| store.focus_sitting())
 }
 
 #[tauri::command]

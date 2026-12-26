@@ -86,7 +86,7 @@ export function Writer() {
   const { pushToast } = useDeskToast();
   const openAgentDrawer = useOpenAgentDrawer();
   const navigate = useNavigate();
-  const [searchParams] = useSearchParams();
+  const [searchParams, setSearchParams] = useSearchParams();
   const hasBlockingModal = useHasBlockingModal();
 
   const [snapshotTick, setSnapshotTick] = useState(0);
@@ -103,13 +103,20 @@ export function Writer() {
     toggleLyceumFolderCollapsed,
     setLyceumFoldersCollapsedBulk,
     setLyceumTreeSort,
+    setLyceumSessionForStorage,
   } = useRoomUiState();
+
+  const setLyceumSessionRef = useRef(setLyceumSessionForStorage);
+  setLyceumSessionRef.current = setLyceumSessionForStorage;
 
   const workspaceRef = useRef<LyceumWorkspace | null>(null);
   if (workspaceRef.current === null) {
     workspaceRef.current = createLyceumWorkspace({
       host: desk,
       initialActiveVaultId: roomUiState.lyceumActiveVaultId,
+      initialSessions: roomUiState.lyceumSessionByStorage,
+      onSessionChange: (storageKey, session) =>
+        setLyceumSessionRef.current(storageKey, session),
       onToast: (msg, tone) => pushToastRef.current(msg, tone),
       onSnapshotSaved: () => setSnapshotTick((t) => t + 1),
       onDocKeysRemapped: (pairs) => {
@@ -309,15 +316,23 @@ export function Writer() {
     return () => window.removeEventListener(LYCEUM_EDITOR_ACTION_EVENT, onAction);
   }, [workspace, research.openUrl]);
 
+  const requestedAction = searchParams.get("action");
   useEffect(() => {
-    const onOpenTeachBack = () => {
-      setRightOpen(true);
-      setRightTab("teachback");
-      setTeachBackVeiled(true);
-    };
-    window.addEventListener("valdorian:open-teach-back", onOpenTeachBack);
-    return () => window.removeEventListener("valdorian:open-teach-back", onOpenTeachBack);
-  }, []);
+    if (requestedAction !== "teach-back") {
+      return;
+    }
+    setRightOpen(true);
+    setRightTab("teachback");
+    setTeachBackVeiled(true);
+    setSearchParams(
+      (prev) => {
+        const next = new URLSearchParams(prev);
+        next.delete("action");
+        return next;
+      },
+      { replace: true },
+    );
+  }, [requestedAction, setSearchParams]);
 
   useEffect(() => {
     const triggerResearchBrowser = () => {

@@ -1,6 +1,6 @@
 [package]
 name = "valdorian-desk-host"
-version = "0.11.0"
+version = "0.12.0"
 edition = "2024"
 license = "MIT"
 description = "The window host of Valdorian Desk."
@@ -43,6 +43,9 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 valdorian-desk = { path = ".." }
 zeroize = { version = "1.9", features = ["derive"] }
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", default-features = false, features = ["fs"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", default-features = false, features = ["apple-native"] }

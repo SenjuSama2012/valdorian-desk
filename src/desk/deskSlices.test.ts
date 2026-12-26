@@ -172,5 +172,47 @@ describe("DeskHost domain slices", () => {
     await host.vaultDeleteFolder(vault.id, "Research2/Empty");
     await host.vaultDeleteFolder(vault.id, "Research2");
     await host.vaultRevealInOs(vault.id, null);
+
+    // Wave 3 Slice 4: MCP vault read toggle, pending proposals, and paginated audit log
+    const policyDefault = await host.mcpTrustGetPolicy();
+    expect(policyDefault.allowVaultRead).toBe(false);
+    const policyEnabled = await host.mcpTrustSetAllowVaultRead(true);
+    expect(policyEnabled.allowVaultRead).toBe(true);
+    expect((await host.mcpTrustGetPolicy()).allowVaultRead).toBe(true);
+
+    expect(await host.listPendingMcpProposals()).toEqual([]);
+
+    const allAudit = await host.listMcpAuditLog({ limit: 25 });
+    expect(allAudit.length).toBeGreaterThanOrEqual(3);
+    const firstRow = allAudit[0];
+    expect(firstRow).toBeDefined();
+    if (firstRow) {
+      // Wire-casing parity with Rust McpAuditEntry (snake_case)
+      expect(typeof firstRow.tool_name).toBe("string");
+      expect(typeof firstRow.args_json).toBe("string");
+      expect(typeof firstRow.created_at).toBe("string");
+      expect(typeof firstRow.outcome).toBe("string");
+      expect("toolName" in firstRow).toBe(false);
+    }
+
+    const sharedOnly = await host.listMcpAuditLog({ actor: "__shared__" });
+    expect(sharedOnly.length).toBeGreaterThanOrEqual(1);
+    expect(sharedOnly.every((row) => row.actor === null)).toBe(true);
+
+    const deniedOnly = await host.listMcpAuditLog({ outcome: "denied" });
+    expect(deniedOnly.length).toBeGreaterThanOrEqual(1);
+    expect(deniedOnly.every((row) => row.outcome === "denied")).toBe(true);
+
+    await expect(host.listMcpAuditLog({ outcome: "bogus" })).rejects.toThrow(/outcome/i);
+
+    const page1 = await host.listMcpAuditLog({ limit: 2 });
+    expect(page1).toHaveLength(2);
+    const lastId = page1[page1.length - 1]?.id;
+    const page2 = await host.listMcpAuditLog({ limit: 2, beforeId: lastId });
+    expect(page2.every((row) => lastId !== undefined && row.id < lastId)).toBe(true);
+
+    const actors = await host.listMcpAuditActors();
+    expect(actors).toContain("Agent #1");
+    expect(actors).toContain("External: Claude Code");
   });
 });

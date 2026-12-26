@@ -7,6 +7,19 @@ const SCOPED_TYPES: &[&str] = &[
     "card", "board", "focus", "draft", "book", "calendar", "home",
 ];
 
+const MCP_AUDIT_OUTCOMES: &[&str] = &["ok", "pending", "approved", "denied", "stale", "error"];
+const MAX_MCP_AUDIT_LIMIT: i64 = 100;
+const DEFAULT_MCP_AUDIT_LIMIT: i64 = 25;
+
+fn validate_mcp_audit_outcome(outcome: &str) -> Result<&str, String> {
+    let trimmed = outcome.trim();
+    if MCP_AUDIT_OUTCOMES.contains(&trimmed) {
+        Ok(trimmed)
+    } else {
+        Err(format!("Invalid MCP audit outcome '{trimmed}'."))
+    }
+}
+
 impl Store {
     /// The one desk settings row: MCP port and optional NetBird bind address.
     pub fn desk_settings(&self) -> Result<DeskSettings, String> {
@@ -247,6 +260,104 @@ impl Store {
         self.scoped_thread(thread_id)
     }
 
+    /// Insert one MCP audit row without scanning the full table and return its row id.
+    pub fn record_mcp_audit(
+        &self,
+        tool_name: &str,
+        args_json: &str,
+        outcome: &str,
+        actor: Option<&str>,
+    ) -> Result<i64, String> {
+        let valid_outcome = validate_mcp_audit_outcome(outcome)?;
+        let actor = actor.map(str::trim).filter(|s| !s.is_empty());
+        self.conn
+            .execute(
+                "INSERT INTO mcp_audit_log (tool_name, args_json, outcome, actor, created_at)
+                 VALUES (?1, ?2, ?3, ?4, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                params![tool_name, args_json, valid_outcome, actor],
+            )
+            .map_err(|err| err.to_string())?;
+        Ok(self.conn.last_insert_rowid())
+    }
+
+    /// List paginated MCP audit log rows newest-first with optional `before_id`, `outcome`, and `actor` filters.
+    /// `actor == Some("__shared__")` matches rows where `actor IS NULL`.
+    pub fn list_mcp_audit_log(
+        &self,
+        limit: i64,
+        before_id: Option<i64>,
+        outcome: Option<&str>,
+        actor: Option<&str>,
+    ) -> Result<Vec<McpAuditEntry>, String> {
+        let effective_limit = if limit <= 0 {
+            DEFAULT_MCP_AUDIT_LIMIT
+        } else {
+            limit.clamp(1, MAX_MCP_AUDIT_LIMIT)
+        };
+        let outcome_filter = match outcome.map(str::trim).filter(|s| !s.is_empty()) {
+            Some(raw) => Some(validate_mcp_audit_outcome(raw)?.to_string()),
+            None => None,
+        };
+        let (shared_only, actor_filter) = match actor.map(str::trim).filter(|s| !s.is_empty()) {
+            Some("__shared__") => (true, None),
+            Some(other) => (false, Some(other.to_string())),
+            None => (false, None),
+        };
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT id, tool_name, args_json, outcome, created_at, actor
+                 FROM mcp_audit_log
+                 WHERE (?1 IS NULL OR id < ?1)
+                   AND (?2 IS NULL OR outcome = ?2)
+                   AND ((?3 = 1 AND actor IS NULL) OR (?3 = 0 AND (?4 IS NULL OR actor = ?4)))
+                 ORDER BY id DESC
+                 LIMIT ?5",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = statement
+            .query_map(
+                params![
+                    before_id,
+                    outcome_filter,
+                    i64::from(shared_only),
+                    actor_filter,
+                    effective_limit,
+                ],
+                |row| {
+                    Ok(McpAuditEntry {
+                        id: row.get(0)?,
+                        tool_name: row.get(1)?,
+                        args_json: row.get(2)?,
+                        outcome: row.get(3)?,
+                        created_at: row.get(4)?,
+                        actor: row.get(5)?,
+                    })
+                },
+            )
+            .map_err(|err| err.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())
+    }
+
+    /// List up to 100 distinct non-null actor labels recorded in `mcp_audit_log`.
+    pub fn list_mcp_audit_actors(&self) -> Result<Vec<String>, String> {
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT DISTINCT actor FROM mcp_audit_log
+                 WHERE actor IS NOT NULL
+                 ORDER BY actor
+                 LIMIT 100",
+            )
+            .map_err(|err| err.to_string())?;
+        let rows = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .map_err(|err| err.to_string())?;
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())
+    }
+
     /// Append one MCP audit row and return the log, oldest first.
     pub fn append_mcp_audit(
         &self,
@@ -265,14 +376,7 @@ impl Store {
         outcome: &str,
         actor: Option<&str>,
     ) -> Result<Vec<McpAuditEntry>, String> {
-        let actor = actor.map(str::trim).filter(|s| !s.is_empty());
-        self.conn
-            .execute(
-                "INSERT INTO mcp_audit_log (tool_name, args_json, outcome, actor, created_at)
-                 VALUES (?1, ?2, ?3, ?4, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-                params![tool_name, args_json, outcome, actor],
-            )
-            .map_err(|err| err.to_string())?;
+        let _ = self.record_mcp_audit(tool_name, args_json, outcome, actor)?;
         self.mcp_audit_entries()
     }
 
@@ -322,6 +426,16 @@ impl Store {
                 format!("No group with id {id}"),
                 Some("SELECT COUNT(*), MAX(updated_at) FROM boards WHERE group_id = ?1"),
             ),
+            McpGuardTarget::BoardTemplate => (
+                "SELECT updated_at FROM board_templates WHERE id = ?1 AND deleted_at IS NULL",
+                format!("No board template with id {id}"),
+                None,
+            ),
+            McpGuardTarget::BoardAssignee => (
+                "SELECT updated_at FROM board_assignees WHERE id = ?1 AND deleted_at IS NULL",
+                format!("No board assignee with id {id}"),
+                None,
+            ),
             McpGuardTarget::Column => (
                 "SELECT updated_at FROM board_columns WHERE id = ?1",
                 format!("No column with id {id}"),
@@ -335,6 +449,21 @@ impl Store {
             McpGuardTarget::CalendarEvent => (
                 "SELECT updated_at FROM calendar_events WHERE id = ?1",
                 format!("No calendar entry with id {id}"),
+                None,
+            ),
+            McpGuardTarget::FocusLine => (
+                "SELECT updated_at FROM focus_lines WHERE id = ?1 AND deleted_at IS NULL",
+                format!("No focus line with id {id}"),
+                None,
+            ),
+            McpGuardTarget::FocusSitting => (
+                "SELECT updated_at FROM focus_sittings WHERE id = ?1",
+                format!("No focus sitting with id {id}"),
+                None,
+            ),
+            McpGuardTarget::MasteryItem => (
+                "SELECT updated_at FROM mastery_items WHERE id = ?1 AND deleted_at IS NULL",
+                format!("No mastery item with id {id}"),
                 None,
             ),
             McpGuardTarget::Room => (

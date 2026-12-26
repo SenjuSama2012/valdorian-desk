@@ -16,7 +16,7 @@ import {
 import { useNavigate } from "react-router";
 import { isoDate } from "@/calendar/calendarModel";
 import { useDeskToast } from "@/components/ui/toast";
-import { errorMessage, useDesk } from "@/desk";
+import { errorMessage, useDesk, type AgentSummary, type BoardCard, type BoardRecord, type CalendarEvent, type DraftRecord, type MountedVault, type ReaderBook, type VaultFileEntry } from "@/desk";
 import { useCommandUndo } from "@/desk/commandUndo";
 import {
   detectNaturalCalendarIntent,
@@ -71,6 +71,141 @@ export type PaletteItem = {
 };
 
 export const ROOM_SCORE_BOOST = 35;
+export const COMMAND_PALETTE_CACHE_TTL_MS = 30_000;
+
+export const PALETTE_CAPS = {
+  boards: 12,
+  drafts: 80,
+  vaults: 4,
+  vaultFilesPerVault: 120,
+  books: 120,
+  calendarEvents: 80,
+  rankedResults: 24,
+} as const;
+
+export type CommandPaletteIndexSnapshot = {
+  builtAt: number;
+  cards: ReadonlyArray<{ board: BoardRecord; card: BoardCard }>;
+  drafts: readonly DraftRecord[];
+  vaultFiles: ReadonlyArray<{ vault: MountedVault; file: VaultFileEntry }>;
+  books: readonly ReaderBook[];
+  calendarEvents: readonly CalendarEvent[];
+  agents: readonly AgentSummary[];
+  truncated: boolean;
+};
+
+let paletteIndexCache: CommandPaletteIndexSnapshot | null = null;
+
+export function clearCommandPaletteCache(): void {
+  paletteIndexCache = null;
+}
+
+export function getCommandPaletteCache(nowMs = Date.now()): CommandPaletteIndexSnapshot | null {
+  if (!paletteIndexCache) {
+    return null;
+  }
+  if (nowMs - paletteIndexCache.builtAt > COMMAND_PALETTE_CACHE_TTL_MS) {
+    paletteIndexCache = null;
+    return null;
+  }
+  return paletteIndexCache;
+}
+
+export function setCommandPaletteCache(snapshot: CommandPaletteIndexSnapshot): void {
+  paletteIndexCache = snapshot;
+}
+
+export function buildPaletteItemsFromSnapshot(
+  snapshot: CommandPaletteIndexSnapshot,
+  handlers: {
+    onNavigate: (path: string) => void;
+    onClose: () => void;
+    onOpenAgentDrawer: (prompt?: string, options?: { preferredAgentName?: string }) => void;
+  },
+): PaletteItem[] {
+  const items: PaletteItem[] = [];
+  for (const { board, card } of snapshot.cards) {
+    items.push({
+      id: `card-${card.id}`,
+      kind: "card",
+      title: card.title,
+      subtitle: `${board.name} · ${card.lane} · #${card.id}`,
+      searchText: `${card.title} ${board.name} ${card.lane} #${card.id} ${card.description ?? ""}`,
+      run: () => {
+        handlers.onClose();
+        handlers.onNavigate(`/boards?board=${board.id}&card=${card.id}`);
+      },
+    });
+  }
+  for (const draft of snapshot.drafts) {
+    items.push({
+      id: `draft-${draft.id}`,
+      kind: "draft",
+      title: draft.title || "Untitled Draft",
+      subtitle: `Lyceum Draft${draft.folder ? ` · ${draft.folder}` : ""}`,
+      searchText: `${draft.title} ${draft.folder} ${draft.tags.join(" ")}`,
+      run: () => {
+        handlers.onClose();
+        handlers.onNavigate(`/lyceum?draft=${draft.id}`);
+      },
+    });
+  }
+  for (const { vault, file } of snapshot.vaultFiles) {
+    items.push({
+      id: `vault-${vault.id}-${file.rel_path}`,
+      kind: "note",
+      title: file.title || file.rel_path,
+      subtitle: `${vault.name} · ${file.rel_path}`,
+      searchText: `${file.title} ${file.rel_path} ${vault.name}`,
+      run: () => {
+        handlers.onClose();
+        handlers.onNavigate(
+          `/lyceum?note=${encodeURIComponent(file.rel_path)}&vault=${encodeURIComponent(vault.id)}`,
+        );
+      },
+    });
+  }
+  for (const book of snapshot.books) {
+    items.push({
+      id: `book-${book.id}`,
+      kind: "book",
+      title: book.title,
+      subtitle: `Library · ${book.author || "Unknown Author"}`,
+      searchText: `${book.title} ${book.author} ${book.status}`,
+      run: () => {
+        handlers.onClose();
+        handlers.onNavigate(`/library?book=${book.id}`);
+      },
+    });
+  }
+  for (const ev of snapshot.calendarEvents) {
+    items.push({
+      id: `cal-${ev.id}`,
+      kind: "calendar",
+      title: ev.text,
+      subtitle: `Calendar · ${ev.day}${ev.at_time ? ` ${ev.at_time}` : ""}`,
+      searchText: `${ev.text} ${ev.day} ${ev.at_time ?? ""}`,
+      run: () => {
+        handlers.onClose();
+        handlers.onNavigate(`/calendar?date=${ev.day}`);
+      },
+    });
+  }
+  for (const agent of snapshot.agents) {
+    items.push({
+      id: `agent-${agent.id}`,
+      kind: "agent",
+      title: agent.name,
+      subtitle: `Hermes Agent · ${agent.role || agent.model || "Conclave"}`,
+      searchText: `${agent.name} ${agent.role} ${agent.model ?? ""}`,
+      run: () => {
+        handlers.onClose();
+        handlers.onOpenAgentDrawer(undefined, { preferredAgentName: agent.name });
+      },
+    });
+  }
+  return items;
+}
 
 export function chordForRoomPath(
   path: string,
@@ -151,7 +286,7 @@ export function rankPaletteItems(params: {
   roomItems: readonly PaletteItem[];
   slashActions: readonly PaletteItem[];
   indexedItems: readonly PaletteItem[];
-}): { items: PaletteItem[]; topScore: number } {
+}): { items: PaletteItem[]; topScore: number; truncated: boolean } {
   const trimmed = params.query.trim();
   if (!trimmed) {
     return {
@@ -161,17 +296,20 @@ export function rankPaletteItems(params: {
         ...params.indexedItems.slice(0, 12),
       ],
       topScore: 0,
+      truncated:
+        params.slashActions.length > 6 || params.indexedItems.length > 12,
     };
   }
   const pool = [...params.roomItems, ...params.slashActions, ...params.indexedItems];
-  const scored = pool
+  const matches = pool
     .map((item) => ({ item, score: scorePaletteItem(item, trimmed) }))
     .filter((entry) => entry.score > 0)
-    .sort((a, b) => b.score - a.score)
-    .slice(0, 24);
+    .sort((a, b) => b.score - a.score);
+  const scored = matches.slice(0, PALETTE_CAPS.rankedResults);
   return {
     items: scored.map((entry) => entry.item),
     topScore: scored[0]?.score ?? 0,
+    truncated: matches.length > PALETTE_CAPS.rankedResults,
   };
 }
 
@@ -195,6 +333,7 @@ export function CommandPalette({
   const [loading, setLoading] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [indexedItems, setIndexedItems] = useState<PaletteItem[]>([]);
+  const [indexTruncated, setIndexTruncated] = useState(false);
 
   const inputRef = useRef<HTMLInputElement | null>(null);
   const previousFocusRef = useRef<HTMLElement | null>(null);
@@ -279,10 +418,7 @@ export function CommandPalette({
         searchText: "teach back feynman lyceum arena",
         run: () => {
           onClose();
-          void navigate("/lyceum");
-          window.setTimeout(() => {
-            window.dispatchEvent(new CustomEvent("valdorian:open-teach-back"));
-          }, 50);
+          void navigate("/lyceum?action=teach-back");
         },
       },
       {
@@ -293,10 +429,7 @@ export function CommandPalette({
         searchText: "weekly digest synthesis summary focus",
         run: () => {
           onClose();
-          void navigate("/focus");
-          window.setTimeout(() => {
-            window.dispatchEvent(new CustomEvent("valdorian:open-weekly-digest"));
-          }, 50);
+          void navigate("/focus?action=weekly-digest");
         },
       },
       {
@@ -354,14 +487,45 @@ export function CommandPalette({
   }, [open]);
 
   useEffect(() => {
+    const unsubStore = desk.subscribe("store-changed", () => {
+      clearCommandPaletteCache();
+    });
+    const unsubAuth = desk.subscribe("auth-updated", (payload) => {
+      if (payload?.locked === true) {
+        clearCommandPaletteCache();
+        setIndexedItems([]);
+        setIndexTruncated(false);
+      }
+    });
+    return () => {
+      unsubStore();
+      unsubAuth();
+    };
+  }, [desk]);
+
+  useEffect(() => {
     if (!open) {
       return;
     }
+    const handlers = {
+      onNavigate: (path: string) => {
+        void navigate(path);
+      },
+      onClose,
+      onOpenAgentDrawer,
+    };
+    const cached = getCommandPaletteCache();
+    if (cached) {
+      setIndexedItems(buildPaletteItemsFromSnapshot(cached, handlers));
+      setIndexTruncated(cached.truncated);
+      setLoading(false);
+      return;
+    }
+
     let cancelled = false;
     setLoading(true);
 
     void (async () => {
-      const items: PaletteItem[] = [];
       const [boardsRes, draftsRes, booksRes, calRes, agentsRes, vaultsRes] =
         await Promise.allSettled([
           desk.listBoards(),
@@ -374,52 +538,43 @@ export function CommandPalette({
 
       if (cancelled) return;
 
+      let truncated = false;
+      const cards: Array<{ board: BoardRecord; card: BoardCard }> = [];
       if (boardsRes.status === "fulfilled") {
+        if (boardsRes.value.length > PALETTE_CAPS.boards) {
+          truncated = true;
+        }
         const boardCardResults = await Promise.allSettled(
-          boardsRes.value.slice(0, 12).map(async (b) => ({
+          boardsRes.value.slice(0, PALETTE_CAPS.boards).map(async (b) => ({
             board: b,
             cards: await desk.listBoardCards(b.id),
           })),
         );
         for (const res of boardCardResults) {
           if (res.status !== "fulfilled") continue;
-          const { board, cards } = res.value;
-          for (const card of cards) {
+          const { board, cards: boardCards } = res.value;
+          for (const card of boardCards) {
             if (card.archived_at) continue;
-            items.push({
-              id: `card-${card.id}`,
-              kind: "card",
-              title: card.title,
-              subtitle: `${board.name} · ${card.lane} · #${card.id}`,
-              searchText: `${card.title} ${board.name} ${card.lane} #${card.id} ${card.description ?? ""}`,
-              run: () => {
-                onClose();
-                void navigate(`/boards?board=${board.id}&card=${card.id}`);
-              },
-            });
+            cards.push({ board, card });
           }
         }
       }
 
+      const drafts: DraftRecord[] = [];
       if (draftsRes.status === "fulfilled") {
-        for (const draft of draftsRes.value.slice(0, 80)) {
-          items.push({
-            id: `draft-${draft.id}`,
-            kind: "draft",
-            title: draft.title || "Untitled Draft",
-            subtitle: `Lyceum Draft${draft.folder ? ` · ${draft.folder}` : ""}`,
-            searchText: `${draft.title} ${draft.folder} ${draft.tags.join(" ")}`,
-            run: () => {
-              onClose();
-              void navigate("/lyceum");
-            },
-          });
+        if (draftsRes.value.length > PALETTE_CAPS.drafts) {
+          truncated = true;
         }
+        drafts.push(...draftsRes.value.slice(0, PALETTE_CAPS.drafts));
       }
 
+      const vaultFiles: Array<{ vault: MountedVault; file: VaultFileEntry }> = [];
       if (vaultsRes.status === "fulfilled") {
+        if (vaultsRes.value.length > PALETTE_CAPS.vaults) {
+          truncated = true;
+        }
         const vaultFileResults = await Promise.allSettled(
-          vaultsRes.value.slice(0, 4).map(async (v) => ({
+          vaultsRes.value.slice(0, PALETTE_CAPS.vaults).map(async (v) => ({
             vault: v,
             files: await desk.vaultListFiles(v.id),
           })),
@@ -427,74 +582,48 @@ export function CommandPalette({
         for (const res of vaultFileResults) {
           if (res.status !== "fulfilled") continue;
           const { vault, files } = res.value;
-          for (const file of files.slice(0, 120)) {
-            items.push({
-              id: `vault-${vault.id}-${file.rel_path}`,
-              kind: "note",
-              title: file.title || file.rel_path,
-              subtitle: `${vault.name} · ${file.rel_path}`,
-              searchText: `${file.title} ${file.rel_path} ${vault.name}`,
-              run: () => {
-                onClose();
-                void navigate(
-                  `/lyceum?note=${encodeURIComponent(file.rel_path)}&vault=${encodeURIComponent(vault.id)}`,
-                );
-              },
-            });
+          if (files.length > PALETTE_CAPS.vaultFilesPerVault) {
+            truncated = true;
+          }
+          for (const file of files.slice(0, PALETTE_CAPS.vaultFilesPerVault)) {
+            vaultFiles.push({ vault, file });
           }
         }
       }
 
+      const books: ReaderBook[] = [];
       if (booksRes.status === "fulfilled") {
-        for (const book of booksRes.value.slice(0, 120)) {
-          items.push({
-            id: `book-${book.id}`,
-            kind: "book",
-            title: book.title,
-            subtitle: `Library · ${book.author || "Unknown Author"}`,
-            searchText: `${book.title} ${book.author} ${book.status}`,
-            run: () => {
-              onClose();
-              void navigate(`/library?book=${book.id}`);
-            },
-          });
+        if (booksRes.value.length > PALETTE_CAPS.books) {
+          truncated = true;
         }
+        books.push(...booksRes.value.slice(0, PALETTE_CAPS.books));
       }
 
+      const calendarEvents: CalendarEvent[] = [];
       if (calRes.status === "fulfilled") {
-        for (const ev of calRes.value.slice(0, 80)) {
-          items.push({
-            id: `cal-${ev.id}`,
-            kind: "calendar",
-            title: ev.text,
-            subtitle: `Calendar · ${ev.day}${ev.at_time ? ` ${ev.at_time}` : ""}`,
-            searchText: `${ev.text} ${ev.day} ${ev.at_time ?? ""}`,
-            run: () => {
-              onClose();
-              void navigate("/calendar");
-            },
-          });
+        if (calRes.value.length > PALETTE_CAPS.calendarEvents) {
+          truncated = true;
         }
+        calendarEvents.push(...calRes.value.slice(0, PALETTE_CAPS.calendarEvents));
       }
 
-      if (agentsRes.status === "fulfilled") {
-        for (const agent of agentsRes.value) {
-          items.push({
-            id: `agent-${agent.id}`,
-            kind: "agent",
-            title: agent.name,
-            subtitle: `Hermes Agent · ${agent.role || agent.model || "Conclave"}`,
-            searchText: `${agent.name} ${agent.role} ${agent.model ?? ""}`,
-            run: () => {
-              onClose();
-              onOpenAgentDrawer(undefined, { preferredAgentName: agent.name });
-            },
-          });
-        }
-      }
+      const agents: AgentSummary[] =
+        agentsRes.status === "fulfilled" ? agentsRes.value : [];
 
       if (!cancelled) {
-        setIndexedItems(items);
+        const snapshot: CommandPaletteIndexSnapshot = {
+          builtAt: Date.now(),
+          cards,
+          drafts,
+          vaultFiles,
+          books,
+          calendarEvents,
+          agents,
+          truncated,
+        };
+        setCommandPaletteCache(snapshot);
+        setIndexedItems(buildPaletteItemsFromSnapshot(snapshot, handlers));
+        setIndexTruncated(truncated);
         setLoading(false);
       }
     })();
@@ -592,26 +721,29 @@ export function CommandPalette({
     [desk, navigate, onClose, pushToast, registerUndo, submitting],
   );
 
-  const visibleItems = useMemo(() => {
+  const { visibleItems, resultsTruncated } = useMemo(() => {
     if (isCaptureMode) {
-      return [];
+      return { visibleItems: [] as PaletteItem[], resultsTruncated: false };
     }
     if (isActionMode) {
       const actionQuery = trimmed.slice(1).trim();
-      return slashActions
-        .map((item) => ({ item, score: fuzzyScore(item.searchText, actionQuery) }))
-        .filter((entry) => entry.score > 0)
-        .sort((a, b) => b.score - a.score)
-        .map((entry) => entry.item);
+      return {
+        visibleItems: slashActions
+          .map((item) => ({ item, score: fuzzyScore(item.searchText, actionQuery) }))
+          .filter((entry) => entry.score > 0)
+          .sort((a, b) => b.score - a.score)
+          .map((entry) => entry.item),
+        resultsTruncated: false,
+      };
     }
-    const { items, topScore } = rankPaletteItems({
+    const { items, topScore, truncated } = rankPaletteItems({
       query: trimmed,
       roomItems,
       slashActions,
       indexedItems,
     });
     if (!trimmed) {
-      return items;
+      return { visibleItems: items, resultsTruncated: truncated };
     }
 
     if (naturalCalendarIntent) {
@@ -628,12 +760,12 @@ export function CommandPalette({
       const hasExplicitCalOrTime =
         /^cal:\s*/i.test(trimmed) || naturalCalendarIntent.time !== null;
       if (!hasHighScoreMatch || hasExplicitCalOrTime) {
-        return [calendarItem, ...items];
+        return { visibleItems: [calendarItem, ...items], resultsTruncated: truncated };
       }
-      return [...items, calendarItem];
+      return { visibleItems: [...items, calendarItem], resultsTruncated: truncated };
     }
 
-    return items;
+    return { visibleItems: items, resultsTruncated: truncated };
   }, [
     indexedItems,
     isActionMode,
@@ -926,6 +1058,13 @@ export function CommandPalette({
                 })}
               </ul>
             )}
+            {visibleItems.length > 0 && (resultsTruncated || indexTruncated) ? (
+              <p className="px-2.5 pt-1.5 text-[10px] text-muted-foreground">
+                {resultsTruncated
+                  ? "Showing first matching items — refine your query to narrow results."
+                  : "Index capped for speed — open the room to browse all items."}
+              </p>
+            ) : null}
           </div>
         )}
 

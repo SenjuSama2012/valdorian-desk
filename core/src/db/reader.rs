@@ -3,6 +3,12 @@ use rusqlite::params;
 use super::*;
 
 const BOOK_SOURCE_KINDS: &[&str] = &["manual", "url", "pdf", "epub", "md"];
+const BOOK_STATUSES: &[&str] = &["reading", "queued", "finished", "reference"];
+
+/// Returns true if `status` is an allowed Library book status.
+pub fn is_valid_book_status(status: &str) -> bool {
+    BOOK_STATUSES.contains(&status.trim())
+}
 
 fn validate_source_kind(kind: &str) -> Result<&str, String> {
     let trimmed = kind.trim();
@@ -110,7 +116,11 @@ impl Store {
         let next_status = if status.trim().is_empty() {
             existing.status.as_str()
         } else {
-            status.trim()
+            let trimmed = status.trim();
+            if !is_valid_book_status(trimmed) {
+                return Err("Book status must be reading, queued, finished, or reference.".to_string());
+            }
+            trimmed
         };
         let next_path = source_path.map_or(existing.source_path.as_str(), str::trim);
         let next_url = source_url.map_or(existing.source_url.as_str(), str::trim);
@@ -256,10 +266,20 @@ impl Store {
             .map_err(|err| err.to_string())?;
         let id = self.conn.last_insert_rowid();
         self.maybe_enqueue_sync_upsert("note", id);
-        self.list_book_notes(book_id)?
-            .into_iter()
-            .find(|note| note.id == id)
-            .ok_or_else(|| format!("No note with id {id}"))
+        self.conn
+            .query_row(
+                "SELECT id, book_id, content, location FROM notes WHERE id = ?1 AND deleted_at IS NULL",
+                [id],
+                |row| {
+                    Ok(BookNote {
+                        id: row.get(0)?,
+                        book_id: row.get(1)?,
+                        content: row.get(2)?,
+                        location: row.get(3)?,
+                    })
+                },
+            )
+            .map_err(|_| format!("No note with id {id}"))
     }
 
     pub fn update_book_note(
@@ -374,10 +394,22 @@ impl Store {
             .map_err(|err| err.to_string())?;
         let id = self.conn.last_insert_rowid();
         self.maybe_enqueue_sync_upsert("highlight", id);
-        self.list_book_highlights(book_id)?
-            .into_iter()
-            .find(|mark| mark.id == id)
-            .ok_or_else(|| format!("No highlight with id {id}"))
+        self.conn
+            .query_row(
+                "SELECT id, book_id, text, location, COALESCE(updated_at, created_at)
+                 FROM highlights WHERE id = ?1 AND deleted_at IS NULL",
+                [id],
+                |row| {
+                    Ok(BookHighlight {
+                        id: row.get(0)?,
+                        book_id: row.get(1)?,
+                        text: row.get(2)?,
+                        location: row.get(3)?,
+                        updated_at: row.get(4)?,
+                    })
+                },
+            )
+            .map_err(|_| format!("No highlight with id {id}"))
     }
 
     pub fn update_book_highlight(

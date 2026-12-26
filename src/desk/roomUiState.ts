@@ -17,8 +17,27 @@ export const LYCEUM_SIDEBAR_WIDTH_MIN = 220;
 export const LYCEUM_SIDEBAR_WIDTH_MAX = 480;
 export const LYCEUM_SIDEBAR_WIDTH_DEFAULT = 264;
 export const MAX_VAULT_ID_CHARS = 128;
+export const LYCEUM_DRAFTS_STORAGE_KEY = "__drafts__";
+export const MAX_LYCEUM_SESSION_PANES = 3;
+export const MAX_LYCEUM_SESSION_TABS = 24;
+export const MAX_LYCEUM_SESSION_STORAGES = 32;
+export const MAX_LYCEUM_REL_PATH_CHARS = 512;
 
 export type LyceumTreeSortMode = "alpha_asc" | "mtime_desc";
+export type CalendarViewMode = "month" | "week" | "day";
+
+export type LyceumTabRef =
+  | { kind: "draft"; draftId: number }
+  | { kind: "vault"; vaultId: string; relPath: string };
+
+export interface LyceumPaneSession {
+  tabs: LyceumTabRef[];
+  activeKey: string | null;
+}
+
+export interface LyceumStorageSession {
+  panes: LyceumPaneSession[];
+}
 
 export type BrowserSlotKey = "research" | "calibre";
 export type BrowserPreferredMode = "embedded" | "window";
@@ -88,6 +107,10 @@ export interface RoomUiState {
   lyceumActiveVaultId: string;
   lyceumCollapsedFolders: Record<string, boolean>;
   lyceumTreeSort: LyceumTreeSortMode;
+  lyceumSessionByStorage: Record<string, LyceumStorageSession>;
+  libraryStudyCoachAgentId: number | null;
+  libraryResearchAgentId: number | null;
+  calendarView: CalendarViewMode;
 }
 
 const FORBIDDEN_KEYS: ReadonlySet<string> = new Set(["__proto__", "constructor", "prototype"]);
@@ -112,8 +135,175 @@ const LYCEUM_TREE_SORT_MODES: ReadonlySet<string> = new Set<LyceumTreeSortMode>(
   "mtime_desc",
 ]);
 
+const CALENDAR_VIEW_MODES: ReadonlySet<string> = new Set<CalendarViewMode>([
+  "month",
+  "week",
+  "day",
+]);
+
 function isLyceumTreeSortMode(value: unknown): value is LyceumTreeSortMode {
   return typeof value === "string" && LYCEUM_TREE_SORT_MODES.has(value);
+}
+
+export function isCalendarViewMode(value: unknown): value is CalendarViewMode {
+  return typeof value === "string" && CALENDAR_VIEW_MODES.has(value);
+}
+
+export function lyceumTabRefKey(ref: LyceumTabRef): string {
+  return ref.kind === "draft" ? `draft:${ref.draftId}` : `vault:${ref.vaultId}:${ref.relPath}`;
+}
+
+export function isValidLyceumVaultId(value: unknown): value is string {
+  if (typeof value !== "string") {
+    return false;
+  }
+  if (value.length === 0 || value.length > MAX_VAULT_ID_CHARS) {
+    return false;
+  }
+  if (value.trim() !== value) {
+    return false;
+  }
+  if (isForbiddenRecordKey(value)) {
+    return false;
+  }
+  if (/[\u0000-\u001f\u007f]/.test(value)) {
+    return false;
+  }
+  return true;
+}
+
+export function isValidLyceumRelPath(value: unknown): value is string {
+  if (typeof value !== "string") {
+    return false;
+  }
+  if (value.length === 0 || value.length > MAX_LYCEUM_REL_PATH_CHARS) {
+    return false;
+  }
+  if (/[\u0000-\u001f\u007f]/.test(value)) {
+    return false;
+  }
+  if (value.startsWith("/") || value.includes("\\")) {
+    return false;
+  }
+  const segments = value.split("/");
+  for (const seg of segments) {
+    if (seg.length === 0 || seg === "." || seg === "..") {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function parseLyceumTabRef(raw: unknown): LyceumTabRef | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const kind: unknown = hasOwn(raw, "kind") ? Reflect.get(raw, "kind") : null;
+  if (kind === "draft") {
+    const draftId: unknown = hasOwn(raw, "draftId") ? Reflect.get(raw, "draftId") : null;
+    if (!isPositiveSafeInt(draftId)) {
+      return null;
+    }
+    return { kind: "draft", draftId };
+  }
+  if (kind === "vault") {
+    const vaultId: unknown = hasOwn(raw, "vaultId") ? Reflect.get(raw, "vaultId") : null;
+    const relPath: unknown = hasOwn(raw, "relPath") ? Reflect.get(raw, "relPath") : null;
+    if (!isValidLyceumVaultId(vaultId) || !isValidLyceumRelPath(relPath)) {
+      return null;
+    }
+    return { kind: "vault", vaultId, relPath };
+  }
+  return null;
+}
+
+function parsePositiveAgentIdOrNull(raw: unknown): number | null {
+  return isPositiveSafeInt(raw) ? raw : null;
+}
+
+export function parseLyceumStorageSession(raw: unknown): LyceumStorageSession | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const rawPanes: unknown = hasOwn(raw, "panes") ? Reflect.get(raw, "panes") : null;
+  if (!Array.isArray(rawPanes)) {
+    return null;
+  }
+  const panes: LyceumPaneSession[] = [];
+  let totalTabs = 0;
+  for (const rawPane of rawPanes) {
+    if (panes.length >= MAX_LYCEUM_SESSION_PANES) {
+      break;
+    }
+    if (typeof rawPane !== "object" || rawPane === null || Array.isArray(rawPane)) {
+      continue;
+    }
+    const rawTabs: unknown = hasOwn(rawPane, "tabs") ? Reflect.get(rawPane, "tabs") : null;
+    if (!Array.isArray(rawTabs)) {
+      continue;
+    }
+    const tabs: LyceumTabRef[] = [];
+    const paneKeys = new Set<string>();
+    for (const item of rawTabs) {
+      if (totalTabs >= MAX_LYCEUM_SESSION_TABS) {
+        break;
+      }
+      const ref = parseLyceumTabRef(item);
+      if (!ref) {
+        continue;
+      }
+      const key = lyceumTabRefKey(ref);
+      if (paneKeys.has(key)) {
+        continue;
+      }
+      paneKeys.add(key);
+      tabs.push(ref);
+      totalTabs += 1;
+    }
+    const rawActive: unknown = hasOwn(rawPane, "activeKey")
+      ? Reflect.get(rawPane, "activeKey")
+      : null;
+    const activeKey =
+      typeof rawActive === "string" && paneKeys.has(rawActive)
+        ? rawActive
+        : tabs[0]
+          ? lyceumTabRefKey(tabs[0])
+          : null;
+    panes.push({ tabs, activeKey });
+  }
+  return { panes };
+}
+
+export function parseLyceumSessionByStorage(
+  raw: unknown,
+): Record<string, LyceumStorageSession> {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return {};
+  }
+  const out: Record<string, LyceumStorageSession> = {};
+  let count = 0;
+  for (const key of Object.keys(raw)) {
+    if (count >= MAX_LYCEUM_SESSION_STORAGES) {
+      break;
+    }
+    if (isForbiddenRecordKey(key) || !hasOwn(raw, key)) {
+      continue;
+    }
+    if (key !== LYCEUM_DRAFTS_STORAGE_KEY && !isValidLyceumVaultId(key)) {
+      continue;
+    }
+    const session = parseLyceumStorageSession(Reflect.get(raw, key));
+    if (session) {
+      Object.defineProperty(out, key, {
+        value: session,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+      count += 1;
+    }
+  }
+  return out;
 }
 
 export function clampLyceumSidebarWidth(raw: unknown, viewportWidth?: number): number {
@@ -308,6 +498,10 @@ export function createDefaultRoomUiState(): RoomUiState {
     lyceumActiveVaultId: "desk",
     lyceumCollapsedFolders: {},
     lyceumTreeSort: "alpha_asc",
+    lyceumSessionByStorage: {},
+    libraryStudyCoachAgentId: null,
+    libraryResearchAgentId: null,
+    calendarView: "month",
   };
 }
 
@@ -434,6 +628,13 @@ export function sanitizeRoomUiState(raw: unknown): RoomUiState {
     lyceumTreeSort: (() => {
       const rawSort = getOwn("lyceumTreeSort");
       return isLyceumTreeSortMode(rawSort) ? rawSort : "alpha_asc";
+    })(),
+    lyceumSessionByStorage: parseLyceumSessionByStorage(getOwn("lyceumSessionByStorage")),
+    libraryStudyCoachAgentId: parsePositiveAgentIdOrNull(getOwn("libraryStudyCoachAgentId")),
+    libraryResearchAgentId: parsePositiveAgentIdOrNull(getOwn("libraryResearchAgentId")),
+    calendarView: (() => {
+      const rawView = getOwn("calendarView");
+      return isCalendarViewMode(rawView) ? rawView : "month";
     })(),
   };
 }
@@ -926,6 +1127,58 @@ export function useRoomUiState() {
     }));
   }, []);
 
+  const setLyceumSessionForStorage = useCallback(
+    (storageKey: string, session: LyceumStorageSession) => {
+      if (storageKey !== LYCEUM_DRAFTS_STORAGE_KEY && !isValidLyceumVaultId(storageKey)) {
+        return;
+      }
+      const cleanSession = parseLyceumStorageSession(session);
+      if (!cleanSession) {
+        return;
+      }
+      updateRoomUiState((prev) => {
+        const next = parseLyceumSessionByStorage(prev.lyceumSessionByStorage);
+        const keys = Object.keys(next);
+        if (!hasOwn(next, storageKey) && keys.length >= MAX_LYCEUM_SESSION_STORAGES) {
+          const oldest = keys[0];
+          if (oldest !== undefined) {
+            delete next[oldest];
+          }
+        }
+        Object.defineProperty(next, storageKey, {
+          value: cleanSession,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+        return { ...prev, lyceumSessionByStorage: next };
+      });
+    },
+    [],
+  );
+
+  const setLibraryStudyCoachAgentId = useCallback((agentId: number | null) => {
+    updateRoomUiState((prev) => ({
+      ...prev,
+      libraryStudyCoachAgentId: parsePositiveAgentIdOrNull(agentId),
+    }));
+  }, []);
+
+  const setLibraryResearchAgentId = useCallback((agentId: number | null) => {
+    updateRoomUiState((prev) => ({
+      ...prev,
+      libraryResearchAgentId: parsePositiveAgentIdOrNull(agentId),
+    }));
+  }, []);
+
+  const setCalendarView = useCallback((view: CalendarViewMode) => {
+    if (!isCalendarViewMode(view)) return;
+    updateRoomUiState((prev) => ({
+      ...prev,
+      calendarView: view,
+    }));
+  }, []);
+
   return {
     state,
     update: updateRoomUiState,
@@ -943,5 +1196,9 @@ export function useRoomUiState() {
     toggleLyceumFolderCollapsed,
     setLyceumFoldersCollapsedBulk,
     setLyceumTreeSort,
+    setLyceumSessionForStorage,
+    setLibraryStudyCoachAgentId,
+    setLibraryResearchAgentId,
+    setCalendarView,
   };
 }

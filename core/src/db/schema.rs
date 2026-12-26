@@ -517,6 +517,42 @@ impl Store {
                 .map_err(|err| err.to_string())?;
         }
 
+        if version < 42 {
+            self.migrate_v42()?;
+            self.conn
+                .pragma_update(None, "user_version", 42)
+                .map_err(|err| err.to_string())?;
+        }
+
+        Ok(())
+    }
+
+    /// Wave 3: Additive query performance indexes (zero table rebuilds, zero UNIQUE on synced keys).
+    pub(crate) fn migrate_v42(&self) -> Result<(), String> {
+        if self.table_exists("board_cards") {
+            self.conn
+                .execute(
+                    "CREATE INDEX IF NOT EXISTS idx_board_cards_board_id ON board_cards(board_id)",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        if self.table_exists("boards") {
+            self.conn
+                .execute(
+                    "CREATE INDEX IF NOT EXISTS idx_boards_group_id ON boards(group_id)",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+        }
+        if self.table_exists("mcp_audit_log") {
+            self.conn
+                .execute(
+                    "CREATE INDEX IF NOT EXISTS idx_mcp_audit_log_outcome_id ON mcp_audit_log(outcome, id DESC)",
+                    [],
+                )
+                .map_err(|err| err.to_string())?;
+        }
         Ok(())
     }
 

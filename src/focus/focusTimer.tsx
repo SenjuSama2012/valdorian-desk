@@ -39,6 +39,12 @@ export const POMODORO_ROUNDS_PER_CYCLE = 4;
 
 export type TimerKind = "countdown" | "stopwatch";
 
+export type ActiveTaskRef = {
+  kind: "focus_line";
+  id: number;
+  title: string;
+};
+
 type StoredTimerState = {
   timerKind: TimerKind;
   endAt: number | null;
@@ -47,7 +53,37 @@ type StoredTimerState = {
   pausedElapsed: number | null;
   totalSec: number;
   mode: FocusMode;
+  activeTaskRef: ActiveTaskRef | null;
 };
+
+export function parseActiveTaskRef(raw: unknown): ActiveTaskRef | null {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    return null;
+  }
+  const kind: unknown = Object.prototype.hasOwnProperty.call(raw, "kind")
+    ? Reflect.get(raw, "kind")
+    : null;
+  const id: unknown = Object.prototype.hasOwnProperty.call(raw, "id")
+    ? Reflect.get(raw, "id")
+    : null;
+  const title: unknown = Object.prototype.hasOwnProperty.call(raw, "title")
+    ? Reflect.get(raw, "title")
+    : null;
+  if (
+    kind !== "focus_line" ||
+    typeof id !== "number" ||
+    !Number.isSafeInteger(id) ||
+    id <= 0 ||
+    typeof title !== "string"
+  ) {
+    return null;
+  }
+  const cleanTitle = title.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 200);
+  if (cleanTitle.length === 0) {
+    return null;
+  }
+  return { kind: "focus_line", id, title: cleanTitle };
+}
 
 export type FocusTimerControlsValue = {
   running: boolean;
@@ -55,6 +91,7 @@ export type FocusTimerControlsValue = {
   timerKind: TimerKind;
   totalSec: number;
   mode: FocusMode;
+  activeTaskRef: ActiveTaskRef | null;
   pulsing: boolean;
   chimeId: ChimeId;
   chimeEnabled: boolean;
@@ -68,6 +105,8 @@ export type FocusTimerControlsValue = {
   toggleStartPause: () => void;
   setMode: (mode: FocusMode) => void;
   setTimerKind: (kind: TimerKind) => void;
+  setActiveTaskRef: (ref: ActiveTaskRef | null) => void;
+  clearActiveTaskIfId: (id: number) => void;
   setChimeId: (id: ChimeId) => void;
   setChimeEnabled: (enabled: boolean) => void;
   setAutoCyclePomodoro: (enabled: boolean) => void;
@@ -124,6 +163,7 @@ function readStoredTimerState(): StoredTimerState {
     pausedElapsed: null,
     totalSec: 25 * 60,
     mode: "deep-work",
+    activeTaskRef: null,
   };
   try {
     localStorage.removeItem(LEGACY_TIMER_END_KEY);
@@ -143,6 +183,11 @@ function readStoredTimerState(): StoredTimerState {
     const rawPausedElapsed = Reflect.get(parsed, "pausedElapsed");
     const rawTotal = Reflect.get(parsed, "totalSec");
     const rawMode = Reflect.get(parsed, "mode");
+    const activeTaskRef = parseActiveTaskRef(
+      Object.prototype.hasOwnProperty.call(parsed, "activeTaskRef")
+        ? Reflect.get(parsed, "activeTaskRef")
+        : null,
+    );
     const mode: FocusMode = isFocusMode(rawMode) ? rawMode : "deep-work";
 
     if (timerKind === "stopwatch") {
@@ -155,6 +200,7 @@ function readStoredTimerState(): StoredTimerState {
           pausedElapsed: null,
           totalSec: 1,
           mode,
+          activeTaskRef,
         };
       }
       if (
@@ -170,7 +216,11 @@ function readStoredTimerState(): StoredTimerState {
           pausedElapsed: Math.floor(rawPausedElapsed),
           totalSec: 1,
           mode,
+          activeTaskRef,
         };
+      }
+      if (activeTaskRef) {
+        return { ...empty, timerKind: "stopwatch", mode, activeTaskRef };
       }
       localStorage.removeItem(TIMER_STATE_KEY);
       return { ...empty, timerKind: "stopwatch", mode };
@@ -190,6 +240,7 @@ function readStoredTimerState(): StoredTimerState {
         pausedElapsed: null,
         totalSec: total,
         mode,
+        activeTaskRef,
       };
     }
     if (typeof rawPaused === "number" && Number.isFinite(rawPaused) && rawPaused > 0) {
@@ -206,7 +257,11 @@ function readStoredTimerState(): StoredTimerState {
         pausedElapsed: null,
         totalSec: total,
         mode,
+        activeTaskRef,
       };
+    }
+    if (activeTaskRef) {
+      return { ...empty, mode, activeTaskRef };
     }
     localStorage.removeItem(TIMER_STATE_KEY);
     return { ...empty, mode };
@@ -223,7 +278,8 @@ function persistTimerState(state: StoredTimerState | null): void {
       (state.endAt === null &&
         state.pausedRemaining === null &&
         state.startedAt === null &&
-        state.pausedElapsed === null)
+        state.pausedElapsed === null &&
+        state.activeTaskRef === null)
     ) {
       localStorage.removeItem(TIMER_STATE_KEY);
       return;
@@ -245,6 +301,9 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
   const [pausedElapsed, setPausedElapsed] = useState<number | null>(initial.pausedElapsed);
   const [totalSec, setTotalSec] = useState<number>(initial.totalSec);
   const [mode, setModeState] = useState<FocusMode>(initial.mode);
+  const [activeTaskRef, setActiveTaskRefState] = useState<ActiveTaskRef | null>(
+    initial.activeTaskRef,
+  );
   const [now, setNow] = useState<number>(() => Date.now());
   const [pulsing, setPulsing] = useState(false);
   const [chimeId, setChimeIdState] = useState<ChimeId>(() => getStoredChimeId());
@@ -283,6 +342,12 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
   startedAtRef.current = startedAt;
   const pausedElapsedRef = useRef(pausedElapsed);
   pausedElapsedRef.current = pausedElapsed;
+  const endAtRef = useRef(endAt);
+  endAtRef.current = endAt;
+  const pausedRemainingRef = useRef(pausedRemaining);
+  pausedRemainingRef.current = pausedRemaining;
+  const activeTaskRefRef = useRef(activeTaskRef);
+  activeTaskRefRef.current = activeTaskRef;
 
   // Unlock completion chime AudioContext on first user pointer interaction
   useEffect(() => {
@@ -368,6 +433,7 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
               pausedElapsed: null,
               totalSec: breakSec,
               mode: "break",
+              activeTaskRef: activeTaskRefRef.current,
             });
             notifyRef.current(
               isLongBreak
@@ -404,6 +470,7 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
             pausedElapsed: null,
             totalSec: focusSec,
             mode: focusMode,
+            activeTaskRef: activeTaskRefRef.current,
           });
           notifyRef.current(
             `Break finished! Starting Round ${nextRound} of ${POMODORO_ROUNDS_PER_CYCLE} (${focusMins}m).`,
@@ -462,6 +529,7 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
       pausedElapsed: null,
       totalSec: nextTotal,
       mode: nextMode,
+      activeTaskRef: activeTaskRefRef.current,
     });
   }, []);
 
@@ -487,8 +555,34 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
       pausedElapsed: null,
       totalSec: 1,
       mode: nextMode,
+      activeTaskRef: activeTaskRefRef.current,
     });
   }, []);
+
+  const setActiveTaskRef = useCallback((nextRef: ActiveTaskRef | null) => {
+    const clean = parseActiveTaskRef(nextRef);
+    setActiveTaskRefState(clean);
+    activeTaskRefRef.current = clean;
+    persistTimerState({
+      timerKind: timerKindRef.current,
+      endAt: endAtRef.current,
+      pausedRemaining: pausedRemainingRef.current,
+      startedAt: startedAtRef.current,
+      pausedElapsed: pausedElapsedRef.current,
+      totalSec: totalSecRef.current,
+      mode: modeRef.current,
+      activeTaskRef: clean,
+    });
+  }, []);
+
+  const clearActiveTaskIfId = useCallback(
+    (id: number) => {
+      if (activeTaskRefRef.current?.id === id) {
+        setActiveTaskRef(null);
+      }
+    },
+    [setActiveTaskRef],
+  );
 
   const setMode = useCallback(
     (nextMode: FocusMode) => {
@@ -586,6 +680,7 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
         pausedElapsed: elapsed,
         totalSec: 1,
         mode: modeRef.current,
+        activeTaskRef: activeTaskRefRef.current,
       });
       return;
     }
@@ -606,6 +701,7 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
       pausedElapsed: null,
       totalSec: safeTotal,
       mode: modeRef.current,
+      activeTaskRef: activeTaskRefRef.current,
     });
   }, [endAt]);
 
@@ -628,6 +724,7 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
         pausedElapsed: null,
         totalSec: 1,
         mode: modeRef.current,
+        activeTaskRef: activeTaskRefRef.current,
       });
       return;
     }
@@ -649,6 +746,7 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
       pausedElapsed: null,
       totalSec: safeTotal,
       mode: modeRef.current,
+      activeTaskRef: activeTaskRefRef.current,
     });
   }, [pausedRemaining]);
 
@@ -657,6 +755,8 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
     setPausedRemaining(null);
     setStartedAt(null);
     setPausedElapsed(null);
+    setActiveTaskRefState(null);
+    activeTaskRefRef.current = null;
     setPulsing(false);
     setPomodoroRound(1);
     pomodoroRoundRef.current = 1;
@@ -695,6 +795,8 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
     void playCompletionChime(chimeIdRef.current);
     setStartedAt(null);
     setPausedElapsed(null);
+    setActiveTaskRefState(null);
+    activeTaskRefRef.current = null;
     setPulsing(false);
     persistTimerState(null);
     notifyRef.current(`Logged ${loggedMinutes}m flow sitting.`, "success");
@@ -743,6 +845,7 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
       timerKind,
       totalSec: stableTotalSec,
       mode,
+      activeTaskRef,
       pulsing,
       chimeId,
       chimeEnabled: chimeId !== "silent",
@@ -756,6 +859,8 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
       toggleStartPause,
       setMode,
       setTimerKind,
+      setActiveTaskRef,
+      clearActiveTaskIfId,
       setChimeId,
       setChimeEnabled,
       setAutoCyclePomodoro,
@@ -772,6 +877,7 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
       timerKind,
       stableTotalSec,
       mode,
+      activeTaskRef,
       pulsing,
       chimeId,
       autoCyclePomodoro,
@@ -784,6 +890,8 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
       toggleStartPause,
       setMode,
       setTimerKind,
+      setActiveTaskRef,
+      clearActiveTaskIfId,
       setChimeId,
       setChimeEnabled,
       setAutoCyclePomodoro,

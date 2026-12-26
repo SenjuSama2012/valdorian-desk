@@ -2,14 +2,14 @@ use crate::{coordinator, HermesState, HostState};
 
 #[tauri::command]
 pub(crate) fn list_boards(state: tauri::State<'_, HostState>) -> Result<Vec<focus_core::Board>, String> {
-    state.with_store(|store| store.list_boards())
+    state.with_store_read(|store| store.list_boards())
 }
 
 #[tauri::command]
 pub(crate) fn list_board_groups(
     state: tauri::State<'_, HostState>,
 ) -> Result<Vec<focus_core::BoardGroup>, String> {
-    state.with_store(|store| store.list_board_groups())
+    state.with_store_read(|store| store.list_board_groups())
 }
 
 #[tauri::command]
@@ -50,7 +50,7 @@ pub(crate) fn move_board_group(
 pub(crate) fn list_board_templates(
     state: tauri::State<'_, HostState>,
 ) -> Result<Vec<focus_core::BoardTemplate>, String> {
-    state.with_store(|store| store.list_board_templates())
+    state.with_store_read(|store| store.list_board_templates())
 }
 
 #[tauri::command]
@@ -74,14 +74,14 @@ pub(crate) fn delete_board_template(
 pub(crate) fn list_board_assignees(
     state: tauri::State<'_, HostState>,
 ) -> Result<Vec<focus_core::BoardAssignee>, String> {
-    state.with_store(|store| store.list_board_assignees())
+    state.with_store_read(|store| store.list_board_assignees())
 }
 
 #[tauri::command]
 pub(crate) fn list_assignee_roster(
     state: tauri::State<'_, HostState>,
 ) -> Result<Vec<focus_core::AssigneeOption>, String> {
-    state.with_store(|store| store.list_assignee_roster())
+    state.with_store_read(|store| store.list_assignee_roster())
 }
 
 #[tauri::command]
@@ -182,7 +182,7 @@ pub(crate) fn list_columns(
     state: tauri::State<'_, HostState>,
     board_id: i64,
 ) -> Result<Vec<focus_core::BoardColumn>, String> {
-    state.with_store(|store| store.list_columns(board_id))
+    state.with_store_read(|store| store.list_columns(board_id))
 }
 
 #[tauri::command]
@@ -216,7 +216,7 @@ pub(crate) fn list_board_cards(
     state: tauri::State<'_, HostState>,
     board_id: i64,
 ) -> Result<Vec<focus_core::BoardCard>, String> {
-    state.with_store(|store| store.list_board_cards(board_id))
+    state.with_store_read(|store| store.list_board_cards(board_id))
 }
 
 #[tauri::command]
@@ -360,7 +360,7 @@ pub(crate) fn list_assigned_cards(
     board_id: Option<i64>,
     include_completed: Option<bool>,
 ) -> Result<Vec<focus_core::BoardCard>, String> {
-    state.with_store(|store| {
+    state.with_store_read(|store| {
         store.list_assigned_cards(&assignee, board_id, include_completed.unwrap_or(false))
     })
 }
@@ -391,7 +391,7 @@ pub(crate) fn update_board_card(
 pub(crate) fn list_dated_board_cards(
     state: tauri::State<'_, HostState>,
 ) -> Result<Vec<focus_core::BoardCard>, String> {
-    state.with_store(|store| store.dated_board_cards())
+    state.with_store_read(|store| store.dated_board_cards())
 }
 
 #[tauri::command]
@@ -518,7 +518,7 @@ pub(crate) fn list_card_diablo_lines(
     state: tauri::State<'_, HostState>,
     card_id: i64,
 ) -> Result<Vec<focus_core::CardDiabloLine>, String> {
-    state.with_store(|store| store.list_card_diablo_lines(card_id))
+    state.with_store_read(|store| store.list_card_diablo_lines(card_id))
 }
 
 #[tauri::command]
@@ -561,7 +561,7 @@ pub(crate) fn due_board_cards(
     state: tauri::State<'_, HostState>,
     now: String,
 ) -> Result<Vec<focus_core::BoardCard>, String> {
-    state.with_store(|store| store.due_board_cards(&now))
+    state.with_store_read(|store| store.due_board_cards(&now))
 }
 
 #[tauri::command]
@@ -569,7 +569,7 @@ pub(crate) fn list_card_events(
     state: tauri::State<'_, HostState>,
     card_id: i64,
 ) -> Result<Vec<focus_core::CardEvent>, String> {
-    state.with_store(|store| store.list_card_events(card_id))
+    state.with_store_read(|store| store.list_card_events(card_id))
 }
 
 #[tauri::command]
@@ -577,7 +577,7 @@ pub(crate) fn list_archived_board_cards(
     state: tauri::State<'_, HostState>,
     board_id: i64,
 ) -> Result<Vec<focus_core::BoardCard>, String> {
-    state.with_store(|store| store.list_archived_board_cards(board_id))
+    state.with_store_read(|store| store.list_archived_board_cards(board_id))
 }
 
 #[tauri::command]
@@ -624,6 +624,6 @@ pub(crate) fn delete_board_card(
 pub(crate) fn list_queued_diablo_cards(
     state: tauri::State<'_, HostState>,
 ) -> Result<Vec<focus_core::BoardCard>, String> {
-    state.with_store(|store| store.queued_diablo_cards())
+    state.with_store_read(|store| store.queued_diablo_cards())
 }
 

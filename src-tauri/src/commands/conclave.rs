@@ -6,7 +6,7 @@ use crate::{HermesState, HostState, coordinator, hermes, turn_engine};
 pub(crate) fn list_chat_threads(
     state: tauri::State<'_, HostState>,
 ) -> Result<Vec<focus_core::ChatThread>, String> {
-    state.with_store(|store| store.list_chat_threads())
+    state.with_store_read(|store| store.list_chat_threads())
 }
 
 #[tauri::command]
@@ -21,7 +21,7 @@ pub(crate) fn chat_lines(
     state: tauri::State<'_, HostState>,
     thread_id: i64,
 ) -> Result<Vec<focus_core::ChatLine>, String> {
-    state.with_store(|store| store.chat_lines(thread_id))
+    state.with_store_read(|store| store.chat_lines(thread_id))
 }
 
 #[tauri::command]
@@ -45,7 +45,7 @@ pub(crate) fn reorder_room_agents(
 
 #[tauri::command]
 pub(crate) fn list_rooms(state: tauri::State<'_, HostState>) -> Result<Vec<focus_core::RoomSummary>, String> {
-    state.with_store(|store| store.list_rooms())
+    state.with_store_read(|store| store.list_rooms())
 }
 
 #[tauri::command]
@@ -62,7 +62,7 @@ pub(crate) fn room_agent_ids(
     state: tauri::State<'_, HostState>,
     room_id: i64,
 ) -> Result<Vec<i64>, String> {
-    state.with_store(|store| store.room_agent_ids(room_id))
+    state.with_store_read(|store| store.room_agent_ids(room_id))
 }
 
 #[tauri::command]
@@ -96,7 +96,7 @@ pub(crate) fn room_thread(
     state: tauri::State<'_, HostState>,
     room_id: i64,
 ) -> Result<Vec<focus_core::RoomMessage>, String> {
-    state.with_store(|store| store.room_thread(room_id))
+    state.with_store_read(|store| store.room_thread(room_id))
 }
 
 #[tauri::command]
@@ -138,7 +138,7 @@ pub(crate) async fn room_say(
 pub(crate) fn list_agents(
     state: tauri::State<'_, HostState>,
 ) -> Result<Vec<focus_core::AgentSummary>, String> {
-    state.with_store(|store| store.list_agents())
+    state.with_store_read(|store| store.list_agents())
 }
 
 #[tauri::command]
@@ -147,7 +147,7 @@ pub(crate) fn agent_telemetry_summary(
     app_lock: tauri::State<'_, Arc<crate::auth::AppLockState>>,
 ) -> Result<Vec<focus_core::AgentTelemetryRow>, String> {
     app_lock.require_unlocked()?;
-    state.with_store(|store| store.agent_telemetry_summary())
+    state.with_store_read(|store| store.agent_telemetry_summary())
 }
 
 #[tauri::command]
@@ -260,7 +260,7 @@ pub(crate) fn update_agent(
     if has_api_key {
         if let Some((ref origin, ref norm_profile)) = identity {
             if let Some(existing) = state
-                .with_store(|store| store.find_duplicate_agent(origin, norm_profile, Some(id)))?
+                .with_store_read(|store| store.find_duplicate_agent(origin, norm_profile, Some(id)))?
             {
                 return Err(duplicate_agent_error(&existing));
             }
@@ -341,7 +341,7 @@ pub(crate) fn add_agent(
     let identity = resolve_checked_agent_identity(validated_endpoint.as_deref(), profile.as_deref())?;
     if let Some((ref origin, ref norm_profile)) = identity {
         if let Some(existing) =
-            state.with_store(|store| store.find_duplicate_agent(origin, norm_profile, None))?
+            state.with_store_read(|store| store.find_duplicate_agent(origin, norm_profile, None))?
         {
             return Err(duplicate_agent_error(&existing));
         }
@@ -592,7 +592,7 @@ pub(crate) fn agent_thread(
     state: tauri::State<'_, HostState>,
     agent_id: i64,
 ) -> Result<Vec<focus_core::AgentMessage>, String> {
-    state.with_store(|store| store.agent_thread(agent_id))
+    state.with_store_read(|store| store.agent_thread(agent_id))
 }
 
 #[tauri::command]
@@ -672,7 +672,7 @@ pub(crate) fn scoped_thread(
     state: tauri::State<'_, HostState>,
     thread_id: i64,
 ) -> Result<focus_core::ScopedThread, String> {
-    state.with_store(|store| store.scoped_thread(thread_id))
+    state.with_store_read(|store| store.scoped_thread(thread_id))
 }
 
 #[tauri::command]
@@ -680,7 +680,7 @@ pub(crate) fn scoped_messages(
     state: tauri::State<'_, HostState>,
     thread_id: i64,
 ) -> Result<Vec<focus_core::ScopedMessage>, String> {
-    state.with_store(|store| store.scoped_messages(thread_id))
+    state.with_store_read(|store| store.scoped_messages(thread_id))
 }
 
 #[tauri::command]
@@ -904,7 +904,7 @@ pub(crate) fn list_room_seats(
     state: tauri::State<'_, HostState>,
     room_id: i64,
 ) -> Result<Vec<focus_core::RoomSeat>, String> {
-    state.with_store(|store| store.room_seats(room_id))
+    state.with_store_read(|store| store.room_seats(room_id))
 }
 
 #[tauri::command]

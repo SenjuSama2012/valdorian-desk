@@ -696,11 +696,21 @@ export function createTauriSystemHost(): SystemHost {
     createMcpPairingCode: tauriCmd("create_mcp_pairing_code"),
     mcpTrustGetPolicy: tauriCmd("mcp_trust_get_policy"),
     mcpTrustSetGlobalTier: tauriCmd1("mcp_trust_set_global_tier", "tier"),
+    mcpTrustSetAllowVaultRead: tauriCmd1("mcp_trust_set_allow_vault_read", "enabled"),
     mcpTrustCreateAgentToken: tauriCmd2("mcp_trust_create_agent_token", "agentId", "tier"),
     mcpTrustRevokeAgentToken: tauriCmd1("mcp_trust_revoke_agent_token", "agentId"),
     mcpTrustCreateExternalToken: (label, tier) =>
       invoke("mcp_trust_create_external_token", { label, tier: tier ?? null }),
     mcpTrustRevokeExternalToken: tauriCmd1("mcp_trust_revoke_external_token", "id"),
+    listPendingMcpProposals: tauriCmd("list_pending_mcp_proposals"),
+    listMcpAuditLog: (options) =>
+      invoke("list_mcp_audit_log", {
+        limit: options?.limit ?? null,
+        beforeId: options?.beforeId ?? null,
+        outcome: options?.outcome ?? null,
+        actor: options?.actor ?? null,
+      }),
+    listMcpAuditActors: tauriCmd("list_mcp_audit_actors"),
 
     logFrontendError: (level, source, message, stack) =>
       invoke("log_frontend_error", { level, source, message, stack: stack ?? null }),

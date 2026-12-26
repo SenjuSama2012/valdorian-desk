@@ -1,4 +1,5 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
 import { Download, FileText, FolderOutput, X } from "lucide-react";
 import { useNavigate } from "react-router";
 import { useDeskToast } from "@/components/ui/toast";
@@ -46,8 +47,28 @@ export function ExportDossierModal({
   const [sections, setSections] = useState<ExportSections>(DEFAULT_EXPORT_SECTIONS);
   const [overwrite, setOverwrite] = useState(false);
   const [busy, setBusy] = useState(false);
+  const closeButtonRef = useRef<HTMLButtonElement | null>(null);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
 
-  useDismissLayer("library-export-modal", DISMISS_PRIORITY.blockingModal, open, onClose);
+  useDismissLayer("library-export-modal", DISMISS_PRIORITY.blockingModal, open, onClose, {
+    occludesWebview: true,
+  });
+
+  useEffect(() => {
+    if (!open) {
+      return;
+    }
+    returnFocusRef.current =
+      document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    closeButtonRef.current?.focus();
+    return () => {
+      const target = returnFocusRef.current;
+      returnFocusRef.current = null;
+      if (target && target.isConnected) {
+        target.focus();
+      }
+    };
+  }, [open]);
 
   const compiledMarkdown = useMemo(
     () => compileBookDossierMarkdown(book, adler, notes, highlights, sections),
@@ -118,37 +139,44 @@ export function ExportDossierModal({
   const toggle = (key: keyof ExportSections) =>
     setSections((prev) => ({ ...prev, [key]: !prev[key] }));
 
-  return (
+  const modal = (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-xs"
-      role="dialog"
-      aria-modal="true"
-      aria-label="Export Book Dossier"
+      onMouseDown={(event) => {
+        if (event.target === event.currentTarget) {
+          onClose();
+        }
+      }}
     >
       <div
-        className={`relative w-full max-w-lg rounded-lg border border-border bg-card p-5 shadow-2xl ${
+        role="dialog"
+        aria-modal="true"
+        aria-label="Export Book Dossier"
+        className={`relative flex max-h-[85vh] w-full max-w-lg flex-col overflow-hidden rounded-lg border border-border bg-card shadow-2xl ${
           hasSkin ? "faction-framed" : ""
         }`}
       >
         <FactionCorners paint={paint} />
-        <div className="flex items-start justify-between gap-3">
+        <div className="flex shrink-0 items-start justify-between gap-3 border-b border-border px-5 pt-5 pb-3">
           <div>
             <h2 className="text-base font-semibold text-foreground">Export Book Dossier</h2>
             <p className="text-xs text-muted-foreground">
-              Choose exactly what to include. Never auto-dumps into Luminous&apos;s Obsidian vault.
+              Choose exactly what to include. Never auto-dumps into your Obsidian vault.
             </p>
           </div>
           <button
+            ref={closeButtonRef}
             type="button"
             aria-label="Close export modal"
             onClick={onClose}
-            className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+            className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring"
           >
             <X size={16} aria-hidden="true" />
           </button>
         </div>
 
-        <div className="mt-4 grid grid-cols-2 gap-2 text-xs">
+        <div className="min-h-0 flex-1 overflow-y-auto px-5 py-4">
+        <div className="grid grid-cols-2 gap-2 text-xs">
           {(
             [
               { key: "xray", label: "Book X-Ray (Inspectional)" },
@@ -188,8 +216,9 @@ export function ExportDossierModal({
             <span>Overwrite existing file</span>
           </label>
         </div>
+        </div>
 
-        <div className="mt-5 flex flex-wrap items-center justify-end gap-2">
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-border px-5 py-3.5">
           <button
             type="button"
             disabled={busy}
@@ -216,4 +245,6 @@ export function ExportDossierModal({
       </div>
     </div>
   );
+
+  return typeof document !== "undefined" ? createPortal(modal, document.body) : modal;
 }

@@ -28,10 +28,9 @@ import {
   readProseMeasure,
   type ProseMeasure,
 } from "../desk/proseMeasure";
+import { STATUS_BAR_COMPACT_KEY } from "../components/DeskStatusBar";
 import { sanitizeDiagnosticsText } from "../diagnostics";
 import { applyTextSize, readTextSize, textSizes, type TextSize } from "./settingsModel";
-
-const STATUS_BAR_COMPACT_KEY = "valdorian.statusBar.compact.v1";
 
 function readCompactStatusBar(): boolean {
   if (typeof localStorage === "undefined") {

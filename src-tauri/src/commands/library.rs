@@ -3,7 +3,7 @@ use crate::{audiobook, calibre_browser, library_adler, library_files, vaults, Ho
 
 #[tauri::command]
 pub(crate) fn list_books(state: tauri::State<'_, HostState>) -> Result<Vec<focus_core::BookSummary>, String> {
-    state.with_store(|store| store.list_books())
+    state.with_store_read(|store| store.list_books())
 }
 
 #[tauri::command]
@@ -23,7 +23,7 @@ pub(crate) fn list_book_notes(
     state: tauri::State<'_, HostState>,
     book_id: i64,
 ) -> Result<Vec<focus_core::BookNote>, String> {
-    state.with_store(|store| store.list_book_notes(book_id))
+    state.with_store_read(|store| store.list_book_notes(book_id))
 }
 
 #[tauri::command]
@@ -44,7 +44,7 @@ pub(crate) fn list_book_highlights(
     state: tauri::State<'_, HostState>,
     book_id: i64,
 ) -> Result<Vec<focus_core::BookHighlight>, String> {
-    state.with_store(|store| store.list_book_highlights(book_id))
+    state.with_store_read(|store| store.list_book_highlights(book_id))
 }
 
 #[tauri::command]
@@ -128,7 +128,7 @@ pub(crate) fn search_library(
     state: tauri::State<'_, HostState>,
     query: String,
 ) -> Result<focus_core::LibrarySearchResult, String> {
-    state.with_store(|store| store.search_library(&query))
+    state.with_store_read(|store| store.search_library(&query))
 }
 
 #[tauri::command]
@@ -188,7 +188,7 @@ pub(crate) fn library_adler_save_book(
     if book_id <= 0 {
         return Err("Invalid book ID.".to_string());
     }
-    state.with_store(|store| store.get_book(book_id))?;
+    state.with_store_read(|store| store.get_book(book_id))?;
     adler.save_book(book_id, book_state)
 }
 
@@ -205,7 +205,7 @@ pub(crate) async fn library_attach_audiobook(
     if book_id <= 0 {
         return Err("Invalid book ID.".to_string());
     }
-    state.with_store(|store| store.get_book(book_id))?;
+    state.with_store_read(|store| store.get_book(book_id))?;
     let app_data_dir = app.path().app_data_dir().ok();
     let scanned = tauri::async_runtime::spawn_blocking(move || {
         audiobook::scan_audiobook_source(&path, app_data_dir.as_deref())
@@ -234,7 +234,7 @@ pub(crate) fn library_undo_detach_audiobook(
 ) -> Result<library_adler::BookAdlerState, String> {
     app_lock.require_unlocked()?;
     adler.undo_detach_audiobook(&token, |book_id| {
-        state.with_store(|store| store.get_book(book_id)).map(|_| ())
+        state.with_store_read(|store| store.get_book(book_id)).map(|_| ())
     })
 }
 
@@ -300,7 +300,7 @@ pub(crate) fn library_calibre_save_config(
 #[tauri::command]
 pub(crate) fn library_export_dossier_file(
     adler: tauri::State<'_, std::sync::Arc<library_adler::LibraryAdlerStore>>,
-    registry: tauri::State<'_, vaults::VaultRegistry>,
+    registry: tauri::State<'_, std::sync::Arc<vaults::VaultRegistry>>,
     dir_path: String,
     file_stem: String,
     markdown: String,
@@ -410,7 +410,7 @@ pub(crate) fn calibre_browser_close(app: tauri::AppHandle) -> Result<(), String>
 
 #[tauri::command]
 pub(crate) fn read_book_file(state: tauri::State<'_, HostState>, book_id: i64) -> Result<Vec<u8>, String> {
-    let book = state.with_store(|store| store.get_book(book_id))?;
+    let book = state.with_store_read(|store| store.get_book(book_id))?;
     if book.source_path.trim().is_empty() {
         return Err("This book does not have a local file attached.".to_string());
     }

@@ -112,6 +112,7 @@ export function FocusTimerWidget({
         data-drop-edge={dropEdge ?? undefined}
         className={timer.pulsing ? "desk-status-widget animate-pulse" : "desk-status-widget"}
         aria-expanded={open}
+        title={timer.activeTaskRef ? `Active task: ${timer.activeTaskRef.title}` : undefined}
         onClick={() => {
           timer.clearPulse();
           onToggle();
@@ -174,6 +175,11 @@ export function FocusTimerWidget({
                     ? `Pomodoro · Round ${timer.pomodoroRound} of ${POMODORO_ROUNDS_PER_CYCLE}`
                     : `${timer.dailyLog.completedSittings} sitting${timer.dailyLog.completedSittings === 1 ? "" : "s"} today`}
               </div>
+              {timer.activeTaskRef ? (
+                <div className="truncate rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-foreground">
+                  {timer.activeTaskRef.title}
+                </div>
+              ) : null}
             </div>
           </div>
 
