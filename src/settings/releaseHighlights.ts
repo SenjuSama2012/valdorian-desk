@@ -14,31 +14,28 @@ export interface NightlyHighlight {
   readonly technicalNote?: string;
 }
 
-export const NIGHTLY_IN_PROGRESS: NightlyHighlight | null = {
-  targetVersion: "0.12.0",
-  headline:
-    "Multi-Wave Overhaul: 14 Full 40K Flagships, Modern Minimalism, Offline Outbox, Forgejo Badges & UX Polish",
-  summary:
-    "Brings compact agent card grids, an inline Model & Effort dock beside Send, a redesigned Themes Room with 14 full Warhammer 40K flagship skins, 12 Modern Minimalism palettes, and a live hover-preview stage—plus Offline Outbox auto-drain, External MCP Tokens, Forgejo Card Badges, rooms-first Ctrl+K, and Windows fixes.",
-  items: [
-    "14 Full Flagship Warhammer 40K Skins: adds Sisters of Silence (right beside Adeptus Custodes), Iron Hands, Drukhari, World Eaters, Dark Mechanicum, and Thousand Sons—each with bespoke Light & Dark oil-painted backdrops, custom SVGs, 4 sub-factions, and 20 rotational decrees.",
-    "Modern Minimalism (12 Palettes) & Live Mini-Desk Preview Stage: Themes Room is now organized into clean collection tabs with a sticky Live Preview Stage so hovering or focusing any palette, faction, sub-faction, or skin previews it live before you click—plus an opt-in Faction Motion toggle.",
-    "Compact 3–4 Column Agent Card Grids & Inline Model Dock: Gateway Accordions, per-gateway Desk MCP tokens, and Board assignee pickers now use compact grid cards, and the Model & Reasoning Effort picker now sits right beside the Send button with curated Hermes provider presets.",
-    "Offline Outbox & Unified Sync + Mesh Health Pill: when a Hermes gateway is offline or sleeping, queue your prompt with 1 click (edit, retry, or cancel inline) and Desk automatically delivers it with a Vox Bell notice when the gateway returns online—all visible inside the enhanced Sync & Mesh Health status pill.",
-    "External MCP Tokens & Forgejo Card Badges: create named Read-Only-by-default bearer tokens for external coding harnesses (with 60s auto-clear copy), link Board cards to Forgejo issues/PRs for live clickable status pills, and jump to any room first in Ctrl+K with chord hints.",
-    "Focus, Boards & Everyday Polish: singing-bowl Focus chime, live PipeWire volume sliding, grouped Graduate-to-Boards dropdown, 1-click Plan Day with Agent, System Tray double-click restore, clearer Settings typography, and Windows WebView2/phantom-terminal fixes.",
-    "Hybrid-GPU Linux Fix & Honest Sync Status: Linux now auto-detects hybrid AMD/Intel + NVIDIA laptops and runs them in fast XWayland GPU mode automatically (no more silent freeze on first paint, no CPU lag!), with a new Linux Graphics Mode picker in Settings → Diagnostics and the System Tray plus 1-click Restart Desk. Board column-move history events now sync cleanly without getting stuck, and the Sync pill clearly shows if any changes are waiting.",
-    "Wave 1 — Crash-Free Linux Shutdown, Resizable Agent Drawer & Boards Power: eliminates NVIDIA WebKit exit crashes during quit/restart/lock, lets you drag-resize the Agent Drawer (360–760px) with a portaled Model & Effort popover and a quiet (i) shortcut hint, adds 1-click Board Duplication, and brings marquee/Ctrl/Shift-click Multi-Select with a floating Bulk Action Dock in Boards.",
-    "Wave 2 — Lyceum Vault Explorer & Obsidian-Grade Markdown UX: turns Lyceum's sidebar into a drag-resizable Vault Explorer (create/rename/move/filter/sort/safe empty-folder delete/reveal in OS), remembers your active vault with a 1-click Copy Bridge between Desk Drafts and mounted Obsidian/Hermes vaults, upgrades [[wikilinks]] with Enter/Tab exit past ]], aliases, headings, and click-to-spawn for missing notes, and adds smart list/blockquote continuation + balanced Markdown auto-pairing.",
-  ],
-  technicalNote:
-    "Lands SQLite v39 & v40 (hermes_offline_outbox, board_cards.forgejo_ref, mcp_audit_log.actor), 12 stripped WebP backdrops, 112 WCAG AA-verified flagship sub-faction combos (896 pairs) & 26 total paints, External MCP Tokens (SHA-256 constant-time), GuardedResolver Forgejo badge client (0600 O_NOFOLLOW, 5-min TTL <=256), Windows windows_subsystem + WebView2 visibility/fallback, Linux Graphics Mode + board_card_event sync drain (Forgejo #121, #128, #132, #137, #144), Wave 1 WebKit teardown guard + BEGIN IMMEDIATE duplicate/bulk board ops + resizable Agent Drawer (PR #148), and Wave 2 hardened Vault Explorer FS primitives + CM6 Prec.high wikilink auto-spawn & Markdown ergonomics (PR #151).",
-};
+export const NIGHTLY_IN_PROGRESS: NightlyHighlight | null = null;
 
 const LAST_SEEN_VERSION_KEY = "desk-last-seen-version";
 const PREVIOUS_VERSION_KEY = "desk-previous-version";
 
 export const RELEASE_HIGHLIGHTS: readonly ReleaseHighlight[] = [
+  {
+    version: "0.12.0",
+    headline:
+      "Multi-Wave Overhaul: Desk MCP Ergonomics, Lyceum Vault Explorer, Boards Power & 14 Flagship Skins",
+    summary:
+      "Ships a complete Desk MCP upgrade with 133 tools, an in-app Audit Log, and minimize-to-status-bar approvals—alongside 14 Warhammer 40K flagship skins, 12 Modern Minimalism palettes with a live preview stage, Offline Outbox auto-drain, Forgejo Card Badges, Board Duplication & Multi-Select, Lyceum's full Obsidian-style Vault Explorer, and everyday fixes across every room.",
+    highlights: [
+      "Wave 3 — Desk MCP Ergonomics, Audit Log & Daily-Driver Polish: expands Desk MCP to 133 tools (adding column/board/template/bulk/Mastery Ladder/Adler/Conclave verbs, 5 single-call overview & patch tools, and opt-in Read-Only Mounted Vault access), lets you minimize MCP approval popups to the Status Bar with Esc without accidentally denying, adds a filterable MCP Activity & Audit Log in Settings, persists Lyceum tabs and split panes across room switches, unlocks Forgejo badges on Simple cards, lifts the active Focus task to the Status Bar and Home, keeps Conclave Council debates alive across room switches, adds configurable Library Study Coach & Research Assistant roles, and fixes Adler unmount saves and broken deep links.",
+      "Wave 2 — Lyceum Vault Explorer & Obsidian-Grade Markdown UX: turns Lyceum's sidebar into a drag-resizable Vault Explorer (create/rename/move/filter/sort/safe empty-folder delete/reveal in OS), remembers your active vault with a 1-click Copy Bridge between Desk Drafts and mounted Obsidian/Hermes vaults, upgrades [[wikilinks]] with Enter/Tab exit past ]], aliases, headings, and click-to-spawn for missing notes, and adds smart list/blockquote continuation + balanced Markdown auto-pairing.",
+      "Wave 1 — Crash-Free Linux Shutdown, Resizable Agent Drawer & Boards Power: eliminates NVIDIA WebKit exit crashes during quit/restart/lock, lets you drag-resize the Agent Drawer (360–760px) with a portaled Model & Effort popover and a quiet (i) shortcut hint, adds 1-click Board Duplication, and brings marquee/Ctrl/Shift-click Multi-Select with a floating Bulk Action Dock in Boards.",
+      "14 Full Flagship Warhammer 40K Skins & Modern Minimalism (12 Palettes): adds Sisters of Silence, Iron Hands, Drukhari, World Eaters, Dark Mechanicum, and Thousand Sons alongside a redesigned Themes Room with collection tabs, a sticky Live Mini-Desk Preview Stage, and an opt-in Faction Motion toggle.",
+      "Compact Agent Card Grids, Inline Model Dock, Offline Outbox & Forgejo Badges: adds compact 3–4 column agent cards, an inline Model & Reasoning Effort dock beside Send, 1-click Offline Outbox queueing with auto-drain, External MCP Tokens, clickable Forgejo Card Badges, and Hybrid-GPU Linux Graphics Mode.",
+    ],
+    technicalNote:
+      "Lands SQLite v39–v42 (hermes_offline_outbox, board_cards.forgejo_ref, mcp_audit_log.actor, board/audit indexes), 133 Desk MCP tools with 2025-03-26/2025-06-18 negotiation, instructions, annotations, 36-site + guarded() redacted audit logging, rustix::fs::openat vault confinement, net_guard public-only SSRF validation, 18 Arc<VaultRegistry> extractors, StrictMode-safe CouncilStoreProvider & McpApprovalProvider, 112 WCAG AA-verified flagship sub-faction combos, and Wave 1–3 PRs (#148, #151, Wave 3).",
+  },
   {
     version: "0.11.0",
     headline: "Stable & Nightly Channels, Crash-Free Warm Browser Pool & Crash Reporter",

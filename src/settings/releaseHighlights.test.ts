@@ -47,9 +47,10 @@ describe("releaseHighlights", () => {
     expect(trackInstalledVersion("0.7.0", storage)).toBe("0.6.0");
   });
 
-  test("exports populated NIGHTLY_IN_PROGRESS highlights for v0.12.0", () => {
-    expect(NIGHTLY_IN_PROGRESS).not.toBeNull();
-    expect(NIGHTLY_IN_PROGRESS?.targetVersion).toBe("0.12.0");
-    expect(NIGHTLY_IN_PROGRESS?.items.length).toBeGreaterThan(0);
+  test("ships v0.12.0 in RELEASE_HIGHLIGHTS and clears NIGHTLY_IN_PROGRESS", () => {
+    const v12 = findReleaseHighlight("0.12.0");
+    expect(v12).not.toBeNull();
+    expect(v12?.highlights.length).toBeGreaterThan(0);
+    expect(NIGHTLY_IN_PROGRESS).toBeNull();
   });
 });
