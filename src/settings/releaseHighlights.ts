@@ -21,6 +21,18 @@ const PREVIOUS_VERSION_KEY = "desk-previous-version";
 
 export const RELEASE_HIGHLIGHTS: readonly ReleaseHighlight[] = [
   {
+    version: "0.12.1",
+    headline: "Desk MCP Connection Fix for Newer AI Clients",
+    summary:
+      "Fixes an issue where newer AI coding clients could not connect to Desk MCP after updating to v0.12.0, so assistants like Antigravity connect smoothly again.",
+    highlights: [
+      "Reliable Desk MCP Handshake: newer AI assistants that request a newer MCP protocol version now negotiate down cleanly to the version Desk supports instead of being rejected on startup.",
+      "Strict Post-Handshake Safety: malformed version inputs and unsupported protocol headers on follow-up requests remain strictly rejected.",
+    ],
+    technicalNote:
+      "Updates negotiate_initialize_protocol in src-tauri/src/mcp/server.rs to return LATEST_PROTOCOL (2025-06-18) with HTTP 200 for unrecognized non-empty initialize protocolVersion values per the MCP lifecycle version-negotiation spec, while preserving 2025-03-26 default fallback, 400/-32600 validation for non-string or empty inputs, and strict post-initialize MCP-Protocol-Version checks.",
+  },
+  {
     version: "0.12.0",
     headline:
       "Multi-Wave Overhaul: Desk MCP Ergonomics, Lyceum Vault Explorer, Boards Power & 14 Flagship Skins",

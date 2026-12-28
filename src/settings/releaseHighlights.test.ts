@@ -47,7 +47,10 @@ describe("releaseHighlights", () => {
     expect(trackInstalledVersion("0.7.0", storage)).toBe("0.6.0");
   });
 
-  test("ships v0.12.0 in RELEASE_HIGHLIGHTS and clears NIGHTLY_IN_PROGRESS", () => {
+  test("ships v0.12.1 in RELEASE_HIGHLIGHTS and clears NIGHTLY_IN_PROGRESS", () => {
+    const v121 = findReleaseHighlight("0.12.1");
+    expect(v121).not.toBeNull();
+    expect(v121?.highlights.length).toBeGreaterThan(0);
     const v12 = findReleaseHighlight("0.12.0");
     expect(v12).not.toBeNull();
     expect(v12?.highlights.length).toBeGreaterThan(0);
