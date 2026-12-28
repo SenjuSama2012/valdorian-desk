@@ -677,8 +677,36 @@ mod tests {
         assert_eq!(st, StatusCode::OK);
         assert_eq!(body["result"]["protocolVersion"], json!("2025-06-18"));
 
-        // 4. Reject non-string / unsupported protocolVersion with -32600
-        for bad in [json!(20250618), json!("2024-11-05"), json!(null)] {
+        // 3b. Unknown version in header fallback negotiates to latest supported (2025-06-18)
+        for unknown_hdr in ["2024-11-05", "2025-11-25"] {
+            let (st, body) = post_json_with_proto(
+                &router,
+                &state.token,
+                None,
+                Some(unknown_hdr),
+                json!({"jsonrpc": "2.0", "id": 31, "method": "initialize"}),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            assert_eq!(body["result"]["protocolVersion"], json!("2025-06-18"));
+        }
+
+        // 3c. Empty / whitespace-only header fallback is rejected with -32600
+        for empty_hdr in ["", "   "] {
+            let (st, body) = post_json_with_proto(
+                &router,
+                &state.token,
+                None,
+                Some(empty_hdr),
+                json!({"jsonrpc": "2.0", "id": 32, "method": "initialize"}),
+            )
+            .await;
+            assert_eq!(st, StatusCode::BAD_REQUEST);
+            assert_eq!(body["error"]["code"], json!(-32600));
+        }
+
+        // 4. Reject non-string and empty/whitespace protocolVersion with -32600
+        for bad in [json!(20250618), json!(null), json!(""), json!("   ")] {
             let (st, body) = post_json_with_proto(
                 &router,
                 &state.token,
@@ -696,16 +724,37 @@ mod tests {
             assert_eq!(body["error"]["code"], json!(-32600));
         }
 
-        // 5. Post-init rejects bad MCP-Protocol-Version header, accepts 2025-06-18
-        let (st, _) = post_json_with_proto(
-            &router,
-            &state.token,
-            Some(&state.session_id),
-            Some("2024-11-05"),
-            json!({"jsonrpc": "2.0", "id": 5, "method": "ping"}),
-        )
-        .await;
-        assert_eq!(st, StatusCode::BAD_REQUEST);
+        // 4b. Unknown non-empty protocolVersion strings negotiate to latest supported (2025-06-18)
+        for unknown in ["2024-11-05", "2025-11-25", "2099-01-01"] {
+            let (st, body) = post_json_with_proto(
+                &router,
+                &state.token,
+                None,
+                None,
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 41,
+                    "method": "initialize",
+                    "params": {"protocolVersion": unknown}
+                }),
+            )
+            .await;
+            assert_eq!(st, StatusCode::OK);
+            assert_eq!(body["result"]["protocolVersion"], json!("2025-06-18"));
+        }
+
+        // 5. Post-init rejects unsupported MCP-Protocol-Version headers, accepts 2025-06-18
+        for bad_hdr in ["2024-11-05", "2025-11-25"] {
+            let (st, _) = post_json_with_proto(
+                &router,
+                &state.token,
+                Some(&state.session_id),
+                Some(bad_hdr),
+                json!({"jsonrpc": "2.0", "id": 5, "method": "ping"}),
+            )
+            .await;
+            assert_eq!(st, StatusCode::BAD_REQUEST);
+        }
         let (st, _) = post_json_with_proto(
             &router,
             &state.token,
