@@ -347,3 +347,15 @@ _Avoid_: raw tool log, telemetry dump
 **Library Agent Roles**:
 The two user-configurable per-device Library study slots (**Study Coach** and **Research Assistant**) persisted in `RoomUiState` to replace hardcoded agent names, auto-defaulting to matching `Raphael` / `Luminous` when present or falling back to the first registered agent.
 _Avoid_: hardcoded tutor names
+
+**WAL Read-Write Split**:
+The SQLite concurrency seam pairing `HostState`'s single-writer `Mutex<Store>` with a dedicated read-only WAL connection (`PRAGMA query_only = ON`) so concurrent UI room switches and searches never stall behind background sync pulls or MCP mutations.
+_Avoid_: unlocked sqlite, shared mutable db
+
+**Local FTS5 Index**:
+Derived, strictly device-local (never E2EE-synced) SQLite external-content FTS5 virtual tables (`drafts_fts`, `board_cards_fts`, `books_fts`, `notes_fts`, `highlights_fts`) kept in sync by SQLite triggers and backfilled on migration for sub-5ms full-text search.
+_Avoid_: synced search index, in-memory scan
+
+**Tick Isolation**:
+Splitting high-frequency clock and playback state (1 Hz Focus timer, 4 Hz audiobook `timeupdate`, media polls) into leaf contexts or selector subscriptions so root `ShellFrame` and room components perform zero root re-renders per tick.
+_Avoid_: global timer rerender

@@ -7,6 +7,8 @@
 
 This roadmap merges **all open Valdorian Development V-Desk cards**, **open Forgejo follow-up issues**, **Pass 1/2/3 codebase audit findings**, and **proven craft/crate transfers from companion First Principles** (`atelier-oui`, Pure-Rust Audio/Foley, 4-Axis OKLCH Themes & 9-Slice Sculpted Frames, OKF v0.3 Vault Bridge, Canvas 2D Atlas) into sequential `grill-with-senju` waves.
 
+> **Public-Repo User-Agnostic Invariant:** Every wave must ship clean, generic, configurable defaults suitable for any user cloning the public repository (zero hardcoded personal paths, usernames, LAN/VPN IPs, or personal-only brand assumptions).
+
 ---
 
 ## Live Wave Tracker
@@ -138,7 +140,8 @@ This roadmap merges **all open Valdorian Development V-Desk cards**, **open Forg
 
 ---
 
-### Wave 9 — Deep Fuzz Gate, Nightly Soak & Signed Stable Release (`v0.13.0`)
+### Wave 9 — Pre-Release Hardening Checkpoint, Deep Fuzz Gate, Nightly Soak & Signed Stable Release (`v0.13.0`)
+- **Mini-Hardening & Architecture Checkpoint (Wave 4 Encore):** Run a targeted deep-module review (`improve-codebase-architecture`), verify `0` hard violations across `pre-push-leak-check --full-tree`, `ui-slop-check --full-tree`, and `db-hygiene-check --full-tree`, audit slow-IPC timings and render-count tests across all newly added Wave 5–8 surfaces, and tighten any shallow wrappers before fuzzing.
 - Run `skills/fuzz-gate/SKILL.md` across Native + Browser personas, latency budgets, multi-theme contrast, and migration continuity (`v42 -> vNext`).
 - Lock every reproducible defect into permanent Rust/TS regression tests.
 - Bump Nightly (`v0.13.0-nightly.0`), verify clean AppImage/Windows builds & updater restart (`#394` verified), soak on daily use, then cut signed **Stable `v0.13.0`** with plain-language Release Highlights and updated Field Manual.
