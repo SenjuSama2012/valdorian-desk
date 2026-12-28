@@ -10,6 +10,7 @@ Issues and specs for this repo live as markdown files in `.scratch/`.
 - Wayfinder decision tickets live separately at `.scratch/<effort>/decisions/<NN>-<slug>.md` (never mixed into `tickets/`; if an older effort already has Wayfinder decisions under `issues/`, leave them there and still write new `to-tickets` slices into `tickets/`)
 - Triage state is recorded as a `Status:` line near the top of each issue file (see `triage-labels.md` for the role strings)
 - Comments and conversation history append to the bottom of the file under a `## Comments` heading
+- Deferred exploratory fuzz follow-ups (`fuzz-followup`, `skills/fuzz-gate/SKILL.md`) live as one file per finding at `.scratch/fuzz-followups/<NN>-<slug>.md` using the 7-section agent-ready template
 
 ## When a skill says "publish to the issue tracker"
 

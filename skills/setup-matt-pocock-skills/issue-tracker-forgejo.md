@@ -23,8 +23,9 @@ Issues, specs, and pull requests for this repo live on your self-hosted **Forgej
 - **`ready-for-agent`** (`#2f855a`): optional implementation-ready tag used by `to-tickets` / `implement-spec` even when `triage` is not installed.
 - **`goldfish-followup`** (`#d97706`): deferred non-blocking `Major` and non-trivial `Minor` spec findings filed automatically when Goldfish hits its 2-round cap.
 - **`review-followup`** (`#7c3aed`): deferred non-blocking `Major` and non-trivial `Minor`/judgement-call findings filed automatically after the single autonomous `code-review` fix pass.
+- **`fuzz-followup`** (`#0891b2`): deferred non-blocking `Major` (`P1`) and non-trivial `Minor` (`P2`) exploratory fuzz findings filed by `skills/fuzz-gate/SKILL.md`.
 
-Create any missing label once via `POST /api/v1/repos/<owner>/<repo>/labels` with `{"name":"<label>","color":"<hex>"}`, then file follow-up issues using the agent-ready 7-section template in `skills/goldfish/SKILL.md` / `skills/code-review/SKILL.md` (always citing the exact Spec / Source Path, Report Path, and file:line references) via `POST /api/v1/repos/<owner>/<repo>/issues` (including `"labels":[<id>]` if the label exists) and pass the returned `#<number>` into the final PR's `## Follow-Up Issues` section.
+Create any missing label once via `POST /api/v1/repos/<owner>/<repo>/labels` with `{"name":"<label>","color":"<hex>"}`, then file follow-up issues using the agent-ready 7-section template in `skills/goldfish/SKILL.md` / `skills/code-review/SKILL.md` / `skills/fuzz-gate/SKILL.md` (always citing the exact Spec / Source Path, Report Path, and file:line references) via `POST /api/v1/repos/<owner>/<repo>/issues` (including `"labels":[<id>]` if the label exists) and pass the returned `#<number>` into the final PR's `## Follow-Up Issues` section.
 
 ## Pull requests as a triage surface
 
