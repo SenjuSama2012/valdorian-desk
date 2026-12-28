@@ -5,7 +5,7 @@ description: Pull open issues from Forgejo or GitHub, rank them by severity and 
 
 # Issue Runner (Forgejo & GitHub)
 
-Closes the loop on `goldfish-followup`, `review-followup`, and general codebase issues: pulls open issues from **Forgejo** or **GitHub**, ranks them by severity and blast radius, lets the user pick one, and runs the right fix pipeline end-to-end without unnecessary token burn.
+Closes the loop on `goldfish-followup`, `review-followup`, `fuzz-followup`, and general codebase issues: pulls open issues from **Forgejo** or **GitHub**, ranks them by severity and blast radius, lets the user pick one, and runs the right fix pipeline end-to-end without unnecessary token burn.
 
 ## When to Run
 
@@ -28,7 +28,7 @@ Detect the target host using the same rule as `skills/commit-push-pr/SKILL.md`:
 If a `forgejo` remote exists, a GitHub issue is copied to a Forgejo issue that links the GitHub item. Do not open a GitHub branch for it.
 
 **Optional user filters (apply server-side when possible):**
-* `"only follow-ups"` → labels `goldfish-followup,review-followup`
+* `"only follow-ups"` → labels `goldfish-followup,review-followup,fuzz-followup`
 * `"only bugs"` → label `bug`
 * Specific label requested by the user → pass that label
 * State any active filter in the pick table heading.
@@ -67,14 +67,14 @@ Assign every issue a deterministic **Priority Tier**:
 | Tier | Criteria |
 | --- | --- |
 | **P0 — Blocker / Critical** | Label `blocker`, `critical`, `security`, or `p0`; `## Context` `Severity: Blocker`; or broken build, crash, security hole, or data loss. |
-| **P1 — Major** | Label `major`, `p1`, or `bug`; `## Context` `Severity: Major`; or `review-followup` / `goldfish-followup` marked `Major`. |
-| **P2 — Minor** | Label `minor` or `p2`; `## Context` `Severity: Minor`; or `review-followup` / `goldfish-followup` marked `Minor`. |
+| **P1 — Major** | Label `major`, `p1`, or `bug`; `## Context` `Severity: Major`; or `review-followup` / `goldfish-followup` / `fuzz-followup` marked `Major`. |
+| **P2 — Minor** | Label `minor` or `p2`; `## Context` `Severity: Minor`; or `review-followup` / `goldfish-followup` / `fuzz-followup` marked `Minor`. |
 | **P3 — General** | Open issues with no severity label or template metadata. |
 
 **Conflict precedence:** Highest tier wins (`P0 > P1 > P2 > P3`), except when an issue carries both a generic `bug` label and an explicit `## Context` `Severity: Minor` (or `minor` label) — in that case, the explicit `Minor` severity places it in **P2**.
 
 **Tie-breakers within the same tier (in order):**
-1. **Runtime / code correctness** (`review-followup`, `bug`, failing tests) ahead of spec/policy/doc questions (`goldfish-followup`, docs).
+1. **Runtime / code correctness** (`review-followup`, `fuzz-followup`, `bug`, failing tests) ahead of spec/policy/doc questions (`goldfish-followup`, docs).
 2. **Codebase blast radius** (core runtime, shared seams, installer, or cross-cutting rules ahead of isolated leaf files).
 3. **Oldest first** (lowest `#<n>`).
 

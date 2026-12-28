@@ -49,9 +49,10 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
 - **Claim**: `gh issue edit <n> --add-assignee @me`, the session's first write.
 - **Resolve**: `gh issue comment <n> --body "<answer>"`, then `gh issue close <n>`, then append a context pointer (gist + link) to the map's Decisions-so-far.
 
-## Follow-Up Labels (Goldfish & Code Review)
+## Follow-Up Labels (Goldfish, Code Review & Fuzz Gate)
 
 - **`goldfish-followup`** (`#d97706`): deferred non-blocking `Major` and non-trivial `Minor` spec findings filed automatically when Goldfish hits its 2-round cap.
 - **`review-followup`** (`#7c3aed`): deferred non-blocking `Major` and non-trivial `Minor`/judgement-call findings filed automatically after the single autonomous `code-review` fix pass.
+- **`fuzz-followup`** (`#0891b2`): deferred non-blocking `Major` (`P1`) and non-trivial `Minor` (`P2`) exploratory fuzz findings filed by `skills/fuzz-gate/SKILL.md`.
 
-Ensure labels exist once with `gh label create goldfish-followup --color d97706 --force` and `gh label create review-followup --color 7c3aed --force`, then file follow-up issues using the agent-ready 7-section template in `skills/goldfish/SKILL.md` / `skills/code-review/SKILL.md` (always citing the exact Spec / Source Path, Report Path, and file:line references) via `gh issue create --title "..." --label goldfish-followup --body-file -` and include the returned `#<number>` in the final PR's `## Follow-Up Issues` section.
+Ensure labels exist once with `gh label create goldfish-followup --color d97706 --force`, `gh label create review-followup --color 7c3aed --force`, and `gh label create fuzz-followup --color 0891b2 --force`, then file follow-up issues using the agent-ready 7-section template in `skills/goldfish/SKILL.md` / `skills/code-review/SKILL.md` / `skills/fuzz-gate/SKILL.md` (always citing the exact Spec / Source Path, Report Path, and file:line references) via `gh issue create --title "..." --label <label> --body-file -` and include the returned `#<number>` in the final PR's `## Follow-Up Issues` section.

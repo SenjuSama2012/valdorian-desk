@@ -33,8 +33,8 @@ Use this template for writing the PR body:
 
 ## Follow-Up Issues
 
-<!-- Include this section whenever goldfish-followup or review-followup issues were filed for this work. Omit if none. -->
-- #<n> (`goldfish-followup` | `review-followup`, `Major` | `Minor`) — <one-line summary>
+<!-- Include this section whenever goldfish-followup, review-followup, or fuzz-followup issues were filed for this work. Omit if none. -->
+- #<n> (`goldfish-followup` | `review-followup` | `fuzz-followup`, `Major` | `Minor`) — <one-line summary>
 ```
 
 ## Sections
@@ -178,4 +178,4 @@ The blast radius is the potential impact or scope of the changes introduced by t
 
 ### Follow-Up Issues
 
-Include this section directly below `## Merge Danger` whenever Goldfish (`goldfish-followup`) or Code Review (`review-followup`) filed deferred issues for this work. List each issue on one line with its `#<n>`, label, severity, and a concise summary so reviewers see what was intentionally deferred without looping. Omit the section if no follow-up issues were filed.
+Include this section directly below `## Merge Danger` whenever Goldfish (`goldfish-followup`), Code Review (`review-followup`), or Fuzz Gate (`fuzz-followup`) filed deferred issues for this work. List each issue on one line with its `#<n>`, label, severity, and a concise summary so reviewers see what was intentionally deferred without looping. Omit the section if no follow-up issues were filed.

@@ -64,12 +64,19 @@ Offer **multi-context** (a root `GLOSSARY-MAP.md` pointing to per-context `GLOSS
 
 **Section D: Security & `.gitignore` baseline.** Inspect `.gitignore` at the repo root and ensure it ignores secrets, keys, local databases, and ephemeral agent scratch files from day one: `.env`, `.env.*`, `*.env` (with `!.env.example`, `!.env.sample`, `!.env.template`), `*.pem`, `*.key`, `id_ed25519`, `id_rsa`, `*.db`, `*.sqlite`, `*.sqlite3`, and `.scratch/` (keep `.scratch/` gitignored intentionally even when the local-markdown tracker stores scratch specs/tickets there, and keep ephemeral `/goal` prompts and agent scratch notes out of tracked `docs/` to avoid concrete OS home path leaks and prompt-file commit churn). Append any missing entries without removing user rules. Note that `scripts/pre-push-leak-check.mjs` runs automatically before pushes in `commit-push-pr`, and mention optional local `.git/hooks/pre-push` and untracked `<git-common-dir>/leak-denylist.txt` for personal terms.
 
+**Section E: Optional Exploratory Fuzzing (`fuzz-gate`).** Skip silently on tiny libraries or one-off scripts unless the user opts in. On web, desktop, or CLI product repos, ask one yes/no question:
+
+> Do you want to scaffold an optional `docs/agents/deep-fuzz-rubric.md` and `docs/FUZZ-SCORECARD.md` for `fuzz-gate`? (recommended: **no** for small repos, **yes** for user-facing apps)
+
+On **yes**, tailor `skills/fuzz-gate/templates/deep-fuzz-rubric.template.md` → `docs/agents/deep-fuzz-rubric.md` and `skills/fuzz-gate/templates/fuzz-scorecard.template.md` → `docs/FUZZ-SCORECARD.md` for the repo's stack, and note `fuzz-followup` (`#0891b2`) in `docs/agents/issue-tracker.md`.
+
 ### 3. Confirm and edit
 
 Show the user a draft of:
 
 - The `## Agent skills` block to add to whichever of `CLAUDE.md` / `AGENTS.md` is being edited (see step 4 for selection rules)
 - The contents of `docs/agents/issue-tracker.md`, `docs/agents/domain.md`, and `docs/agents/triage-labels.md` (the last only when `triage` is installed)
+- `docs/agents/deep-fuzz-rubric.md` and `docs/FUZZ-SCORECARD.md` (only when Section E is opted in)
 
 Let them edit before writing.
 
