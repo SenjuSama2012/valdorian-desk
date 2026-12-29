@@ -213,6 +213,11 @@ const IRON_HANDS_EPIGRAPHS = [
 
 export const ironHandsManifest: FactionSkinManifest = {
   id: "iron-hands",
+  category: "loyalist-astartes",
+  frameId: "obsidian-iron",
+  patinaMaterial: "bronze",
+  crestAssetId: "iron-hands",
+  ceremonySealId: "wax-seal-imperial",
   label: "Iron Hands",
   gist: "Forged Medusa black-iron, gunmetal slate, and bionic emerald discipline.",
   swatch: "#34d399",

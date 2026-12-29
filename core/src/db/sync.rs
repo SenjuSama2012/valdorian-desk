@@ -16,7 +16,8 @@ use super::sync_codec::{
     DecodePayloadError, DraftPayload, ENTITY_DESCRIPTORS, EntitySyncDescriptor, EntityType,
     FocusLinePayload, FocusSittingPayload, HighlightPayload, LyceumMarginaliaPayload,
     LyceumResearchItemPayload, LyceumSnippetPayload, LyceumVoiceProfilePayload,
-    MAX_BOARD_ASSIGNEES, MasteryItemPayload, NotePayload, SyncCodec, SyncOp, SyncPayload, TombstoneMode,
+    MAX_BOARD_ASSIGNEES, MasteryItemPayload, NotePayload, OptionalAccentField, SyncCodec, SyncOp,
+    SyncPayload, TombstoneMode,
     derive_conflict_sync_id, is_valid_source_url, normalize_assignee_key, normalize_assignee_kind,
     normalize_assignees, normalize_cadence, normalize_card_type, normalize_focus_sitting_sync_id,
     normalize_mirror_fields, normalize_template_input, select_sync_meta, soft_delete_sync_meta,
@@ -1345,18 +1346,42 @@ impl Store {
         let created_at = non_empty_ts(p.created_at.as_deref(), &now);
         let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
         if let Some(id) = local_id {
-            self.conn
-                .execute(
-                    "UPDATE board_columns SET name = ?1, position = ?2, board_id = ?3, updated_at = ?4, sync_hlc = ?5, deleted_at = NULL WHERE id = ?6",
-                    params![p.name, p.position, bid, updated_at, hlc, id],
-                )
-                .map_err(|_| "Failed to update board_column".to_string())?;
+            match p.accent {
+                OptionalAccentField::Missing => {
+                    self.conn
+                        .execute(
+                            "UPDATE board_columns SET name = ?1, position = ?2, board_id = ?3, updated_at = ?4, sync_hlc = ?5, deleted_at = NULL WHERE id = ?6",
+                            params![p.name, p.position, bid, updated_at, hlc, id],
+                        )
+                        .map_err(|_| "Failed to update board_column".to_string())?;
+                }
+                OptionalAccentField::Clear => {
+                    self.conn
+                        .execute(
+                            "UPDATE board_columns SET name = ?1, position = ?2, board_id = ?3, accent = NULL, updated_at = ?4, sync_hlc = ?5, deleted_at = NULL WHERE id = ?6",
+                            params![p.name, p.position, bid, updated_at, hlc, id],
+                        )
+                        .map_err(|_| "Failed to update board_column".to_string())?;
+                }
+                OptionalAccentField::Set(ref accent) => {
+                    self.conn
+                        .execute(
+                            "UPDATE board_columns SET name = ?1, position = ?2, board_id = ?3, accent = ?4, updated_at = ?5, sync_hlc = ?6, deleted_at = NULL WHERE id = ?7",
+                            params![p.name, p.position, bid, accent, updated_at, hlc, id],
+                        )
+                        .map_err(|_| "Failed to update board_column".to_string())?;
+                }
+            }
         } else {
+            let accent_val: Option<&str> = match p.accent {
+                OptionalAccentField::Missing | OptionalAccentField::Clear => None,
+                OptionalAccentField::Set(ref accent) => Some(accent.as_str()),
+            };
             self.conn
                 .execute(
-                    "INSERT INTO board_columns (board_id, name, position, created_at, updated_at, sync_id, sync_hlc)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                    params![bid, p.name, p.position, created_at, updated_at, d.entity_sync_id, hlc],
+                    "INSERT INTO board_columns (board_id, name, position, accent, created_at, updated_at, sync_id, sync_hlc)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                    params![bid, p.name, p.position, accent_val, created_at, updated_at, d.entity_sync_id, hlc],
                 )
                 .map_err(|_| "Failed to insert board_column".to_string())?;
         }

@@ -8,6 +8,25 @@ use super::*;
 
 const MAX_BOARD_TEMPLATES: i64 = 100;
 
+pub const BOARD_COLUMN_ACCENTS: &[&str] = &[
+    "slate", "indigo", "sky", "emerald", "amber", "coral", "violet", "rose",
+];
+
+pub fn normalize_column_accent(raw: Option<&str>) -> Result<Option<String>, String> {
+    let Some(value) = raw else {
+        return Ok(None);
+    };
+    let trimmed = value.trim().to_ascii_lowercase();
+    if trimmed.is_empty() || trimmed == "neutral" {
+        return Ok(None);
+    }
+    if BOARD_COLUMN_ACCENTS.contains(&trimmed.as_str()) {
+        Ok(Some(trimmed))
+    } else {
+        Err("Unsupported board column accent.".to_string())
+    }
+}
+
 fn db_board_err(_err: rusqlite::Error) -> String {
     "Board database operation failed.".to_string()
 }
@@ -737,9 +756,9 @@ impl Store {
         for column in &columns {
             self.conn
                 .execute(
-                    "INSERT INTO board_columns (board_id, name, position, created_at, updated_at)
-                     VALUES (?1, ?2, ?3, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
-                    params![new_id, column.name, column.position],
+                    "INSERT INTO board_columns (board_id, name, position, accent, created_at, updated_at)
+                     VALUES (?1, ?2, ?3, ?4, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                    params![new_id, column.name, column.position, column.accent],
                 )
                 .map_err(db_board_err)?;
             let new_col_id = self.conn.last_insert_rowid();
@@ -1039,7 +1058,7 @@ impl Store {
         let mut statement = self
             .conn
             .prepare(
-                "SELECT id, board_id, name, position
+                "SELECT id, board_id, name, position, accent
                  FROM board_columns WHERE board_id = ?1 AND deleted_at IS NULL ORDER BY position, id",
             )
             .map_err(|err| err.to_string())?;
@@ -1050,11 +1069,36 @@ impl Store {
                     board_id: row.get(1)?,
                     name: row.get(2)?,
                     position: row.get(3)?,
+                    accent: row.get(4)?,
                 })
             })
             .map_err(|err| err.to_string())?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|err| err.to_string())
+    }
+
+    pub fn set_column_accent(
+        &self,
+        column_id: i64,
+        accent: Option<&str>,
+    ) -> Result<Vec<BoardColumn>, String> {
+        let normalized = normalize_column_accent(accent)?;
+        let board_id = run_immediate_tx(&self.conn, || {
+            let column = self.column(column_id)?;
+            self.conn
+                .execute(
+                    "UPDATE board_columns
+                     SET accent = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                     WHERE id = ?2 AND deleted_at IS NULL",
+                    params![normalized, column_id],
+                )
+                .map_err(|err| err.to_string())?;
+            if let Some(device_id) = self.sync_device_id_strict()? {
+                self.enqueue_sync_upsert_inner(EntityType::BoardColumn, column_id, &device_id)?;
+            }
+            Ok(column.board_id)
+        })?;
+        self.list_columns(board_id)
     }
 
     pub fn rename_column(&self, id: i64, name: &str) -> Result<Vec<BoardColumn>, String> {
@@ -1187,7 +1231,7 @@ impl Store {
     pub(super) fn column(&self, id: i64) -> Result<BoardColumn, String> {
         self.conn
             .query_row(
-                "SELECT id, board_id, name, position FROM board_columns WHERE id = ?1 AND deleted_at IS NULL",
+                "SELECT id, board_id, name, position, accent FROM board_columns WHERE id = ?1 AND deleted_at IS NULL",
                 [id],
                 |row| {
                     Ok(BoardColumn {
@@ -1195,6 +1239,7 @@ impl Store {
                         board_id: row.get(1)?,
                         name: row.get(2)?,
                         position: row.get(3)?,
+                        accent: row.get(4)?,
                     })
                 },
             )

@@ -1,0 +1,554 @@
+/* Xenos Faction Coats (Necrons, Aeldari, Drukhari) */
+
+/* Necrons Full Faction Skin — Tomb World Obsidian & Gauss / Sun-Bleached Necrodermis (WCAG AA verified) */
+html[data-paint="necrons"],
+.theme-preview-scope[data-paint="necrons"] {
+  --desk-bg: #e7edea;
+  --desk-surface: #f4f7f5;
+  --desk-surface-2: #d8e2dd;
+  --desk-ink: #0b1612;
+  --desk-ink-soft: #365046;
+  --desk-border: rgba(13, 107, 66, 0.28);
+  --desk-accent: #0d6b42;
+  --desk-accent-soft: rgba(13, 107, 66, 0.13);
+  --desk-accent-ink: #f4fbf7;
+  --desk-ornament: #6b5a3e;
+  --desk-ornament-bright: #9e8458;
+  --desk-ornament-soft: rgba(107, 90, 62, 0.42);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #0b5c39;
+  --desk-cloth-ink: #f0fdf6;
+  --desk-cloth-border: #2be680;
+  --desk-backdrop: url("../../assets/themes/necrons-tomb-light.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(231, 237, 234, 0.84) 0%, rgba(231, 237, 234, 0.70) 60%, rgba(216, 226, 221, 0.44) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 18% 0%, rgba(13, 107, 66, 0.12), transparent 54%),
+    radial-gradient(ellipse at 92% 96%, rgba(107, 90, 62, 0.12), transparent 50%);
+}
+html.dark[data-paint="necrons"],
+.theme-preview-scope.dark[data-paint="necrons"] {
+  --desk-bg: #070b0a;
+  --desk-surface: #0e1513;
+  --desk-surface-2: #15201c;
+  --desk-ink: #e6f5ee;
+  --desk-ink-soft: #8cb3a2;
+  --desk-border: rgba(43, 230, 128, 0.28);
+  --desk-accent: #2be680;
+  --desk-accent-soft: rgba(43, 230, 128, 0.16);
+  --desk-accent-ink: #05140c;
+  --desk-ornament: #c9a86b;
+  --desk-ornament-bright: #e3c78e;
+  --desk-ornament-soft: rgba(201, 168, 107, 0.40);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #114d33;
+  --desk-cloth-ink: #dcffec;
+  --desk-cloth-border: #2be680;
+  --desk-backdrop: url("../../assets/themes/necrons-tomb-dark.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(7, 11, 10, 0.78) 0%, rgba(7, 11, 10, 0.62) 60%, rgba(6, 10, 9, 0.34) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(43, 230, 128, 0.14), transparent 52%),
+    radial-gradient(ellipse at 90% 95%, rgba(201, 168, 107, 0.12), transparent 50%);
+}
+
+/* Necron Dynasty Overrides (Light & Dark — WCAG AA verified) */
+html[data-paint="necrons"][data-subfaction="szarekhan"],
+.theme-preview-scope[data-paint="necrons"][data-subfaction="szarekhan"] {
+  --desk-ornament: #6b5a3e;
+  --desk-ornament-bright: #9e8458;
+  --desk-ornament-soft: rgba(107, 90, 62, 0.42);
+  --desk-cloth: #0b5c39;
+  --desk-cloth-ink: #f0fdf6;
+  --desk-cloth-border: #2be680;
+}
+html.dark[data-paint="necrons"][data-subfaction="szarekhan"],
+.theme-preview-scope.dark[data-paint="necrons"][data-subfaction="szarekhan"] {
+  --desk-ornament: #c9a86b;
+  --desk-ornament-bright: #e3c78e;
+  --desk-ornament-soft: rgba(201, 168, 107, 0.40);
+  --desk-cloth: #114d33;
+  --desk-cloth-ink: #dcffec;
+  --desk-cloth-border: #2be680;
+}
+
+html[data-paint="necrons"][data-subfaction="sautekh"],
+.theme-preview-scope[data-paint="necrons"][data-subfaction="sautekh"] {
+  --desk-bg: #e8ecef;
+  --desk-surface: #f5f7f9;
+  --desk-surface-2: #d9e0e5;
+  --desk-ink: #0c1418;
+  --desk-ink-soft: #3a4d57;
+  --desk-border: rgba(12, 107, 58, 0.28);
+  --desk-accent: #0c6b3a;
+  --desk-accent-soft: rgba(12, 107, 58, 0.13);
+  --desk-accent-ink: #f4fbf7;
+  --desk-ornament: #475659;
+  --desk-ornament-bright: #73888c;
+  --desk-ornament-soft: rgba(71, 86, 89, 0.42);
+  --desk-cloth: #1e3a34;
+  --desk-cloth-ink: #e6fff2;
+  --desk-cloth-border: #39e673;
+  --desk-gradient:
+    radial-gradient(ellipse at 18% 0%, rgba(12, 107, 58, 0.12), transparent 54%),
+    radial-gradient(ellipse at 88% 92%, rgba(71, 86, 89, 0.12), transparent 50%);
+}
+html.dark[data-paint="necrons"][data-subfaction="sautekh"],
+.theme-preview-scope.dark[data-paint="necrons"][data-subfaction="sautekh"] {
+  --desk-bg: #080b0d;
+  --desk-surface: #10161a;
+  --desk-surface-2: #182126;
+  --desk-ink: #e8f0f4;
+  --desk-ink-soft: #93a8b3;
+  --desk-border: rgba(57, 230, 115, 0.28);
+  --desk-accent: #39e673;
+  --desk-accent-soft: rgba(57, 230, 115, 0.16);
+  --desk-accent-ink: #05140b;
+  --desk-ornament: #b1b5b8;
+  --desk-ornament-bright: #d4d9dc;
+  --desk-ornament-soft: rgba(177, 181, 184, 0.38);
+  --desk-cloth: #163b2c;
+  --desk-cloth-ink: #d9ffea;
+  --desk-cloth-border: #39e673;
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(57, 230, 115, 0.14), transparent 52%),
+    radial-gradient(ellipse at 90% 95%, rgba(177, 181, 184, 0.10), transparent 50%);
+}
+
+html[data-paint="necrons"][data-subfaction="novokh"],
+.theme-preview-scope[data-paint="necrons"][data-subfaction="novokh"] {
+  --desk-bg: #efeae9;
+  --desk-surface: #f9f6f5;
+  --desk-surface-2: #e2d8d6;
+  --desk-ink: #170c0d;
+  --desk-ink-soft: #593b3e;
+  --desk-border: rgba(143, 24, 34, 0.30);
+  --desk-accent: #8f1822;
+  --desk-accent-soft: rgba(143, 24, 34, 0.13);
+  --desk-accent-ink: #fff6f6;
+  --desk-ornament: #5e4a47;
+  --desk-ornament-bright: #8f726e;
+  --desk-ornament-soft: rgba(94, 74, 71, 0.42);
+  --desk-cloth: #7a141d;
+  --desk-cloth-ink: #fff5f5;
+  --desk-cloth-border: #f25560;
+  --desk-gradient:
+    radial-gradient(ellipse at 18% 0%, rgba(143, 24, 34, 0.12), transparent 54%),
+    radial-gradient(ellipse at 88% 92%, rgba(94, 74, 71, 0.12), transparent 50%);
+}
+html.dark[data-paint="necrons"][data-subfaction="novokh"],
+.theme-preview-scope.dark[data-paint="necrons"][data-subfaction="novokh"] {
+  --desk-bg: #0c0708;
+  --desk-surface: #160e10;
+  --desk-surface-2: #221518;
+  --desk-ink: #f5e8e9;
+  --desk-ink-soft: #bd989c;
+  --desk-border: rgba(242, 85, 96, 0.30);
+  --desk-accent: #f25560;
+  --desk-accent-soft: rgba(242, 85, 96, 0.16);
+  --desk-accent-ink: #170507;
+  --desk-ornament: #b59a95;
+  --desk-ornament-bright: #d8c0bc;
+  --desk-ornament-soft: rgba(181, 154, 149, 0.40);
+  --desk-cloth: #6e131b;
+  --desk-cloth-ink: #ffebed;
+  --desk-cloth-border: #f25560;
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(242, 85, 96, 0.16), transparent 52%),
+    radial-gradient(ellipse at 90% 95%, rgba(181, 154, 149, 0.10), transparent 50%);
+}
+
+html[data-paint="necrons"][data-subfaction="nephrekh"],
+.theme-preview-scope[data-paint="necrons"][data-subfaction="nephrekh"] {
+  --desk-bg: #f0ece2;
+  --desk-surface: #faf7f0;
+  --desk-surface-2: #e3dccb;
+  --desk-ink: #171308;
+  --desk-ink-soft: #574b30;
+  --desk-border: rgba(133, 90, 10, 0.32);
+  --desk-accent: #855a0a;
+  --desk-accent-soft: rgba(133, 90, 10, 0.13);
+  --desk-accent-ink: #fffcf5;
+  --desk-ornament: #7a5e22;
+  --desk-ornament-bright: #c49736;
+  --desk-ornament-soft: rgba(122, 94, 34, 0.44);
+  --desk-cloth: #6e4908;
+  --desk-cloth-ink: #fffaf0;
+  --desk-cloth-border: #f0b429;
+  --desk-gradient:
+    radial-gradient(ellipse at 18% 0%, rgba(240, 180, 41, 0.18), transparent 56%),
+    radial-gradient(ellipse at 88% 92%, rgba(122, 94, 34, 0.12), transparent 52%);
+}
+html.dark[data-paint="necrons"][data-subfaction="nephrekh"],
+.theme-preview-scope.dark[data-paint="necrons"][data-subfaction="nephrekh"] {
+  --desk-bg: #0c0a06;
+  --desk-surface: #16120b;
+  --desk-surface-2: #221c11;
+  --desk-ink: #f7f0df;
+  --desk-ink-soft: #c2b08a;
+  --desk-border: rgba(240, 180, 41, 0.32);
+  --desk-accent: #f0b429;
+  --desk-accent-soft: rgba(240, 180, 41, 0.17);
+  --desk-accent-ink: #140e04;
+  --desk-ornament: #e3b53c;
+  --desk-ornament-bright: #f7d472;
+  --desk-ornament-soft: rgba(227, 181, 60, 0.42);
+  --desk-cloth: #573b08;
+  --desk-cloth-ink: #fff5d6;
+  --desk-cloth-border: #f0b429;
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(240, 180, 41, 0.18), transparent 54%),
+    radial-gradient(ellipse at 90% 95%, rgba(227, 181, 60, 0.12), transparent 50%);
+}
+
+
+/* Aeldari Full Faction Skin — Webway Obsidian & Craftworld Wraithbone (WCAG AA verified) */
+html[data-paint="aeldari"],
+.theme-preview-scope[data-paint="aeldari"] {
+  --desk-bg: #f3f0e6;
+  --desk-surface: #fcfaf3;
+  --desk-surface-2: #e6e1d3;
+  --desk-ink: #161b20;
+  --desk-ink-soft: #47535c;
+  --desk-border: rgba(110, 90, 40, 0.30);
+  --desk-accent: #0d6b66;
+  --desk-accent-soft: rgba(13, 107, 102, 0.12);
+  --desk-accent-ink: #fafaf6;
+  --desk-ornament: #6e5a28;
+  --desk-ornament-bright: #b39448;
+  --desk-ornament-soft: rgba(110, 90, 40, 0.38);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #1c222a;
+  --desk-cloth-ink: #f5f1e4;
+  --desk-cloth-border: #b39448;
+  --desk-backdrop: url("../../assets/themes/aeldari-craftworld-light.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(243, 240, 230, 0.84) 0%, rgba(243, 240, 230, 0.70) 60%, rgba(230, 225, 211, 0.44) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 18% 0%, rgba(13, 107, 102, 0.10), transparent 56%),
+    radial-gradient(ellipse at 86% 90%, rgba(179, 148, 72, 0.12), transparent 54%);
+}
+html.dark[data-paint="aeldari"],
+.theme-preview-scope.dark[data-paint="aeldari"] {
+  --desk-bg: #0b0e14;
+  --desk-surface: #131822;
+  --desk-surface-2: #1c2331;
+  --desk-ink: #f2eee2;
+  --desk-ink-soft: #b3bcc9;
+  --desk-border: rgba(212, 190, 122, 0.28);
+  --desk-accent: #4fd1c5;
+  --desk-accent-soft: rgba(79, 209, 197, 0.15);
+  --desk-accent-ink: #091718;
+  --desk-ornament: #d4be7a;
+  --desk-ornament-bright: #ede0ae;
+  --desk-ornament-soft: rgba(212, 190, 122, 0.38);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #1e2736;
+  --desk-cloth-ink: #f4efe2;
+  --desk-cloth-border: #d4be7a;
+  --desk-backdrop: url("../../assets/themes/aeldari-craftworld-dark.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(11, 14, 20, 0.78) 0%, rgba(11, 14, 20, 0.62) 60%, rgba(9, 12, 18, 0.34) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(79, 209, 197, 0.14), transparent 54%),
+    radial-gradient(ellipse at 88% 92%, rgba(212, 190, 122, 0.12), transparent 54%);
+}
+
+/* Aeldari Craftworld Overrides (Light & Dark — WCAG AA verified) */
+html[data-paint="aeldari"][data-subfaction="ulthwe"],
+.theme-preview-scope[data-paint="aeldari"][data-subfaction="ulthwe"] {
+  --desk-ornament: #6e5a28;
+  --desk-ornament-bright: #b39448;
+  --desk-ornament-soft: rgba(110, 90, 40, 0.38);
+  --desk-cloth: #1c222a;
+  --desk-cloth-ink: #f5f1e4;
+  --desk-cloth-border: #b39448;
+}
+html.dark[data-paint="aeldari"][data-subfaction="ulthwe"],
+.theme-preview-scope.dark[data-paint="aeldari"][data-subfaction="ulthwe"] {
+  --desk-ornament: #d4be7a;
+  --desk-ornament-bright: #ede0ae;
+  --desk-ornament-soft: rgba(212, 190, 122, 0.38);
+  --desk-cloth: #1e2736;
+  --desk-cloth-ink: #f4efe2;
+  --desk-cloth-border: #d4be7a;
+}
+
+html[data-paint="aeldari"][data-subfaction="biel-tan"],
+.theme-preview-scope[data-paint="aeldari"][data-subfaction="biel-tan"] {
+  --desk-bg: #f1f4ee;
+  --desk-surface: #fafcf8;
+  --desk-surface-2: #e1e8dd;
+  --desk-ink: #121f17;
+  --desk-ink-soft: #3f5748;
+  --desk-border: rgba(20, 104, 64, 0.28);
+  --desk-accent: #146840;
+  --desk-accent-soft: rgba(20, 104, 64, 0.12);
+  --desk-accent-ink: #f7fbf8;
+  --desk-ornament: #6b5a24;
+  --desk-ornament-bright: #ad9240;
+  --desk-ornament-soft: rgba(107, 90, 36, 0.38);
+  --desk-cloth: #115435;
+  --desk-cloth-ink: #f6faf7;
+  --desk-cloth-border: #ad9240;
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(20, 104, 64, 0.11), transparent 56%),
+    radial-gradient(ellipse at 86% 90%, rgba(173, 146, 64, 0.11), transparent 54%);
+}
+html.dark[data-paint="aeldari"][data-subfaction="biel-tan"],
+.theme-preview-scope.dark[data-paint="aeldari"][data-subfaction="biel-tan"] {
+  --desk-bg: #09110d;
+  --desk-surface: #101c16;
+  --desk-surface-2: #182921;
+  --desk-ink: #eef4ec;
+  --desk-ink-soft: #a9bfb1;
+  --desk-border: rgba(74, 214, 140, 0.28);
+  --desk-accent: #4ad68c;
+  --desk-accent-soft: rgba(74, 214, 140, 0.15);
+  --desk-accent-ink: #07180f;
+  --desk-ornament: #d2be78;
+  --desk-ornament-bright: #ebe0ab;
+  --desk-ornament-soft: rgba(210, 190, 120, 0.38);
+  --desk-cloth: #115435;
+  --desk-cloth-ink: #f2f8f4;
+  --desk-cloth-border: #d2be78;
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(74, 214, 140, 0.14), transparent 54%),
+    radial-gradient(ellipse at 88% 92%, rgba(210, 190, 120, 0.11), transparent 54%);
+}
+
+html[data-paint="aeldari"][data-subfaction="saim-hann"],
+.theme-preview-scope[data-paint="aeldari"][data-subfaction="saim-hann"] {
+  --desk-bg: #f6f1e9;
+  --desk-surface: #fdfbf7;
+  --desk-surface-2: #eae1d4;
+  --desk-ink: #1d1616;
+  --desk-ink-soft: #594847;
+  --desk-border: rgba(153, 17, 21, 0.28);
+  --desk-accent: #991115;
+  --desk-accent-soft: rgba(153, 17, 21, 0.12);
+  --desk-accent-ink: #fdf9f6;
+  --desk-ornament: #735822;
+  --desk-ornament-bright: #c29b44;
+  --desk-ornament-soft: rgba(115, 88, 34, 0.40);
+  --desk-cloth: #991115;
+  --desk-cloth-ink: #fdf9f6;
+  --desk-cloth-border: #ceae65;
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(153, 17, 21, 0.11), transparent 56%),
+    radial-gradient(ellipse at 86% 90%, rgba(194, 155, 68, 0.12), transparent 54%);
+}
+html.dark[data-paint="aeldari"][data-subfaction="saim-hann"],
+.theme-preview-scope.dark[data-paint="aeldari"][data-subfaction="saim-hann"] {
+  --desk-bg: #120c0e;
+  --desk-surface: #1c1316;
+  --desk-surface-2: #281c20;
+  --desk-ink: #f6efe8;
+  --desk-ink-soft: #c5b0b2;
+  --desk-border: rgba(216, 188, 116, 0.30);
+  --desk-accent: #f06870;
+  --desk-accent-soft: rgba(240, 104, 112, 0.16);
+  --desk-accent-ink: #1a080a;
+  --desk-ornament: #d8bc74;
+  --desk-ornament-bright: #f0dca0;
+  --desk-ornament-soft: rgba(216, 188, 116, 0.40);
+  --desk-cloth: #991115;
+  --desk-cloth-ink: #fdf9f6;
+  --desk-cloth-border: #ceae65;
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(240, 104, 112, 0.15), transparent 54%),
+    radial-gradient(ellipse at 88% 92%, rgba(216, 188, 116, 0.12), transparent 54%);
+}
+
+html[data-paint="aeldari"][data-subfaction="alaitoc"],
+.theme-preview-scope[data-paint="aeldari"][data-subfaction="alaitoc"] {
+  --desk-bg: #eef1f6;
+  --desk-surface: #f8fafd;
+  --desk-surface-2: #dfe6f0;
+  --desk-ink: #131926;
+  --desk-ink-soft: #44516b;
+  --desk-border: rgba(33, 78, 130, 0.28);
+  --desk-accent: #214e82;
+  --desk-accent-soft: rgba(33, 78, 130, 0.12);
+  --desk-accent-ink: #f7faff;
+  --desk-ornament: #735b20;
+  --desk-ornament-bright: #c49e3e;
+  --desk-ornament-soft: rgba(115, 91, 32, 0.38);
+  --desk-cloth: #1c3f6b;
+  --desk-cloth-ink: #f5f8fc;
+  --desk-cloth-border: #c49e3e;
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(33, 78, 130, 0.12), transparent 56%),
+    radial-gradient(ellipse at 86% 90%, rgba(196, 158, 62, 0.11), transparent 54%);
+}
+html.dark[data-paint="aeldari"][data-subfaction="alaitoc"],
+.theme-preview-scope.dark[data-paint="aeldari"][data-subfaction="alaitoc"] {
+  --desk-bg: #0a0f1a;
+  --desk-surface: #121a2b;
+  --desk-surface-2: #1b263d;
+  --desk-ink: #eef2f8;
+  --desk-ink-soft: #a9b7cf;
+  --desk-border: rgba(223, 194, 107, 0.28);
+  --desk-accent: #6db0f7;
+  --desk-accent-soft: rgba(109, 176, 247, 0.16);
+  --desk-accent-ink: #091322;
+  --desk-ornament: #dfc26b;
+  --desk-ornament-bright: #f5e29e;
+  --desk-ornament-soft: rgba(223, 194, 107, 0.38);
+  --desk-cloth: #1c3f6b;
+  --desk-cloth-ink: #f2f6fc;
+  --desk-cloth-border: #dfc26b;
+  --desk-gradient:
+    radial-gradient(ellipse at 20% 0%, rgba(109, 176, 247, 0.15), transparent 54%),
+    radial-gradient(ellipse at 88% 92%, rgba(223, 194, 107, 0.12), transparent 54%);
+}
+
+
+/* Drukhari Full Faction Skin — Commorragh Midnight Obsidian & Venom Jade (WCAG AA verified) */
+html[data-paint="drukhari"],
+.theme-preview-scope[data-paint="drukhari"] {
+  --desk-bg: #eceef4;
+  --desk-surface: #f8f9fc;
+  --desk-surface-2: #e0e2ee;
+  --desk-ink: #161121;
+  --desk-ink-soft: #4f4666;
+  --desk-border: rgba(102, 42, 152, 0.28);
+  --desk-accent: #0d6e57;
+  --desk-accent-soft: rgba(13, 110, 87, 0.12);
+  --desk-accent-ink: #f6fdfb;
+  --desk-ornament: #662a98;
+  --desk-ornament-bright: #9c52d4;
+  --desk-ornament-soft: rgba(102, 42, 152, 0.40);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #3b1c57;
+  --desk-cloth-ink: #f8f5fc;
+  --desk-cloth-border: #10b981;
+  --desk-backdrop: url("../../assets/themes/drukhari-commorragh-light.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(236, 238, 244, 0.84) 0%, rgba(236, 238, 244, 0.70) 60%, rgba(224, 226, 238, 0.44) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 14% 12%, rgba(102, 42, 152, 0.12), transparent 52%),
+    radial-gradient(ellipse at 86% 88%, rgba(13, 110, 87, 0.12), transparent 54%);
+}
+html.dark[data-paint="drukhari"],
+.theme-preview-scope.dark[data-paint="drukhari"] {
+  --desk-bg: #0e0b16;
+  --desk-surface: #171224;
+  --desk-surface-2: #211a33;
+  --desk-ink: #f3ecfa;
+  --desk-ink-soft: #b2a3c7;
+  --desk-border: rgba(186, 132, 245, 0.28);
+  --desk-accent: #34d399;
+  --desk-accent-soft: rgba(52, 211, 153, 0.16);
+  --desk-accent-ink: #061c14;
+  --desk-ornament: #c084fc;
+  --desk-ornament-bright: #d8b4fe;
+  --desk-ornament-soft: rgba(192, 132, 252, 0.40);
+  --desk-gold: var(--desk-ornament);
+  --desk-gold-bright: var(--desk-ornament-bright);
+  --desk-gold-soft: var(--desk-ornament-soft);
+  --desk-cloth: #3f1c5e;
+  --desk-cloth-ink: #f7f2fc;
+  --desk-cloth-border: #34d399;
+  --desk-backdrop: url("../../assets/themes/drukhari-commorragh-dark.webp");
+  --desk-backdrop-scrim: radial-gradient(ellipse 58% 72% at 50% 50%, rgba(14, 11, 22, 0.78) 0%, rgba(14, 11, 22, 0.62) 60%, rgba(10, 8, 17, 0.34) 100%);
+  --desk-gradient:
+    radial-gradient(ellipse at 14% 12%, rgba(192, 132, 252, 0.20), transparent 50%),
+    radial-gradient(ellipse at 86% 88%, rgba(52, 211, 153, 0.14), transparent 52%);
+}
+html[data-paint="drukhari"][data-subfaction="black-heart"],
+.theme-preview-scope[data-paint="drukhari"][data-subfaction="black-heart"] {
+  --desk-ornament: #662a98;
+  --desk-ornament-bright: #9c52d4;
+  --desk-ornament-soft: rgba(102, 42, 152, 0.40);
+  --desk-cloth: #3b1c57;
+  --desk-cloth-ink: #f8f5fc;
+  --desk-cloth-border: #10b981;
+}
+html.dark[data-paint="drukhari"][data-subfaction="black-heart"],
+.theme-preview-scope.dark[data-paint="drukhari"][data-subfaction="black-heart"] {
+  --desk-ornament: #c084fc;
+  --desk-ornament-bright: #d8b4fe;
+  --desk-ornament-soft: rgba(192, 132, 252, 0.40);
+  --desk-cloth: #3f1c5e;
+  --desk-cloth-ink: #f7f2fc;
+  --desk-cloth-border: #34d399;
+}
+html[data-paint="drukhari"][data-subfaction="poisoned-tongue"],
+.theme-preview-scope[data-paint="drukhari"][data-subfaction="poisoned-tongue"] {
+  --desk-accent: #3730a3;
+  --desk-accent-soft: rgba(55, 48, 163, 0.12);
+  --desk-accent-ink: #f7f8ff;
+  --desk-ornament: #3730a3;
+  --desk-ornament-bright: #6366f1;
+  --desk-ornament-soft: rgba(55, 48, 163, 0.40);
+  --desk-cloth: #292478;
+  --desk-cloth-ink: #f5f6ff;
+  --desk-cloth-border: #818cf8;
+}
+html.dark[data-paint="drukhari"][data-subfaction="poisoned-tongue"],
+.theme-preview-scope.dark[data-paint="drukhari"][data-subfaction="poisoned-tongue"] {
+  --desk-accent: #818cf8;
+  --desk-accent-soft: rgba(129, 140, 248, 0.17);
+  --desk-accent-ink: #0b0e24;
+  --desk-ornament: #8e98f8;
+  --desk-ornament-bright: #bac0fc;
+  --desk-ornament-soft: rgba(142, 152, 248, 0.38);
+  --desk-cloth: #2d2782;
+  --desk-cloth-ink: #f5f6ff;
+  --desk-cloth-border: #8e98f8;
+}
+html[data-paint="drukhari"][data-subfaction="flayed-skull"],
+.theme-preview-scope[data-paint="drukhari"][data-subfaction="flayed-skull"] {
+  --desk-accent: #9f1239;
+  --desk-accent-soft: rgba(159, 18, 57, 0.12);
+  --desk-accent-ink: #fff7f9;
+  --desk-ornament: #961638;
+  --desk-ornament-bright: #e11d48;
+  --desk-ornament-soft: rgba(150, 22, 56, 0.40);
+  --desk-cloth: #6e1029;
+  --desk-cloth-ink: #fff5f7;
+  --desk-cloth-border: #fb7185;
+}
+html.dark[data-paint="drukhari"][data-subfaction="flayed-skull"],
+.theme-preview-scope.dark[data-paint="drukhari"][data-subfaction="flayed-skull"] {
+  --desk-accent: #fb7185;
+  --desk-accent-soft: rgba(251, 113, 133, 0.17);
+  --desk-accent-ink: #21070d;
+  --desk-ornament: #f68295;
+  --desk-ornament-bright: #fda4b4;
+  --desk-ornament-soft: rgba(246, 130, 149, 0.38);
+  --desk-cloth: #73122c;
+  --desk-cloth-ink: #fff5f7;
+  --desk-cloth-border: #f68295;
+}
+html[data-paint="drukhari"][data-subfaction="obsidian-rose"],
+.theme-preview-scope[data-paint="drukhari"][data-subfaction="obsidian-rose"] {
+  --desk-accent: #86198f;
+  --desk-accent-soft: rgba(134, 25, 143, 0.12);
+  --desk-accent-ink: #fdf7fe;
+  --desk-ornament: #821b8a;
+  --desk-ornament-bright: #c026d3;
+  --desk-ornament-soft: rgba(130, 27, 138, 0.40);
+  --desk-cloth: #5c1363;
+  --desk-cloth-ink: #fdf5fe;
+  --desk-cloth-border: #e879f9;
+}
+html.dark[data-paint="drukhari"][data-subfaction="obsidian-rose"],
+.theme-preview-scope.dark[data-paint="drukhari"][data-subfaction="obsidian-rose"] {
+  --desk-accent: #e879f9;
+  --desk-accent-soft: rgba(232, 121, 249, 0.17);
+  --desk-accent-ink: #1c0721;
+  --desk-ornament: #e485f2;
+  --desk-ornament-bright: #f2b4fa;
+  --desk-ornament-soft: rgba(228, 133, 242, 0.38);
+  --desk-cloth: #5e1466;
+  --desk-cloth-ink: #fdf5fe;
+  --desk-cloth-border: #e485f2;
+}
+

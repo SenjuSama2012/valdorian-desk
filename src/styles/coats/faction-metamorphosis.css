@@ -1,0 +1,2000 @@
+/* Structural Skins */
+html[data-skin="command-studio"],
+.theme-preview-scope[data-skin="command-studio"] {
+  --desk-radius: 0.75rem;
+  --desk-radius-frame: var(--desk-radius);
+  --desk-font-display: "IBM Plex Sans", "Inter", system-ui, sans-serif;
+}
+
+html[data-skin="atelier"],
+.theme-preview-scope[data-skin="atelier"] {
+  --desk-radius: 3px;
+  --desk-font-display: "Newsreader", "IBM Plex Serif", Georgia, serif;
+}
+
+html[data-skin="monolith"],
+.theme-preview-scope[data-skin="monolith"] {
+  --desk-radius: 0px;
+  --desk-font-display: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+}
+
+/* Full-app chrome & canvas wiring */
+.desk-shell {
+  background-color: var(--desk-bg);
+  background-image: var(--desk-gradient);
+  color: var(--desk-ink);
+  font-family: var(--desk-font-ui);
+}
+
+html[data-skin="atelier"] .shell-room,
+html[data-skin="atelier"] .work-room h1 {
+  font-family: var(--desk-font-display);
+}
+
+html[data-skin="monolith"] .shell-room {
+  font-family: var(--desk-font-mono);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+}
+
+/* ============================================================================
+   Phase 14: Flagship Faction CSS Metamorphosis (placed AFTER data-skin)
+   Specificity (0, 2, 1) guarantees data-skin never overrides flagship geometry
+   ============================================================================ */
+html[data-faction-skin="true"][data-paint="custodes"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="custodes"] {
+  --desk-radius: 3px;
+  --desk-radius-frame: 3px;
+  --desk-font-display-faction: "Cinzel", "Cormorant Garamond", Georgia, serif;
+  --desk-font-editorial-faction: "Cormorant Garamond", Georgia, serif;
+}
+
+html[data-faction-skin="true"][data-paint="necrons"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="necrons"] {
+  --desk-radius: 0px;
+  --desk-radius-frame: 0px;
+  --desk-font-display-faction: "IBM Plex Mono", "IBM Plex Sans", ui-monospace, system-ui, sans-serif;
+  --desk-font-editorial-faction: "IBM Plex Sans", system-ui, sans-serif;
+}
+
+html[data-faction-skin="true"][data-paint="sororitas"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="sororitas"] {
+  --desk-radius: 5px;
+  --desk-radius-frame: 6px 6px 2px 2px;
+  --desk-font-display-faction: "Cormorant Garamond", Georgia, serif;
+  --desk-font-editorial-faction: "Cormorant Garamond", Georgia, serif;
+}
+
+html[data-faction-skin="true"][data-paint="dark-angels"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="dark-angels"] {
+  --desk-radius: 2px;
+  --desk-radius-frame: 2px;
+  --desk-font-display-faction: "Cormorant Garamond", Georgia, serif;
+  --desk-font-editorial-faction: "Cormorant Garamond", Georgia, serif;
+}
+
+html[data-faction-skin="true"][data-paint="mechanicus"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="mechanicus"] {
+  --desk-radius: 2px;
+  --desk-radius-frame: 2px;
+  --desk-font-display-faction: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --desk-font-editorial-faction: "IBM Plex Sans", system-ui, sans-serif;
+}
+
+html[data-faction-skin="true"][data-paint="black-templars"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="black-templars"] {
+  --desk-radius: 1px;
+  --desk-radius-frame: 1px;
+  --desk-font-display-faction: "Cinzel", "Cormorant Garamond", Georgia, serif;
+  --desk-font-editorial-faction: "Cormorant Garamond", Georgia, serif;
+}
+
+html[data-faction-skin="true"][data-paint="aeldari"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="aeldari"] {
+  --desk-radius: 8px;
+  --desk-radius-frame: 14px 14px 8px 8px;
+  --desk-font-display-faction: "Cormorant Garamond", Georgia, serif;
+  --desk-font-editorial-faction: "Cormorant Garamond", Georgia, serif;
+}
+
+html[data-faction-skin="true"][data-paint="blood-angels"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="blood-angels"] {
+  --desk-radius: 4px;
+  --desk-radius-frame: 5px 5px 3px 3px;
+  --desk-font-display-faction: "Cormorant Garamond", Georgia, serif;
+  --desk-font-editorial-faction: "Cormorant Garamond", Georgia, serif;
+}
+
+html[data-faction-skin="true"][data-paint="sisters-of-silence"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="sisters-of-silence"] {
+  --desk-radius: 3px;
+  --desk-radius-frame: 3px;
+  --desk-font-display-faction: "Cinzel", "Cormorant Garamond", Georgia, serif;
+  --desk-font-editorial-faction: "Cormorant Garamond", Georgia, serif;
+}
+
+html[data-faction-skin="true"][data-paint="iron-hands"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="iron-hands"] {
+  --desk-radius: 1px;
+  --desk-radius-frame: 1px;
+  --desk-font-display-faction: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --desk-font-editorial-faction: "IBM Plex Sans", system-ui, sans-serif;
+}
+
+html[data-faction-skin="true"][data-paint="drukhari"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="drukhari"] {
+  --desk-radius: 2px;
+  --desk-radius-frame: 4px 2px 4px 2px;
+  --desk-font-display-faction: "Cormorant Garamond", Georgia, serif;
+  --desk-font-editorial-faction: "Cormorant Garamond", Georgia, serif;
+}
+
+html[data-faction-skin="true"][data-paint="world-eaters"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="world-eaters"] {
+  --desk-radius: 2px;
+  --desk-radius-frame: 2px;
+  --desk-font-display-faction: "Cinzel", "IBM Plex Sans", Georgia, serif;
+  --desk-font-editorial-faction: "IBM Plex Sans", system-ui, sans-serif;
+}
+
+html[data-faction-skin="true"][data-paint="dark-mechanicum"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="dark-mechanicum"] {
+  --desk-radius: 1px;
+  --desk-radius-frame: 1px;
+  --desk-font-display-faction: "IBM Plex Mono", ui-monospace, SFMono-Regular, monospace;
+  --desk-font-editorial-faction: "IBM Plex Sans", system-ui, sans-serif;
+}
+
+html[data-faction-skin="true"][data-paint="thousand-sons"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="thousand-sons"] {
+  --desk-radius: 4px;
+  --desk-radius-frame: 6px 6px 3px 3px;
+  --desk-font-display-faction: "Cinzel", "Cormorant Garamond", Georgia, serif;
+  --desk-font-editorial-faction: "Cormorant Garamond", Georgia, serif;
+}
+
+/* Shared Flagship Shell, Chrome, Frames, Status Bar & Custom Controls (#73) */
+html[data-faction-skin="true"] .desk-shell,
+.theme-preview-scope[data-faction-skin="true"] .desk-preview-shell {
+  background-image: var(--desk-gradient), var(--desk-backdrop-scrim), var(--desk-backdrop);
+  background-size: cover, cover, cover;
+  background-position: center, center, center;
+  background-repeat: no-repeat;
+  box-shadow: inset 0 0 60px rgba(0, 0, 0, 0.16);
+}
+html.dark[data-faction-skin="true"] .desk-shell,
+.theme-preview-scope.dark[data-faction-skin="true"] .desk-preview-shell {
+  box-shadow: inset 0 0 96px rgba(0, 0, 0, 0.72);
+}
+
+.theme-preview-scope .desk-preview-shell {
+  background-color: var(--desk-bg);
+  background-image: var(--desk-gradient);
+  color: var(--desk-ink);
+  font-family: var(--desk-font-ui);
+}
+
+html[data-faction-skin="true"] [data-sidebar="sidebar"] {
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--desk-ornament) 10%, transparent) 0%,
+    transparent 28%,
+    rgba(0, 0, 0, 0.14) 100%
+  );
+  border-right: 2px solid var(--desk-ornament-soft);
+  box-shadow:
+    inset -1px 0 0 color-mix(in srgb, var(--desk-ornament-bright) 24%, transparent),
+    4px 0 20px rgba(0, 0, 0, 0.24);
+}
+
+html[data-faction-skin="true"] .shell-head {
+  min-height: 54px;
+  padding-top: 6px;
+  padding-bottom: 6px;
+  background-image: linear-gradient(
+    180deg,
+    color-mix(in srgb, var(--desk-ornament) 11%, transparent) 0%,
+    transparent 100%
+  );
+  border-bottom: 2px solid var(--desk-ornament-soft);
+  box-shadow:
+    inset 0 -1px 0 color-mix(in srgb, var(--desk-ornament-bright) 24%, transparent),
+    0 4px 16px rgba(0, 0, 0, 0.18);
+}
+
+html[data-faction-skin="true"] .faction-framed,
+html[data-faction-skin="true"] .custodes-framed {
+  border-width: 1.5px;
+  border-color: var(--desk-ornament-soft);
+  border-radius: var(--desk-radius-frame, var(--desk-radius));
+  background-color: color-mix(in srgb, var(--desk-surface) 95%, transparent);
+}
+html.dark[data-faction-skin="true"] .faction-framed,
+html.dark[data-faction-skin="true"] .custodes-framed {
+  background-color: color-mix(in srgb, var(--desk-surface) 94%, transparent);
+}
+
+html[data-faction-skin="true"] .desk-shell button[class*="border"],
+html[data-faction-skin="true"] .shell-head button {
+  border-color: var(--desk-ornament-soft);
+  border-radius: var(--desk-radius);
+}
+
+/* DeskStatusBar — Double-Hairline Top Rail, Themed Zoom Pill, Active Tick & Shortcut Hint */
+html[data-faction-skin="true"] .desk-status-bar {
+  border-top: 2px solid var(--desk-ornament-soft);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--desk-ornament-bright) 30%, transparent);
+}
+html[data-faction-skin="true"] .desk-status-bar [role="group"][aria-label="Interface zoom"] {
+  border-color: var(--desk-ornament-soft);
+  background-color: color-mix(in srgb, var(--desk-surface-2) 80%, transparent);
+  border-radius: var(--desk-radius);
+}
+html[data-faction-skin="true"] .desk-status-bar .desk-status-widget[aria-expanded="true"],
+html[data-faction-skin="true"] .desk-status-bar .desk-status-widget[aria-pressed="true"] {
+  position: relative;
+  color: var(--desk-ink);
+  background: color-mix(in srgb, var(--desk-ornament) 14%, transparent);
+  border-color: var(--desk-ornament-soft);
+  box-shadow: inset 0 -2px 0 var(--desk-ornament-bright);
+}
+html[data-faction-skin="true"] .desk-status-bar > div:last-child > span {
+  opacity: 0.9;
+}
+
+/* Shared Active Sidebar Button Base (never clips :focus-visible) */
+html[data-faction-skin="true"] [data-slot="sidebar-menu-button"] {
+  font-family: var(--desk-font-display-faction);
+  letter-spacing: 0.04em;
+  font-size: 0.9375rem;
+}
+html[data-faction-skin="true"] [data-slot="sidebar-menu-button"][data-active="true"] {
+  position: relative;
+  z-index: 0;
+  background: transparent;
+  color: var(--desk-cloth-ink);
+  font-weight: 700;
+}
+html[data-faction-skin="true"] [data-slot="sidebar-menu-button"][data-active="true"] svg {
+  color: var(--desk-cloth-ink);
+}
+html[data-faction-skin="true"] [data-slot="sidebar"][data-collapsible="icon"] [data-slot="sidebar-menu-button"][data-active="true"] {
+  background: var(--desk-cloth);
+  border: 1.5px solid var(--desk-cloth-border);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.38);
+}
+
+/* Custom Faction Controls (#73): Checkboxes, Sliders, Progress Bars & Focus Inlays */
+html[data-faction-skin="true"] input[type="checkbox"] {
+  accent-color: var(--desk-accent);
+}
+html[data-faction-skin="true"] input[type="range"] {
+  accent-color: var(--desk-ornament);
+}
+html[data-faction-skin="true"] progress {
+  accent-color: var(--desk-ornament);
+}
+html[data-faction-skin="true"] progress::-webkit-progress-value {
+  background-image: linear-gradient(90deg, var(--desk-ornament), var(--desk-accent));
+  border-radius: var(--desk-radius);
+}
+html[data-faction-skin="true"] [role="progressbar"] > div {
+  background-image: linear-gradient(90deg, var(--desk-ornament), var(--desk-accent));
+}
+html[data-faction-skin="true"] [role="switch"][aria-checked="true"] {
+  background-color: var(--desk-cloth);
+  border-color: var(--desk-ornament-bright);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament-bright) 48%, transparent),
+    0 0 10px color-mix(in srgb, var(--desk-ornament-bright) 28%, transparent);
+}
+html[data-faction-skin="true"] .desk-shell :focus-visible,
+html[data-faction-skin="true"] .faction-framed :focus-visible,
+html[data-faction-skin="true"] .custodes-framed :focus-visible {
+  outline: 2px solid var(--desk-ornament-bright);
+  outline-offset: 2px;
+}
+
+/* ============================================================================
+   1. Adeptus Custodes — Imperial Baroque Architecture (3px Auramite)
+   ============================================================================ */
+html[data-faction-skin="true"][data-paint="custodes"] .desk-shell {
+  background-image:
+    radial-gradient(ellipse 68% 26% at 50% 0%, rgba(235, 190, 92, 0.22), transparent 70%),
+    var(--desk-gradient),
+    var(--desk-backdrop-scrim),
+    var(--desk-backdrop);
+  background-size: cover, cover, cover, cover;
+  background-position: top center, center, center, center;
+  background-repeat: no-repeat;
+}
+html.dark[data-faction-skin="true"][data-paint="custodes"] .desk-shell {
+  background-image:
+    radial-gradient(ellipse 72% 30% at 50% 0%, rgba(240, 196, 98, 0.20), transparent 72%),
+    var(--desk-gradient),
+    var(--desk-backdrop-scrim),
+    var(--desk-backdrop);
+}
+
+html[data-faction-skin="true"][data-paint="custodes"] [data-sidebar="sidebar"] {
+  background-image:
+    linear-gradient(
+      180deg,
+      rgba(214, 174, 75, 0.16) 0%,
+      rgba(153, 17, 21, 0.06) 24%,
+      transparent 48%,
+      rgba(10, 7, 4, 0.24) 100%
+    );
+  border-right: 2px solid color-mix(in srgb, var(--desk-ornament) 62%, transparent);
+  box-shadow:
+    inset -1px 0 0 rgba(255, 232, 165, 0.30),
+    inset -3px 0 0 rgba(214, 174, 75, 0.14),
+    6px 0 28px rgba(0, 0, 0, 0.34);
+}
+html.dark[data-faction-skin="true"][data-paint="custodes"] [data-sidebar="sidebar"] {
+  background-image:
+    linear-gradient(
+      180deg,
+      rgba(232, 188, 86, 0.16) 0%,
+      rgba(153, 17, 21, 0.10) 24%,
+      rgba(14, 11, 8, 0.28) 62%,
+      rgba(6, 4, 3, 0.62) 100%
+    );
+  box-shadow:
+    inset -1px 0 0 rgba(240, 204, 114, 0.34),
+    inset -3px 0 0 rgba(214, 174, 75, 0.16),
+    8px 0 32px rgba(0, 0, 0, 0.68);
+}
+
+html[data-faction-skin="true"][data-paint="custodes"] .shell-head {
+  background-image:
+    linear-gradient(90deg, transparent 0%, rgba(240, 204, 114, 0.34) 50%, transparent 100%),
+    linear-gradient(180deg, rgba(214, 174, 75, 0.16) 0%, rgba(214, 174, 75, 0.04) 58%, rgba(0, 0, 0, 0.12) 100%);
+  background-size: 100% 2px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  border-bottom: 2px solid color-mix(in srgb, var(--desk-ornament) 62%, transparent);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 240, 195, 0.26),
+    inset 0 -1px 0 rgba(240, 204, 114, 0.36),
+    inset 0 -3px 0 rgba(138, 100, 26, 0.22),
+    0 6px 22px rgba(0, 0, 0, 0.28);
+}
+html.dark[data-faction-skin="true"][data-paint="custodes"] .shell-head {
+  background-image:
+    linear-gradient(90deg, transparent 0%, rgba(240, 204, 114, 0.42) 50%, transparent 100%),
+    linear-gradient(180deg, rgba(224, 180, 75, 0.16) 0%, rgba(20, 15, 10, 0.45) 60%, rgba(8, 6, 4, 0.72) 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 224, 140, 0.24),
+    inset 0 -1px 0 rgba(240, 204, 114, 0.42),
+    inset 0 -3px 0 rgba(214, 174, 75, 0.18),
+    0 8px 28px rgba(0, 0, 0, 0.62);
+}
+
+html[data-faction-skin="true"][data-paint="custodes"] .shell-room {
+  font-family: var(--desk-font-display-faction);
+  font-size: 1.05rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.16em;
+  color: var(--desk-ornament);
+}
+html.dark[data-faction-skin="true"][data-paint="custodes"] .shell-room {
+  color: var(--desk-ornament-bright);
+  text-shadow: 0 1px 10px rgba(224, 180, 75, 0.32), 0 2px 3px rgba(0, 0, 0, 0.85);
+}
+
+html[data-faction-skin="true"][data-paint="custodes"] .faction-masthead,
+html[data-faction-skin="true"][data-paint="custodes"] .custodes-masthead,
+html[data-faction-skin="true"][data-paint="custodes"] .desk-shell h1,
+html[data-faction-skin="true"][data-paint="custodes"] .desk-shell h2,
+html[data-faction-skin="true"][data-paint="custodes"] .desk-shell h3 {
+  font-family: var(--desk-font-display-faction);
+  text-transform: uppercase;
+  letter-spacing: 0.08em;
+  font-weight: 700;
+}
+
+html[data-faction-skin="true"][data-paint="custodes"] .desk-shell h2 {
+  color: var(--desk-ornament);
+}
+
+html[data-faction-skin="true"][data-paint="custodes"] .faction-framed,
+html[data-faction-skin="true"][data-paint="custodes"] .custodes-framed {
+  background-image:
+    radial-gradient(ellipse 80% 35% at 50% 0%, rgba(232, 188, 86, 0.14), transparent 70%),
+    linear-gradient(180deg, rgba(214, 174, 75, 0.10) 0%, transparent 38%, rgba(0, 0, 0, 0.08) 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(214, 174, 75, 0.28),
+    inset 0 0 18px rgba(214, 174, 75, 0.10),
+    inset 0 1px 0 rgba(255, 240, 195, 0.28),
+    inset 0 -1px 0 rgba(138, 100, 26, 0.20),
+    0 8px 24px rgba(0, 0, 0, 0.18);
+}
+html.dark[data-faction-skin="true"][data-paint="custodes"] .faction-framed,
+html.dark[data-faction-skin="true"][data-paint="custodes"] .custodes-framed {
+  background-image:
+    radial-gradient(ellipse 80% 35% at 50% 0%, rgba(240, 204, 114, 0.13), transparent 68%),
+    linear-gradient(180deg, rgba(214, 174, 75, 0.11) 0%, transparent 32%, rgba(0, 0, 0, 0.44) 100%);
+  box-shadow:
+    inset 0 0 0 1px rgba(214, 174, 75, 0.30),
+    inset 0 0 22px rgba(214, 174, 75, 0.11),
+    inset 0 1px 0 rgba(255, 224, 140, 0.26),
+    inset 0 -1px 0 rgba(214, 174, 75, 0.16),
+    0 12px 34px rgba(0, 0, 0, 0.66);
+}
+
+/* Custodes Kanban cards: Auramite hairline border, 3-stop metallic top sheen & gold hover lift */
+html[data-faction-skin="true"][data-paint="custodes"] .desk-shell article,
+html[data-faction-skin="true"][data-paint="custodes"] .desk-shell [data-card],
+html[data-faction-skin="true"][data-paint="custodes"] .desk-shell [data-card-id] {
+  border-color: var(--desk-ornament-soft);
+  border-radius: var(--desk-radius);
+  background-image:
+    linear-gradient(90deg, #e9c278 0%, #ceae65 50%, #b89342 100%),
+    linear-gradient(180deg, rgba(214, 174, 75, 0.06) 0%, transparent 45%);
+  background-size: 100% 2px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  box-shadow: inset 0 1px 0 rgba(255, 232, 165, 0.14), 0 3px 10px rgba(0, 0, 0, 0.16);
+  transition: transform 160ms ease-out, border-color 160ms ease-out, box-shadow 160ms ease-out;
+}
+html[data-faction-skin="true"][data-paint="custodes"] .desk-shell article:hover,
+html[data-faction-skin="true"][data-paint="custodes"] .desk-shell [data-card]:hover,
+html[data-faction-skin="true"][data-paint="custodes"] .desk-shell [data-card-id]:hover {
+  border-color: var(--desk-ornament-bright);
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament-bright) 28%, transparent),
+    0 6px 18px rgba(0, 0, 0, 0.24);
+}
+html.dark[data-faction-skin="true"][data-paint="custodes"] .desk-shell article:hover,
+html.dark[data-faction-skin="true"][data-paint="custodes"] .desk-shell [data-card]:hover,
+html.dark[data-faction-skin="true"][data-paint="custodes"] .desk-shell [data-card-id]:hover {
+  border-color: var(--desk-ornament);
+  box-shadow: inset 0 0 0 1px rgba(214, 174, 75, 0.28), 0 6px 18px rgba(0, 0, 0, 0.55);
+}
+
+/* Sculpted Wax Seal priority medallion */
+html[data-faction-skin="true"][data-paint="custodes"] .faction-seal,
+html[data-faction-skin="true"][data-paint="custodes"] .custodes-seal {
+  border-width: 1.5px;
+  border-radius: 9999px;
+  background-image: radial-gradient(circle at 32% 28%, rgba(255, 255, 255, 0.22), transparent 58%);
+  box-shadow:
+    inset 0 0 0 1.5px rgba(214, 174, 75, 0.38),
+    inset 0 -2px 3px rgba(0, 0, 0, 0.35),
+    0 2px 6px rgba(0, 0, 0, 0.45);
+}
+
+/* Custodes Active Sidebar Forked Pennant Ribbon */
+html[data-faction-skin="true"][data-paint="custodes"] [data-slot="sidebar"]:not([data-collapsible="icon"]) [data-slot="sidebar-menu-button"][data-active="true"]::before {
+  content: "";
+  position: absolute;
+  inset: -1px -4px -1px -2px;
+  z-index: -1;
+  background: linear-gradient(90deg, var(--desk-cloth) 0%, color-mix(in srgb, var(--desk-cloth) 82%, black) 100%);
+  border-left: 4px solid var(--desk-cloth-border);
+  border-top: 1px solid var(--desk-cloth-border);
+  border-bottom: 1px solid var(--desk-cloth-border);
+  border-radius: 2px 0 0 2px;
+  clip-path: polygon(0 0, 100% 0, calc(100% - 10px) 50%, 100% 100%, 0 100%);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.42);
+}
+
+/* ============================================================================
+   2. Necrons — Ancient Xenos Cyber-Architecture (0px Chamfers & Gauss Conduit)
+   ============================================================================ */
+@keyframes necrons-conduit-pulse {
+  0%, 100% {
+    box-shadow:
+      inset 3px 0 0 var(--desk-cloth-border),
+      0 0 10px color-mix(in srgb, var(--desk-cloth-border) 34%, transparent);
+  }
+  50% {
+    box-shadow:
+      inset 3px 0 0 var(--desk-cloth-border),
+      0 0 18px color-mix(in srgb, var(--desk-cloth-border) 58%, transparent);
+  }
+}
+
+html[data-faction-skin="true"][data-paint="necrons"] .desk-shell {
+  background-image:
+    radial-gradient(ellipse 66% 26% at 50% 0%, color-mix(in srgb, var(--desk-accent) 16%, transparent), transparent 70%),
+    var(--desk-gradient),
+    var(--desk-backdrop-scrim),
+    var(--desk-backdrop);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+html[data-faction-skin="true"][data-paint="necrons"] .shell-room {
+  font-family: var(--desk-font-display-faction);
+  font-size: 0.96rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.16em;
+  color: var(--desk-accent);
+}
+html.dark[data-faction-skin="true"][data-paint="necrons"] .shell-room {
+  text-shadow: 0 0 12px color-mix(in srgb, var(--desk-accent) 42%, transparent);
+}
+
+html[data-faction-skin="true"][data-paint="necrons"] .faction-masthead,
+html[data-faction-skin="true"][data-paint="necrons"] .desk-shell h1,
+html[data-faction-skin="true"][data-paint="necrons"] .desk-shell h2,
+html[data-faction-skin="true"][data-paint="necrons"] .desk-shell h3 {
+  font-family: var(--desk-font-display-faction);
+  text-transform: uppercase;
+  letter-spacing: 0.16em;
+  font-weight: 700;
+}
+
+html[data-faction-skin="true"][data-paint="necrons"] .desk-shell h2 {
+  color: var(--desk-accent);
+}
+
+/* 45-degree chamfered pseudo-element frame with 2px Gauss conduit rail & brushed dark-necrodermis depth */
+html[data-faction-skin="true"][data-paint="necrons"] [data-sidebar="sidebar"] {
+  background-image:
+    linear-gradient(90deg, var(--desk-accent) 0%, color-mix(in srgb, var(--desk-accent) 55%, var(--desk-ornament)) 65%, transparent 100%),
+    repeating-linear-gradient(90deg, color-mix(in srgb, var(--desk-ink) 2%, transparent) 0 1px, transparent 1px 6px),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-accent) 10%, transparent) 0%, transparent 26%, rgba(0, 0, 0, 0.24) 100%);
+  background-size: 100% 2px, 100% 100%, 100% 100%;
+  background-position: top left, top left, top left;
+  background-repeat: no-repeat, repeat, no-repeat;
+  border-right: 1.5px solid color-mix(in srgb, var(--desk-accent) 44%, var(--desk-ornament-soft));
+  box-shadow:
+    inset -1px 0 0 color-mix(in srgb, var(--desk-accent) 30%, transparent),
+    6px 0 26px rgba(0, 0, 0, 0.34);
+}
+html.dark[data-faction-skin="true"][data-paint="necrons"] [data-sidebar="sidebar"] {
+  box-shadow:
+    inset -1px 0 0 color-mix(in srgb, var(--desk-accent) 40%, transparent),
+    inset 0 2px 14px color-mix(in srgb, var(--desk-accent) 16%, transparent),
+    8px 0 32px rgba(0, 0, 0, 0.72);
+}
+
+html[data-faction-skin="true"][data-paint="necrons"] [data-sidebar="header"] {
+  border-bottom: 1px solid color-mix(in srgb, var(--desk-accent) 36%, transparent);
+  background-image: linear-gradient(90deg, var(--desk-accent) 0%, color-mix(in srgb, var(--desk-accent) 45%, transparent) 72%, transparent 100%);
+  background-size: 100% 2px;
+  background-position: bottom left;
+  background-repeat: no-repeat;
+}
+
+html[data-faction-skin="true"][data-paint="necrons"] .shell-head {
+  background-image:
+    linear-gradient(90deg, transparent 0%, var(--desk-accent) 28%, var(--desk-ornament-bright) 72%, transparent 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-accent) 10%, transparent) 0%, transparent 100%);
+  background-size: 100% 2px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  border-bottom: 1.5px solid color-mix(in srgb, var(--desk-accent) 44%, var(--desk-ornament-soft));
+  box-shadow:
+    inset 0 -1px 0 color-mix(in srgb, var(--desk-accent) 32%, transparent),
+    0 6px 20px rgba(0, 0, 0, 0.28);
+}
+
+html[data-faction-skin="true"][data-paint="necrons"] .faction-framed {
+  position: relative;
+  border-radius: 0px;
+  border-color: color-mix(in srgb, var(--desk-accent) 42%, var(--desk-ornament-soft));
+  background-image:
+    linear-gradient(
+      90deg,
+      transparent 0%,
+      color-mix(in srgb, var(--desk-accent) 85%, transparent) 22%,
+      var(--desk-accent) 50%,
+      color-mix(in srgb, var(--desk-accent) 85%, transparent) 78%,
+      transparent 100%
+    ),
+    repeating-linear-gradient(90deg, color-mix(in srgb, var(--desk-ink) 2%, transparent) 0 1px, transparent 1px 8px),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-accent) 8%, transparent) 0%, transparent 28%, rgba(0, 0, 0, 0.14) 100%);
+  background-size: 100% 2px, 100% 100%, 100% 100%;
+  background-position: top left, top left, top left;
+  background-repeat: no-repeat, repeat, no-repeat;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-accent) 22%, transparent),
+    inset 0 2px 12px color-mix(in srgb, var(--desk-accent) 12%, transparent),
+    0 8px 24px rgba(0, 0, 0, 0.28);
+}
+html.dark[data-faction-skin="true"][data-paint="necrons"] .faction-framed {
+  background-image:
+    linear-gradient(
+      90deg,
+      transparent 0%,
+      color-mix(in srgb, var(--desk-accent) 88%, transparent) 20%,
+      var(--desk-accent) 50%,
+      color-mix(in srgb, var(--desk-accent) 88%, transparent) 80%,
+      transparent 100%
+    ),
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.018) 0 1px, transparent 1px 8px),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-accent) 10%, transparent) 0%, rgba(8, 14, 12, 0.22) 34%, rgba(3, 6, 5, 0.56) 100%);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-accent) 28%, transparent),
+    inset 0 2px 16px color-mix(in srgb, var(--desk-accent) 18%, transparent),
+    0 12px 32px rgba(0, 0, 0, 0.68);
+}
+html[data-faction-skin="true"][data-paint="necrons"] .faction-framed::after {
+  content: "";
+  position: absolute;
+  inset: -1px;
+  pointer-events: none;
+  background:
+    linear-gradient(135deg, var(--desk-ornament-bright) 7px, transparent 7px) top left / 14px 14px no-repeat,
+    linear-gradient(225deg, var(--desk-ornament-bright) 7px, transparent 7px) top right / 14px 14px no-repeat,
+    linear-gradient(45deg, var(--desk-ornament-bright) 7px, transparent 7px) bottom left / 14px 14px no-repeat,
+    linear-gradient(315deg, var(--desk-ornament-bright) 7px, transparent 7px) bottom right / 14px 14px no-repeat;
+  opacity: 0.45;
+}
+
+/* Necron mechanical snap transitions (90ms) */
+html[data-faction-skin="true"][data-paint="necrons"] .desk-shell button,
+html[data-faction-skin="true"][data-paint="necrons"] [data-slot="sidebar-menu-button"],
+html[data-faction-skin="true"][data-paint="necrons"] .desk-shell [data-card],
+html[data-faction-skin="true"][data-paint="necrons"] .desk-shell [data-card-id],
+html[data-faction-skin="true"][data-paint="necrons"] .desk-shell article {
+  transition:
+    background-color 90ms cubic-bezier(0.16, 1, 0.3, 1),
+    border-color 90ms cubic-bezier(0.16, 1, 0.3, 1),
+    color 90ms cubic-bezier(0.16, 1, 0.3, 1),
+    box-shadow 90ms cubic-bezier(0.16, 1, 0.3, 1),
+    transform 90ms cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+html[data-faction-skin="true"][data-paint="necrons"] .desk-shell article,
+html[data-faction-skin="true"][data-paint="necrons"] .desk-shell [data-card],
+html[data-faction-skin="true"][data-paint="necrons"] .desk-shell [data-card-id] {
+  border-radius: 0px;
+  border-color: color-mix(in srgb, var(--desk-accent) 30%, var(--desk-ornament-soft));
+  background-image: linear-gradient(90deg, var(--desk-accent) 0%, var(--desk-ornament) 100%);
+  background-size: 100% 2px;
+  background-position: top left;
+  background-repeat: no-repeat;
+}
+html[data-faction-skin="true"][data-paint="necrons"] .desk-shell article:hover,
+html[data-faction-skin="true"][data-paint="necrons"] .desk-shell [data-card]:hover,
+html[data-faction-skin="true"][data-paint="necrons"] .desk-shell [data-card-id]:hover,
+html[data-faction-skin="true"][data-paint="necrons"] .desk-shell article[data-active="true"],
+html[data-faction-skin="true"][data-paint="necrons"] .desk-shell [data-card][data-active="true"],
+html[data-faction-skin="true"][data-paint="necrons"] .desk-shell [data-card-id][data-active="true"],
+html[data-faction-skin="true"][data-paint="necrons"] .desk-shell [data-card-id][aria-selected="true"] {
+  border-color: var(--desk-accent);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--desk-accent) 44%, transparent),
+    0 0 16px color-mix(in srgb, var(--desk-accent) 26%, transparent),
+    0 6px 18px rgba(0, 0, 0, 0.36);
+}
+
+/* Necrons Status Bar — Tomb World Telemetry Styling */
+html[data-faction-skin="true"][data-paint="necrons"] .desk-status-bar {
+  font-family: var(--desk-font-display-faction);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.05em;
+  border-top: 2px solid color-mix(in srgb, var(--desk-accent) 52%, transparent);
+  box-shadow:
+    inset 0 1px 0 color-mix(in srgb, var(--desk-accent) 42%, transparent),
+    0 -2px 14px color-mix(in srgb, var(--desk-accent) 14%, transparent);
+}
+html[data-faction-skin="true"][data-paint="necrons"] .desk-status-bar .desk-status-widget {
+  border-radius: 0px;
+}
+html[data-faction-skin="true"][data-paint="necrons"] .desk-status-bar .desk-status-widget[aria-expanded="true"],
+html[data-faction-skin="true"][data-paint="necrons"] .desk-status-bar .desk-status-widget[aria-pressed="true"] {
+  background: color-mix(in srgb, var(--desk-accent) 16%, transparent);
+  border-color: color-mix(in srgb, var(--desk-accent) 55%, transparent);
+  box-shadow:
+    inset 0 -2px 0 var(--desk-accent),
+    0 0 10px color-mix(in srgb, var(--desk-accent) 24%, transparent);
+}
+
+/* Hexagonal Engram Priority Seal (clip-path on ::before so :focus-visible never clips) */
+html[data-faction-skin="true"][data-paint="necrons"] .faction-seal {
+  position: relative;
+  z-index: 0;
+  border-radius: 0px;
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+html[data-faction-skin="true"][data-paint="necrons"] .faction-seal::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: var(--desk-cloth);
+  border: 1px solid var(--desk-accent);
+  clip-path: polygon(25% 4%, 75% 4%, 98% 50%, 75% 96%, 25% 96%, 2% 50%);
+  box-shadow: 0 0 10px color-mix(in srgb, var(--desk-accent) 32%, transparent);
+}
+
+/* Glowing Vertical Gauss-Conduit Chevron Active Sidebar Bar */
+html[data-faction-skin="true"][data-paint="necrons"] [data-slot="sidebar"]:not([data-collapsible="icon"]) [data-slot="sidebar-menu-button"][data-active="true"]::before {
+  content: "";
+  position: absolute;
+  inset: -1px -3px -1px -2px;
+  z-index: -1;
+  background: linear-gradient(90deg, var(--desk-cloth) 0%, color-mix(in srgb, var(--desk-cloth) 72%, black) 100%);
+  border-left: 3px solid var(--desk-cloth-border);
+  border-top: 1px solid color-mix(in srgb, var(--desk-cloth-border) 55%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--desk-cloth-border) 55%, transparent);
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 100%, 0 100%);
+  animation: necrons-conduit-pulse 3.6s ease-in-out infinite;
+}
+
+/* ============================================================================
+   3. Adeptus Sororitas — Ecclesiarchy Gothic Cathedrum (5px / Lancet 6 6 2 2)
+   ============================================================================ */
+html[data-faction-skin="true"][data-paint="sororitas"] .desk-shell {
+  background-image:
+    repeating-linear-gradient(45deg, color-mix(in srgb, var(--desk-ornament) 4%, transparent) 0 1px, transparent 1px 22px),
+    repeating-linear-gradient(-45deg, color-mix(in srgb, var(--desk-ornament) 4%, transparent) 0 1px, transparent 1px 22px),
+    var(--desk-gradient),
+    var(--desk-backdrop-scrim),
+    var(--desk-backdrop);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+html[data-faction-skin="true"][data-paint="sororitas"] .shell-room {
+  font-family: var(--desk-font-display-faction);
+  font-size: 1.15rem;
+  font-weight: 700;
+  font-variant-caps: small-caps;
+  letter-spacing: 0.10em;
+  color: var(--desk-ornament);
+}
+html.dark[data-faction-skin="true"][data-paint="sororitas"] .shell-room {
+  color: var(--desk-ornament-bright);
+  text-shadow: 0 1px 10px color-mix(in srgb, var(--desk-accent) 28%, transparent);
+}
+
+html[data-faction-skin="true"][data-paint="sororitas"] .faction-masthead,
+html[data-faction-skin="true"][data-paint="sororitas"] .desk-shell h1,
+html[data-faction-skin="true"][data-paint="sororitas"] .desk-shell h2,
+html[data-faction-skin="true"][data-paint="sororitas"] .desk-shell h3 {
+  font-family: var(--desk-font-display-faction);
+  font-variant-caps: small-caps;
+  letter-spacing: 0.06em;
+  font-weight: 600;
+}
+
+html[data-faction-skin="true"][data-paint="sororitas"] .desk-shell h2 {
+  color: var(--desk-ornament);
+}
+
+/* Leadbelcher Double-Came Gothic Borders + Deep Crimson-Rose Stained-Glass Light Bleed */
+html[data-faction-skin="true"][data-paint="sororitas"] [data-sidebar="sidebar"] {
+  background-image:
+    radial-gradient(ellipse 120% 24% at 50% 0%, color-mix(in srgb, var(--desk-accent) 22%, transparent), transparent 72%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-cloth) 14%, transparent) 0%, transparent 34%, rgba(0, 0, 0, 0.24) 100%);
+  border-right: 2px solid color-mix(in srgb, var(--desk-border) 78%, var(--desk-ornament));
+  box-shadow:
+    inset -1px 0 0 color-mix(in srgb, var(--desk-ornament-bright) 34%, transparent),
+    inset -3px 0 0 color-mix(in srgb, var(--desk-border) 42%, transparent),
+    6px 0 26px rgba(0, 0, 0, 0.34);
+}
+html[data-faction-skin="true"][data-paint="sororitas"] .shell-head {
+  background-image:
+    radial-gradient(ellipse 65% 120% at 50% 0%, color-mix(in srgb, var(--desk-accent) 20%, transparent), transparent 74%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-ornament) 12%, transparent) 0%, transparent 100%);
+  border-bottom: 2px solid color-mix(in srgb, var(--desk-border) 78%, var(--desk-ornament));
+  box-shadow:
+    inset 0 -1px 0 color-mix(in srgb, var(--desk-ornament-bright) 34%, transparent),
+    inset 0 -3px 0 color-mix(in srgb, var(--desk-border) 38%, transparent),
+    0 6px 20px rgba(0, 0, 0, 0.26);
+}
+
+html[data-faction-skin="true"][data-paint="sororitas"] .faction-framed {
+  border-radius: var(--desk-radius-frame);
+  border: 1.5px solid color-mix(in srgb, var(--desk-border) 82%, var(--desk-ornament));
+  background-image:
+    linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--desk-accent) 55%, var(--desk-ornament-bright)) 50%, transparent 100%),
+    radial-gradient(
+      ellipse 78% 36% at 50% 0%,
+      color-mix(in srgb, var(--desk-accent) 18%, transparent) 0%,
+      transparent 68%
+    );
+  background-size: 100% 2px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament) 28%, transparent),
+    inset 0 0 0 3px color-mix(in srgb, var(--desk-border) 28%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--desk-ornament-bright) 34%, transparent),
+    0 8px 26px rgba(0, 0, 0, 0.22);
+}
+html.dark[data-faction-skin="true"][data-paint="sororitas"] .faction-framed {
+  background-image:
+    linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--desk-accent) 72%, var(--desk-ornament-bright)) 50%, transparent 100%),
+    radial-gradient(
+      ellipse 78% 40% at 50% 0%,
+      color-mix(in srgb, var(--desk-accent) 22%, transparent) 0%,
+      color-mix(in srgb, var(--desk-cloth) 10%, transparent) 38%,
+      transparent 72%
+    );
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament) 30%, transparent),
+    inset 0 0 0 3px color-mix(in srgb, var(--desk-border) 26%, transparent),
+    inset 0 2px 14px color-mix(in srgb, var(--desk-accent) 16%, transparent),
+    0 12px 32px rgba(0, 0, 0, 0.62);
+}
+
+/* Candlelit gold-crimson glow on active Sororitas controls */
+html[data-faction-skin="true"][data-paint="sororitas"] .desk-shell button[aria-pressed="true"],
+html[data-faction-skin="true"][data-paint="sororitas"] .desk-shell button[aria-expanded="true"],
+html[data-faction-skin="true"][data-paint="sororitas"] .desk-shell button[data-state="active"],
+html[data-faction-skin="true"][data-paint="sororitas"] .desk-status-bar .desk-status-widget[aria-expanded="true"],
+html[data-faction-skin="true"][data-paint="sororitas"] .desk-status-bar .desk-status-widget[aria-pressed="true"] {
+  border-color: var(--desk-ornament-bright);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament-bright) 38%, transparent),
+    0 0 12px color-mix(in srgb, var(--desk-accent) 34%, transparent);
+}
+
+html[data-faction-skin="true"][data-paint="sororitas"] .desk-shell article,
+html[data-faction-skin="true"][data-paint="sororitas"] .desk-shell [data-card],
+html[data-faction-skin="true"][data-paint="sororitas"] .desk-shell [data-card-id] {
+  border-radius: var(--desk-radius-frame);
+  border-color: color-mix(in srgb, var(--desk-border) 78%, var(--desk-ornament));
+  background-image: radial-gradient(
+    ellipse at 50% 0%,
+    color-mix(in srgb, var(--desk-accent) 9%, transparent) 0%,
+    transparent 55%
+  );
+  transition: border-color 180ms ease, box-shadow 180ms ease, transform 180ms ease;
+}
+html[data-faction-skin="true"][data-paint="sororitas"] .desk-shell article:hover,
+html[data-faction-skin="true"][data-paint="sororitas"] .desk-shell [data-card]:hover,
+html[data-faction-skin="true"][data-paint="sororitas"] .desk-shell [data-card-id]:hover {
+  border-color: var(--desk-ornament-bright);
+  transform: translateY(-1px);
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.24);
+}
+
+/* Pointed Reliquary Priority Seal (clip-path on ::before so :focus-visible never clips) */
+html[data-faction-skin="true"][data-paint="sororitas"] .faction-seal {
+  position: relative;
+  z-index: 0;
+  border-radius: 2px;
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+html[data-faction-skin="true"][data-paint="sororitas"] .faction-seal::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: var(--desk-cloth);
+  border: 1.5px solid var(--desk-ornament-bright);
+  clip-path: polygon(50% 0%, 96% 24%, 96% 74%, 50% 100%, 4% 74%, 4% 24%);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.38);
+}
+
+/* Vertical Stained-Glass Lancet Active Sidebar Bar + Glowing Diamond Rose-Pip */
+html[data-faction-skin="true"][data-paint="sororitas"] [data-slot="sidebar"]:not([data-collapsible="icon"]) [data-slot="sidebar-menu-button"][data-active="true"]::before {
+  content: "";
+  position: absolute;
+  inset: -1px -2px -1px -2px;
+  z-index: -1;
+  background: linear-gradient(90deg, var(--desk-cloth) 0%, color-mix(in srgb, var(--desk-cloth) 86%, black) 100%);
+  border-left: 3.5px solid var(--desk-cloth-border);
+  border-top: 1px solid color-mix(in srgb, var(--desk-cloth-border) 72%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--desk-cloth-border) 72%, transparent);
+  border-right: 1px solid color-mix(in srgb, var(--desk-cloth-border) 50%, transparent);
+  border-radius: 6px 2px 2px 6px;
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35);
+}
+html[data-faction-skin="true"][data-paint="sororitas"] [data-slot="sidebar"]:not([data-collapsible="icon"]) [data-slot="sidebar-menu-button"][data-active="true"]::after {
+  content: "";
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  width: 6px;
+  height: 6px;
+  transform: translateY(-50%) rotate(45deg);
+  background: var(--desk-cloth-border);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--desk-cloth-border) 75%, transparent);
+  pointer-events: none;
+}
+
+/* ============================================================================
+   4. Dark Angels — Monastic Fortress Stonework (2px Ashlar & Wax-Oath Seal)
+   ============================================================================ */
+html[data-faction-skin="true"][data-paint="dark-angels"] .desk-shell {
+  background-image:
+    repeating-linear-gradient(0deg, color-mix(in srgb, var(--desk-ink) 3%, transparent) 0 1px, transparent 1px 18px),
+    var(--desk-gradient),
+    var(--desk-backdrop-scrim),
+    var(--desk-backdrop);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+html[data-faction-skin="true"][data-paint="dark-angels"] .shell-room {
+  font-family: var(--desk-font-display-faction);
+  font-size: 1.15rem;
+  font-weight: 700;
+  font-variant-caps: small-caps;
+  letter-spacing: 0.08em;
+  color: var(--desk-ornament);
+}
+html.dark[data-faction-skin="true"][data-paint="dark-angels"] .shell-room {
+  color: var(--desk-ornament-bright);
+}
+
+html[data-faction-skin="true"][data-paint="dark-angels"] .faction-masthead,
+html[data-faction-skin="true"][data-paint="dark-angels"] .desk-shell h1,
+html[data-faction-skin="true"][data-paint="dark-angels"] .desk-shell h2,
+html[data-faction-skin="true"][data-paint="dark-angels"] .desk-shell h3 {
+  font-family: var(--desk-font-display-faction);
+  font-weight: 700;
+  font-variant-caps: small-caps;
+  letter-spacing: 0.06em;
+}
+
+html[data-faction-skin="true"][data-paint="dark-angels"] .desk-shell h2 {
+  color: var(--desk-ornament);
+}
+
+/* Dramatic Monastic Cloister Depth on Sidebar & Headers */
+html[data-faction-skin="true"][data-paint="dark-angels"] [data-sidebar="sidebar"] {
+  background-image:
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-ornament) 12%, transparent) 0%, transparent 26%, rgba(0, 0, 0, 0.28) 100%);
+  border-right: 2px solid color-mix(in srgb, var(--desk-ornament) 52%, transparent);
+  box-shadow:
+    inset -1px 0 0 color-mix(in srgb, var(--desk-ornament-bright) 28%, transparent),
+    inset 0 10px 24px rgba(0, 0, 0, 0.18),
+    6px 0 28px rgba(0, 0, 0, 0.36);
+}
+html.dark[data-faction-skin="true"][data-paint="dark-angels"] [data-sidebar="sidebar"] {
+  background-image:
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-cloth) 34%, transparent) 0%, rgba(7, 13, 10, 0.24) 38%, rgba(4, 8, 6, 0.68) 100%);
+  box-shadow:
+    inset -1px 0 0 color-mix(in srgb, var(--desk-ornament) 28%, transparent),
+    inset 0 12px 28px rgba(0, 0, 0, 0.56),
+    8px 0 34px rgba(0, 0, 0, 0.72);
+}
+
+html[data-faction-skin="true"][data-paint="dark-angels"] .shell-head {
+  background-image:
+    linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--desk-ornament-bright) 42%, transparent) 50%, transparent 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-cloth) 14%, transparent) 0%, transparent 100%);
+  background-size: 100% 1px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  border-bottom: 2px solid color-mix(in srgb, var(--desk-ornament) 52%, transparent);
+  box-shadow:
+    inset 0 -1px 0 color-mix(in srgb, var(--desk-ornament-bright) 26%, transparent),
+    inset 0 2px 10px rgba(0, 0, 0, 0.18),
+    0 6px 22px rgba(0, 0, 0, 0.28);
+}
+html.dark[data-faction-skin="true"][data-paint="dark-angels"] .shell-head {
+  background-image:
+    linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--desk-ornament-bright) 48%, transparent) 50%, transparent 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-cloth) 32%, transparent) 0%, rgba(6, 11, 8, 0.72) 100%);
+  box-shadow:
+    inset 0 -1px 0 color-mix(in srgb, var(--desk-ornament) 32%, transparent),
+    inset 0 2px 12px rgba(0, 0, 0, 0.52),
+    0 8px 28px rgba(0, 0, 0, 0.64);
+}
+
+/* Double-ruled manuscript ashlar (Light) / Deep carved Caliban ashlar + weathered Deathwing bone top bevel (Dark) */
+html[data-faction-skin="true"][data-paint="dark-angels"] .faction-framed {
+  border-radius: var(--desk-radius);
+  border: 1.5px solid var(--desk-ornament-soft);
+  background-image:
+    linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--desk-ornament-bright) 58%, transparent) 50%, transparent 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-ornament) 7%, transparent) 0%, transparent 28%, rgba(0, 0, 0, 0.06) 100%);
+  background-size: 100% 2px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  box-shadow:
+    inset 0 2px 6px rgba(0, 0, 0, 0.10),
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament) 32%, transparent),
+    inset 0 0 0 3px var(--desk-surface),
+    inset 0 0 0 4px color-mix(in srgb, var(--desk-ornament) 22%, transparent),
+    0 6px 20px rgba(0, 0, 0, 0.14);
+}
+html.dark[data-faction-skin="true"][data-paint="dark-angels"] .faction-framed {
+  border: 1.5px solid var(--desk-ornament-soft);
+  background-image:
+    linear-gradient(90deg, transparent 0%, rgba(239, 229, 207, 0.44) 50%, transparent 100%),
+    linear-gradient(180deg, rgba(223, 210, 181, 0.08) 0%, transparent 26%, rgba(0, 0, 0, 0.44) 100%);
+  background-size: 100% 2px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  box-shadow:
+    inset 0 3px 12px rgba(0, 0, 0, 0.68),
+    inset 0 1px 0 rgba(239, 229, 207, 0.28),
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament) 26%, transparent),
+    0 12px 32px rgba(0, 0, 0, 0.66);
+}
+
+/* Inner Circle crimson accents on active Dark Angels states */
+html[data-faction-skin="true"][data-paint="dark-angels"] .desk-shell button[aria-pressed="true"],
+html[data-faction-skin="true"][data-paint="dark-angels"] .desk-shell button[aria-expanded="true"],
+html[data-faction-skin="true"][data-paint="dark-angels"] .desk-shell button[data-state="active"],
+html[data-faction-skin="true"][data-paint="dark-angels"] .desk-status-bar .desk-status-widget[aria-expanded="true"],
+html[data-faction-skin="true"][data-paint="dark-angels"] .desk-status-bar .desk-status-widget[aria-pressed="true"] {
+  border-color: #8c1419;
+  box-shadow:
+    inset 0 -2px 0 #8c1419,
+    0 0 10px rgba(140, 20, 25, 0.30);
+}
+html[data-faction-skin="true"][data-paint="dark-angels"] .desk-shell article[data-active="true"],
+html[data-faction-skin="true"][data-paint="dark-angels"] .desk-shell [data-card][data-active="true"],
+html[data-faction-skin="true"][data-paint="dark-angels"] .desk-shell [data-card-id][data-active="true"],
+html[data-faction-skin="true"][data-paint="dark-angels"] .desk-shell [data-card-id][aria-selected="true"] {
+  border-color: #8c1419;
+  box-shadow:
+    inset 0 2px 0 #8c1419,
+    0 6px 18px rgba(0, 0, 0, 0.34);
+}
+
+html[data-faction-skin="true"][data-paint="dark-angels"] .desk-shell article,
+html[data-faction-skin="true"][data-paint="dark-angels"] .desk-shell [data-card],
+html[data-faction-skin="true"][data-paint="dark-angels"] .desk-shell [data-card-id] {
+  border-radius: var(--desk-radius);
+  border-color: var(--desk-ornament-soft);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--desk-ornament) 18%, transparent), 0 3px 10px rgba(0, 0, 0, 0.14);
+  transition: border-color 160ms ease, box-shadow 160ms ease, transform 160ms ease;
+}
+html[data-faction-skin="true"][data-paint="dark-angels"] .desk-shell article:hover,
+html[data-faction-skin="true"][data-paint="dark-angels"] .desk-shell [data-card]:hover,
+html[data-faction-skin="true"][data-paint="dark-angels"] .desk-shell [data-card-id]:hover {
+  border-color: var(--desk-ornament-bright);
+  transform: translateY(-1px);
+}
+
+/* Octagonal Hexagrammaton Crimson Wax-Oath Seal (clip-path on ::before so :focus-visible never clips) */
+html[data-faction-skin="true"][data-paint="dark-angels"] .faction-seal {
+  position: relative;
+  z-index: 0;
+  border-radius: 0px;
+  background-color: transparent;
+  color: #f7f1e3;
+  border-color: transparent;
+  box-shadow: none;
+}
+
+html[data-faction-skin="true"][data-paint="dark-angels"] .faction-seal::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: #8c1419;
+  border: 1px solid var(--desk-ornament-bright);
+  clip-path: polygon(30% 0%, 70% 0%, 100% 30%, 100% 70%, 70% 100%, 30% 100%, 0% 70%, 0% 30%);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.42);
+}
+
+/* Forward-Pointing Hooded Tabard Active Sidebar Banner */
+html[data-faction-skin="true"][data-paint="dark-angels"] [data-slot="sidebar"]:not([data-collapsible="icon"]) [data-slot="sidebar-menu-button"][data-active="true"]::before {
+  content: "";
+  position: absolute;
+  inset: -1px -4px -1px -2px;
+  z-index: -1;
+  background: linear-gradient(90deg, var(--desk-cloth) 0%, color-mix(in srgb, var(--desk-cloth) 82%, black) 100%);
+  border-left: 4px solid var(--desk-cloth-border);
+  border-top: 1px solid var(--desk-cloth-border);
+  border-bottom: 1px solid var(--desk-cloth-border);
+  clip-path: polygon(0 0, calc(100% - 10px) 0, 100% 50%, calc(100% - 10px) 100%, 0 100%);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.40);
+}
+
+/* ============================================================================
+   5. Adeptus Mechanicus — Mars Forge-Cathedral & Cogitator Brass (2px Detents)
+   ============================================================================ */
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell {
+  background-image:
+    repeating-linear-gradient(0deg, color-mix(in srgb, var(--desk-ornament) 3%, transparent) 0 1px, transparent 1px 16px),
+    var(--desk-gradient),
+    var(--desk-backdrop-scrim),
+    var(--desk-backdrop);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+html[data-faction-skin="true"][data-paint="mechanicus"] .shell-room {
+  font-family: var(--desk-font-display-faction);
+  font-size: 0.94rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.14em;
+  color: var(--desk-ornament);
+}
+html.dark[data-faction-skin="true"][data-paint="mechanicus"] .shell-room {
+  color: var(--desk-ornament-bright);
+  text-shadow: 0 0 10px color-mix(in srgb, var(--desk-accent) 28%, transparent);
+}
+
+html[data-faction-skin="true"][data-paint="mechanicus"] .faction-masthead,
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell h1,
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell h2,
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell h3 {
+  font-family: var(--desk-font-display-faction);
+  text-transform: uppercase;
+  letter-spacing: 0.12em;
+  font-weight: 700;
+}
+
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell h2 {
+  color: var(--desk-ornament);
+}
+
+/* Cogitator Brass & Riveted Conduit Borders */
+html[data-faction-skin="true"][data-paint="mechanicus"] [data-sidebar="sidebar"] {
+  background-image:
+    linear-gradient(90deg, var(--desk-accent) 0%, var(--desk-ornament-bright) 58%, transparent 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-ornament) 12%, transparent) 0%, transparent 30%, rgba(0, 0, 0, 0.24) 100%);
+  background-size: 100% 2px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  border-right: 2px solid color-mix(in srgb, var(--desk-ornament) 58%, transparent);
+  box-shadow:
+    inset -1px 0 0 color-mix(in srgb, var(--desk-ornament-bright) 32%, transparent),
+    inset -3px 0 0 color-mix(in srgb, var(--desk-accent) 16%, transparent),
+    6px 0 26px rgba(0, 0, 0, 0.34);
+}
+html[data-faction-skin="true"][data-paint="mechanicus"] .shell-head {
+  background-image:
+    linear-gradient(90deg, var(--desk-accent) 0%, var(--desk-ornament-bright) 50%, transparent 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-ornament) 11%, transparent) 0%, transparent 100%);
+  background-size: 100% 2px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  border-bottom: 2px solid color-mix(in srgb, var(--desk-ornament) 58%, transparent);
+  box-shadow:
+    inset 0 -1px 0 color-mix(in srgb, var(--desk-ornament-bright) 34%, transparent),
+    0 6px 20px rgba(0, 0, 0, 0.26);
+}
+html[data-faction-skin="true"][data-paint="mechanicus"] .faction-framed {
+  border-radius: var(--desk-radius);
+  border: 1.5px solid color-mix(in srgb, var(--desk-ornament) 52%, transparent);
+  background-image:
+    linear-gradient(90deg, var(--desk-accent) 0%, var(--desk-ornament-bright) 42%, transparent 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-ornament) 8%, transparent) 0%, transparent 32%, rgba(0, 0, 0, 0.12) 100%);
+  background-size: 100% 2px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament) 26%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--desk-ornament-bright) 28%, transparent),
+    0 8px 24px rgba(0, 0, 0, 0.22);
+}
+html.dark[data-faction-skin="true"][data-paint="mechanicus"] .faction-framed {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament) 30%, transparent),
+    inset 0 2px 14px color-mix(in srgb, var(--desk-accent) 12%, transparent),
+    0 12px 32px rgba(0, 0, 0, 0.66);
+}
+
+/* Mechanicus stepper-detent mechanical motion (110ms) */
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell button,
+html[data-faction-skin="true"][data-paint="mechanicus"] [data-slot="sidebar-menu-button"],
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell article,
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell [data-card],
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell [data-card-id] {
+  transition:
+    background-color 110ms cubic-bezier(0.2, 0, 0, 1),
+    border-color 110ms cubic-bezier(0.2, 0, 0, 1),
+    color 110ms cubic-bezier(0.2, 0, 0, 1),
+    box-shadow 110ms cubic-bezier(0.2, 0, 0, 1),
+    transform 110ms cubic-bezier(0.2, 0, 0, 1);
+}
+
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell article,
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell [data-card],
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell [data-card-id] {
+  border-radius: var(--desk-radius);
+  border-color: var(--desk-ornament-soft);
+  background-image: linear-gradient(90deg, var(--desk-accent) 0%, var(--desk-ornament-bright) 100%);
+  background-size: 100% 2px;
+  background-position: top left;
+  background-repeat: no-repeat;
+}
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell article:hover,
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell [data-card]:hover,
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-shell [data-card-id]:hover {
+  border-color: var(--desk-ornament-bright);
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament-bright) 28%, transparent),
+    0 6px 18px rgba(0, 0, 0, 0.28);
+}
+
+html[data-faction-skin="true"][data-paint="mechanicus"] .desk-status-bar {
+  font-family: var(--desk-font-display-faction);
+  font-variant-numeric: tabular-nums;
+  letter-spacing: 0.04em;
+  border-top: 2px solid color-mix(in srgb, var(--desk-ornament) 55%, transparent);
+}
+
+/* Brass-Cog Priority Seal (clip-path on ::before so :focus-visible never clips) */
+html[data-faction-skin="true"][data-paint="mechanicus"] .faction-seal {
+  position: relative;
+  z-index: 0;
+  border-radius: 2px;
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+html[data-faction-skin="true"][data-paint="mechanicus"] .faction-seal::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: var(--desk-cloth);
+  border: 1.5px solid var(--desk-cloth-border);
+  clip-path: polygon(12% 0%, 88% 0%, 100% 22%, 94% 50%, 100% 78%, 88% 100%, 12% 100%, 0% 78%, 6% 50%, 0% 22%);
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.40);
+}
+
+/* Cogitator-Tape Active Sidebar Banner */
+html[data-faction-skin="true"][data-paint="mechanicus"] [data-slot="sidebar"]:not([data-collapsible="icon"]) [data-slot="sidebar-menu-button"][data-active="true"]::before {
+  content: "";
+  position: absolute;
+  inset: -1px -3px -1px -2px;
+  z-index: -1;
+  background: linear-gradient(90deg, var(--desk-cloth) 0%, color-mix(in srgb, var(--desk-cloth) 80%, black) 100%);
+  border-left: 4px solid var(--desk-cloth-border);
+  border-top: 1px solid var(--desk-cloth-border);
+  border-bottom: 1px solid var(--desk-cloth-border);
+  clip-path: polygon(0 0, 100% 0, calc(100% - 6px) 25%, 100% 50%, calc(100% - 6px) 75%, 100% 100%, 0 100%);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.42);
+}
+
+/* ============================================================================
+   6. Black Templars — Eternal Crusade Forged Iron Plate & Chains (1px Plate)
+   ============================================================================ */
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell {
+  background-image:
+    repeating-linear-gradient(90deg, color-mix(in srgb, var(--desk-ink) 2.5%, transparent) 0 1px, transparent 1px 28px),
+    var(--desk-gradient),
+    var(--desk-backdrop-scrim),
+    var(--desk-backdrop);
+  background-size: cover;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+
+html[data-faction-skin="true"][data-paint="black-templars"] .shell-room {
+  font-family: var(--desk-font-display-faction);
+  font-size: 1.04rem;
+  font-weight: 700;
+  text-transform: uppercase;
+  letter-spacing: 0.15em;
+  color: var(--desk-ornament);
+}
+html.dark[data-faction-skin="true"][data-paint="black-templars"] .shell-room {
+  color: var(--desk-ornament-bright);
+  text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85);
+}
+
+html[data-faction-skin="true"][data-paint="black-templars"] .faction-masthead,
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell h1,
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell h2,
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell h3 {
+  font-family: var(--desk-font-display-faction);
+  text-transform: uppercase;
+  letter-spacing: 0.10em;
+  font-weight: 700;
+}
+
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell h2 {
+  color: var(--desk-ornament);
+}
+
+/* Forged Iron Plate & Chained Heavy Borders */
+html[data-faction-skin="true"][data-paint="black-templars"] [data-sidebar="sidebar"] {
+  background-image:
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-ornament) 12%, transparent) 0%, transparent 28%, rgba(0, 0, 0, 0.30) 100%);
+  border-right: 2px solid color-mix(in srgb, var(--desk-ornament) 60%, transparent);
+  box-shadow:
+    inset -1px 0 0 color-mix(in srgb, var(--desk-ornament-bright) 28%, transparent),
+    inset -3px 0 0 rgba(0, 0, 0, 0.24),
+    6px 0 28px rgba(0, 0, 0, 0.42);
+}
+html[data-faction-skin="true"][data-paint="black-templars"] .shell-head {
+  background-image:
+    linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--desk-accent) 48%, var(--desk-ornament-bright)) 50%, transparent 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-ornament) 10%, transparent) 0%, rgba(0, 0, 0, 0.14) 100%);
+  background-size: 100% 2px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  border-bottom: 2px solid color-mix(in srgb, var(--desk-ornament) 60%, transparent);
+  box-shadow:
+    inset 0 -1px 0 color-mix(in srgb, var(--desk-ornament-bright) 30%, transparent),
+    0 6px 22px rgba(0, 0, 0, 0.32);
+}
+html[data-faction-skin="true"][data-paint="black-templars"] .faction-framed {
+  border-radius: var(--desk-radius);
+  border: 2px solid color-mix(in srgb, var(--desk-ornament) 56%, transparent);
+  background-image:
+    linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--desk-ornament-bright) 48%, transparent) 50%, transparent 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-ornament) 7%, transparent) 0%, transparent 30%, rgba(0, 0, 0, 0.14) 100%);
+  background-size: 100% 1px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament-bright) 22%, transparent),
+    inset 0 2px 8px rgba(0, 0, 0, 0.18),
+    0 8px 26px rgba(0, 0, 0, 0.26);
+}
+html.dark[data-faction-skin="true"][data-paint="black-templars"] .faction-framed {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament-bright) 24%, transparent),
+    inset 0 3px 14px rgba(0, 0, 0, 0.68),
+    0 12px 34px rgba(0, 0, 0, 0.72);
+}
+
+/* Crusade-Snap decisive motion (100ms) */
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell button,
+html[data-faction-skin="true"][data-paint="black-templars"] [data-slot="sidebar-menu-button"],
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell article,
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell [data-card],
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell [data-card-id] {
+  transition:
+    background-color 100ms cubic-bezier(0.18, 0.9, 0.25, 1),
+    border-color 100ms cubic-bezier(0.18, 0.9, 0.25, 1),
+    color 100ms cubic-bezier(0.18, 0.9, 0.25, 1),
+    box-shadow 100ms cubic-bezier(0.18, 0.9, 0.25, 1),
+    transform 100ms cubic-bezier(0.18, 0.9, 0.25, 1);
+}
+
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell article,
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell [data-card],
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell [data-card-id] {
+  border-radius: var(--desk-radius);
+  border-color: var(--desk-ornament-soft);
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--desk-ornament-bright) 20%, transparent), 0 3px 10px rgba(0, 0, 0, 0.18);
+}
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell article:hover,
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell [data-card]:hover,
+html[data-faction-skin="true"][data-paint="black-templars"] .desk-shell [data-card-id]:hover {
+  border-color: var(--desk-accent);
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-accent) 32%, transparent),
+    0 6px 18px rgba(0, 0, 0, 0.32);
+}
+
+/* Maltese Iron Priority Seal (clip-path on ::before so :focus-visible never clips) */
+html[data-faction-skin="true"][data-paint="black-templars"] .faction-seal {
+  position: relative;
+  z-index: 0;
+  border-radius: 1px;
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+html[data-faction-skin="true"][data-paint="black-templars"] .faction-seal::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: var(--desk-cloth);
+  border: 1.5px solid var(--desk-cloth-border);
+  clip-path: polygon(0% 18%, 18% 0%, 50% 10%, 82% 0%, 100% 18%, 92% 50%, 100% 82%, 82% 100%, 50% 90%, 18% 100%, 0% 82%, 8% 50%);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.45);
+}
+
+/* Iron-Studded Oath-Banner Active Sidebar */
+html[data-faction-skin="true"][data-paint="black-templars"] [data-slot="sidebar"]:not([data-collapsible="icon"]) [data-slot="sidebar-menu-button"][data-active="true"]::before {
+  content: "";
+  position: absolute;
+  inset: -1px -4px -1px -2px;
+  z-index: -1;
+  background: linear-gradient(90deg, var(--desk-cloth) 0%, color-mix(in srgb, var(--desk-cloth) 80%, black) 100%);
+  border-left: 4px solid var(--desk-cloth-border);
+  border-top: 1px solid var(--desk-cloth-border);
+  border-bottom: 1px solid var(--desk-cloth-border);
+  clip-path: polygon(0 0, 100% 0, calc(100% - 9px) 50%, 100% 100%, 0 100%);
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.48);
+}
+
+/* ============================================================================
+   7. Aeldari — Craftworld Wraithbone Arches & Spiritstone Glow (8px / 14 14 8 8)
+   ============================================================================ */
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell {
+  background-image:
+    radial-gradient(ellipse 64% 24% at 50% 0%, color-mix(in srgb, var(--desk-accent) 16%, transparent), transparent 70%),
+    var(--desk-gradient),
+    var(--desk-backdrop-scrim),
+    var(--desk-backdrop);
+  background-size: cover, cover, cover, cover;
+  background-position: top center, center, center, center;
+  background-repeat: no-repeat;
+}
+
+html[data-faction-skin="true"][data-paint="aeldari"] .shell-room {
+  font-family: var(--desk-font-display-faction);
+  font-size: 1.16rem;
+  font-weight: 600;
+  font-variant-caps: small-caps;
+  letter-spacing: 0.11em;
+  color: var(--desk-ornament);
+}
+html.dark[data-faction-skin="true"][data-paint="aeldari"] .shell-room {
+  color: var(--desk-ornament-bright);
+  text-shadow: 0 0 12px color-mix(in srgb, var(--desk-accent) 34%, transparent);
+}
+
+html[data-faction-skin="true"][data-paint="aeldari"] .faction-masthead,
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell h1,
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell h2,
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell h3 {
+  font-family: var(--desk-font-display-faction);
+  font-variant-caps: small-caps;
+  letter-spacing: 0.08em;
+  font-weight: 600;
+}
+
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell h2 {
+  color: var(--desk-accent);
+}
+
+/* Wraithbone Arches & Spiritstone Luminous Borders */
+html[data-faction-skin="true"][data-paint="aeldari"] [data-sidebar="sidebar"] {
+  background-image:
+    radial-gradient(ellipse 110% 24% at 50% 0%, color-mix(in srgb, var(--desk-accent) 18%, transparent), transparent 72%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-ornament) 10%, transparent) 0%, transparent 32%, rgba(0, 0, 0, 0.18) 100%);
+  border-right: 1.5px solid color-mix(in srgb, var(--desk-accent) 42%, var(--desk-ornament-soft));
+  box-shadow:
+    inset -1px 0 0 color-mix(in srgb, var(--desk-ornament-bright) 34%, transparent),
+    6px 0 26px rgba(0, 0, 0, 0.28);
+}
+html[data-faction-skin="true"][data-paint="aeldari"] .shell-head {
+  background-image:
+    linear-gradient(90deg, transparent 0%, var(--desk-accent) 32%, var(--desk-ornament-bright) 68%, transparent 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-accent) 10%, transparent) 0%, transparent 100%);
+  background-size: 100% 2px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  border-bottom: 1.5px solid color-mix(in srgb, var(--desk-accent) 40%, var(--desk-ornament-soft));
+  box-shadow:
+    inset 0 -1px 0 color-mix(in srgb, var(--desk-ornament-bright) 32%, transparent),
+    0 6px 20px rgba(0, 0, 0, 0.22);
+}
+html[data-faction-skin="true"][data-paint="aeldari"] .faction-framed {
+  border-radius: var(--desk-radius-frame);
+  border: 1.5px solid color-mix(in srgb, var(--desk-accent) 36%, var(--desk-ornament-soft));
+  background-image:
+    linear-gradient(90deg, transparent 0%, var(--desk-accent) 34%, var(--desk-ornament-bright) 66%, transparent 100%),
+    radial-gradient(ellipse 76% 32% at 50% 0%, color-mix(in srgb, var(--desk-accent) 14%, transparent), transparent 68%);
+  background-size: 100% 2px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament-bright) 24%, transparent),
+    inset 0 2px 12px color-mix(in srgb, var(--desk-accent) 10%, transparent),
+    0 8px 26px rgba(0, 0, 0, 0.20);
+}
+html.dark[data-faction-skin="true"][data-paint="aeldari"] .faction-framed {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament-bright) 28%, transparent),
+    inset 0 2px 16px color-mix(in srgb, var(--desk-accent) 16%, transparent),
+    0 12px 32px rgba(0, 0, 0, 0.64);
+}
+
+/* Webway-Glide fluid motion (240ms) */
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell button,
+html[data-faction-skin="true"][data-paint="aeldari"] [data-slot="sidebar-menu-button"],
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell article,
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell [data-card],
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell [data-card-id] {
+  transition:
+    background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 240ms cubic-bezier(0.22, 1, 0.36, 1),
+    transform 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell article,
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell [data-card],
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell [data-card-id] {
+  border-radius: var(--desk-radius-frame);
+  border-color: color-mix(in srgb, var(--desk-accent) 32%, var(--desk-ornament-soft));
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--desk-ornament-bright) 22%, transparent), 0 3px 12px rgba(0, 0, 0, 0.14);
+}
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell article:hover,
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell [data-card]:hover,
+html[data-faction-skin="true"][data-paint="aeldari"] .desk-shell [data-card-id]:hover {
+  border-color: var(--desk-accent);
+  transform: translateY(-1px);
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--desk-accent) 32%, transparent),
+    0 0 16px color-mix(in srgb, var(--desk-accent) 20%, transparent),
+    0 6px 18px rgba(0, 0, 0, 0.24);
+}
+
+/* Oval Spiritstone Cabochon Priority Seal (styled on ::before so :focus-visible never clips) */
+html[data-faction-skin="true"][data-paint="aeldari"] .faction-seal {
+  position: relative;
+  z-index: 0;
+  border-radius: 9999px;
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+html[data-faction-skin="true"][data-paint="aeldari"] .faction-seal::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: 9999px;
+  background-color: var(--desk-cloth);
+  background-image: radial-gradient(ellipse 68% 52% at 34% 28%, rgba(255, 255, 255, 0.28), transparent 62%);
+  border: 1.5px solid var(--desk-cloth-border);
+  box-shadow:
+    inset 0 -2px 4px rgba(0, 0, 0, 0.32),
+    0 0 10px color-mix(in srgb, var(--desk-accent) 34%, transparent);
+}
+
+/* Tapered Spiritstone-Gem Active Sidebar Ribbon */
+html[data-faction-skin="true"][data-paint="aeldari"] [data-slot="sidebar"]:not([data-collapsible="icon"]) [data-slot="sidebar-menu-button"][data-active="true"]::before {
+  content: "";
+  position: absolute;
+  inset: -1px -2px -1px -2px;
+  z-index: -1;
+  background: linear-gradient(90deg, var(--desk-cloth) 0%, color-mix(in srgb, var(--desk-cloth) 84%, black) 100%);
+  border-left: 3.5px solid var(--desk-cloth-border);
+  border-top: 1px solid color-mix(in srgb, var(--desk-cloth-border) 72%, transparent);
+  border-bottom: 1px solid color-mix(in srgb, var(--desk-cloth-border) 72%, transparent);
+  border-right: 1px solid color-mix(in srgb, var(--desk-accent) 55%, transparent);
+  border-radius: 12px 6px 6px 12px;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.34);
+}
+html[data-faction-skin="true"][data-paint="aeldari"] [data-slot="sidebar"]:not([data-collapsible="icon"]) [data-slot="sidebar-menu-button"][data-active="true"]::after {
+  content: "";
+  position: absolute;
+  right: 8px;
+  top: 50%;
+  width: 5px;
+  height: 9px;
+  border-radius: 9999px;
+  transform: translateY(-50%);
+  background: var(--desk-accent);
+  box-shadow: 0 0 8px color-mix(in srgb, var(--desk-accent) 75%, transparent);
+  pointer-events: none;
+}
+
+/* ============================================================================
+   8. Blood Angels — Arx Angelicum Sanguine Velvet & Gilded Baroque (4px / 5 5 3 3)
+   ============================================================================ */
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell {
+  background-image:
+    radial-gradient(ellipse 68% 28% at 50% 0%, color-mix(in srgb, var(--desk-ornament-bright) 18%, transparent), transparent 72%),
+    var(--desk-gradient),
+    var(--desk-backdrop-scrim),
+    var(--desk-backdrop);
+  background-size: cover, cover, cover, cover;
+  background-position: top center, center, center, center;
+  background-repeat: no-repeat;
+}
+
+html[data-faction-skin="true"][data-paint="blood-angels"] .shell-room {
+  font-family: var(--desk-font-display-faction);
+  font-size: 1.16rem;
+  font-weight: 700;
+  font-variant-caps: small-caps;
+  letter-spacing: 0.10em;
+  color: var(--desk-ornament);
+}
+html.dark[data-faction-skin="true"][data-paint="blood-angels"] .shell-room {
+  color: var(--desk-ornament-bright);
+  text-shadow: 0 1px 10px color-mix(in srgb, var(--desk-ornament-bright) 34%, transparent);
+}
+
+html[data-faction-skin="true"][data-paint="blood-angels"] .faction-masthead,
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell h1,
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell h2,
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell h3 {
+  font-family: var(--desk-font-display-faction);
+  font-variant-caps: small-caps;
+  letter-spacing: 0.07em;
+  font-weight: 700;
+}
+
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell h2 {
+  color: var(--desk-ornament);
+}
+
+/* Crimson-Velvet & Gilded Baroque Borders */
+html[data-faction-skin="true"][data-paint="blood-angels"] [data-sidebar="sidebar"] {
+  background-image:
+    radial-gradient(ellipse 120% 24% at 50% 0%, color-mix(in srgb, var(--desk-accent) 20%, transparent), transparent 70%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-ornament-bright) 14%, transparent) 0%, transparent 30%, rgba(0, 0, 0, 0.28) 100%);
+  border-right: 2px solid color-mix(in srgb, var(--desk-ornament) 62%, transparent);
+  box-shadow:
+    inset -1px 0 0 color-mix(in srgb, var(--desk-ornament-bright) 34%, transparent),
+    inset -3px 0 0 color-mix(in srgb, var(--desk-accent) 18%, transparent),
+    6px 0 28px rgba(0, 0, 0, 0.36);
+}
+html[data-faction-skin="true"][data-paint="blood-angels"] .shell-head {
+  background-image:
+    linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--desk-ornament-bright) 58%, transparent) 50%, transparent 100%),
+    linear-gradient(180deg, color-mix(in srgb, var(--desk-accent) 12%, transparent) 0%, transparent 100%);
+  background-size: 100% 2px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  border-bottom: 2px solid color-mix(in srgb, var(--desk-ornament) 62%, transparent);
+  box-shadow:
+    inset 0 -1px 0 color-mix(in srgb, var(--desk-ornament-bright) 36%, transparent),
+    0 6px 22px rgba(0, 0, 0, 0.28);
+}
+html[data-faction-skin="true"][data-paint="blood-angels"] .faction-framed {
+  border-radius: var(--desk-radius-frame);
+  border: 1.5px solid color-mix(in srgb, var(--desk-ornament) 58%, transparent);
+  background-image:
+    linear-gradient(90deg, transparent 0%, color-mix(in srgb, var(--desk-ornament-bright) 68%, transparent) 50%, transparent 100%),
+    radial-gradient(ellipse 80% 34% at 50% 0%, color-mix(in srgb, var(--desk-accent) 14%, transparent), transparent 68%);
+  background-size: 100% 2px, 100% 100%;
+  background-position: top left, top left;
+  background-repeat: no-repeat;
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament-bright) 28%, transparent),
+    inset 0 1px 0 color-mix(in srgb, var(--desk-ornament-bright) 34%, transparent),
+    0 8px 26px rgba(0, 0, 0, 0.22);
+}
+html.dark[data-faction-skin="true"][data-paint="blood-angels"] .faction-framed {
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament-bright) 30%, transparent),
+    inset 0 2px 16px color-mix(in srgb, var(--desk-accent) 14%, transparent),
+    0 12px 34px rgba(0, 0, 0, 0.66);
+}
+
+/* Elegiac graceful baroque motion (220ms) */
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell button,
+html[data-faction-skin="true"][data-paint="blood-angels"] [data-slot="sidebar-menu-button"],
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell article,
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell [data-card],
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell [data-card-id] {
+  transition:
+    background-color 220ms cubic-bezier(0.25, 0.46, 0.45, 0.94),
+    border-color 220ms cubic-bezier(0.25, 0.46, 0.45, 0.94),
+    color 220ms cubic-bezier(0.25, 0.46, 0.45, 0.94),
+    box-shadow 220ms cubic-bezier(0.25, 0.46, 0.45, 0.94),
+    transform 220ms cubic-bezier(0.25, 0.46, 0.45, 0.94);
+}
+
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell article,
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell [data-card],
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell [data-card-id] {
+  border-radius: var(--desk-radius-frame);
+  border-color: var(--desk-ornament-soft);
+  background-image: linear-gradient(90deg, transparent 0%, var(--desk-ornament-bright) 50%, transparent 100%);
+  background-size: 100% 2px;
+  background-position: top left;
+  background-repeat: no-repeat;
+  box-shadow: inset 0 1px 0 color-mix(in srgb, var(--desk-ornament-bright) 20%, transparent), 0 3px 10px rgba(0, 0, 0, 0.16);
+}
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell article:hover,
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell [data-card]:hover,
+html[data-faction-skin="true"][data-paint="blood-angels"] .desk-shell [data-card-id]:hover {
+  border-color: var(--desk-ornament-bright);
+  transform: translateY(-1px);
+  box-shadow:
+    inset 0 0 0 1px color-mix(in srgb, var(--desk-ornament-bright) 28%, transparent),
+    0 6px 18px rgba(0, 0, 0, 0.28);
+}
+
+/* Teardrop Chalice Priority Seal (clip-path on ::before so :focus-visible never clips) */
+html[data-faction-skin="true"][data-paint="blood-angels"] .faction-seal {
+  position: relative;
+  z-index: 0;
+  border-radius: 4px;
+  background-color: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+html[data-faction-skin="true"][data-paint="blood-angels"] .faction-seal::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: -1;
+  pointer-events: none;
+  background-color: var(--desk-cloth);
+  background-image: radial-gradient(circle at 34% 30%, rgba(255, 255, 255, 0.22), transparent 58%);
+  border: 1.5px solid var(--desk-cloth-border);
+  clip-path: polygon(50% 0%, 92% 28%, 100% 62%, 82% 94%, 50% 100%, 18% 94%, 0% 62%, 8% 28%);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.42);
+}
+
+/* Crimson-Velvet Stole Active Sidebar Banner */
+html[data-faction-skin="true"][data-paint="blood-angels"] [data-slot="sidebar"]:not([data-collapsible="icon"]) [data-slot="sidebar-menu-button"][data-active="true"]::before {
+  content: "";
+  position: absolute;
+  inset: -1px -4px -1px -2px;
+  z-index: -1;
+  background: linear-gradient(90deg, var(--desk-cloth) 0%, color-mix(in srgb, var(--desk-cloth) 82%, black) 100%);
+  border-left: 4px solid var(--desk-cloth-border);
+  border-top: 1px solid var(--desk-cloth-border);
+  border-bottom: 1px solid var(--desk-cloth-border);
+  border-radius: 4px 0 0 4px;
+  clip-path: polygon(0 0, calc(100% - 8px) 0, 100% 50%, calc(100% - 8px) 100%, 0 100%);
+  box-shadow: 0 3px 10px rgba(0, 0, 0, 0.42);
+}
+
+.desk-status-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  height: 30px;
+  padding: 0 12px;
+  background: var(--desk-surface);
+  border-top: 1px solid var(--desk-border);
+  color: var(--desk-ink-soft);
+  font-size: 12px;
+  flex-shrink: 0;
+}
+
+.desk-status-widgets {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.desk-status-widgets::-webkit-scrollbar {
+  display: none;
+}
+
+.desk-status-widget {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  height: 22px;
+  padding: 0 8px;
+  flex-shrink: 0;
+  white-space: nowrap;
+  border-radius: calc(var(--desk-radius) * 0.6);
+  border: 1px solid transparent;
+  background: transparent;
+  color: var(--desk-ink-soft);
+  cursor: pointer;
+  font-size: 11.5px;
+}
+
+.desk-status-widget:hover {
+  background: var(--desk-surface-2);
+  border-color: var(--desk-border);
+  color: var(--desk-ink);
+}
+
+.desk-status-widget[data-drop-edge="left"] {
+  box-shadow: inset 2px 0 0 var(--desk-accent, var(--primary));
+}
+
+.desk-status-widget[data-drop-edge="right"] {
+  box-shadow: inset -2px 0 0 var(--desk-accent, var(--primary));
+}
+
+.desk-status-bar[data-compact="true"] {
+  height: 25px;
+  padding: 0 8px;
+  font-size: 11px;
+}
+
+.desk-status-bar[data-compact="true"] .desk-status-widget {
+  height: 19px;
+  padding: 0 6px;
+  gap: 4px;
+  font-size: 11px;
+}
+
+/* Scrolling marquee for overflowing system media titles/artists */
+@keyframes desk-marquee-slide {
+  0%, 15% {
+    transform: translateX(0);
+  }
+  85%, 100% {
+    transform: translateX(-35%);
+  }
+}
+
+.desk-marquee-viewport {
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.desk-marquee-track {
+  display: inline-block;
+  min-width: 100%;
+  animation: desk-marquee-slide 10s linear infinite alternate;
+}
+
+/* Focus To-Do check-off micro-celebration */
+@keyframes focus-celebrate-pulse {
+  0% {
+    box-shadow: 0 0 0 0 var(--desk-gold, var(--success, var(--desk-accent)));
+    transform: scale(1);
+  }
+  45% {
+    box-shadow: 0 0 0 6px transparent;
+    transform: scale(1.015);
+  }
+  100% {
+    box-shadow: 0 0 0 0 transparent;
+    transform: scale(1);
+  }
+}
+
+.focus-celebrate {
+  border-color: var(--desk-gold, var(--success, var(--desk-accent))) !important;
+  animation: focus-celebrate-pulse 600ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+html[data-faction-motion="off"] .focus-celebrate,
+html[data-faction-motion="off"] .desk-marquee-track,
+html[data-faction-motion="off"][data-faction-skin="true"] [data-slot="sidebar"]:not([data-collapsible="icon"]) [data-slot="sidebar-menu-button"][data-active="true"]::before {
+  animation: none !important;
+}
+html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell article,
+html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell [data-card],
+html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell [data-card-id],
+html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell button,
+html[data-faction-motion="off"][data-faction-skin="true"][data-paint] [data-slot="sidebar-menu-button"] {
+  transition: none !important;
+}
+html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell article:hover,
+html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell [data-card]:hover,
+html[data-faction-motion="off"][data-faction-skin="true"][data-paint] .desk-shell [data-card-id]:hover {
+  transform: none !important;
+}
+
+/* Low-FX Compatibility Mode (Linux Software / No DMA-BUF): strip CPU-expensive blur,
+   heavy ambient shadows, and decorative infinite animations while keeping .animate-spin. */
+html[data-perf="compat"] [class*="backdrop-blur"] {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+html[data-perf="compat"] [class*="shadow-"] {
+  box-shadow: none !important;
+}
+html[data-perf="compat"] .animate-pulse,
+html[data-perf="compat"] .desk-marquee-track,
+html[data-perf="compat"] .focus-celebrate {
+  animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .focus-celebrate {
+    animation: none;
+  }
+  .desk-marquee-track {
+    animation: none;
+  }
+  html[data-faction-skin="true"][data-paint="necrons"] [data-slot="sidebar"]:not([data-collapsible="icon"]) [data-slot="sidebar-menu-button"][data-active="true"]::before {
+    animation: none;
+  }
+  html[data-faction-skin="true"][data-paint] .desk-shell article,
+  html[data-faction-skin="true"][data-paint] .desk-shell [data-card],
+  html[data-faction-skin="true"][data-paint] .desk-shell [data-card-id],
+  html[data-faction-skin="true"][data-paint] .desk-shell button,
+  html[data-faction-skin="true"][data-paint] [data-slot="sidebar-menu-button"] {
+    transition: none;
+  }
+  html[data-faction-skin="true"][data-paint] .desk-shell article:hover,
+  html[data-faction-skin="true"][data-paint] .desk-shell [data-card]:hover,
+  html[data-faction-skin="true"][data-paint] .desk-shell [data-card-id]:hover {
+    transform: none;
+  }
+}
+
+
+/* Wave 6A: Minimal & Low-FX Compat collapse for all legacy .faction-framed call sites */
+html[data-frame-mode="minimal"] .faction-framed,
+html[data-frame-mode="minimal"] .custodes-framed,
+html[data-perf="compat"] .faction-framed,
+html[data-perf="compat"] .custodes-framed {
+  border-image: none !important;
+  border-width: 1px !important;
+  border-style: solid !important;
+  border-color: var(--desk-border) !important;
+  box-shadow: none !important;
+  background-image: none !important;
+}
+html[data-frame-mode="minimal"] .faction-framed::before,
+html[data-frame-mode="minimal"] .faction-framed::after,
+html[data-frame-mode="minimal"] .custodes-framed::before,
+html[data-frame-mode="minimal"] .custodes-framed::after,
+html[data-perf="compat"] .faction-framed::before,
+html[data-perf="compat"] .faction-framed::after,
+html[data-perf="compat"] .custodes-framed::before,
+html[data-perf="compat"] .custodes-framed::after {
+  display: none !important;
+}
+html[data-perf="compat"] .desk-patina-overlay,
+html[data-perf="compat"] .desk-paper-surface,
+html[data-perf="compat"] .desk-phase-veil,
+html[data-perf="compat"] .desk-ceremony-overlay {
+  display: none !important;
+  animation: none !important;
+}
+
+/* Wave 6A: 13 New Legions Metamorphosis Selectors */
+html[data-faction-skin="true"][data-paint="white-scars"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="white-scars"] {
+  --desk-radius: 2px;
+  --desk-font-display: "Cinzel", "Cormorant Garamond", Georgia, serif;
+}
+html[data-faction-skin="true"][data-paint="space-wolves"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="space-wolves"] {
+  --desk-radius: 3px;
+  --desk-font-display: "Cinzel", "Cormorant Garamond", Georgia, serif;
+}
+html[data-faction-skin="true"][data-paint="imperial-fists"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="imperial-fists"] {
+  --desk-radius: 0px;
+  --desk-font-display: "Cinzel", "Cormorant Garamond", Georgia, serif;
+}
+html[data-faction-skin="true"][data-paint="ultramarines"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="ultramarines"] {
+  --desk-radius: 2px;
+  --desk-font-display: "Cinzel", "Cormorant Garamond", Georgia, serif;
+}
+html[data-faction-skin="true"][data-paint="salamanders"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="salamanders"] {
+  --desk-radius: 3px;
+  --desk-font-display: "Cinzel", "Cormorant Garamond", Georgia, serif;
+}
+html[data-faction-skin="true"][data-paint="raven-guard"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="raven-guard"] {
+  --desk-radius: 1px;
+  --desk-font-display: "Cinzel", "Cormorant Garamond", Georgia, serif;
+}
+html[data-faction-skin="true"][data-paint="emperors-children"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="emperors-children"] {
+  --desk-radius: 4px;
+  --desk-font-display: "Cinzel", "Cormorant Garamond", Georgia, serif;
+}
+html[data-faction-skin="true"][data-paint="iron-warriors"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="iron-warriors"] {
+  --desk-radius: 0px;
+  --desk-font-display: "Cinzel", "Cormorant Garamond", Georgia, serif;
+}
+html[data-faction-skin="true"][data-paint="night-lords"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="night-lords"] {
+  --desk-radius: 1px;
+  --desk-font-display: "Cinzel", "Cormorant Garamond", Georgia, serif;
+}
+html[data-faction-skin="true"][data-paint="death-guard"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="death-guard"] {
+  --desk-radius: 2px;
+  --desk-font-display: "Cinzel", "Cormorant Garamond", Georgia, serif;
+}
+html[data-faction-skin="true"][data-paint="black-legion"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="black-legion"] {
+  --desk-radius: 0px;
+  --desk-font-display: "Cinzel", "Cormorant Garamond", Georgia, serif;
+}
+html[data-faction-skin="true"][data-paint="word-bearers"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="word-bearers"] {
+  --desk-radius: 2px;
+  --desk-font-display: "Cinzel", "Cormorant Garamond", Georgia, serif;
+}
+html[data-faction-skin="true"][data-paint="alpha-legion"],
+.theme-preview-scope[data-faction-skin="true"][data-paint="alpha-legion"] {
+  --desk-radius: 2px;
+  --desk-font-display: "Cinzel", "Cormorant Garamond", Georgia, serif;
+}

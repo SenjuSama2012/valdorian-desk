@@ -1,0 +1,703 @@
+{
+  "schemaVersion": 1,
+  "maxTotalAssetBytes": 12582912,
+  "frames": {
+    "heirloom-walnut": {
+      "path": "frames/heirloom-walnut.webp",
+      "width": 512,
+      "height": 512,
+      "sliceInsetPx": 84,
+      "bytes": 21652,
+      "license": "CC0-1.0"
+    },
+    "cogitator-brass": {
+      "path": "frames/cogitator-brass.webp",
+      "width": 512,
+      "height": 512,
+      "sliceInsetPx": 109,
+      "bytes": 26186,
+      "license": "CC0-1.0"
+    },
+    "marble-alabaster": {
+      "path": "frames/marble-alabaster.webp",
+      "width": 512,
+      "height": 512,
+      "sliceInsetPx": 84,
+      "bytes": 26312,
+      "license": "CC0-1.0"
+    },
+    "auramite-filigree": {
+      "path": "frames/auramite-filigree.webp",
+      "width": 512,
+      "height": 512,
+      "sliceInsetPx": 109,
+      "bytes": 22550,
+      "license": "CC0-1.0"
+    },
+    "obsidian-iron": {
+      "path": "frames/obsidian-iron.webp",
+      "width": 512,
+      "height": 512,
+      "sliceInsetPx": 109,
+      "bytes": 12144,
+      "license": "CC0-1.0"
+    },
+    "wraithbone-spire": {
+      "path": "frames/wraithbone-spire.webp",
+      "width": 512,
+      "height": 512,
+      "sliceInsetPx": 84,
+      "bytes": 13590,
+      "license": "CC0-1.0"
+    }
+  },
+  "surfaces": {
+    "cotton-vellum": {
+      "path": "surfaces/cotton-vellum.webp",
+      "width": 512,
+      "height": 512,
+      "bytes": 15638,
+      "license": "CC0-1.0"
+    },
+    "ruled-linen": {
+      "path": "surfaces/ruled-linen.webp",
+      "width": 512,
+      "height": 512,
+      "bytes": 17498,
+      "license": "CC0-1.0"
+    },
+    "parchment-scriptorium": {
+      "path": "surfaces/parchment-scriptorium.webp",
+      "width": 512,
+      "height": 512,
+      "bytes": 1138,
+      "license": "CC0-1.0"
+    },
+    "slate-felt": {
+      "path": "surfaces/slate-felt.webp",
+      "width": 512,
+      "height": 512,
+      "bytes": 24318,
+      "license": "CC0-1.0"
+    }
+  },
+  "patina": {
+    "wood-l3": {
+      "path": "patina/wood-l3.webp",
+      "width": 512,
+      "height": 512,
+      "bytes": 83966,
+      "license": "CC0-1.0"
+    },
+    "wood-l5": {
+      "path": "patina/wood-l5.webp",
+      "width": 512,
+      "height": 512,
+      "bytes": 102002,
+      "license": "CC0-1.0"
+    },
+    "bronze-l3": {
+      "path": "patina/bronze-l3.webp",
+      "width": 512,
+      "height": 512,
+      "bytes": 55260,
+      "license": "CC0-1.0"
+    },
+    "bronze-l5": {
+      "path": "patina/bronze-l5.webp",
+      "width": 512,
+      "height": 512,
+      "bytes": 80520,
+      "license": "CC0-1.0"
+    },
+    "marble-l3": {
+      "path": "patina/marble-l3.webp",
+      "width": 512,
+      "height": 512,
+      "bytes": 56278,
+      "license": "CC0-1.0"
+    },
+    "marble-l5": {
+      "path": "patina/marble-l5.webp",
+      "width": 512,
+      "height": 512,
+      "bytes": 78622,
+      "license": "CC0-1.0"
+    },
+    "vellum-l3": {
+      "path": "patina/vellum-l3.webp",
+      "width": 512,
+      "height": 512,
+      "bytes": 22334,
+      "license": "CC0-1.0"
+    },
+    "vellum-l5": {
+      "path": "patina/vellum-l5.webp",
+      "width": 512,
+      "height": 512,
+      "bytes": 25840,
+      "license": "CC0-1.0"
+    }
+  },
+  "crests": {
+    "custodes": {
+      "path": "crests/custodes.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 11504,
+      "license": "CC0-1.0"
+    },
+    "sisters-of-silence": {
+      "path": "crests/sisters-of-silence.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 11392,
+      "license": "CC0-1.0"
+    },
+    "sororitas": {
+      "path": "crests/sororitas.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 12118,
+      "license": "CC0-1.0"
+    },
+    "mechanicus": {
+      "path": "crests/mechanicus.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 12796,
+      "license": "CC0-1.0"
+    },
+    "dark-angels": {
+      "path": "crests/dark-angels.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 10958,
+      "license": "CC0-1.0"
+    },
+    "white-scars": {
+      "path": "crests/white-scars.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 11720,
+      "license": "CC0-1.0"
+    },
+    "space-wolves": {
+      "path": "crests/space-wolves.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 12610,
+      "license": "CC0-1.0"
+    },
+    "imperial-fists": {
+      "path": "crests/imperial-fists.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 11370,
+      "license": "CC0-1.0"
+    },
+    "blood-angels": {
+      "path": "crests/blood-angels.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 11792,
+      "license": "CC0-1.0"
+    },
+    "iron-hands": {
+      "path": "crests/iron-hands.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 11294,
+      "license": "CC0-1.0"
+    },
+    "ultramarines": {
+      "path": "crests/ultramarines.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 12988,
+      "license": "CC0-1.0"
+    },
+    "salamanders": {
+      "path": "crests/salamanders.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 11910,
+      "license": "CC0-1.0"
+    },
+    "raven-guard": {
+      "path": "crests/raven-guard.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 10414,
+      "license": "CC0-1.0"
+    },
+    "black-templars": {
+      "path": "crests/black-templars.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 10676,
+      "license": "CC0-1.0"
+    },
+    "emperors-children": {
+      "path": "crests/emperors-children.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 12252,
+      "license": "CC0-1.0"
+    },
+    "iron-warriors": {
+      "path": "crests/iron-warriors.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 12218,
+      "license": "CC0-1.0"
+    },
+    "night-lords": {
+      "path": "crests/night-lords.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 10644,
+      "license": "CC0-1.0"
+    },
+    "world-eaters": {
+      "path": "crests/world-eaters.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 12422,
+      "license": "CC0-1.0"
+    },
+    "death-guard": {
+      "path": "crests/death-guard.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 11606,
+      "license": "CC0-1.0"
+    },
+    "thousand-sons": {
+      "path": "crests/thousand-sons.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 13596,
+      "license": "CC0-1.0"
+    },
+    "black-legion": {
+      "path": "crests/black-legion.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 12248,
+      "license": "CC0-1.0"
+    },
+    "word-bearers": {
+      "path": "crests/word-bearers.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 12308,
+      "license": "CC0-1.0"
+    },
+    "alpha-legion": {
+      "path": "crests/alpha-legion.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 11346,
+      "license": "CC0-1.0"
+    },
+    "dark-mechanicum": {
+      "path": "crests/dark-mechanicum.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 12380,
+      "license": "CC0-1.0"
+    },
+    "necrons": {
+      "path": "crests/necrons.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 11600,
+      "license": "CC0-1.0"
+    },
+    "aeldari": {
+      "path": "crests/aeldari.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 11840,
+      "license": "CC0-1.0"
+    },
+    "drukhari": {
+      "path": "crests/drukhari.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 11732,
+      "license": "CC0-1.0"
+    }
+  },
+  "props": {
+    "editorial-monogram": {
+      "path": "props/editorial-monogram.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 20610,
+      "license": "CC0-1.0"
+    },
+    "wax-seal-imperial": {
+      "path": "props/wax-seal-imperial.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 18082,
+      "license": "CC0-1.0"
+    },
+    "wax-seal-chaos": {
+      "path": "props/wax-seal-chaos.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 14412,
+      "license": "CC0-1.0"
+    },
+    "brass-filigree-divider": {
+      "path": "props/brass-filigree-divider.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 7042,
+      "license": "CC0-1.0"
+    },
+    "scriptorium-inkwell": {
+      "path": "props/scriptorium-inkwell.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 12800,
+      "license": "CC0-1.0"
+    },
+    "compass-medallion": {
+      "path": "props/compass-medallion.webp",
+      "width": 256,
+      "height": 256,
+      "bytes": 14834,
+      "license": "CC0-1.0"
+    }
+  },
+  "backdrops": {
+    "aeldari-craftworld-dark": {
+      "path": "aeldari-craftworld-dark.webp",
+      "bytes": 61412,
+      "width": 1920,
+      "height": 1080
+    },
+    "aeldari-craftworld-light": {
+      "path": "aeldari-craftworld-light.webp",
+      "bytes": 75886,
+      "width": 1920,
+      "height": 1080
+    },
+    "alpha-legion-dark": {
+      "path": "alpha-legion-dark.webp",
+      "bytes": 2302,
+      "width": 1024,
+      "height": 576
+    },
+    "alpha-legion-light": {
+      "path": "alpha-legion-light.webp",
+      "bytes": 2038,
+      "width": 1024,
+      "height": 576
+    },
+    "black-legion-dark": {
+      "path": "black-legion-dark.webp",
+      "bytes": 2402,
+      "width": 1024,
+      "height": 576
+    },
+    "black-legion-light": {
+      "path": "black-legion-light.webp",
+      "bytes": 2186,
+      "width": 1024,
+      "height": 576
+    },
+    "black-templars-crusade-dark": {
+      "path": "black-templars-crusade-dark.webp",
+      "bytes": 72502,
+      "width": 1920,
+      "height": 1080
+    },
+    "black-templars-crusade-light": {
+      "path": "black-templars-crusade-light.webp",
+      "bytes": 83914,
+      "width": 1920,
+      "height": 1080
+    },
+    "blood-angels-arx-dark": {
+      "path": "blood-angels-arx-dark.webp",
+      "bytes": 81860,
+      "width": 1920,
+      "height": 1080
+    },
+    "blood-angels-arx-light": {
+      "path": "blood-angels-arx-light.webp",
+      "bytes": 95596,
+      "width": 1920,
+      "height": 1080
+    },
+    "custodes-palace-dark": {
+      "path": "custodes-palace-dark.webp",
+      "bytes": 39154,
+      "width": 1344,
+      "height": 756
+    },
+    "custodes-palace-light": {
+      "path": "custodes-palace-light.webp",
+      "bytes": 70106,
+      "width": 1344,
+      "height": 756
+    },
+    "dark-angels-rock-dark": {
+      "path": "dark-angels-rock-dark.webp",
+      "bytes": 67172,
+      "width": 1920,
+      "height": 1080
+    },
+    "dark-angels-rock-light": {
+      "path": "dark-angels-rock-light.webp",
+      "bytes": 37870,
+      "width": 1920,
+      "height": 1080
+    },
+    "dark-mechanicum-forge-dark": {
+      "path": "dark-mechanicum-forge-dark.webp",
+      "bytes": 113722,
+      "width": 1344,
+      "height": 756
+    },
+    "dark-mechanicum-forge-light": {
+      "path": "dark-mechanicum-forge-light.webp",
+      "bytes": 133478,
+      "width": 1344,
+      "height": 756
+    },
+    "death-guard-dark": {
+      "path": "death-guard-dark.webp",
+      "bytes": 2268,
+      "width": 1024,
+      "height": 576
+    },
+    "death-guard-light": {
+      "path": "death-guard-light.webp",
+      "bytes": 2064,
+      "width": 1024,
+      "height": 576
+    },
+    "drukhari-commorragh-dark": {
+      "path": "drukhari-commorragh-dark.webp",
+      "bytes": 41504,
+      "width": 1344,
+      "height": 756
+    },
+    "drukhari-commorragh-light": {
+      "path": "drukhari-commorragh-light.webp",
+      "bytes": 79308,
+      "width": 1344,
+      "height": 756
+    },
+    "emperors-children-dark": {
+      "path": "emperors-children-dark.webp",
+      "bytes": 2616,
+      "width": 1024,
+      "height": 576
+    },
+    "emperors-children-light": {
+      "path": "emperors-children-light.webp",
+      "bytes": 2380,
+      "width": 1024,
+      "height": 576
+    },
+    "imperial-fists-dark": {
+      "path": "imperial-fists-dark.webp",
+      "bytes": 2750,
+      "width": 1024,
+      "height": 576
+    },
+    "imperial-fists-light": {
+      "path": "imperial-fists-light.webp",
+      "bytes": 2288,
+      "width": 1024,
+      "height": 576
+    },
+    "iron-hands-medusa-dark": {
+      "path": "iron-hands-medusa-dark.webp",
+      "bytes": 63026,
+      "width": 1344,
+      "height": 756
+    },
+    "iron-hands-medusa-light": {
+      "path": "iron-hands-medusa-light.webp",
+      "bytes": 98456,
+      "width": 1344,
+      "height": 756
+    },
+    "iron-warriors-dark": {
+      "path": "iron-warriors-dark.webp",
+      "bytes": 2278,
+      "width": 1024,
+      "height": 576
+    },
+    "iron-warriors-light": {
+      "path": "iron-warriors-light.webp",
+      "bytes": 2174,
+      "width": 1024,
+      "height": 576
+    },
+    "mechanicus-forge-dark": {
+      "path": "mechanicus-forge-dark.webp",
+      "bytes": 48370,
+      "width": 1920,
+      "height": 1080
+    },
+    "mechanicus-forge-light": {
+      "path": "mechanicus-forge-light.webp",
+      "bytes": 77894,
+      "width": 1920,
+      "height": 1080
+    },
+    "necrons-tomb-dark": {
+      "path": "necrons-tomb-dark.webp",
+      "bytes": 82050,
+      "width": 1920,
+      "height": 1080
+    },
+    "necrons-tomb-light": {
+      "path": "necrons-tomb-light.webp",
+      "bytes": 74218,
+      "width": 1920,
+      "height": 1080
+    },
+    "night-lords-dark": {
+      "path": "night-lords-dark.webp",
+      "bytes": 2266,
+      "width": 1024,
+      "height": 576
+    },
+    "night-lords-light": {
+      "path": "night-lords-light.webp",
+      "bytes": 2358,
+      "width": 1024,
+      "height": 576
+    },
+    "raven-guard-dark": {
+      "path": "raven-guard-dark.webp",
+      "bytes": 2124,
+      "width": 1024,
+      "height": 576
+    },
+    "raven-guard-light": {
+      "path": "raven-guard-light.webp",
+      "bytes": 2080,
+      "width": 1024,
+      "height": 576
+    },
+    "salamanders-dark": {
+      "path": "salamanders-dark.webp",
+      "bytes": 2424,
+      "width": 1024,
+      "height": 576
+    },
+    "salamanders-light": {
+      "path": "salamanders-light.webp",
+      "bytes": 2324,
+      "width": 1024,
+      "height": 576
+    },
+    "sisters-of-silence-somnus-dark": {
+      "path": "sisters-of-silence-somnus-dark.webp",
+      "bytes": 93004,
+      "width": 1344,
+      "height": 756
+    },
+    "sisters-of-silence-somnus-light": {
+      "path": "sisters-of-silence-somnus-light.webp",
+      "bytes": 118026,
+      "width": 1344,
+      "height": 756
+    },
+    "sororitas-cathedrum-dark": {
+      "path": "sororitas-cathedrum-dark.webp",
+      "bytes": 48020,
+      "width": 1920,
+      "height": 1080
+    },
+    "sororitas-cathedrum-light": {
+      "path": "sororitas-cathedrum-light.webp",
+      "bytes": 80238,
+      "width": 1920,
+      "height": 1080
+    },
+    "space-wolves-dark": {
+      "path": "space-wolves-dark.webp",
+      "bytes": 2642,
+      "width": 1024,
+      "height": 576
+    },
+    "space-wolves-light": {
+      "path": "space-wolves-light.webp",
+      "bytes": 2320,
+      "width": 1024,
+      "height": 576
+    },
+    "thousand-sons-prospero-dark": {
+      "path": "thousand-sons-prospero-dark.webp",
+      "bytes": 142674,
+      "width": 1344,
+      "height": 756
+    },
+    "thousand-sons-prospero-light": {
+      "path": "thousand-sons-prospero-light.webp",
+      "bytes": 120270,
+      "width": 1344,
+      "height": 756
+    },
+    "ultramarines-dark": {
+      "path": "ultramarines-dark.webp",
+      "bytes": 2636,
+      "width": 1024,
+      "height": 576
+    },
+    "ultramarines-light": {
+      "path": "ultramarines-light.webp",
+      "bytes": 2310,
+      "width": 1024,
+      "height": 576
+    },
+    "white-scars-dark": {
+      "path": "white-scars-dark.webp",
+      "bytes": 2566,
+      "width": 1024,
+      "height": 576
+    },
+    "white-scars-light": {
+      "path": "white-scars-light.webp",
+      "bytes": 2386,
+      "width": 1024,
+      "height": 576
+    },
+    "word-bearers-dark": {
+      "path": "word-bearers-dark.webp",
+      "bytes": 2226,
+      "width": 1024,
+      "height": 576
+    },
+    "word-bearers-light": {
+      "path": "word-bearers-light.webp",
+      "bytes": 2328,
+      "width": 1024,
+      "height": 576
+    },
+    "world-eaters-pit-dark": {
+      "path": "world-eaters-pit-dark.webp",
+      "bytes": 103310,
+      "width": 1344,
+      "height": 756
+    },
+    "world-eaters-pit-light": {
+      "path": "world-eaters-pit-light.webp",
+      "bytes": 150022,
+      "width": 1344,
+      "height": 756
+    }
+  }
+}

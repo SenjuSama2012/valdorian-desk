@@ -14,7 +14,21 @@ export interface NightlyHighlight {
   readonly technicalNote?: string;
 }
 
-export const NIGHTLY_IN_PROGRESS: NightlyHighlight | null = null;
+export const NIGHTLY_IN_PROGRESS: NightlyHighlight | null = {
+  targetVersion: "0.13.0",
+  headline: "First Principles Craft Overhaul (Wave 6A)",
+  summary:
+    "Brings tactile 9-slice framing, embossed faction crests, optional circadian warmth, all 18 First Founding Legions (27 total factions), Lyceum writing paper surfaces, synced board column accents, and brief skippable ceremonies.",
+  items: [
+    "27 Full Warhammer 40K Factions: adds the remaining 6 First Founding Loyalist Chapters and 7 Traitor Legions with category filters in Themes.",
+    "4-Axis Appearance & 9-Slice Framing: adds optional Circadian Phase, Frame Mode (Auto / Heirloom / Minimal), Patina wear dial (0–5), bundled offline typography (Newsreader, IBM Plex Sans/Mono), and a live draft preview stage.",
+    "Lyceum Paper Surfaces: pick Clean Matte, Cotton Vellum, Ruled Linen, Parchment, or Slate Felt per editor pane.",
+    "Board Column Accents: assign synced semantic accent tints (8 colors + Neutral) to board columns from the column header or Edit Columns modal.",
+    "Skippable Ceremonies: brief boot, lock/unlock, and Ctrl+Q quit transitions that respect reduced motion, compat mode, and your toggle (never delaying tray quit or OS close).",
+  ],
+  technicalNote:
+    "Lands SQLite Migration v46 (board_columns.accent + 3-state OptionalAccentField with post-serde quarantine), modular src/styles/coats/*.css split, 105 verified WebP assets (3.34 MiB / 12 MiB cap) behind scripts/check-desk-assets.mjs, pre-unlock get_linux_graphics_mode boot probe, and lifted root LookProvider/DismissStackProvider.",
+};
 
 const LAST_SEEN_VERSION_KEY = "desk-last-seen-version";
 const PREVIOUS_VERSION_KEY = "desk-previous-version";

@@ -22,7 +22,16 @@
             document.documentElement.setAttribute("data-text", text);
           }
           var paint = localStorage.getItem("desk-paint") || "neutral";
-          var validPaints = ["neutral", "study", "midnight", "emerald", "amber", "custodes", "iron-hands", "necrons", "aeldari", "drukhari", "black-templars", "world-eaters", "mechanicus", "dark-mechanicum", "sororitas", "dark-angels", "blood-angels"];
+          var validPaints = [
+            "neutral", "study", "midnight", "emerald", "amber",
+            "nordic-frost", "warm-linen", "obsidian-dusk", "sage-paper", "indigo-studio", "aurora-mist", "rose-quartz",
+            "custodes", "sisters-of-silence", "sororitas", "mechanicus",
+            "dark-angels", "white-scars", "space-wolves", "imperial-fists", "blood-angels",
+            "iron-hands", "ultramarines", "salamanders", "raven-guard", "black-templars",
+            "emperors-children", "iron-warriors", "night-lords", "world-eaters", "death-guard",
+            "thousand-sons", "black-legion", "word-bearers", "alpha-legion", "dark-mechanicum",
+            "necrons", "aeldari", "drukhari"
+          ];
           if (validPaints.indexOf(paint) === -1) {
             paint = "neutral";
           }

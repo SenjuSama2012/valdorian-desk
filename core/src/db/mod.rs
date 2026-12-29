@@ -306,12 +306,14 @@ pub struct Board {
 }
 
 /// One column on a board. The name is whatever the user last wrote.
+/// `accent` is `None` (neutral) or one of the 8 allowlisted semantic tokens in `BOARD_COLUMN_ACCENTS`.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct BoardColumn {
     pub id: i64,
     pub board_id: i64,
     pub name: String,
     pub position: i64,
+    pub accent: Option<String>,
 }
 
 /// A user-created custom board assignee (person or role) synced across devices.
@@ -4725,6 +4727,189 @@ mod tests {
         // Verify delete trigger removes row from FTS5.
         writer.delete_draft(d1.id).expect("del draft");
         assert!(ro.list_draft_summaries(Some("Custodes"), 10).expect("after del").is_empty());
+
+        cleanup_wave3_store(&path);
+    }
+
+    #[test]
+    fn wave_6a_column_accent_migration_sync_and_quarantine() {
+        use serde_json::json;
+        use super::sync::{ApplyOutcome, DecryptedRemoteDelta};
+        use super::sync_codec::{DecodePayloadError, EntityType, OptionalAccentField, SyncCodec, SyncPayload};
+
+        let (store, path) = temp_wave3_store("wave6a_column_accent");
+        let version: i64 = store
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("user_version");
+        assert!(version >= 46, "expected user_version >= 46, got {version}");
+
+        // Idempotency: re-running migrate_v46 on an already-migrated DB succeeds cleanly.
+        store.migrate_v46().expect("idempotent migrate_v46");
+
+        let board = store.create_board("Accent Board").expect("board");
+        let cols = store.list_columns(board.id).expect("cols");
+        assert!(cols[0].accent.is_none());
+
+        // Valid set + case normalization + invalid rejection.
+        let updated = store
+            .set_column_accent(cols[0].id, Some(" INDIGO "))
+            .expect("set indigo");
+        assert_eq!(updated[0].accent.as_deref(), Some("indigo"));
+        assert!(store.set_column_accent(cols[0].id, Some("#ff0000")).is_err());
+        assert!(store.set_column_accent(cols[0].id, Some("url(evil)")).is_err());
+
+        // duplicate_board preserves column accents.
+        let dup = store
+            .duplicate_board(
+                board.id,
+                "Accent Copy",
+                Some(board.group_id),
+                super::DuplicateBoardOptions {
+                    include_active_cards: true,
+                    include_card_assignees_and_dates: true,
+                },
+            )
+            .expect("dup");
+        let dup_cols = store.list_columns(dup.id).expect("dup cols");
+        assert_eq!(dup_cols[0].accent.as_deref(), Some("indigo"));
+
+        // Clear via "neutral" normalizes to None in DB.
+        let cleared = store
+            .set_column_accent(cols[0].id, Some("neutral"))
+            .expect("clear");
+        assert_eq!(cleared[0].accent, None);
+
+        // SyncCodec 3-state decode: Missing vs Clear vs Set vs invalid quarantine.
+        let base_board_sid = "board-sid-1";
+        match SyncCodec::decode_payload_detailed(
+            EntityType::BoardColumn,
+            &json!({ "board_sync_id": base_board_sid, "name": "Legacy", "position": 0 }),
+        )
+        .expect("missing accent decodes")
+        {
+            SyncPayload::BoardColumn(p) => assert_eq!(p.accent, OptionalAccentField::Missing),
+            _ => panic!("expected BoardColumn"),
+        }
+        match SyncCodec::decode_payload_detailed(
+            EntityType::BoardColumn,
+            &json!({ "board_sync_id": base_board_sid, "name": "Clear", "position": 0, "accent": null }),
+        )
+        .expect("null accent decodes")
+        {
+            SyncPayload::BoardColumn(p) => assert_eq!(p.accent, OptionalAccentField::Clear),
+            _ => panic!("expected BoardColumn"),
+        }
+        match SyncCodec::decode_payload_detailed(
+            EntityType::BoardColumn,
+            &json!({ "board_sync_id": base_board_sid, "name": "Emerald", "position": 0, "accent": "EMERALD" }),
+        )
+        .expect("valid accent decodes")
+        {
+            SyncPayload::BoardColumn(p) => {
+                assert_eq!(p.accent, OptionalAccentField::Set("emerald".to_string()))
+            }
+            _ => panic!("expected BoardColumn"),
+        }
+        match SyncCodec::decode_payload_detailed(
+            EntityType::BoardColumn,
+            &json!({ "board_sync_id": base_board_sid, "name": "Neutral", "position": 0, "accent": "neutral" }),
+        )
+        .expect("neutral accent decodes")
+        {
+            SyncPayload::BoardColumn(p) => assert_eq!(p.accent, OptionalAccentField::Clear),
+            _ => panic!("expected BoardColumn"),
+        }
+        // Invalid token quarantines with exact field_path "board_column.accent".
+        let err = SyncCodec::decode_payload_detailed(
+            EntityType::BoardColumn,
+            &json!({ "board_sync_id": base_board_sid, "name": "Bad", "position": 0, "accent": "#ff00ff" }),
+        )
+        .expect_err("invalid hex must quarantine");
+        assert_eq!(
+            err,
+            DecodePayloadError::Serde {
+                field_path: "board_column.accent".to_string()
+            }
+        );
+        let type_err = SyncCodec::decode_payload_detailed(
+            EntityType::BoardColumn,
+            &json!({ "board_sync_id": base_board_sid, "name": "BadType", "position": 0, "accent": 123 }),
+        )
+        .expect_err("wrong type must quarantine");
+        assert_eq!(
+            type_err,
+            DecodePayloadError::Serde {
+                field_path: "board_column.accent".to_string()
+            }
+        );
+
+        // Apply remote delta tests: Missing preserves existing accent, Clear wipes to NULL.
+        let col_id = cols[0].id;
+        store
+            .set_column_accent(col_id, Some("violet"))
+            .expect("seed violet");
+        store
+            .conn
+            .execute(
+                "UPDATE boards SET sync_id = 'b-sync-w6a' WHERE id = ?1",
+                [board.id],
+            )
+            .expect("stamp board sync_id");
+        store
+            .conn
+            .execute(
+                "UPDATE board_columns SET sync_id = 'c-sync-w6a', sync_hlc = '0000000000001-0001-devA' WHERE id = ?1",
+                [col_id],
+            )
+            .expect("stamp col sync_id");
+
+        // Legacy peer omits accent -> local "violet" preserved.
+        let legacy_delta = DecryptedRemoteDelta {
+            delta_id: "d-legacy".to_string(),
+            entity_type: "board_column".to_string(),
+            entity_sync_id: "c-sync-w6a".to_string(),
+            op: "upsert".to_string(),
+            hlc: "0000000000002-0001-devB".to_string(),
+            base_hlc: None,
+            device_name: "devB".to_string(),
+            payload: Some(json!({ "board_sync_id": "b-sync-w6a", "name": "Renamed Legacy", "position": 0 })),
+        };
+        let outcome1 = store.apply_remote_delta(&legacy_delta).expect("apply legacy");
+        assert_eq!(outcome1, ApplyOutcome::Applied);
+        let after_legacy = store.list_columns(board.id).expect("after legacy");
+        assert_eq!(after_legacy[0].name, "Renamed Legacy");
+        assert_eq!(after_legacy[0].accent.as_deref(), Some("violet"));
+
+        // v0.13 peer sends explicit null -> clears local "violet" to None.
+        let clear_delta = DecryptedRemoteDelta {
+            delta_id: "d-clear".to_string(),
+            entity_type: "board_column".to_string(),
+            entity_sync_id: "c-sync-w6a".to_string(),
+            op: "upsert".to_string(),
+            hlc: "0000000000003-0001-devB".to_string(),
+            base_hlc: None,
+            device_name: "devB".to_string(),
+            payload: Some(json!({ "board_sync_id": "b-sync-w6a", "name": "Renamed Clear", "position": 0, "accent": null })),
+        };
+        let outcome2 = store.apply_remote_delta(&clear_delta).expect("apply clear");
+        assert_eq!(outcome2, ApplyOutcome::Applied);
+        let after_clear = store.list_columns(board.id).expect("after clear");
+        assert_eq!(after_clear[0].accent, None);
+
+        // Encode SQL emits explicit `"accent": null` for NULL rows (not omitted!).
+        let encoded = SyncCodec::encode_row(&store.conn, EntityType::BoardColumn, col_id)
+            .expect("encode ok")
+            .expect("row exists");
+        let encoded_json = match encoded {
+            SyncPayload::BoardColumn(p) => {
+                assert_eq!(p.accent, OptionalAccentField::Clear);
+                serde_json::to_value(&p).expect("serialize")
+            }
+            _ => panic!("expected BoardColumn"),
+        };
+        assert!(encoded_json.get("accent").is_some(), "encoded NULL must include explicit accent: null");
+        assert!(encoded_json.get("accent").unwrap().is_null());
 
         cleanup_wave3_store(&path);
     }

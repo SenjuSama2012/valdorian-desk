@@ -58,7 +58,9 @@ import {
   useRoomUiSelector,
   type ColumnSortMode,
 } from "../desk/roomUiState";
-import type { BulkCardPatch } from "../desk/types";
+import type { BulkCardPatch, ColumnAccentId } from "../desk/types";
+import { ColumnAccentPopover } from "./ColumnAccentPopover";
+import { columnAccentToWire } from "./columnAccents";
 import { EditColumnsModal } from "./EditColumnsModal";
 import { BulkActionDock } from "./BulkActionDock";
 import {
@@ -1485,6 +1487,24 @@ export function BoardsRoom() {
     }
   }
 
+  async function handleSetColumnAccent(columnId: number, accentId: ColumnAccentId) {
+    const wire = columnAccentToWire(accentId);
+    const prevColumns = columns;
+    setColumns((cur) =>
+      cur.map((col) => (col.id === columnId ? { ...col, accent: wire } : col)),
+    );
+    try {
+      const updated = await desk.setColumnAccent(columnId, wire);
+      setColumns(updated);
+    } catch (err: unknown) {
+      setColumns(prevColumns);
+      pushToast(
+        `Could not update column accent: ${sanitizeDiagnosticsText(errorMessage(err))}`,
+        "error",
+      );
+    }
+  }
+
   async function setCompleted(id: number, completed: boolean, skipUndoToast = false) {
     const card = (cards ?? []).find((item) => item.id === id);
     const prevCompleted = card ? card.completed_at !== null : !completed;
@@ -2600,9 +2620,11 @@ export function BoardsRoom() {
                         return (
                           <section
                             key={column.id}
+                            data-col-accent={column.accent ?? undefined}
                             aria-label={`${column.name} (collapsed)`}
                             className={[
                               "flex w-11 shrink-0 flex-col items-center gap-2 rounded-[var(--desk-radius)] border border-border bg-card/50 py-2.5 transition-opacity",
+                              column.accent ? "border-l-2 border-l-[var(--col-accent)]" : "",
                               dropColumnId === column.id ? "ring-2 ring-primary/40" : "",
                               isDimmed ? "opacity-45 hover:opacity-85" : "",
                             ].join(" ")}
@@ -2645,7 +2667,14 @@ export function BoardsRoom() {
                               }
                             >
                               <ChevronRight size={14} strokeWidth={1.5} aria-hidden="true" />
-                              <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium">
+                              <span
+                                className={[
+                                  "rounded-full px-1.5 py-0.5 text-[10px] font-medium",
+                                  column.accent
+                                    ? "bg-[var(--col-accent-soft)] text-[var(--col-accent-ink)]"
+                                    : "bg-muted",
+                                ].join(" ")}
+                              >
                                 {listed.length}
                               </span>
                               <span
@@ -2661,9 +2690,11 @@ export function BoardsRoom() {
                       return (
                         <section
                           key={column.id}
+                          data-col-accent={column.accent ?? undefined}
                           aria-label={column.name}
                           className={[
                             "relative flex w-[296px] shrink-0 flex-col rounded-[var(--desk-radius)] border border-border bg-card/70 p-2.5 transition-opacity",
+                            column.accent ? "border-t-2 border-t-[var(--col-accent)]" : "",
                             isAll ? "max-h-full" : "",
                             hasFactionSkin(paint) ? "faction-framed" : "",
                             dropColumnId === column.id ? "ring-2 ring-primary/40" : "",
@@ -2749,12 +2780,26 @@ export function BoardsRoom() {
                                 }}
                               >
                                 <span className="truncate">{column.name}</span>
-                                <span className="rounded-full bg-muted px-1.5 py-0.5 text-[10px] font-medium text-muted-foreground">
+                                <span
+                                  className={[
+                                    "rounded-full px-1.5 py-0.5 text-[10px] font-medium",
+                                    column.accent
+                                      ? "bg-[var(--col-accent-soft)] text-[var(--col-accent-ink)]"
+                                      : "bg-muted text-muted-foreground",
+                                  ].join(" ")}
+                                >
                                   {listed.length}
                                 </span>
                               </button>
                             )}
                             <div className="flex shrink-0 items-center gap-0.5">
+                              <ColumnAccentPopover
+                                columnName={column.name}
+                                accent={column.accent}
+                                onSelect={(nextAccent) =>
+                                  void handleSetColumnAccent(column.id, nextAccent)
+                                }
+                              />
                               <ColumnSortPopover
                                 columnId={column.id}
                                 columnName={column.name}

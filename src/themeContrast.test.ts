@@ -11,11 +11,69 @@ function hexToRgb(hex: string): [number, number, number] {
   return [r, g, b];
 }
 
-function relativeLuminance(hex: string): number {
-  const [r, g, b] = hexToRgb(hex).map((channel) =>
+function clamp01(v: number): number {
+  return Math.max(0, Math.min(1, v));
+}
+
+function linearToSrgb(c: number): number {
+  const clamped = clamp01(c);
+  return clamped <= 0.0031308 ? 12.92 * clamped : 1.055 * Math.pow(clamped, 1 / 2.4) - 0.055;
+}
+
+function oklchToHex(raw: string): string | null {
+  const m = raw.match(
+    /^oklch\(\s*([0-9.]+)(%?)\s+([0-9.]+)\s+([0-9.]+)(?:deg)?\s*\)$/i,
+  );
+  if (!m?.[1] || !m[3] || !m[4]) return null;
+  const L = m[2] === "%" ? parseFloat(m[1]) / 100 : parseFloat(m[1]);
+  const C = parseFloat(m[3]);
+  const hRad = (parseFloat(m[4]) * Math.PI) / 180;
+  const a = C * Math.cos(hRad);
+  const b = C * Math.sin(hRad);
+
+  const l_ = L + 0.3963377774 * a + 0.2158037573 * b;
+  const m_ = L - 0.1055613458 * a - 0.0638541728 * b;
+  const s_ = L - 0.0894841775 * a - 1.2914855480 * b;
+
+  const l = l_ * l_ * l_;
+  const mm = m_ * m_ * m_;
+  const s = s_ * s_ * s_;
+
+  const rLin = +4.0767416621 * l - 3.3077115913 * mm + 0.2309699292 * s;
+  const gLin = -1.2684380046 * l + 2.6097574011 * mm - 0.3413193965 * s;
+  const bLin = -0.0041960863 * l - 0.7034186147 * mm + 1.7076147010 * s;
+
+  const toHex = (v: number) => Math.round(clamp01(linearToSrgb(v)) * 255).toString(16).padStart(2, "0");
+  return `#${toHex(rLin)}${toHex(gLin)}${toHex(bLin)}`;
+}
+
+function colorToRgb(color: string): [number, number, number] {
+  if (color.startsWith("oklch(")) {
+    const converted = oklchToHex(color);
+    if (converted) return hexToRgb(converted);
+  }
+  return hexToRgb(color);
+}
+
+function relativeLuminance(color: string): number {
+  const [r, g, b] = colorToRgb(color).map((channel) =>
     channel <= 0.03928 ? channel / 12.92 : Math.pow((channel + 0.055) / 1.055, 2.4),
   );
   return 0.2126 * (r ?? 0) + 0.7152 * (g ?? 0) + 0.0722 * (b ?? 0);
+}
+
+function srgbToLinear(c: number): number {
+  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+}
+
+function compositeLinearSrgb(fgColor: string, fgAlpha: number, bgColor: string): string {
+  const fg = colorToRgb(fgColor).map(srgbToLinear);
+  const bg = colorToRgb(bgColor).map(srgbToLinear);
+  const mix = (i: number) =>
+    Math.round(clamp01(linearToSrgb((fg[i] ?? 0) * fgAlpha + (bg[i] ?? 0) * (1 - fgAlpha))) * 255)
+      .toString(16)
+      .padStart(2, "0");
+  return `#${mix(0)}${mix(1)}${mix(2)}`;
 }
 
 function contrastRatio(a: string, b: string): number {
@@ -40,7 +98,7 @@ function parseDeclarations(body: string): Record<string, string> {
   for (const part of body.split(";")) {
     const trimmed = part.trim();
     const match = trimmed.match(
-      /^(--desk-[a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6}|var\(--desk-[a-z0-9-]+\))$/,
+      /^(--desk-[a-z0-9-]+)\s*:\s*(#[0-9a-fA-F]{6}|oklch\([^)]+\)|var\(--desk-[a-z0-9-]+\))$/,
     );
     if (match?.[1] && match[2]) {
       tokens[match[1]] = match[2];
@@ -138,6 +196,9 @@ function resolveHexToken(
     if (/^#[0-9a-fA-F]{6}$/.test(current)) {
       return current;
     }
+    if (current.startsWith("oklch(")) {
+      return oklchToHex(current) ?? undefined;
+    }
     const varMatch = current.match(/^var\((--desk-[a-z0-9-]+)\)$/);
     if (!varMatch?.[1]) {
       return undefined;
@@ -148,10 +209,49 @@ function resolveHexToken(
   return undefined;
 }
 
-const css = readFileSync(new URL("./styles/globals.css", import.meta.url), "utf8");
+const THEME_CSS_FILES = [
+  "./styles/globals.css",
+  "./styles/coats/modern.css",
+  "./styles/coats/factions-imperium.css",
+  "./styles/coats/factions-loyalist.css",
+  "./styles/coats/factions-chaos.css",
+  "./styles/coats/factions-xenos.css",
+  "./styles/coats/faction-metamorphosis.css",
+] as const;
+
+const css = THEME_CSS_FILES.map((rel) =>
+  readFileSync(new URL(rel, import.meta.url), "utf8"),
+).join("\n");
 const parsedRules = parseCssRules(css);
 
-describe("WCAG AA contrast across all 14 flagship factions x 4 sub-factions x Light & Dark (112 combos / 896 pairs)", () => {
+describe("Circadian data-phase composited contrast preserves WCAG AA >= 4.5:1", () => {
+  const phases = [
+    { id: "morning", tint: "oklch(0.88 0.045 85)", opacity: 0.04 },
+    { id: "afternoon", tint: "oklch(0.92 0.025 90)", opacity: 0.02 },
+    { id: "dusk", tint: "oklch(0.72 0.065 45)", opacity: 0.05 },
+    { id: "nocturnal", tint: "oklch(0.28 0.045 265)", opacity: 0.07 },
+  ] as const;
+
+  for (const dark of [false, true]) {
+    const baseTokens = collectTokens(parsedRules, dark ? "html.dark" : ":root");
+    const bg = resolveHexToken(baseTokens, "--desk-bg") ?? "#000000";
+    const surface = resolveHexToken(baseTokens, "--desk-surface") ?? "#000000";
+    const ink = resolveHexToken(baseTokens, "--desk-ink") ?? "#000000";
+    const inkSoft = resolveHexToken(baseTokens, "--desk-ink-soft") ?? "#000000";
+
+    for (const phase of phases) {
+      test(`neutral (${dark ? "dark" : "light"}) + data-phase="${phase.id}" stays >= 4.5:1`, () => {
+        const tintedBg = compositeLinearSrgb(phase.tint, phase.opacity, bg);
+        const tintedSurface = compositeLinearSrgb(phase.tint, phase.opacity, surface);
+        expect(contrastRatio(ink, tintedBg)).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(ink, tintedSurface)).toBeGreaterThanOrEqual(4.5);
+        expect(contrastRatio(inkSoft, tintedSurface)).toBeGreaterThanOrEqual(4.5);
+      });
+    }
+  }
+});
+
+describe("WCAG AA contrast across all 27 flagship factions x 4 sub-factions x Light & Dark (216 combos)", () => {
   for (const manifest of FACTION_SKIN_MANIFESTS.values()) {
     for (const subFaction of manifest.subFactions) {
       for (const dark of [false, true]) {
@@ -241,16 +341,16 @@ describe("WCAG AA contrast across Custodes legacy [data-host] selector parity", 
   }
 });
 
-describe("WCAG AA contrast across all 26 paints (Light & Dark)", () => {
+describe("WCAG AA contrast across all 39 paints (Light & Dark)", () => {
   const allPaints = [
     ...standardPaints.map((p) => p.id),
     ...factionPaints.map((p) => p.id),
   ];
 
-  test("registers all 26 paints (12 Modern Minimalism + 14 Warhammer 40K)", () => {
+  test("registers all 39 paints (12 Modern Minimalism + 27 Warhammer 40K)", () => {
     expect(standardPaints).toHaveLength(12);
-    expect(factionPaints).toHaveLength(14);
-    expect(allPaints).toHaveLength(26);
+    expect(factionPaints).toHaveLength(27);
+    expect(allPaints).toHaveLength(39);
     expect(factionPaints[0]?.id).toBe("custodes");
     expect(factionPaints[1]?.id).toBe("sisters-of-silence");
   });

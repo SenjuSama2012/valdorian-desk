@@ -25,6 +25,26 @@ export const MAX_LYCEUM_REL_PATH_CHARS = 512;
 
 export type LyceumTreeSortMode = "alpha_asc" | "mtime_desc";
 export type CalendarViewMode = "month" | "week" | "day";
+export type PaperSurfaceId =
+  | "clean-matte"
+  | "cotton-vellum"
+  | "ruled-linen"
+  | "parchment-scriptorium"
+  | "slate-felt";
+
+export const PAPER_SURFACE_IDS: readonly PaperSurfaceId[] = [
+  "clean-matte",
+  "cotton-vellum",
+  "ruled-linen",
+  "parchment-scriptorium",
+  "slate-felt",
+];
+
+const PAPER_SURFACE_SET: ReadonlySet<string> = new Set<PaperSurfaceId>(PAPER_SURFACE_IDS);
+
+export function isPaperSurfaceId(value: unknown): value is PaperSurfaceId {
+  return typeof value === "string" && PAPER_SURFACE_SET.has(value);
+}
 
 export type LyceumTabRef =
   | { kind: "draft"; draftId: number }
@@ -104,6 +124,7 @@ export interface RoomUiState {
   appZoom: number;
   ultrawideStudio: boolean;
   factionMotion: boolean;
+  ceremonies: boolean;
   pdfTwoPageSpread: boolean | null;
   preferredAudioSinkName: string | null;
   browserPreferredMode: Partial<Record<BrowserSlotKey, BrowserPreferredMode>>;
@@ -114,6 +135,7 @@ export interface RoomUiState {
   lyceumCollapsedFolders: Record<string, boolean>;
   lyceumTreeSort: LyceumTreeSortMode;
   lyceumSessionByStorage: Record<string, LyceumStorageSession>;
+  lyceumPaperByPane: Record<string, PaperSurfaceId>;
   libraryStudyCoachAgentId: number | null;
   libraryResearchAgentId: number | null;
   calendarView: CalendarViewMode;
@@ -498,6 +520,7 @@ export function createDefaultRoomUiState(): RoomUiState {
     appZoom: APP_ZOOM_DEFAULT,
     ultrawideStudio: false,
     factionMotion: true,
+    ceremonies: true,
     pdfTwoPageSpread: null,
     preferredAudioSinkName: null,
     browserPreferredMode: {},
@@ -508,6 +531,7 @@ export function createDefaultRoomUiState(): RoomUiState {
     lyceumCollapsedFolders: {},
     lyceumTreeSort: "alpha_asc",
     lyceumSessionByStorage: {},
+    lyceumPaperByPane: {},
     libraryStudyCoachAgentId: null,
     libraryResearchAgentId: null,
     calendarView: "month",
@@ -601,6 +625,7 @@ export function sanitizeRoomUiState(raw: unknown): RoomUiState {
   const rawChatSort = getOwn("chatAgentSort");
   const rawUltrawide = getOwn("ultrawideStudio");
   const rawFactionMotion = getOwn("factionMotion");
+  const rawCeremonies = getOwn("ceremonies");
   const rawPdfSpread = getOwn("pdfTwoPageSpread");
   const rawSearchEngine = getOwn("researchSearchEngine");
   const rawTrayHintDismissed = getOwn("trayHintDismissed");
@@ -618,6 +643,7 @@ export function sanitizeRoomUiState(raw: unknown): RoomUiState {
     appZoom: clampAppZoom(getOwn("appZoom")),
     ultrawideStudio: typeof rawUltrawide === "boolean" ? rawUltrawide : false,
     factionMotion: typeof rawFactionMotion === "boolean" ? rawFactionMotion : true,
+    ceremonies: typeof rawCeremonies === "boolean" ? rawCeremonies : true,
     pdfTwoPageSpread: typeof rawPdfSpread === "boolean" ? rawPdfSpread : null,
     preferredAudioSinkName: sanitizeAudioSinkName(getOwn("preferredAudioSinkName")),
     browserPreferredMode: parseBrowserPreferredMode(getOwn("browserPreferredMode")),
@@ -639,6 +665,24 @@ export function sanitizeRoomUiState(raw: unknown): RoomUiState {
       return isLyceumTreeSortMode(rawSort) ? rawSort : "alpha_asc";
     })(),
     lyceumSessionByStorage: parseLyceumSessionByStorage(getOwn("lyceumSessionByStorage")),
+    lyceumPaperByPane: (() => {
+      const raw = safeParseRecord(getOwn("lyceumPaperByPane"), isPaperSurfaceId);
+      const filtered: Record<string, PaperSurfaceId> = {};
+      for (const slot of ["0", "1", "2"]) {
+        if (Object.prototype.hasOwnProperty.call(raw, slot)) {
+          const val = raw[slot];
+          if (val !== undefined && val !== "clean-matte") {
+            Object.defineProperty(filtered, slot, {
+              value: val,
+              enumerable: true,
+              writable: true,
+              configurable: true,
+            });
+          }
+        }
+      }
+      return filtered;
+    })(),
     libraryStudyCoachAgentId: parsePositiveAgentIdOrNull(getOwn("libraryStudyCoachAgentId")),
     libraryResearchAgentId: parsePositiveAgentIdOrNull(getOwn("libraryResearchAgentId")),
     calendarView: (() => {
@@ -811,6 +855,36 @@ export function setFactionMotion(enabled: boolean): RoomUiState {
     ...prev,
     factionMotion: Boolean(enabled),
   }));
+}
+
+export function setCeremonies(enabled: boolean): RoomUiState {
+  return updateRoomUiState((prev) => ({
+    ...prev,
+    ceremonies: Boolean(enabled),
+  }));
+}
+
+export function setLyceumPaperForPane(slotKey: string, surface: PaperSurfaceId): RoomUiState {
+  if (!["0", "1", "2"].includes(slotKey) || !isPaperSurfaceId(surface)) {
+    return readRoomUiState();
+  }
+  return updateRoomUiState((prev) => {
+    const next = safeParseRecord(prev.lyceumPaperByPane, isPaperSurfaceId);
+    if (surface === "clean-matte") {
+      delete next[slotKey];
+    } else {
+      Object.defineProperty(next, slotKey, {
+        value: surface,
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return {
+      ...prev,
+      lyceumPaperByPane: next,
+    };
+  });
 }
 
 export function setPdfTwoPageSpread(enabled: boolean | null): RoomUiState {
@@ -1198,6 +1272,13 @@ export function useRoomUiActions() {
     [],
   );
 
+  const setLyceumPaperForPaneAction = useCallback(
+    (slotKey: string, surface: PaperSurfaceId) => {
+      setLyceumPaperForPane(slotKey, surface);
+    },
+    [],
+  );
+
   const setLibraryStudyCoachAgentId = useCallback((agentId: number | null) => {
     updateRoomUiState((prev) => ({
       ...prev,
@@ -1238,6 +1319,7 @@ export function useRoomUiActions() {
       setLyceumFoldersCollapsedBulk,
       setLyceumTreeSort,
       setLyceumSessionForStorage,
+      setLyceumPaperForPane: setLyceumPaperForPaneAction,
       setLibraryStudyCoachAgentId,
       setLibraryResearchAgentId,
       setCalendarView,
@@ -1258,6 +1340,7 @@ export function useRoomUiActions() {
       setLyceumFoldersCollapsedBulk,
       setLyceumTreeSort,
       setLyceumSessionForStorage,
+      setLyceumPaperForPaneAction,
       setLibraryStudyCoachAgentId,
       setLibraryResearchAgentId,
       setCalendarView,

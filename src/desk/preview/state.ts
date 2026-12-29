@@ -43,9 +43,9 @@ export function createPreviewState(): PreviewState {
     },
     boards: [{ id: 1, name: "Board", group_id: 1, position: 0 }],
     columns: [
-      { id: 1, board_id: 1, name: "Today", position: 0 },
-      { id: 2, board_id: 1, name: "Week", position: 1 },
-      { id: 3, board_id: 1, name: "Routines", position: 2 },
+      { id: 1, board_id: 1, name: "Today", position: 0, accent: null },
+      { id: 2, board_id: 1, name: "Week", position: 1, accent: null },
+      { id: 3, board_id: 1, name: "Routines", position: 2, accent: null },
     ],
     cards: [],
     nextCardId: 1,

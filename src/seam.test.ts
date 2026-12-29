@@ -11,7 +11,19 @@ import {
   type FactionPaintId,
 } from "./look";
 
-const globalsCss = readFileSync(new URL("./styles/globals.css", import.meta.url), "utf8");
+const THEME_CSS_FILES = [
+  "./styles/globals.css",
+  "./styles/coats/modern.css",
+  "./styles/coats/factions-imperium.css",
+  "./styles/coats/factions-loyalist.css",
+  "./styles/coats/factions-chaos.css",
+  "./styles/coats/factions-xenos.css",
+  "./styles/coats/faction-metamorphosis.css",
+] as const;
+
+const globalsCss = THEME_CSS_FILES.map((rel) =>
+  readFileSync(new URL(rel, import.meta.url), "utf8"),
+).join("\n");
 const home = readFileSync(new URL("./Home.tsx", import.meta.url), "utf8");
 const focus = readFileSync(new URL("./FocusRoom.tsx", import.meta.url), "utf8");
 

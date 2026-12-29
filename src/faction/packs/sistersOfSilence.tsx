@@ -269,6 +269,11 @@ const SISTERS_OF_SILENCE_EPIGRAPHS = [
 
 export const sistersOfSilenceManifest: FactionSkinManifest = {
   id: "sisters-of-silence",
+  category: "imperium",
+  frameId: "marble-alabaster",
+  patinaMaterial: "marble",
+  crestAssetId: "sisters-of-silence",
+  ceremonySealId: "wax-seal-imperial",
   label: "Sisters of Silence",
   gist: "Somnus Citadel burnished bronze, storm-steel obsidian, and null-veil stillness.",
   swatch: "#b88a4a",

@@ -131,6 +131,7 @@ export function Writer() {
   const lyceumTreeSort = useRoomUiSelector((s) => s.lyceumTreeSort);
   const lyceumSidebarWidthPx = useRoomUiSelector((s) => s.lyceumSidebarWidthPx);
   const lyceumCollapsedFolders = useRoomUiSelector((s) => s.lyceumCollapsedFolders);
+  const lyceumPaperByPane = useRoomUiSelector((s) => s.lyceumPaperByPane);
   const {
     setLyceumSidebarWidthPx,
     setLyceumActiveVaultId,
@@ -138,6 +139,7 @@ export function Writer() {
     setLyceumFoldersCollapsedBulk,
     setLyceumTreeSort,
     setLyceumSessionForStorage,
+    setLyceumPaperForPane,
   } = useRoomUiActions();
 
   const setLyceumSessionRef = useRef(setLyceumSessionForStorage);
@@ -1326,6 +1328,8 @@ export function Writer() {
             vaults={vaults}
             wikiCandidates={wikiCandidates}
             citeCandidates={citeCandidates}
+            paperSurfaceByPane={lyceumPaperByPane}
+            onChangePaperSurface={setLyceumPaperForPane}
             customSnippets={snippets}
             onOpenSnippetManager={() => setSnippetModalOpen(true)}
             onUploadImage={handleUploadImageAsset}

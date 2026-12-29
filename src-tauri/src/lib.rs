@@ -611,6 +611,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::boards::place_board_card_with_assignees,
             commands::boards::list_assigned_cards,
             commands::boards::move_column,
+            commands::boards::set_column_accent,
             commands::boards::update_board_card,
             commands::boards::delete_board_card,
             commands::lyceum::latest_draft,

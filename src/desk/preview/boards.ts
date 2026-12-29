@@ -386,7 +386,7 @@ export function createPreviewBoardsHost(state: PreviewState): BoardsHost {
       names.forEach((columnName, position) => {
         state.columns = [
           ...state.columns,
-          { id: nextColumnId, board_id: board.id, name: columnName, position },
+          { id: nextColumnId, board_id: board.id, name: columnName, position, accent: null },
         ];
         nextColumnId += 1;
       });
@@ -414,7 +414,7 @@ export function createPreviewBoardsHost(state: PreviewState): BoardsHost {
       columnNames.forEach((columnName, position) => {
         state.columns = [
           ...state.columns,
-          { id: nextColumnId, board_id: board.id, name: columnName.trim(), position },
+          { id: nextColumnId, board_id: board.id, name: columnName.trim(), position, accent: null },
         ];
         nextColumnId += 1;
       });
@@ -528,6 +528,7 @@ export function createPreviewBoardsHost(state: PreviewState): BoardsHost {
           board_id: board.id,
           name: column.name,
           position: column.position,
+          accent: column.accent,
         };
         nextColumnId += 1;
         columnIds.set(column.id, copy.id);
@@ -591,6 +592,7 @@ export function createPreviewBoardsHost(state: PreviewState): BoardsHost {
           board_id: board.id,
           name: column.name,
           position: column.position,
+          accent: column.accent,
         };
         nextColumnId += 1;
         columnIds.set(column.id, { id: copy.id, name: copy.name });
@@ -870,7 +872,10 @@ export function createPreviewBoardsHost(state: PreviewState): BoardsHost {
 
     async createColumn(boardId, name) {
       const position = state.columns.filter((column) => column.board_id === boardId).length;
-      state.columns = [...state.columns, { id: nextColumnId, board_id: boardId, name, position }];
+      state.columns = [
+        ...state.columns,
+        { id: nextColumnId, board_id: boardId, name, position, accent: null },
+      ];
       nextColumnId += 1;
       return listColumnsSync(boardId);
     },
@@ -914,6 +919,18 @@ export function createPreviewBoardsHost(state: PreviewState): BoardsHost {
         const position = ordered.findIndex((entry) => entry.id === item.id);
         return { ...item, position };
       });
+      return listColumnsSync(column.board_id);
+    },
+
+    async setColumnAccent(columnId, accent) {
+      const column = state.columns.find((item) => item.id === columnId);
+      if (!column) {
+        throw new Error(`No column with id ${columnId}`);
+      }
+      const normalized = accent === null || accent === "neutral" ? null : accent;
+      state.columns = state.columns.map((item) =>
+        item.id === columnId ? { ...item, accent: normalized } : item,
+      );
       return listColumnsSync(column.board_id);
     },
 

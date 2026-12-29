@@ -47,13 +47,14 @@ describe("releaseHighlights", () => {
     expect(trackInstalledVersion("0.7.0", storage)).toBe("0.6.0");
   });
 
-  test("ships v0.12.1 in RELEASE_HIGHLIGHTS and clears NIGHTLY_IN_PROGRESS", () => {
+  test("ships v0.12.1 in RELEASE_HIGHLIGHTS and populates NIGHTLY_IN_PROGRESS for v0.13.0", () => {
     const v121 = findReleaseHighlight("0.12.1");
     expect(v121).not.toBeNull();
     expect(v121?.highlights.length).toBeGreaterThan(0);
     const v12 = findReleaseHighlight("0.12.0");
     expect(v12).not.toBeNull();
     expect(v12?.highlights.length).toBeGreaterThan(0);
-    expect(NIGHTLY_IN_PROGRESS).toBeNull();
+    expect(NIGHTLY_IN_PROGRESS?.targetVersion).toBe("0.13.0");
+    expect(NIGHTLY_IN_PROGRESS?.items.length).toBeGreaterThan(0);
   });
 });

@@ -1573,12 +1573,13 @@ pub(crate) fn detect_dictation_in_path(path_env: Option<&std::ffi::OsStr>) -> Di
     }
 }
 
+/// Explicitly allowed before Local App Lock unlock (alongside `tray::quit_app`) so Linux
+/// software-mode users receive `data-perf="compat"` immediately on loading/locked screens.
+/// Returns sanitized non-workspace graphics flags only; `set_linux_graphics_mode` remains locked.
 #[tauri::command]
 pub(crate) fn get_linux_graphics_mode(
     app: tauri::AppHandle,
-    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<crate::linux_graphics::LinuxGraphicsModeStatusDto, String> {
-    app_lock.require_unlocked()?;
     #[cfg(target_os = "linux")]
     {
         let app_data_dir = app

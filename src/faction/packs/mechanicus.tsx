@@ -300,6 +300,11 @@ const MECHANICUS_EPIGRAPHS = [
 
 export const mechanicusManifest: FactionSkinManifest = {
   id: "mechanicus",
+  category: "imperium",
+  frameId: "cogitator-brass",
+  patinaMaterial: "bronze",
+  crestAssetId: "mechanicus",
+  ceremonySealId: "wax-seal-imperial",
   label: "Adeptus Mechanicus",
   gist: "Mars forge-cathedral ochre, cog-tooth brass, and sacred cogitator optics.",
   swatch: "#b91c1c",

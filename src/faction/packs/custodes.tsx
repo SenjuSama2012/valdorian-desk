@@ -340,6 +340,11 @@ const CUSTODES_EPIGRAPHS = [
 
 export const custodesManifest: FactionSkinManifest = {
   id: "custodes",
+  category: "imperium",
+  frameId: "auramite-filigree",
+  patinaMaterial: "bronze",
+  crestAssetId: "custodes",
+  ceremonySealId: "wax-seal-imperial",
   label: "Adeptus Custodes",
   gist: "Flagship — Retributor gold, parchment, obsidian, and Mephiston crimson.",
   swatch: "#c89b3c",

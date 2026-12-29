@@ -43,6 +43,8 @@ export function createTauriBoardsHost(): BoardsHost {
     renameColumn: tauriCmd2("rename_column", "id", "name"),
     deleteColumn: tauriCmd1("delete_column", "id"),
     moveColumn: tauriCmd2("move_column", "id", "index"),
+    setColumnAccent: (columnId, accent) =>
+      invoke("set_column_accent", { columnId, accent }),
 
     listBoardCards: tauriCmd1("list_board_cards", "boardId"),
     getBoardSnapshot: (boardId, includeArchived) =>

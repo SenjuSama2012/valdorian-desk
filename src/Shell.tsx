@@ -67,7 +67,7 @@ import {
   FactionRoomIcon,
   hasFactionSkin,
 } from "./faction/FactionSeam";
-import { LookProvider, useLook, wornName } from "./look";
+import { useLook, wornName } from "./look";
 import { deskRooms, roomByPath, roomNavTooltip } from "./rooms";
 import {
   previewZoomFontSize,
@@ -94,12 +94,11 @@ export function Shell({ localLockEnabled = false, onLockNow }: ShellProps) {
   }, [desk]);
 
   return (
-    <LookProvider>
-      <VoxBellProvider>
-        <DeskToastProvider>
-          <CommandUndoProvider>
-            <HomelabHealthProvider>
-              <FocusTimerProvider>
+    <VoxBellProvider>
+      <DeskToastProvider>
+        <CommandUndoProvider>
+          <HomelabHealthProvider>
+            <FocusTimerProvider>
               <MediaStatusProvider>
                 <AudiobookPlayerProvider>
                   <AmbientAudioProvider>
@@ -113,11 +112,10 @@ export function Shell({ localLockEnabled = false, onLockNow }: ShellProps) {
                 </AudiobookPlayerProvider>
               </MediaStatusProvider>
             </FocusTimerProvider>
-            </HomelabHealthProvider>
-          </CommandUndoProvider>
-        </DeskToastProvider>
-      </VoxBellProvider>
-    </LookProvider>
+          </HomelabHealthProvider>
+        </CommandUndoProvider>
+      </DeskToastProvider>
+    </VoxBellProvider>
   );
 }
 
@@ -166,7 +164,6 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
   const { pushToast } = useDeskToast();
   const appZoom = useRoomUiSelector((s) => s.appZoom);
   const ultrawideStudio = useRoomUiSelector((s) => s.ultrawideStudio);
-  const factionMotion = useRoomUiSelector((s) => s.factionMotion);
   const location = useLocation();
   const navigate = useNavigate();
   const { paint } = useLook();
@@ -414,15 +411,6 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
   useEffect(() => {
     document.documentElement.dataset.deskLayout = ultrawideStudio ? "ultrawide" : "standard";
   }, [ultrawideStudio]);
-
-  // Apply opt-in Faction Motion toggle attribute on root element (#69/#292)
-  useEffect(() => {
-    if (factionMotion) {
-      delete document.documentElement.dataset.factionMotion;
-    } else {
-      document.documentElement.dataset.factionMotion = "off";
-    }
-  }, [factionMotion]);
 
   // Load pending crash report on mount and subscribe to live crash-captured events
   useEffect(() => {

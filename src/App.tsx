@@ -2,11 +2,13 @@ import { lazy, Suspense, useCallback, useEffect, useRef, useState } from "react"
 import { Navigate, Route, Routes } from "react-router";
 import "./App.css";
 import { AppLockOverlay } from "./components/AppLockOverlay";
+import { CeremonyOverlay, type CeremonyKind } from "./components/CeremonyOverlay";
 import { clearCommandPaletteCache } from "./components/CommandPalette";
+import { useRoomUiSelector } from "./desk/roomUiState";
 import { ErrorBoundary } from "./components/RoomErrorBoundary";
 import { useDesk, type AuthStatusDto, type DeskHost, type OnboardingStateDto } from "./desk";
 import { sanitizeDiagnosticsText } from "./diagnosticsFormat";
-import { DismissStackProvider } from "./hooks/use-global-shortcuts";
+import { useLook } from "./look";
 import { Home, clearHomeVaultReviewCache } from "./Home";
 import { CouncilStoreProvider } from "./conclave/councilStore";
 import { McpApprovalProvider } from "./mcpApprovalContext";
@@ -137,8 +139,64 @@ type BootPhase =
 
 export default function App() {
   const desk = useDesk();
+  const { perfCompat, setPerfCompat } = useLook();
+  const ceremoniesEnabled = useRoomUiSelector((s) => s.ceremonies);
   const [boot, setBoot] = useState<BootPhase>({ kind: "loading" });
+  const [ceremony, setCeremony] = useState<CeremonyKind | null>(null);
+  const bootCeremonyPlayedRef = useRef(false);
+  const prevBootKindRef = useRef<BootPhase["kind"]>("loading");
   const lastActivityRef = useRef<number>(Date.now());
+  const closingRef = useRef(false);
+
+  const shouldBypassCeremony = useCallback(() => {
+    if (!ceremoniesEnabled || perfCompat) {
+      return true;
+    }
+    if (
+      typeof window !== "undefined" &&
+      typeof window.matchMedia === "function" &&
+      window.matchMedia("(prefers-reduced-motion: reduce)").matches
+    ) {
+      return true;
+    }
+    return false;
+  }, [ceremoniesEnabled, perfCompat]);
+
+  // Boot once + Lock/Unlock transitions
+  useEffect(() => {
+    const prev = prevBootKindRef.current;
+    prevBootKindRef.current = boot.kind;
+    if (boot.kind === "loading" || boot.kind === "error") {
+      return;
+    }
+    if (!bootCeremonyPlayedRef.current) {
+      bootCeremonyPlayedRef.current = true;
+      if (!shouldBypassCeremony()) {
+        setCeremony("boot");
+      }
+      return;
+    }
+    if (prev !== "locked" && boot.kind === "locked") {
+      if (!shouldBypassCeremony()) {
+        setCeremony("lock");
+      }
+    } else if (prev === "locked" && boot.kind === "ready") {
+      if (!shouldBypassCeremony()) {
+        setCeremony("unlock");
+      }
+    }
+  }, [boot.kind, shouldBypassCeremony]);
+
+  // Replay Ceremony event triggered from ThemesRoom
+  useEffect(() => {
+    const onReplay = () => {
+      if (!shouldBypassCeremony()) {
+        setCeremony("boot");
+      }
+    };
+    window.addEventListener("desk:replay-ceremony", onReplay);
+    return () => window.removeEventListener("desk:replay-ceremony", onReplay);
+  }, [shouldBypassCeremony]);
 
   const loadBootState = useCallback(async () => {
     try {
@@ -224,7 +282,9 @@ export default function App() {
     };
   }, [desk, loadBootState]);
 
-  // App-wide Ctrl+Q (Linux/Windows) / Cmd+Q (macOS) quit shortcut active across all boot states
+  // App-wide Ctrl+Q (Linux/Windows) / Cmd+Q (macOS) quit shortcut active across all boot states.
+  // Ignores key repeat, bypasses veil cleanly when disabled/reduced-motion/compat, allows fresh
+  // second press to quit immediately, and cancels quit on capture-phase Escape inside CeremonyOverlay.
   useEffect(() => {
     const isMac =
       typeof navigator !== "undefined" && /mac/i.test(navigator.platform || navigator.userAgent);
@@ -239,11 +299,44 @@ export default function App() {
         return;
       }
       event.preventDefault();
-      void desk.quitApp().catch(() => undefined);
+      if (event.repeat) {
+        return;
+      }
+      if (closingRef.current || shouldBypassCeremony()) {
+        closingRef.current = false;
+        setCeremony(null);
+        void desk.quitApp().catch(() => undefined);
+        return;
+      }
+      closingRef.current = true;
+      setCeremony("close");
     };
     window.addEventListener("keydown", onKeyDown, true);
     return () => window.removeEventListener("keydown", onKeyDown, true);
+  }, [desk, shouldBypassCeremony]);
+
+  const handleCeremonyComplete = useCallback(() => {
+    const wasClosing = closingRef.current;
+    closingRef.current = false;
+    setCeremony(null);
+    if (wasClosing) {
+      void desk.quitApp().catch(() => undefined);
+    }
   }, [desk]);
+
+  const handleCeremonyCancel = useCallback(() => {
+    closingRef.current = false;
+    setCeremony(null);
+  }, []);
+
+  const ceremonyNode =
+    ceremony !== null ? (
+      <CeremonyOverlay
+        kind={ceremony}
+        onComplete={handleCeremonyComplete}
+        onCancel={handleCeremonyCancel}
+      />
+    ) : null;
 
   const handleLockNow = useCallback(async () => {
     try {
@@ -255,11 +348,11 @@ export default function App() {
 
   // Wall-clock idle auto-lock monitor
   const activeAuth = boot.kind === "ready" || boot.kind === "onboarding" ? boot.auth : null;
-  const isUnlockedBoot = boot.kind === "ready" || boot.kind === "onboarding";
 
-  // Enable Low-FX compatibility CSS whenever Linux WebKitGTK is running in software mode
+  // Enable Low-FX compatibility CSS immediately (even on loading/locked screens) whenever
+  // Linux WebKitGTK is running in software mode.
   useEffect(() => {
-    if (!isUnlockedBoot || typeof document === "undefined") {
+    if (typeof document === "undefined") {
       return;
     }
     let cancelled = false;
@@ -269,7 +362,9 @@ export default function App() {
         if (cancelled) {
           return;
         }
-        if (status.is_linux && status.effective_mode === "software") {
+        const compat = status.is_linux && status.effective_mode === "software";
+        setPerfCompat(compat);
+        if (compat) {
           document.documentElement.dataset.perf = "compat";
         } else {
           delete document.documentElement.dataset.perf;
@@ -279,7 +374,7 @@ export default function App() {
     return () => {
       cancelled = true;
     };
-  }, [desk, isUnlockedBoot]);
+  }, [desk, setPerfCompat]);
   const localLockEnabled = activeAuth?.local_lock_enabled ?? false;
   const idleTimeoutSecs = activeAuth?.local_lock_timeout_secs ?? 0;
   const isLocked = boot.kind === "locked";
@@ -369,15 +464,16 @@ export default function App() {
 
   if (boot.kind === "locked") {
     return (
-      <DismissStackProvider>
+      <>
         <AppLockOverlay />
-      </DismissStackProvider>
+        {ceremonyNode}
+      </>
     );
   }
 
   if (boot.kind === "onboarding") {
     return (
-      <DismissStackProvider>
+      <>
         <ErrorBoundary host={desk} resetKey="onboarding" variant="fullscreen" title="Setup Wizard hit an error">
           <Suspense
             fallback={
@@ -393,13 +489,14 @@ export default function App() {
             />
           </Suspense>
         </ErrorBoundary>
-      </DismissStackProvider>
+        {ceremonyNode}
+      </>
     );
   }
 
   return (
-    <DismissStackProvider>
-      <CouncilStoreProvider>
+    <CouncilStoreProvider>
+      {ceremonyNode}
         <McpApprovalProvider>
           <McpApprovalHost />
           <Routes>
@@ -424,8 +521,7 @@ export default function App() {
               <Route path="*" element={<Navigate to="/" replace />} />
             </Route>
           </Routes>
-        </McpApprovalProvider>
-      </CouncilStoreProvider>
-    </DismissStackProvider>
+      </McpApprovalProvider>
+    </CouncilStoreProvider>
   );
 }

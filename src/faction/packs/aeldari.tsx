@@ -318,6 +318,11 @@ const AELDARI_EPIGRAPHS = [
 
 export const aeldariManifest: FactionSkinManifest = {
   id: "aeldari",
+  category: "xenos",
+  frameId: "wraithbone-spire",
+  patinaMaterial: "marble",
+  crestAssetId: "aeldari",
+  ceremonySealId: "compass-medallion",
   label: "Aeldari",
   gist: "Webway obsidian, curved Craftworld wraithbone, and spiritstone cabochons.",
   swatch: "#3b82f6",

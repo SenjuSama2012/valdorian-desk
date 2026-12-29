@@ -465,6 +465,17 @@ pub(crate) async fn move_column(
 }
 
 #[tauri::command]
+pub(crate) async fn set_column_accent(
+    state: tauri::State<'_, HostState>,
+    column_id: i64,
+    accent: Option<String>,
+) -> Result<Vec<focus_core::BoardColumn>, String> {
+    state
+        .with_store_async(move |store| store.set_column_accent(column_id, accent.as_deref()))
+        .await
+}
+
+#[tauri::command]
 pub(crate) async fn update_board_card(
     state: tauri::State<'_, HostState>,
     id: i64,

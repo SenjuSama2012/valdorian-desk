@@ -41,6 +41,9 @@ import { Markdown, setFenceLanguage } from "@/markdown";
 import type { AssetContext } from "@/markdown/parser";
 import type { TransclusionLookup } from "@/markdown/transclusion";
 import type { LyceumSnippet } from "@/desk";
+import type { PaperSurfaceId } from "@/desk/roomUiState";
+import { assetUrl, getSurfaceEntry } from "@/lib/assetManifest";
+import { PaperSurfacePopover } from "./PaperSurfacePopover";
 import { ReadabilityChip } from "./ReadabilityChip";
 import type { MarginaliaAnchor } from "./marginaliaAnchor";
 import type { CiteCandidate, CodeMirrorEditorHandle } from "./CodeMirrorEditor";
@@ -68,6 +71,8 @@ export type LyceumEditorPanesProps = {
   vaults?: readonly MountedVault[];
   wikiCandidates: readonly string[];
   citeCandidates?: readonly CiteCandidate[];
+  paperSurfaceByPane?: Readonly<Record<string, PaperSurfaceId>>;
+  onChangePaperSurface?: (slotKey: string, next: PaperSurfaceId) => void;
   customSnippets?: readonly LyceumSnippet[];
   onOpenSnippetManager?: () => void;
   onUploadImage?: (buf: DocBuffer, file: File) => Promise<string | null>;
@@ -144,6 +149,8 @@ export function LyceumEditorPanes({
   vaults = [],
   wikiCandidates,
   citeCandidates = [],
+  paperSurfaceByPane = {},
+  onChangePaperSurface,
   customSnippets = [],
   onOpenSnippetManager,
   onUploadImage,
@@ -182,7 +189,7 @@ export function LyceumEditorPanes({
   consumePendingScroll,
   onEditorHandleReady,
 }: LyceumEditorPanesProps) {
-  const { paint } = useLook();
+  const { paint, perfCompat } = useLook();
   const [propsOpenByPane, setPropsOpenByPane] = useState<Readonly<Record<string, boolean>>>({});
   const [pushPickerOpen, setPushPickerOpen] = useState(false);
   const [localWordGoals, setLocalWordGoals] = useState<Record<string, number>>(() =>
@@ -550,6 +557,15 @@ export function LyceumEditorPanes({
                         </button>
                       ) : null}
 
+                      <PaperSurfacePopover
+                        value={
+                          Object.prototype.hasOwnProperty.call(paperSurfaceByPane, String(paneIndex))
+                            ? (paperSurfaceByPane[String(paneIndex)] ?? "clean-matte")
+                            : "clean-matte"
+                        }
+                        onSelect={(next) => onChangePaperSurface?.(String(paneIndex), next)}
+                      />
+
                       <button
                         type="button"
                         title="Save version checkpoint"
@@ -717,6 +733,46 @@ export function LyceumEditorPanes({
                   ) : null}
 
                   {/* Main Editor or Reading Surface */}
+                  {(() => {
+                    const slotKey = String(paneIndex);
+                    const panePaper: PaperSurfaceId = Object.prototype.hasOwnProperty.call(
+                      paperSurfaceByPane,
+                      slotKey,
+                    )
+                      ? (paperSurfaceByPane[slotKey] ?? "clean-matte")
+                      : "clean-matte";
+                    const surfaceEntry =
+                      !perfCompat && panePaper !== "clean-matte"
+                        ? getSurfaceEntry(panePaper)
+                        : null;
+                    const surfaceHref = surfaceEntry ? assetUrl(surfaceEntry.path) : "";
+                    return (
+                      <div className="relative flex min-h-0 flex-1 flex-col overflow-hidden">
+                        {surfaceHref ? (
+                          <>
+                            <div
+                              aria-hidden="true"
+                              className="desk-paper-surface pointer-events-none absolute inset-0 opacity-[0.18] dark:opacity-[0.10]"
+                              style={{
+                                backgroundImage: `url("${surfaceHref}")`,
+                                backgroundRepeat: "repeat",
+                                backgroundSize:
+                                  panePaper === "ruled-linen"
+                                    ? "auto var(--editor-line-height, 1.7em)"
+                                    : "512px 512px",
+                              }}
+                            />
+                            <div
+                              aria-hidden="true"
+                              className="pointer-events-none absolute inset-0"
+                              style={{
+                                backgroundColor:
+                                  "color-mix(in oklch, var(--desk-surface) 88%, transparent)",
+                              }}
+                            />
+                          </>
+                        ) : null}
+                        <div className="relative z-10 flex min-h-0 flex-1 flex-col overflow-hidden">
                   {pane.mode === "read" ? (
                     <div
                       ref={(el) => {
@@ -803,6 +859,10 @@ export function LyceumEditorPanes({
                       onHandleReady={onEditorHandleReady}
                     />
                   )}
+                        </div>
+                      </div>
+                    );
+                  })()}
 
                   {/* Quiet Pane Footer with Writing Session Goal & Pace Meter (#140) */}
                   {(() => {

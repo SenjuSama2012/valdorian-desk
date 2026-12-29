@@ -21,11 +21,24 @@ export type BoardRecord = {
   position: number;
 };
 
+export type ColumnAccentToken =
+  | "slate"
+  | "indigo"
+  | "sky"
+  | "emerald"
+  | "amber"
+  | "coral"
+  | "violet"
+  | "rose";
+
+export type ColumnAccentId = "neutral" | ColumnAccentToken;
+
 export type BoardColumn = {
   id: number;
   board_id: number;
   name: string;
   position: number;
+  accent: ColumnAccentToken | null;
 };
 
 export type CardDiabloLine = {

@@ -30,6 +30,7 @@ import type {
   CardEventRecord,
   ChatLine,
   ChatThread,
+  ColumnAccentId,
   CrashReportDto,
   CreatedAgentToken,
   CreatedExternalToken,
@@ -163,6 +164,10 @@ export interface BoardsHost {
   renameColumn(id: number, name: string): Promise<BoardColumn[]>;
   deleteColumn(id: number): Promise<BoardColumn[]>;
   moveColumn(id: number, index: number): Promise<BoardColumn[]>;
+  setColumnAccent(
+    columnId: number,
+    accent: ColumnAccentId | null,
+  ): Promise<BoardColumn[]>;
 
   // Cards
   listBoardCards(boardId: number): Promise<BoardCard[]>;

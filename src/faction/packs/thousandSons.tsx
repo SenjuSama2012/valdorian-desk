@@ -217,6 +217,11 @@ const THOUSAND_SONS_EPIGRAPHS = [
 
 export const thousandSonsManifest: FactionSkinManifest = {
   id: "thousand-sons",
+  category: "chaos",
+  frameId: "wraithbone-spire",
+  patinaMaterial: "bronze",
+  crestAssetId: "thousand-sons",
+  ceremonySealId: "wax-seal-chaos",
   label: "Thousand Sons",
   gist: "Prospero lapis lazuli, arcane astrolabe brass, and astral turquoise.",
   swatch: "#0284c7",

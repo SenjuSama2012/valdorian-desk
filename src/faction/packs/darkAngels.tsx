@@ -310,6 +310,11 @@ const DARK_ANGELS_EPIGRAPHS = [
 
 export const darkAngelsManifest: FactionSkinManifest = {
   id: "dark-angels",
+  category: "loyalist-astartes",
+  frameId: "obsidian-iron",
+  patinaMaterial: "wood",
+  crestAssetId: "dark-angels",
+  ceremonySealId: "wax-seal-imperial",
   label: "Dark Angels",
   gist: "The Rock Caliban pine, carved ashlar stonework, and Deathwing bone vellum.",
   swatch: "#00401e",

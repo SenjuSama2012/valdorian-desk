@@ -539,7 +539,46 @@ impl Store {
             self.migrate_v45()?;
         }
 
+        if version < 46 {
+            // Updates PRAGMA user_version = 46 inside the same BEGIN IMMEDIATE transaction.
+            self.migrate_v46()?;
+        }
+
         Ok(())
+    }
+
+    /// Wave 6A: Nullable semantic `accent` column on `board_columns` (`NULL` = neutral).
+    /// Uses static literal SQL and propagates query errors fail-closed (no `unwrap_or(false)`).
+    pub(crate) fn migrate_v46(&self) -> Result<(), String> {
+        run_immediate_tx(&self.conn, || {
+            let table_exists: i64 = self
+                .conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = 'board_columns'",
+                    [],
+                    |row| row.get(0),
+                )
+                .map_err(|err| err.to_string())?;
+            if table_exists > 0 {
+                let exists: i64 = self
+                    .conn
+                    .query_row(
+                        "SELECT COUNT(*) FROM pragma_table_info('board_columns') WHERE name = 'accent'",
+                        [],
+                        |row| row.get(0),
+                    )
+                    .map_err(|err| err.to_string())?;
+                if exists == 0 {
+                    self.conn
+                        .execute("ALTER TABLE board_columns ADD COLUMN accent TEXT", [])
+                        .map_err(|err| err.to_string())?;
+                }
+            }
+            self.conn
+                .pragma_update(None, "user_version", 46)
+                .map_err(|err| err.to_string())?;
+            Ok(())
+        })
     }
 
     /// Wave 5B: Synced editorial craft tables (`lyceum_voice_profiles`, `lyceum_snippets`,

@@ -466,7 +466,7 @@ const baseTheme = EditorView.theme({
     backgroundColor: "transparent",
     color: "var(--desk-ink)",
     fontSize: "0.95rem",
-    lineHeight: "1.7",
+    lineHeight: "var(--editor-line-height, 1.7em)",
   },
   ".cm-scroller": {
     overflow: "auto",

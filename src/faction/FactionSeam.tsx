@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from "react";
 import type { LucideIcon } from "lucide-react";
 import type { CoatSeat } from "@/coats";
+import { DeskFrame } from "@/components/DeskFrame";
+import { assetUrl, getCrestEntry } from "@/lib/assetManifest";
 import type { PaintId } from "@/look";
 import { getFactionEpigraphList, getRotatedFactionEpigraph } from "./epigraphs";
 import { CustodesCrest, CustodesMastheadWing } from "./packs/custodes";
@@ -28,21 +30,48 @@ function isCoatSeat(roomId: string): roomId is CoatSeat {
 }
 
 /**
- * Dispatches the active flagship faction's sidebar crest, or renders null on non-flagship paints.
+ * Dispatches the active flagship faction's embossed raster `.webp` crest medallion
+ * (with graceful typographic monogram fallback on image error), or null on non-faction paints.
  */
 export function FactionCrest({
   paint,
-  className,
+  className = "h-8 w-8 shrink-0",
 }: {
   paint: PaintId;
   className?: string;
 }) {
   const manifest = getFactionManifest(paint);
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
   if (!manifest) {
     return null;
   }
-  const Crest = manifest.Crest;
-  return <Crest className={className} />;
+  const crestEntry = getCrestEntry(manifest.crestAssetId);
+  const url = crestEntry ? assetUrl(crestEntry.path) : "";
+  if (url && failedUrl !== url) {
+    return (
+      <img
+        src={url}
+        alt=""
+        aria-hidden="true"
+        className={`rounded-full object-contain select-none ${className}`}
+        onError={() => setFailedUrl(url)}
+      />
+    );
+  }
+  const monogram = manifest.label
+    .split(/\s+/)
+    .map((w) => w[0] ?? "")
+    .join("")
+    .slice(0, 2)
+    .toUpperCase();
+  return (
+    <span
+      aria-hidden="true"
+      className={`inline-flex items-center justify-center rounded-full border border-[var(--desk-ornament,var(--desk-border))] bg-[var(--desk-surface-2)] font-mono text-[10px] font-bold text-[var(--desk-ornament,var(--desk-ink))] ${className}`}
+    >
+      {monogram}
+    </span>
+  );
 }
 
 /**
@@ -119,7 +148,8 @@ export function FactionCorners({ paint }: { paint: PaintId }) {
 }
 
 /**
- * Convenience container that adds faction corners + framed surface class when a flagship skin is active.
+ * Convenience container delegating framed surfaces to `<DeskFrame>` using the active
+ * faction manifest's `frameId` and `patinaMaterial`.
  */
 export function FactionFrame({
   paint,
@@ -134,15 +164,16 @@ export function FactionFrame({
   if (!manifest) {
     return <div className={className}>{children}</div>;
   }
-  const factionFrameClass =
-    manifest.id === "custodes"
-      ? "faction-framed custodes-framed"
-      : `faction-framed ${manifest.id}-framed`;
   return (
-    <div className={`relative ${factionFrameClass} ${className}`}>
+    <DeskFrame
+      frameId={manifest.frameId}
+      patinaMaterial={manifest.patinaMaterial}
+      variant="panel"
+      className={className}
+    >
       <FactionCorners paint={paint} />
       {children}
-    </div>
+    </DeskFrame>
   );
 }
 
@@ -221,23 +252,35 @@ export function FactionBookmark({
 }
 
 /**
- * Low-opacity (<= 0.05) atmospheric per-room crest watermark (#82) for flagship headers and empty states.
+ * Low-opacity (<= 0.06) atmospheric raster crest watermark for flagship headers and empty states.
  */
 export function FactionWatermark({
   paint,
-  roomId,
-  className = "pointer-events-none absolute top-2 right-3 z-0 h-32 w-32 select-none text-[var(--desk-ornament,var(--desk-gold))] opacity-[0.04] dark:opacity-[0.05]",
+  className = "pointer-events-none absolute top-2 right-3 z-0 h-32 w-32 select-none opacity-[0.06]",
 }: {
   paint: PaintId;
   roomId?: string;
   className?: string;
 }) {
+  const [failedUrl, setFailedUrl] = useState<string | null>(null);
   const manifest = getFactionManifest(paint);
   if (!manifest) {
     return null;
   }
-  const Watermark = manifest.Watermark;
-  return <Watermark roomId={roomId} className={className} />;
+  const crestEntry = getCrestEntry(manifest.crestAssetId);
+  const url = crestEntry ? assetUrl(crestEntry.path) : "";
+  if (!url || failedUrl === url) {
+    return null;
+  }
+  return (
+    <img
+      src={url}
+      alt=""
+      aria-hidden="true"
+      onError={() => setFailedUrl(url)}
+      className={`rounded-full object-contain ${className}`}
+    />
+  );
 }
 
 /**

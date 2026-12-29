@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
+import { useDeskToast } from "@/components/ui/toast";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import {
   errorMessage,
@@ -23,17 +24,29 @@ import {
   type BoardTemplate,
   type DeskHost,
 } from "../desk";
+import type { ColumnAccentId } from "../desk/types";
 import {
   BUILT_IN_BOARD_TEMPLATES,
   MAX_COLUMN_NAME_LEN,
   MAX_TEMPLATE_COLUMNS,
 } from "./boardTemplates";
+import {
+  COLUMN_ACCENT_OPTIONS,
+  columnAccentToWire,
+  normalizeColumnAccentId,
+} from "./columnAccents";
+
+function isColumnAccentId(value: string): value is ColumnAccentId {
+  return COLUMN_ACCENT_OPTIONS.some((opt) => opt.id === value);
+}
 
 export type DraftColumn = {
   draftKey: string;
   existingId: number | null;
   originalName: string | null;
   name: string;
+  originalAccent: ColumnAccentId;
+  accent: ColumnAccentId;
   markedForDelete: boolean;
   moveDestinationKey: string | null;
   isNew: boolean;
@@ -41,21 +54,32 @@ export type DraftColumn = {
 
 export type EditColumnsDeskSlice = Pick<
   DeskHost,
-  "createColumn" | "moveBoardCard" | "deleteColumn" | "renameColumn" | "moveColumn" | "listColumns"
+  | "createColumn"
+  | "moveBoardCard"
+  | "deleteColumn"
+  | "renameColumn"
+  | "moveColumn"
+  | "setColumnAccent"
+  | "listColumns"
 >;
 
 export function createInitialDraftColumns(columns: readonly BoardColumn[]): DraftColumn[] {
   return [...columns]
     .sort((a, b) => a.position - b.position || a.id - b.id)
-    .map((col) => ({
-      draftKey: `existing:${col.id}`,
-      existingId: col.id,
-      originalName: col.name,
-      name: col.name,
-      markedForDelete: false,
-      moveDestinationKey: null,
-      isNew: false,
-    }));
+    .map((col) => {
+      const accent = normalizeColumnAccentId(col.accent);
+      return {
+        draftKey: `existing:${col.id}`,
+        existingId: col.id,
+        originalName: col.name,
+        name: col.name,
+        originalAccent: accent,
+        accent,
+        markedForDelete: false,
+        moveDestinationKey: null,
+        isNew: false,
+      };
+    });
 }
 
 /**
@@ -93,6 +117,8 @@ export function mergeTemplateColumns(
       existingId: null,
       originalName: null,
       name: clean.slice(0, MAX_COLUMN_NAME_LEN),
+      originalAccent: "neutral",
+      accent: "neutral",
       markedForDelete: false,
       moveDestinationKey: null,
       isNew: true,
@@ -221,7 +247,8 @@ export function validateEditColumnsDraft(
  * (1) Create newly added columns first (so they have DB IDs and satisfy total > 1),
  * (2) Move all non-deleted cards (open + archived) out of columns marked for deletion via moveBoardCard,
  * (3) Delete marked columns,
- * (4) Rename and reorder surviving columns.
+ * (4) Rename and reorder surviving columns,
+ * (5) Flush changed or non-neutral newly created column accents (per-column errors are reported as warnings).
  */
 export async function executeEditColumnsCommit(
   desk: EditColumnsDeskSlice,
@@ -229,6 +256,7 @@ export async function executeEditColumnsCommit(
   draft: readonly DraftColumn[],
   existingColumns: readonly BoardColumn[],
   allCards: readonly BoardCard[],
+  onAccentWarning?: (message: string) => void,
 ): Promise<BoardColumn[]> {
   const cardCounts = countCardsByColumnId(allCards);
   const validationError = validateEditColumnsDraft(draft, cardCounts);
@@ -309,6 +337,31 @@ export async function executeEditColumnsCommit(
     }
   }
 
+  // (5) Flush changed column accents (and non-neutral accents on newly created columns)
+  const accentFailures: string[] = [];
+  for (const col of surviving) {
+    const shouldWrite =
+      col.existingId !== null ? col.accent !== col.originalAccent : col.accent !== "neutral";
+    if (!shouldWrite) {
+      continue;
+    }
+    const colId = resolvedIdByDraftKey.get(col.draftKey);
+    if (colId === undefined) {
+      continue;
+    }
+    try {
+      await desk.setColumnAccent(colId, columnAccentToWire(col.accent));
+    } catch (err: unknown) {
+      const label = col.name.trim() || "column";
+      accentFailures.push(`${label}: ${sanitizeDiagnosticsText(errorMessage(err))}`);
+    }
+  }
+  if (accentFailures.length > 0 && onAccentWarning) {
+    onAccentWarning(
+      `Columns saved, but ${accentFailures.length} accent update${accentFailures.length === 1 ? "" : "s"} failed (${accentFailures.join("; ")}).`,
+    );
+  }
+
   return desk.listColumns(boardId);
 }
 
@@ -330,6 +383,7 @@ export function EditColumnsModal({
   onApplied,
 }: EditColumnsModalProps) {
   const desk = useDesk();
+  const { pushToast } = useDeskToast();
   const titleId = useId();
   const restoreFocusRef = useRef<HTMLElement | null>(
     typeof document !== "undefined" && document.activeElement instanceof HTMLElement
@@ -490,6 +544,8 @@ export function EditColumnsModal({
         existingId: null,
         originalName: null,
         name: clean.slice(0, MAX_COLUMN_NAME_LEN),
+        originalAccent: "neutral",
+        accent: "neutral",
         markedForDelete: false,
         moveDestinationKey: null,
         isNew: true,
@@ -570,6 +626,7 @@ export function EditColumnsModal({
         draft,
         columns,
         allCards,
+        (warning) => pushToast(warning, "error"),
       );
       await onApplied(nextCols);
       const prevEl = restoreFocusRef.current;
@@ -640,6 +697,7 @@ export function EditColumnsModal({
                 return (
                   <div
                     key={col.draftKey}
+                    data-col-accent={col.accent === "neutral" ? undefined : col.accent}
                     draggable={!applying}
                     onDragStart={(e) => {
                       setDraggingKey(col.draftKey);
@@ -675,6 +733,7 @@ export function EditColumnsModal({
                     }}
                     className={[
                       "flex w-36 shrink-0 cursor-grab flex-col justify-between rounded-md border bg-card p-2 shadow-xs transition-opacity active:cursor-grabbing",
+                      col.accent !== "neutral" ? "border-t-2 border-t-[var(--col-accent)]" : "",
                       col.isNew
                         ? "border-primary/60 ring-1 ring-primary/20"
                         : "border-border",
@@ -910,6 +969,29 @@ export function EditColumnsModal({
                       }}
                       className="min-w-0 flex-1 rounded border border-transparent bg-transparent px-1.5 py-0.5 text-xs text-foreground focus:border-border focus:bg-card focus:outline-none"
                     />
+                    <select
+                      disabled={applying}
+                      aria-label={`Accent color for ${col.name || "column"}`}
+                      value={col.accent}
+                      onChange={(e) => {
+                        const raw = e.currentTarget.value;
+                        if (!isColumnAccentId(raw)) {
+                          return;
+                        }
+                        setDraft((prev) =>
+                          prev.map((item) =>
+                            item.draftKey === col.draftKey ? { ...item, accent: raw } : item,
+                          ),
+                        );
+                      }}
+                      className="shrink-0 rounded border border-border bg-card px-1.5 py-0.5 text-[11px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                    >
+                      {COLUMN_ACCENT_OPTIONS.map((opt) => (
+                        <option key={opt.id} value={opt.id}>
+                          {opt.label}
+                        </option>
+                      ))}
+                    </select>
                     {col.isNew ? (
                       <span className="shrink-0 rounded bg-primary/15 px-1.5 py-0.5 text-[10px] font-medium text-primary">
                         +New

@@ -367,6 +367,11 @@ const SORORITAS_EPIGRAPHS = [
 
 export const sororitasManifest: FactionSkinManifest = {
   id: "sororitas",
+  category: "imperium",
+  frameId: "marble-alabaster",
+  patinaMaterial: "marble",
+  crestAssetId: "sororitas",
+  ceremonySealId: "wax-seal-imperial",
   label: "Adeptus Sororitas",
   gist: "Cathedrum obsidian, gothic lancet frames, stained rose, and Leadbelcher tracery.",
   swatch: "#991115",

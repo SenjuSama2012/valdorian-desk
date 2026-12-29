@@ -1,5 +1,6 @@
 import { describe, expect, it } from "bun:test";
 import type { BoardCard, BoardColumn } from "../desk";
+import type { ColumnAccentId } from "../desk/types";
 import {
   countCardsByColumnId,
   createInitialDraftColumns,
@@ -43,9 +44,9 @@ function makeCard(id: number, columnId: number, archivedAt: string | null = null
 
 describe("EditColumnsModal helpers", () => {
   const existingCols: BoardColumn[] = [
-    { id: 10, board_id: 1, name: "Backlog", position: 0 },
-    { id: 20, board_id: 1, name: "Doing", position: 1 },
-    { id: 30, board_id: 1, name: "Done", position: 2 },
+    { id: 10, board_id: 1, name: "Backlog", position: 0, accent: null },
+    { id: 20, board_id: 1, name: "Doing", position: 1, accent: null },
+    { id: 30, board_id: 1, name: "Done", position: 2, accent: null },
   ];
 
   it("merges template columns non-destructively (case-insensitive)", () => {
@@ -106,7 +107,7 @@ describe("EditColumnsModal helpers", () => {
         log.push(`create:${boardId}:${name}`);
         currentCols = [
           ...currentCols,
-          { id: nextId, board_id: boardId, name, position: currentCols.length },
+          { id: nextId, board_id: boardId, name, position: currentCols.length, accent: null },
         ];
         nextId += 10;
         return currentCols;
@@ -127,6 +128,11 @@ describe("EditColumnsModal helpers", () => {
       },
       async moveColumn(id, index) {
         log.push(`reorder:${id}->${index}`);
+        return currentCols;
+      },
+      async setColumnAccent(id, accent) {
+        log.push(`accent:${id}:${accent ?? "null"}`);
+        currentCols = currentCols.map((c) => (c.id === id ? { ...c, accent } : c));
         return currentCols;
       },
       async listColumns() {
@@ -174,5 +180,84 @@ describe("EditColumnsModal helpers", () => {
       "reorder:10->1",
       "reorder:30->2",
     ]);
+  });
+
+  it("flushes staged column accents and collects partial accent failures as warnings", async () => {
+    const log: string[] = [];
+    const warnings: string[] = [];
+    let currentCols: BoardColumn[] = [
+      { id: 10, board_id: 1, name: "Backlog", position: 0, accent: "slate" },
+      { id: 20, board_id: 1, name: "Doing", position: 1, accent: null },
+    ];
+    let nextId = 30;
+
+    const mockDesk: EditColumnsDeskSlice = {
+      async createColumn(boardId, name) {
+        currentCols = [
+          ...currentCols,
+          { id: nextId, board_id: boardId, name, position: currentCols.length, accent: null },
+        ];
+        nextId += 10;
+        return currentCols;
+      },
+      async moveBoardCard() {
+        return [];
+      },
+      async deleteColumn(id) {
+        currentCols = currentCols.filter((c) => c.id !== id);
+        return currentCols;
+      },
+      async renameColumn(id, name) {
+        currentCols = currentCols.map((c) => (c.id === id ? { ...c, name } : c));
+        return currentCols;
+      },
+      async moveColumn() {
+        return currentCols;
+      },
+      async setColumnAccent(id, accent) {
+        log.push(`accent:${id}:${accent ?? "null"}`);
+        if (id === 20) {
+          throw new Error("simulated accent write failure");
+        }
+        currentCols = currentCols.map((c) => (c.id === id ? { ...c, accent } : c));
+        return currentCols;
+      },
+      async listColumns() {
+        return currentCols;
+      },
+    };
+
+    const base = createInitialDraftColumns(currentCols);
+    const merged = mergeTemplateColumns(base, ["QA"], 1).nextDraft;
+    const neutral: ColumnAccentId = "neutral";
+    const amber: ColumnAccentId = "amber";
+    const emerald: ColumnAccentId = "emerald";
+    const edited = merged.map((c) => {
+      if (c.existingId === 10) {
+        return { ...c, accent: neutral };
+      }
+      if (c.existingId === 20) {
+        return { ...c, accent: amber };
+      }
+      if (c.isNew) {
+        return { ...c, accent: emerald };
+      }
+      return c;
+    });
+
+    const result = await executeEditColumnsCommit(
+      mockDesk,
+      1,
+      edited,
+      currentCols,
+      [],
+      (w) => warnings.push(w),
+    );
+
+    expect(log).toEqual(["accent:10:null", "accent:20:amber", "accent:30:emerald"]);
+    expect(result.find((c) => c.id === 10)?.accent).toBeNull();
+    expect(result.find((c) => c.id === 30)?.accent).toBe("emerald");
+    expect(warnings.length).toBe(1);
+    expect(warnings[0]).toContain("Doing");
   });
 });

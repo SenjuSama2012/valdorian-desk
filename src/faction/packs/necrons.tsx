@@ -371,6 +371,11 @@ const NECRONS_EPIGRAPHS = [
 
 export const necronsManifest: FactionSkinManifest = {
   id: "necrons",
+  category: "xenos",
+  frameId: "cogitator-brass",
+  patinaMaterial: "bronze",
+  crestAssetId: "necrons",
+  ceremonySealId: "compass-medallion",
   label: "Necrons",
   gist: "Living metal obsidian, octagonal chamfers, and blazing gauss emerald.",
   swatch: "#2bd97c",

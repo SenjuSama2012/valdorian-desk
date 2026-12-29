@@ -320,6 +320,11 @@ const BLACK_TEMPLARS_EPIGRAPHS = [
 
 export const blackTemplarsManifest: FactionSkinManifest = {
   id: "black-templars",
+  category: "loyalist-astartes",
+  frameId: "obsidian-iron",
+  patinaMaterial: "vellum",
+  crestAssetId: "black-templars",
+  ceremonySealId: "wax-seal-imperial",
   label: "Black Templars",
   gist: "Eternal Crusade obsidian plate, iron chains, vow parchment, and Maltese seals.",
   swatch: "#9e1b1b",

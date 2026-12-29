@@ -21,6 +21,7 @@ export const GLOBAL_ROOM_SHORTCUTS: readonly string[] = [
 
 /** Deterministic Esc close priority (highest priority closes first). */
 export const DISMISS_PRIORITY = {
+  ceremony: 700,
   blockingModal: 500,
   contextMenu: 400,
   boardOverlay: 300,

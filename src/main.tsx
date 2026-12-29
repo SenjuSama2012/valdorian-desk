@@ -5,8 +5,26 @@ import { TauriThemeSync, ThemeProvider } from "@/components/theme-provider";
 import { createDeskHost, DeskProvider, type DeskHost } from "@/desk";
 import { installGlobalErrorHandlers } from "@/diagnostics";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
+import "@fontsource/ibm-plex-sans/400.css";
+import "@fontsource/ibm-plex-sans/500.css";
+import "@fontsource/ibm-plex-sans/600.css";
+import "@fontsource/ibm-plex-mono/400.css";
+import "@fontsource/ibm-plex-mono/500.css";
+import "@fontsource/ibm-plex-mono/600.css";
+import "@fontsource/newsreader/400.css";
+import "@fontsource/newsreader/400-italic.css";
+import "@fontsource/newsreader/500.css";
+import "@fontsource/newsreader/600.css";
+import { DismissStackProvider } from "@/hooks/use-global-shortcuts";
+import { LookProvider } from "@/look";
 import App from "./App";
 import "@/styles/globals.css";
+import "@/styles/coats/modern.css";
+import "@/styles/coats/factions-imperium.css";
+import "@/styles/coats/factions-loyalist.css";
+import "@/styles/coats/factions-chaos.css";
+import "@/styles/coats/factions-xenos.css";
+import "@/styles/coats/faction-metamorphosis.css";
 
 type BootstrapState =
   | { kind: "loading" }
@@ -80,7 +98,11 @@ if (root) {
   ReactDOM.createRoot(root).render(
     <React.StrictMode>
       <ThemeProvider>
-        <DeskBootstrap />
+        <LookProvider>
+          <DismissStackProvider>
+            <DeskBootstrap />
+          </DismissStackProvider>
+        </LookProvider>
       </ThemeProvider>
     </React.StrictMode>,
   );

@@ -289,6 +289,11 @@ const BLOOD_ANGELS_EPIGRAPHS = [
 
 export const bloodAngelsManifest: FactionSkinManifest = {
   id: "blood-angels",
+  category: "loyalist-astartes",
+  frameId: "auramite-filigree",
+  patinaMaterial: "marble",
+  crestAssetId: "blood-angels",
+  ceremonySealId: "wax-seal-imperial",
   label: "Blood Angels",
   gist: "Arx Angelicum sanguine velvet, Baalite marble, and Sanguinary gold.",
   swatch: "#991115",

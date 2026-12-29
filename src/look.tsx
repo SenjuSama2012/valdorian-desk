@@ -1,11 +1,77 @@
-import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useState, type ReactNode } from "react";
 import { coatFor, type CoatSeat } from "./coats";
+import { useRoomUiSelector } from "./desk/roomUiState";
 import {
   FACTION_SKIN_MANIFESTS,
   getFactionManifest,
   listFactionManifests,
   resolveSubFaction,
 } from "./faction/registry";
+
+export const circadianPhaseOptions = [
+  { id: "off", label: "Off", gist: "Pure coat colors with zero clock tint." },
+  { id: "auto", label: "Auto (Clock)", gist: "Shifts gently across local morning, afternoon, dusk, and night." },
+  { id: "morning", label: "Morning", gist: "Soft sunlit warmth." },
+  { id: "afternoon", label: "Afternoon", gist: "Neutral daylight balance." },
+  { id: "dusk", label: "Dusk", gist: "Warm amber evening veil." },
+  { id: "nocturnal", label: "Nocturnal", gist: "Cool deep-night calm." },
+] as const;
+
+export type CircadianPhaseSetting = (typeof circadianPhaseOptions)[number]["id"];
+export type ResolvedCircadianPhase = "off" | "morning" | "afternoon" | "dusk" | "nocturnal";
+
+export const frameModeOptions = [
+  { id: "auto", label: "Auto", gist: "Minimal on Modern Minimalism; Heirloom on Warhammer 40K." },
+  { id: "heirloom", label: "Heirloom", gist: "9-slice tactile border plates and material patina." },
+  { id: "minimal", label: "Minimal", gist: "Crisp 1px structural hairlines with zero border plates." },
+] as const;
+
+export type FrameModeSetting = (typeof frameModeOptions)[number]["id"];
+export type ResolvedFrameMode = "minimal" | "heirloom";
+
+export type PatinaSetting = "auto" | 0 | 1 | 2 | 3 | 4 | 5;
+
+export const PHASE_STORAGE_KEY = "desk-phase";
+export const FRAME_MODE_STORAGE_KEY = "desk-frame-mode";
+export const PATINA_STORAGE_KEY = "desk-patina";
+
+export function resolvePhaseFromHour(hour: number): Exclude<ResolvedCircadianPhase, "off"> {
+  if (hour >= 5 && hour < 12) return "morning";
+  if (hour >= 12 && hour < 17) return "afternoon";
+  if (hour >= 17 && hour < 21) return "dusk";
+  return "nocturnal";
+}
+
+export function normalizeStoredPhase(raw: string | null): CircadianPhaseSetting {
+  switch (raw) {
+    case "auto":
+    case "morning":
+    case "afternoon":
+    case "dusk":
+    case "nocturnal":
+      return raw;
+    default:
+      return "off";
+  }
+}
+
+export function normalizeStoredFrameMode(raw: string | null): FrameModeSetting {
+  return raw === "heirloom" || raw === "minimal" ? raw : "auto";
+}
+
+export function normalizeStoredPatina(raw: string | null): PatinaSetting {
+  if (raw === null || raw === "auto") return "auto";
+  const parsed = Number.parseInt(raw, 10);
+  if (Number.isInteger(parsed) && parsed >= 0 && parsed <= 5 && String(parsed) === raw) {
+    if (parsed === 0) return 0;
+    if (parsed === 1) return 1;
+    if (parsed === 2) return 2;
+    if (parsed === 3) return 3;
+    if (parsed === 4) return 4;
+    return 5;
+  }
+  return "auto";
+}
 
 export const quietPaintIds = [
   "quiet",
@@ -114,18 +180,31 @@ export const shieldHostOptions = [
 export type FactionPaintId =
   | "custodes"
   | "sisters-of-silence"
+  | "sororitas"
+  | "mechanicus"
+  | "dark-angels"
+  | "white-scars"
+  | "space-wolves"
+  | "imperial-fists"
+  | "blood-angels"
   | "iron-hands"
+  | "ultramarines"
+  | "salamanders"
+  | "raven-guard"
+  | "black-templars"
+  | "emperors-children"
+  | "iron-warriors"
+  | "night-lords"
+  | "world-eaters"
+  | "death-guard"
+  | "thousand-sons"
+  | "black-legion"
+  | "word-bearers"
+  | "alpha-legion"
+  | "dark-mechanicum"
   | "necrons"
   | "aeldari"
-  | "drukhari"
-  | "black-templars"
-  | "world-eaters"
-  | "mechanicus"
-  | "dark-mechanicum"
-  | "sororitas"
-  | "dark-angels"
-  | "blood-angels"
-  | "thousand-sons";
+  | "drukhari";
 
 export type PaintId = QuietPaintId | FactionPaintId;
 
@@ -174,39 +253,18 @@ export function isQuietPaint(paint: PaintId): paint is QuietPaintId {
   }
 }
 
+const QUIET_PAINT_SET: ReadonlySet<string> = new Set<string>(quietPaintIds);
+
 export function isLivePaint(id: string): id is PaintId {
-  switch (id) {
-    case "quiet":
-    case "neutral":
-    case "study":
-    case "midnight":
-    case "emerald":
-    case "amber":
-    case "nordic-frost":
-    case "warm-linen":
-    case "obsidian-dusk":
-    case "sage-paper":
-    case "indigo-studio":
-    case "aurora-mist":
-    case "rose-quartz":
-    case "custodes":
-    case "sisters-of-silence":
-    case "iron-hands":
-    case "necrons":
-    case "aeldari":
-    case "drukhari":
-    case "black-templars":
-    case "world-eaters":
-    case "mechanicus":
-    case "dark-mechanicum":
-    case "sororitas":
-    case "dark-angels":
-    case "blood-angels":
-    case "thousand-sons":
-      return true;
-    default:
-      return false;
+  if (QUIET_PAINT_SET.has(id)) {
+    return true;
   }
+  for (const manifestId of FACTION_SKIN_MANIFESTS.keys()) {
+    if (manifestId === id) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function isSkinId(id: string): id is SkinId {
@@ -296,16 +354,28 @@ type Look = {
   host: HostId;
   subFaction: string | null;
   showEpigraph: boolean;
+  phase: CircadianPhaseSetting;
+  resolvedPhase: ResolvedCircadianPhase;
+  frameMode: FrameModeSetting;
+  resolvedFrameMode: ResolvedFrameMode;
+  patina: PatinaSetting;
+  resolvedPatina: number;
+  perfCompat: boolean;
   setPaint: (paint: PaintId) => void;
   setSkin: (skin: SkinId) => void;
   setHost: (host: HostId) => void;
   setSubFaction: (id: string) => void;
   setShowEpigraph: (show: boolean) => void;
+  setPhase: (phase: CircadianPhaseSetting) => void;
+  setFrameMode: (mode: FrameModeSetting) => void;
+  setPatina: (patina: PatinaSetting) => void;
+  setPerfCompat: (compat: boolean) => void;
 };
 
 const LookContext = createContext<Look | null>(null);
 
 export function LookProvider({ children }: { children: ReactNode }) {
+  const factionMotion = useRoomUiSelector((s) => s.factionMotion);
   const [paint, setPaintState] = useState<PaintId>(() => {
     try {
       return normalizeStoredPaint(localStorage.getItem(PAINT_STORAGE_KEY));
@@ -337,12 +407,76 @@ export function LookProvider({ children }: { children: ReactNode }) {
       return true;
     }
   });
+  const [phase, setPhaseState] = useState<CircadianPhaseSetting>(() => {
+    try {
+      return normalizeStoredPhase(localStorage.getItem(PHASE_STORAGE_KEY));
+    } catch {
+      return "off";
+    }
+  });
+  const [clockPhase, setClockPhase] = useState<Exclude<ResolvedCircadianPhase, "off">>(() =>
+    resolvePhaseFromHour(new Date().getHours()),
+  );
+  const [frameMode, setFrameModeState] = useState<FrameModeSetting>(() => {
+    try {
+      return normalizeStoredFrameMode(localStorage.getItem(FRAME_MODE_STORAGE_KEY));
+    } catch {
+      return "auto";
+    }
+  });
+  const [patina, setPatinaState] = useState<PatinaSetting>(() => {
+    try {
+      return normalizeStoredPatina(localStorage.getItem(PATINA_STORAGE_KEY));
+    } catch {
+      return "auto";
+    }
+  });
+  const [perfCompat, setPerfCompatState] = useState<boolean>(() => {
+    if (typeof document === "undefined") {
+      return false;
+    }
+    return document.documentElement.dataset.perf === "compat";
+  });
+
+  // 60s circadian clock + immediate wakeup on tab visibility/focus (StrictMode-safe).
+  useEffect(() => {
+    if (phase !== "auto") {
+      return;
+    }
+    const syncClock = () => {
+      const next = resolvePhaseFromHour(new Date().getHours());
+      setClockPhase((prev) => (prev === next ? prev : next));
+    };
+    syncClock();
+    const timer = window.setInterval(syncClock, 60_000);
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") {
+        syncClock();
+      }
+    };
+    window.addEventListener("focus", syncClock);
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => {
+      window.clearInterval(timer);
+      window.removeEventListener("focus", syncClock);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [phase]);
 
   const activePaint: PaintId = paint === "quiet" ? "neutral" : paint;
   const activeManifest = getFactionManifest(activePaint);
   const subFaction = activeManifest
     ? resolveSubFaction(activePaint, subFactions.get(activeManifest.id))
     : null;
+  const resolvedPhase: ResolvedCircadianPhase = phase === "auto" ? clockPhase : phase;
+  const resolvedFrameMode: ResolvedFrameMode =
+    frameMode === "auto" ? (activeManifest ? "heirloom" : "minimal") : frameMode;
+  const resolvedPatina: number =
+    resolvedFrameMode === "minimal" || perfCompat
+      ? 0
+      : patina === "auto"
+        ? 2
+        : patina;
 
   const savedCustodes = subFactions.get("custodes");
   const host: HostId =
@@ -352,6 +486,23 @@ export function LookProvider({ children }: { children: ReactNode }) {
     const root = document.documentElement;
     root.setAttribute("data-paint", activePaint);
     root.setAttribute("data-skin", skin);
+    root.setAttribute("data-frame-mode", resolvedFrameMode);
+    root.setAttribute("data-patina", String(resolvedPatina));
+    if (resolvedPhase === "off") {
+      delete root.dataset.phase;
+    } else {
+      root.setAttribute("data-phase", resolvedPhase);
+    }
+    if (factionMotion) {
+      delete root.dataset.factionMotion;
+    } else {
+      root.dataset.factionMotion = "off";
+    }
+    if (perfCompat) {
+      root.dataset.perf = "compat";
+    } else {
+      delete root.dataset.perf;
+    }
     if (activeManifest && subFaction) {
       root.dataset.factionSkin = "true";
       root.dataset.subfaction = subFaction;
@@ -365,7 +516,11 @@ export function LookProvider({ children }: { children: ReactNode }) {
       delete root.dataset.subfaction;
       delete root.dataset.host;
     }
-  }, [activePaint, activeManifest, skin, subFaction]);
+  }, [activePaint, activeManifest, skin, subFaction, resolvedFrameMode, resolvedPatina, resolvedPhase, factionMotion, perfCompat]);
+
+  const setPerfCompat = useCallback((compat: boolean) => {
+    setPerfCompatState(Boolean(compat));
+  }, []);
 
   function setPaint(next: PaintId) {
     const normalized = next === "quiet" ? "neutral" : next;
@@ -430,6 +585,36 @@ export function LookProvider({ children }: { children: ReactNode }) {
     }
   }
 
+  function setPhase(next: CircadianPhaseSetting) {
+    const normalized = normalizeStoredPhase(next);
+    setPhaseState(normalized);
+    try {
+      localStorage.setItem(PHASE_STORAGE_KEY, normalized);
+    } catch {
+      // ignore storage failures in restricted contexts
+    }
+  }
+
+  function setFrameMode(next: FrameModeSetting) {
+    const normalized = normalizeStoredFrameMode(next);
+    setFrameModeState(normalized);
+    try {
+      localStorage.setItem(FRAME_MODE_STORAGE_KEY, normalized);
+    } catch {
+      // ignore storage failures in restricted contexts
+    }
+  }
+
+  function setPatina(next: PatinaSetting) {
+    const normalized = next === "auto" ? "auto" : normalizeStoredPatina(String(next));
+    setPatinaState(normalized);
+    try {
+      localStorage.setItem(PATINA_STORAGE_KEY, String(normalized));
+    } catch {
+      // ignore storage failures in restricted contexts
+    }
+  }
+
   return (
     <LookContext.Provider
       value={{
@@ -438,11 +623,22 @@ export function LookProvider({ children }: { children: ReactNode }) {
         host,
         subFaction,
         showEpigraph,
+        phase,
+        resolvedPhase,
+        frameMode,
+        resolvedFrameMode,
+        patina,
+        resolvedPatina,
+        perfCompat,
         setPaint,
         setSkin,
         setHost,
         setSubFaction,
         setShowEpigraph,
+        setPhase,
+        setFrameMode,
+        setPatina,
+        setPerfCompat,
       }}
     >
       {children}

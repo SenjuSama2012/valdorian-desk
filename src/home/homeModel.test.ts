@@ -272,8 +272,8 @@ describe("capture destination persistence and resolution", () => {
       { id: 2, name: "Themes", position: 1, group_id: 1, group_name: "General" },
     ];
     const columns: BoardColumn[] = [
-      { id: 10, board_id: 2, name: "Raw Ideas", position: 0 },
-      { id: 11, board_id: 2, name: "Promising", position: 1 },
+      { id: 10, board_id: 2, name: "Raw Ideas", position: 0, accent: null },
+      { id: 11, board_id: 2, name: "Promising", position: 1, accent: null },
     ];
 
     expect(resolveBoardId(2, null, boards)).toBe(2);

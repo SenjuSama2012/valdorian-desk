@@ -206,6 +206,11 @@ const DARK_MECHANICUM_EPIGRAPHS = [
 
 export const darkMechanicumManifest: FactionSkinManifest = {
   id: "dark-mechanicum",
+  category: "chaos",
+  frameId: "obsidian-iron",
+  patinaMaterial: "bronze",
+  crestAssetId: "dark-mechanicum",
+  ceremonySealId: "wax-seal-chaos",
   label: "Dark Mechanicum",
   gist: "Schism hell-forge iron, oxidized warp copper, and scrapcode glow.",
   swatch: "#d97706",

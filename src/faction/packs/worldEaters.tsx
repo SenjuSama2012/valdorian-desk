@@ -208,6 +208,11 @@ const WORLD_EATERS_EPIGRAPHS = [
 
 export const worldEatersManifest: FactionSkinManifest = {
   id: "world-eaters",
+  category: "chaos",
+  frameId: "obsidian-iron",
+  patinaMaterial: "bronze",
+  crestAssetId: "world-eaters",
+  ceremonySealId: "wax-seal-chaos",
   label: "World Eaters",
   gist: "Hammered battle-brass, warhost crimson iron, and pre-heresy bone.",
   swatch: "#dc2626",

@@ -98,6 +98,7 @@ Each line is the method name, what it does in plain words, and the day it appear
 - `create_column` — Adds a column to a board. Landed 2026-12-01.
 - `rename_column` — Renames a column. Landed 2026-12-01.
 - `move_column` — Reorders a column. Landed 2026-12-01.
+- `set_column_accent` — Sets or clears a board column's allowlisted semantic accent token (`NULL` for neutral) atomically with sync outbox capture. Landed 2026-12-28.
 - `delete_column` — Deletes a column when it has no cards and the board would still have one column. Landed 2026-12-01.
 
 ## Cards

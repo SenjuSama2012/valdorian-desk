@@ -115,6 +115,7 @@ describe("roomUiState prototype-pollution & schema hardening", () => {
       appZoom: APP_ZOOM_DEFAULT,
       ultrawideStudio: false,
       factionMotion: true,
+      ceremonies: true,
       pdfTwoPageSpread: null,
       preferredAudioSinkName: null,
       browserPreferredMode: {},
@@ -125,6 +126,7 @@ describe("roomUiState prototype-pollution & schema hardening", () => {
       lyceumCollapsedFolders: {},
       lyceumTreeSort: "alpha_asc",
       lyceumSessionByStorage: {},
+      lyceumPaperByPane: {},
       libraryStudyCoachAgentId: null,
       libraryResearchAgentId: null,
       calendarView: "month",
@@ -221,6 +223,19 @@ describe("roomUiState prototype-pollution & schema hardening", () => {
     expect(Object.keys(parsed.browserPreferredMode)).toEqual(["research", "calibre"]);
     expect(parsed.browserPreferredMode.research).toBe("window");
     expect(parsed.browserPreferredMode.calibre).toBe("embedded");
+
+    const paperParsed = parseRoomUiState(
+      JSON.stringify({
+        lyceumPaperByPane: JSON.parse(
+          '{"0":"ruled-linen","2":"slate-felt","99":"cotton-vellum","__proto__":"cotton-vellum","1":"clean-matte"}',
+        ),
+      }),
+    );
+    expect(Object.keys(paperParsed.lyceumPaperByPane).sort()).toEqual(["0", "2"]);
+    expect(paperParsed.lyceumPaperByPane["0"]).toBe("ruled-linen");
+    expect(paperParsed.lyceumPaperByPane["2"]).toBe("slate-felt");
+    expect(Object.prototype.hasOwnProperty.call(paperParsed.lyceumPaperByPane, "99")).toBe(false);
+    expect(Object.prototype.hasOwnProperty.call(paperParsed.lyceumPaperByPane, "1")).toBe(false);
 
     const invalid = parseRoomUiState(
       JSON.stringify({

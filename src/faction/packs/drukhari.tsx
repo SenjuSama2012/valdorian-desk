@@ -203,6 +203,11 @@ const DRUKHARI_EPIGRAPHS = [
 
 export const drukhariManifest: FactionSkinManifest = {
   id: "drukhari",
+  category: "xenos",
+  frameId: "wraithbone-spire",
+  patinaMaterial: "vellum",
+  crestAssetId: "drukhari",
+  ceremonySealId: "compass-medallion",
   label: "Drukhari",
   gist: "Commorragh obsidian spires, Kabal amethyst, and razor venom jade.",
   swatch: "#10b981",

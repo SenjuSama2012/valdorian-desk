@@ -29,18 +29,31 @@ import {
 const FLAGSHIP_IDS = [
   "custodes",
   "sisters-of-silence",
-  "necrons",
   "sororitas",
-  "dark-angels",
-  "iron-hands",
   "mechanicus",
+  "dark-angels",
+  "white-scars",
+  "space-wolves",
+  "imperial-fists",
+  "blood-angels",
+  "iron-hands",
+  "ultramarines",
+  "salamanders",
+  "raven-guard",
   "black-templars",
+  "emperors-children",
+  "iron-warriors",
+  "night-lords",
+  "world-eaters",
+  "death-guard",
+  "thousand-sons",
+  "black-legion",
+  "word-bearers",
+  "alpha-legion",
+  "dark-mechanicum",
+  "necrons",
   "aeldari",
   "drukhari",
-  "world-eaters",
-  "dark-mechanicum",
-  "blood-angels",
-  "thousand-sons",
 ] as const satisfies readonly FactionPaintId[];
 
 const ALL_COAT_SEATS = [
@@ -54,8 +67,8 @@ const ALL_COAT_SEATS = [
 ] as const satisfies readonly CoatSeat[];
 
 describe("FactionSkinManifest registry & dispatch", () => {
-  test("FACTION_SKIN_MANIFESTS registers all 14 flagship factions with complete metadata and 7 room icons", () => {
-    expect(FACTION_SKIN_MANIFESTS.size).toBe(14);
+  test("FACTION_SKIN_MANIFESTS registers all 27 flagship factions with complete metadata and 7 room icons", () => {
+    expect(FACTION_SKIN_MANIFESTS.size).toBe(27);
     for (const id of FLAGSHIP_IDS) {
       const manifest = getFactionManifest(id);
       expect(manifest).not.toBeNull();
@@ -92,9 +105,9 @@ describe("FactionSkinManifest registry & dispatch", () => {
     }
   });
 
-  test("listFactionManifests drives factionPaints, coats/coatFor, epigraphs, emblems, seals, and bookmarks across all 14 factions", () => {
+  test("listFactionManifests drives factionPaints, coats/coatFor, epigraphs, emblems, seals, and bookmarks across all 27 factions", () => {
     const manifests = listFactionManifests();
-    expect(manifests).toHaveLength(14);
+    expect(manifests).toHaveLength(27);
     expect(factionPaints.map((p) => p.id)).toEqual(manifests.map((m) => m.id));
 
     for (const manifest of manifests) {

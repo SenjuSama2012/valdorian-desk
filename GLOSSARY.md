@@ -243,7 +243,7 @@ The prominent centered engraved banner below the Home masthead displaying the ac
 _Avoid_: footer note
 
 **Faction Skin Manifest**:
-The declarative TypeScript descriptor (`src/faction/registry.ts`) bundling a flagship faction's room coats, four sub-factions, structural geometry, motion profile, inline SVG crest/icons/corners/dividers/watermarks, curated daily epigraphs, and Light/Dark WebP backdrop asset references.
+The declarative TypeScript descriptor (`src/faction/registry.ts`) bundling a flagship faction's room coats, four sub-factions, structural geometry, motion profile, category, frame/patina mapping, raster `.webp` crest/medallion reference, tiny monochrome room/emblem icons, curated daily epigraphs, and Light/Dark WebP backdrop asset references.
 _Avoid_: theme config, custodes flags
 
 **Sub-Faction**:
@@ -391,3 +391,67 @@ _Avoid_: inline HTML comments
 **Series Manifest**:
 A zero-schema multi-part outline in `Lyceum` grouping drafts or vault notes by YAML `series:` / `#series/<slug>` with `series_order` ordering, per-part Pipeline Stage chips, cumulative word targets, and one-click manuscript compilation.
 _Avoid_: folder list
+
+
+**DeskFrame**:
+The manifest-driven 9-slice border plate and seamless surface wrapper component (`src/components/DeskFrame.tsx`) that gives Heirloom and faction surfaces tactile framing and automatically collapses to a crisp 1px hairline in Minimal mode or Low-FX compatibility mode.
+_Avoid_: picture frame, css border hack
+
+**Circadian Phase**:
+The optional 4th appearance axis (`off`, `auto`, `morning`, `afternoon`, `dusk`, or `nocturnal`) bound to `data-phase` on `<html>` that subtly shifts surface warmth across the local clock without overriding Light or Dark polarity.
+_Avoid_: auto dark mode, night light
+
+**Patina**:
+The tactile surface-wear dial (`0` to `5`) composited from local seamless `.webp` overlays in Heirloom mode and automatically disabled under Minimal mode or `data-perf="compat"`.
+_Avoid_: noise filter, feTurbulence
+
+**Ceremony**:
+A brief (`<= 850ms` on boot or lock/unlock, `<= 250ms` on user-initiated quit), click- or `Esc`-skippable, compositor-only (`transform` and `opacity`) visual transition matched to the active collection or faction, bypassed at `0ms` under reduced motion or when toggled off.
+_Avoid_: splash blocker, loading screen
+
+**Paper Surface**:
+The per-pane `Lyceum` writing background texture (`clean-matte`, `cotton-vellum`, `ruled-linen`, `parchment-scriptorium`, or `slate-felt`) stored in `RoomUiState` with guaranteed text contrast and instant compatibility-mode fallback.
+_Avoid_: wallpaper, editor skin
+
+**Column Accent**:
+An optional synced semantic visual emphasis token on a `Boards` column (`board_columns.accent`) validated against a fixed nine-value allowlist so each workflow stage can carry its own temperature without storing raw CSS.
+_Avoid_: column hex, custom css
+
+**White Scars**:
+A flagship faction skin, id `white-scars`. Home Chogoris, Focus Tempest, Boards Ordu, Lyceum Calligraphy, Library Khanate, Chat Wind, Calendar Hunt. Four Brotherhoods (`tulwar`, `stormseer`, `ebon-keshig`, `sagyar-mazan`).
+
+**Space Wolves**:
+A flagship faction skin, id `space-wolves`. Home Fenris, Focus Fang, Boards Great Company, Lyceum Saga, Library Skald-Hall, Chat Howl, Calendar Wyrd. Four Great Companies (`blackmanes`, `champions-of-fenris`, `deathwolves`, `firehowlers`).
+
+**Imperial Fists**:
+A flagship faction skin, id `imperial-fists`. Home Phalanx, Focus Bastion, Boards Rampart, Lyceum Blueprint, Library Siege-Vault, Chat Vox-Wall, Calendar Bulwark. Four Companies (`phalanx-warders`, `huscarls`, `templar-brethren`, `siege-masters`).
+
+**Ultramarines**:
+A flagship faction skin, id `ultramarines`. Home Macragge, Focus Codex, Boards Tetrarchy, Lyceum Treatise, Library Praetorium, Chat Relay, Calendar Civic. Four Companies (`victrix`, `tyrannic-war`, `first-company`, `tetrarchs`).
+
+**Salamanders**:
+A flagship faction skin, id `salamanders`. Home Nocturne, Focus Anvil, Boards Forge-Host, Lyceum Crucible, Library Promethean, Chat Hearth, Calendar Ember. Four Companies (`firedrakes`, `pyroclasts`, `promethean-cult`, `artificers`).
+
+**Raven Guard**:
+A flagship faction skin, id `raven-guard`. Home Deliverance, Focus Shroud, Boards Talon, Lyceum Cipher, Library Ravenspire, Chat Whisper, Calendar Eclipse. Four Companies (`shadow-captains`, `mor-deythan`, `dark-fury`, `raptors`).
+
+**Emperor's Children**:
+A flagship faction skin, id `emperors-children`. Home Chemos, Focus Aria, Boards Host, Lyceum Libretto, Library Pavilion, Chat Chorus, Calendar Crescendo. Four Warbands (`phoenix-guard`, `kakophoni`, `flawless-host`, `palatine-blades`).
+
+**Iron Warriors**:
+A flagship faction skin, id `iron-warriors`. Home Medrengard, Focus Attrition, Boards Trench, Lyceum Ballistics, Library Citadel, Chat Iron-Vox, Calendar Siege. Four Grand Companies (`iron-circle`, `havoc-battery`, `warsmiths`, `siege-breakers`).
+
+**Night Lords**:
+A flagship faction skin, id `night-lords`. Home Nostramo, Focus Stalk, Boards Claw, Lyceum Indictment, Library Flaying-Pit, Chat Vox-Static, Calendar Midnight-Clad. Four Warbands (`atramentar`, `raptor-cult`, `first-claw`, `kyroptera`).
+
+**Death Guard**:
+A flagship faction skin, id `death-guard`. Home Barbarus, Focus Endurance, Boards Vectorium, Lyceum Tally, Library Plague-Vault, Chat Drone, Calendar Blight. Four Plague Companies (`harbingers`, `inexorable`, `ferrymen`, `wretched`).
+
+**Black Legion**:
+A flagship faction skin, id `black-legion`. Home Vengeful Spirit, Focus Speartip, Boards Warband, Lyceum Manifesto, Library Eye-Archive, Chat Abaddon-Vox, Calendar Long-War. Four Hosts (`justaerin`, `bringers-of-despair`, `sons-of-cyclops`, `hounds-of-abaddon`).
+
+**Word Bearers**:
+A flagship faction skin, id `word-bearers`. Home Colchis, Focus Canticles, Boards Host, Lyceum Lectitio, Library Basilica, Chat Sermon, Calendar Pilgrimage. Four Chapters (`gal-vorbak`, `ashen-circle`, `serrated-sun`, `unspeakable-king`).
+
+**Alpha Legion**:
+A flagship faction skin, id `alpha-legion`. Home Hydra, Focus Cell, Boards Operation, Lyceum Dossier, Library Dead-Drop, Chat Ghost-Channel, Calendar Harrowing. Four Cells (`lernaean`, `headhunters`, `effrit`, `ghost-legion`).

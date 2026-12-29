@@ -715,12 +715,57 @@ pub struct BoardPayload {
     pub updated_at: Option<String>,
 }
 
+/// Tri-state column accent field distinguishing omitted wire fields from explicit JSON `null`.
+/// - `Missing`: older peer omitted `accent` — preserve existing local accent on LWW UPDATE.
+/// - `Clear`: explicit JSON `null` (or `""` / `"neutral"`) — clear local accent to `NULL`.
+/// - `Set(String)`: validated canonical token from `BOARD_COLUMN_ACCENTS` (validated post-serde).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub enum OptionalAccentField {
+    #[default]
+    Missing,
+    Clear,
+    Set(String),
+}
+
+impl OptionalAccentField {
+    pub fn is_missing(&self) -> bool {
+        matches!(self, Self::Missing)
+    }
+}
+
+impl Serialize for OptionalAccentField {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: serde::Serializer,
+    {
+        match self {
+            Self::Missing | Self::Clear => serializer.serialize_none(),
+            Self::Set(val) => serializer.serialize_str(val),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for OptionalAccentField {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let opt = Option::<String>::deserialize(deserializer)?;
+        Ok(match opt {
+            None => Self::Clear,
+            Some(s) => Self::Set(s),
+        })
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BoardColumnPayload {
     pub board_sync_id: String,
     pub name: String,
     #[serde(default)]
     pub position: i64,
+    #[serde(default, skip_serializing_if = "OptionalAccentField::is_missing")]
+    pub accent: OptionalAccentField,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub created_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1460,6 +1505,7 @@ fn entity_field_schema(entity_type: EntityType) -> &'static [(&'static str, Fiel
             ("board_sync_id", RequiredString),
             ("name", RequiredString),
             ("position", DefaultI64),
+            ("accent", OptionalString),
             ("created_at", OptionalString),
             ("updated_at", OptionalString),
         ],
@@ -1715,9 +1761,22 @@ impl SyncCodec {
             EntityType::Board => serde_json::from_value(value.clone())
                 .map(SyncPayload::Board)
                 .map_err(map_serde),
-            EntityType::BoardColumn => serde_json::from_value(value.clone())
-                .map(SyncPayload::BoardColumn)
-                .map_err(map_serde),
+            EntityType::BoardColumn => {
+                let mut raw: BoardColumnPayload =
+                    serde_json::from_value(value.clone()).map_err(map_serde)?;
+                if let OptionalAccentField::Set(ref candidate) = raw.accent {
+                    match super::boards::normalize_column_accent(Some(candidate)) {
+                        Ok(None) => raw.accent = OptionalAccentField::Clear,
+                        Ok(Some(canonical)) => raw.accent = OptionalAccentField::Set(canonical),
+                        Err(_) => {
+                            return Err(DecodePayloadError::Serde {
+                                field_path: "board_column.accent".to_string(),
+                            });
+                        }
+                    }
+                }
+                Ok(SyncPayload::BoardColumn(raw))
+            }
             EntityType::BoardCard => {
                 let mut raw: BoardCardPayload =
                     serde_json::from_value(value.clone()).map_err(map_serde)?;
@@ -1935,24 +1994,43 @@ impl SyncCodec {
             }
 
             EntityType::BoardColumn => {
-                let row: Option<(String, i64, String, String, Option<String>)> = conn
+                let row: Option<(String, i64, Option<String>, String, String, Option<String>)> = conn
                     .query_row(
-                        "SELECT c.name, c.position, c.created_at, c.updated_at, b.sync_id
+                        "SELECT c.name, c.position, c.accent, c.created_at, c.updated_at, b.sync_id
                          FROM board_columns c
                          JOIN boards b ON b.id = c.board_id
                          WHERE c.id = ?1 AND c.deleted_at IS NULL AND b.deleted_at IS NULL",
                         params![row_id],
-                        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
+                        |r| {
+                            Ok((
+                                r.get(0)?,
+                                r.get(1)?,
+                                r.get(2)?,
+                                r.get(3)?,
+                                r.get(4)?,
+                                r.get(5)?,
+                            ))
+                        },
                     )
                     .optional()
                     .map_err(|_| "Failed to encode board_column row".to_string())?;
-                let Some((name, position, created_at, updated_at, Some(board_sync_id))) = row else {
+                let Some((name, position, accent, created_at, updated_at, Some(board_sync_id))) =
+                    row
+                else {
                     return Ok(None);
+                };
+                let accent_field = match accent {
+                    None => OptionalAccentField::Clear,
+                    Some(raw) => match super::boards::normalize_column_accent(Some(&raw))? {
+                        None => OptionalAccentField::Clear,
+                        Some(canonical) => OptionalAccentField::Set(canonical),
+                    },
                 };
                 Ok(Some(SyncPayload::BoardColumn(BoardColumnPayload {
                     board_sync_id,
                     name,
                     position,
+                    accent: accent_field,
                     created_at: Some(created_at),
                     updated_at: Some(updated_at),
                 })))
