@@ -16,8 +16,8 @@ This roadmap merges **all open Valdorian Development V-Desk cards**, **open Forg
 | Wave | Focus | Status | PR / Commit | V-Desk Cards | Forgejo Issues |
 |---|---|---|---|---|---|
 | **Wave 0** | `grill-with-senju` Pack Sync (`7ee104e`: `mcp-standards` + `fuzz-gate`), Master Roadmap & Shipped Card Cleanup | `DONE` | `chore/sync-senju-and-roadmap` | `#313`, `#323`, `#348`, `#349`, `#262`, `#211` *(moved to Done)* | — |
-| **Wave 4** | Speed, Snappiness, Stability, FTS5 & Open Engineering Debt Sweep | `NEXT` | — | `#388`, `#394`, `#22` | `#164`, `#146`, `#147`, `#150`, `#154`, `#155`, `#161` |
-| **Wave 5** | Content Creation & Digital Writing Studio + First Principles OKF v0.3 Bridge | `PLANNED` | — | `#288`, `#130`, `#131`, `#134`, `#135`, `#137`, `#138`, `#141`, `#142`, `#215` | — |
+| **Wave 4** | Speed, Snappiness, Stability, FTS5 & Open Engineering Debt Sweep | `DONE` | `feat/v0-13-wave-4-speed-stability-fts5` *(follow-ups `#169`, `#174`–`#176`)* | `#388`, `#394`, `#22` | `#164`, `#146`, `#147`, `#150`, `#154`, `#155`, `#161`, `#170`–`#173` |
+| **Wave 5** | Content Creation & Digital Writing Studio + First Principles OKF v0.3 Bridge | `NEXT` | — | `#288`, `#130`, `#131`, `#134`, `#135`, `#137`, `#138`, `#141`, `#142`, `#215` | — |
 | **Wave 6** | First Principles Craft Overhaul: 4-Axis OKLCH Themes, 9-Slice `<DeskFrame>` & Generated Assets, Pure-Rust Studio Audio/Foley & Ceremonies | `PLANNED` | — | `#307`, `#83`, `#136`, `#29`, `#308`, `#10` | — |
 | **Wave 7** | `crates/atelier-oui` Generative UI Plates + Desk MCP Door Expansion (`mcp-standards`) + Field Manual & Homelab Telemetry | `PLANNED` | — | `#389`–`#412` (23 cards), `#212`, `#55`, `#57`, `#60`, `#25` | — |
 | **Wave 8** | Connected Workspace & Knowledge Expansion (Atlas Graph, Proxmox CalDAV Mirror, OPDS Sync, Guided Focus, Customizable Home, Library & Boards Power-Ups) | `PLANNED` | — | `#132`, `#27`, `#41`, `#43`, `#45`, `#47`, `#49`, `#149`, `#151`–`#160`, `#209`, `#122`, `#89`, `#92`, `#93`, `#100`, `#32`, `#3`, `#4`, `#7`, `#14`, `#19`, `#59`, `#139` | — |
