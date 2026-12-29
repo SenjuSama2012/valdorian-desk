@@ -29,6 +29,7 @@ import {
   useEmbeddedWebview,
 } from "@/components/EmbeddedWebviewDock";
 import { useDeskToast } from "@/components/ui/toast";
+import { ReadingSprintChip } from "@/focus/SprintDeltaChip";
 import {
   clearCalibreSessionUrl,
   purgeCalibreUrlsFromSessionStorage,
@@ -570,6 +571,18 @@ export function ReadingCarrel({
                   Close
                 </button>
               </>
+            ) : null}
+
+            {activeBook ? (
+              <ReadingSprintChip
+                bookId={activeBook.id}
+                title={activeBook.title}
+                currentPage={(() => {
+                  const raw = adler?.lastLocation ?? "";
+                  const m = /(\d+)/.exec(raw);
+                  return m ? Number(m[1]) : null;
+                })()}
+              />
             ) : null}
 
             {activeBook ? (

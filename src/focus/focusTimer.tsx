@@ -9,6 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { useDeskToast } from "@/components/ui/toast";
+import { useDesk } from "@/desk";
 import { isoDate } from "../calendar/calendarModel";
 import {
   getStoredChimeId,
@@ -39,11 +40,77 @@ export const POMODORO_ROUNDS_PER_CYCLE = 4;
 
 export type TimerKind = "countdown" | "stopwatch";
 
-export type ActiveTaskRef = {
+export type FocusLineTaskRef = {
   kind: "focus_line";
   id: number;
   title: string;
 };
+
+export type WritingSprintTaskRef = {
+  kind: "writing_sprint";
+  docKind: "draft" | "vault";
+  docRef: string;
+  title: string;
+  startWords: number;
+};
+
+export type ReadingSprintTaskRef = {
+  kind: "reading_sprint";
+  bookId: number;
+  title: string;
+  startPage: number | null;
+};
+
+export type ActiveTaskRef =
+  | FocusLineTaskRef
+  | WritingSprintTaskRef
+  | ReadingSprintTaskRef;
+
+export type SprintTargetInput =
+  | Omit<WritingSprintTaskRef, "kind">
+  | Omit<ReadingSprintTaskRef, "kind">
+  | WritingSprintTaskRef
+  | ReadingSprintTaskRef;
+
+function sanitizeTaskTitle(raw: unknown): string | null {
+  if (typeof raw !== "string") {
+    return null;
+  }
+  const cleanTitle = raw.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 200);
+  return cleanTitle.length > 0 ? cleanTitle : null;
+}
+
+export function activeTaskDisplayTitle(ref: ActiveTaskRef): string {
+  return ref.title;
+}
+
+export function formatSprintSittingLine(
+  ref: WritingSprintTaskRef | ReadingSprintTaskRef,
+  minutes: number,
+  currentMetric?: number | null,
+): string {
+  const safeMinutes = Math.max(1, Math.round(minutes));
+  if (ref.kind === "writing_sprint") {
+    const delta =
+      typeof currentMetric === "number" && Number.isFinite(currentMetric)
+        ? Math.max(0, Math.round(currentMetric - ref.startWords))
+        : null;
+    const linkToken =
+      ref.docKind === "draft"
+        ? `[[draft:${ref.docRef}]]`
+        : `[[note:${ref.docRef}]]`;
+    const deltaText = delta !== null ? ` (+${delta} words)` : "";
+    return `Writing sprint (${safeMinutes}m)${deltaText}: ${ref.title} ${linkToken}`.slice(0, 500);
+  }
+  const deltaPages =
+    typeof currentMetric === "number" &&
+    Number.isFinite(currentMetric) &&
+    ref.startPage !== null
+      ? Math.max(0, Math.round(currentMetric - ref.startPage))
+      : null;
+  const pageText = deltaPages !== null ? ` (+${deltaPages} pp)` : "";
+  return `Reading sprint (${safeMinutes}m)${pageText}: ${ref.title} [[book:${ref.bookId}]]`.slice(0, 500);
+}
 
 type StoredTimerState = {
   timerKind: TimerKind;
@@ -60,29 +127,71 @@ export function parseActiveTaskRef(raw: unknown): ActiveTaskRef | null {
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return null;
   }
-  const kind: unknown = Object.prototype.hasOwnProperty.call(raw, "kind")
-    ? Reflect.get(raw, "kind")
-    : null;
-  const id: unknown = Object.prototype.hasOwnProperty.call(raw, "id")
-    ? Reflect.get(raw, "id")
-    : null;
-  const title: unknown = Object.prototype.hasOwnProperty.call(raw, "title")
-    ? Reflect.get(raw, "title")
-    : null;
-  if (
-    kind !== "focus_line" ||
-    typeof id !== "number" ||
-    !Number.isSafeInteger(id) ||
-    id <= 0 ||
-    typeof title !== "string"
-  ) {
+  const getOwn = (key: string): unknown =>
+    Object.prototype.hasOwnProperty.call(raw, key) ? Reflect.get(raw, key) : null;
+  const kind = getOwn("kind");
+  const cleanTitle = sanitizeTaskTitle(getOwn("title"));
+  if (!cleanTitle) {
     return null;
   }
-  const cleanTitle = title.replace(/[\u0000-\u001f\u007f]/g, " ").trim().slice(0, 200);
-  if (cleanTitle.length === 0) {
-    return null;
+
+  if (kind === "focus_line") {
+    const id = getOwn("id");
+    if (typeof id !== "number" || !Number.isSafeInteger(id) || id <= 0) {
+      return null;
+    }
+    return { kind: "focus_line", id, title: cleanTitle };
   }
-  return { kind: "focus_line", id, title: cleanTitle };
+
+  if (kind === "writing_sprint") {
+    const docKind = getOwn("docKind");
+    const docRef = getOwn("docRef");
+    const startWords = getOwn("startWords");
+    if (
+      (docKind !== "draft" && docKind !== "vault") ||
+      typeof docRef !== "string" ||
+      docRef.trim().length === 0 ||
+      docRef.length > 641 ||
+      /[\u0000-\u001f\u007f]/.test(docRef) ||
+      typeof startWords !== "number" ||
+      !Number.isFinite(startWords) ||
+      startWords < 0
+    ) {
+      return null;
+    }
+    return {
+      kind: "writing_sprint",
+      docKind,
+      docRef: docRef.trim(),
+      title: cleanTitle,
+      startWords: Math.floor(startWords),
+    };
+  }
+
+  if (kind === "reading_sprint") {
+    const bookId = getOwn("bookId");
+    const startPage = getOwn("startPage");
+    if (typeof bookId !== "number" || !Number.isSafeInteger(bookId) || bookId <= 0) {
+      return null;
+    }
+    const validStartPage =
+      startPage === null || startPage === undefined
+        ? null
+        : typeof startPage === "number" && Number.isFinite(startPage) && startPage >= 0
+          ? Math.floor(startPage)
+          : undefined;
+    if (validStartPage === undefined) {
+      return null;
+    }
+    return {
+      kind: "reading_sprint",
+      bookId,
+      title: cleanTitle,
+      startPage: validStartPage,
+    };
+  }
+
+  return null;
 }
 
 export type FocusTimerControlsValue = {
@@ -101,6 +210,8 @@ export type FocusTimerControlsValue = {
   dailyLog: DailyFocusLog;
   startMinutes: (minutes: number, modeOverride?: FocusMode) => void;
   startStopwatch: (modeOverride?: FocusMode) => void;
+  startSprint: (target: WritingSprintTaskRef | ReadingSprintTaskRef, minutes?: number) => void;
+  clearSprint: () => void;
   stopAndLog: () => void;
   toggleStartPause: () => void;
   setMode: (mode: FocusMode) => void;
@@ -291,8 +402,11 @@ function persistTimerState(state: StoredTimerState | null): void {
 }
 
 export function FocusTimerProvider({ children }: { children: ReactNode }) {
+  const desk = useDesk();
   const { pushToast } = useDeskToast();
   const initial = useMemo(() => readStoredTimerState(), []);
+  const deskRef = useRef(desk);
+  deskRef.current = desk;
 
   const [timerKind, setTimerKindState] = useState<TimerKind>(initial.timerKind);
   const [endAt, setEndAt] = useState<number | null>(initial.endAt);
@@ -407,6 +521,16 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
             mode: finishedMode,
             label: `${focusModeOption(finishedMode).label} (${mins}m)`,
           });
+          const activeRef = activeTaskRefRef.current;
+          if (
+            activeRef &&
+            (activeRef.kind === "writing_sprint" || activeRef.kind === "reading_sprint")
+          ) {
+            const summaryLine = formatSprintSittingLine(activeRef, mins);
+            void deskRef.current.appendFocusSittingLine(summaryLine).catch(() => {
+              // Non-fatal: keep timer completion flow smooth
+            });
+          }
         }
 
         void playCompletionChime(chimeIdRef.current);
@@ -575,9 +699,37 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
     });
   }, []);
 
+  const startSprint = useCallback(
+    (target: WritingSprintTaskRef | ReadingSprintTaskRef, minutes = 25) => {
+      const clean = parseActiveTaskRef(target);
+      if (!clean || clean.kind === "focus_line") {
+        return;
+      }
+      setActiveTaskRefState(clean);
+      activeTaskRefRef.current = clean;
+      startMinutes(minutes, "deep-work");
+    },
+    [startMinutes],
+  );
+
+  const clearSprint = useCallback(() => {
+    const cur = activeTaskRefRef.current;
+    if (!cur || cur.kind === "focus_line") {
+      return;
+    }
+    setEndAt(null);
+    setPausedRemaining(null);
+    setStartedAt(null);
+    setPausedElapsed(null);
+    setActiveTaskRefState(null);
+    activeTaskRefRef.current = null;
+    setPulsing(false);
+    persistTimerState(null);
+  }, []);
+
   const clearActiveTaskIfId = useCallback(
     (id: number) => {
-      if (activeTaskRefRef.current?.id === id) {
+      if (activeTaskRefRef.current?.kind === "focus_line" && activeTaskRefRef.current.id === id) {
         setActiveTaskRef(null);
       }
     },
@@ -855,6 +1007,8 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
       dailyLog,
       startMinutes,
       startStopwatch,
+      startSprint,
+      clearSprint,
       stopAndLog,
       toggleStartPause,
       setMode,
@@ -886,6 +1040,8 @@ export function FocusTimerProvider({ children }: { children: ReactNode }) {
       dailyLog,
       startMinutes,
       startStopwatch,
+      startSprint,
+      clearSprint,
       stopAndLog,
       toggleStartPause,
       setMode,

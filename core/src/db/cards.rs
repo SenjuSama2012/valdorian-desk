@@ -25,9 +25,10 @@ macro_rules! card_sql {
             "c.card_type, c.board_id, b.name, c.completed_at, c.archived_at, c.lane, c.diablo_marked_at, ",
             "c.remind_minutes, c.reminded_at, c.cadence, c.assignee, c.priority, ",
             "c.assignees_json, c.external_source, c.external_key, c.agent_pulse, c.pulse_note, c.pulse_updated_at, ",
-            "c.forgejo_ref ",
+            "c.forgejo_ref, c.linked_doc_kind, c.linked_doc_ref, d.id ",
             "FROM board_cards c ",
             "JOIN boards b ON b.id = c.board_id ",
+            "LEFT JOIN drafts d ON c.linked_doc_kind = 'draft' AND d.sync_id = c.linked_doc_ref AND d.deleted_at IS NULL ",
             $suffix
         )
     };
@@ -650,6 +651,271 @@ impl Store {
             },
             |next| next.forgejo_ref.clone(),
         )
+    }
+
+    /// Sets or clears a card's two-way Content Pipeline Binding (`draft` sync_id or `vault` ref).
+    /// When passed an integer draft id whose `sync_id` is NULL, backfills a UUID `sync_id` and
+    /// enqueues a `Draft` sync upsert inside the same `BEGIN IMMEDIATE` transaction.
+    pub fn set_board_card_linked_doc(
+        &self,
+        card_id: i64,
+        doc_kind: Option<&str>,
+        doc_ref: Option<&str>,
+    ) -> Result<BoardCard, String> {
+        let k_opt = doc_kind.map(str::trim).filter(|s| !s.is_empty());
+        let r_opt = doc_ref.map(str::trim).filter(|s| !s.is_empty());
+        let normalized_input = super::sync_codec::validate_linked_doc_pair(k_opt, r_opt)
+            .map_err(|_| "Invalid linked document reference.".to_string())?;
+        let sync_device = self.sync_device_id_strict()?;
+
+        run_immediate_tx(&self.conn, || {
+            let current = self.board_card(card_id)?;
+            let resolved = match normalized_input {
+                None => None,
+                Some((k, r)) if k == "draft" => {
+                    let sid = self.resolve_or_backfill_draft_sync_id_in_tx(
+                        &r,
+                        sync_device.as_deref(),
+                    )?;
+                    Some((k, sid))
+                }
+                Some(pair) => Some(pair),
+            };
+            let next_kind = resolved.as_ref().map(|(k, _)| k.as_str());
+            let next_ref = resolved.as_ref().map(|(_, r)| r.as_str());
+            if current.linked_doc_kind.as_deref() == next_kind
+                && current.linked_doc_ref.as_deref() == next_ref
+            {
+                return Ok(current);
+            }
+            let old_val = current
+                .linked_doc_kind
+                .as_deref()
+                .zip(current.linked_doc_ref.as_deref())
+                .map(|(k, r)| format!("{k}:{r}"));
+            let new_val = next_kind.zip(next_ref).map(|(k, r)| format!("{k}:{r}"));
+            self.conn
+                .execute(
+                    "UPDATE board_cards
+                     SET linked_doc_kind = ?1, linked_doc_ref = ?2,
+                         updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                     WHERE id = ?3",
+                    params![next_kind, next_ref, card_id],
+                )
+                .map_err(db_card_err)?;
+            self.record_event_in_tx(
+                card_id,
+                "linked_doc",
+                old_val.as_deref(),
+                new_val.as_deref(),
+            )?;
+            if let Some(device_id) = sync_device.as_deref() {
+                self.enqueue_sync_upsert_inner(EntityType::BoardCard, card_id, device_id)?;
+            }
+            self.board_card(card_id)
+        })
+    }
+
+    /// Read-only list of open cards linked to a Lyceum Draft (`id` or `sync_id`) or Vault note.
+    pub fn list_cards_for_linked_doc(
+        &self,
+        doc_kind: &str,
+        doc_ref: &str,
+    ) -> Result<Vec<LinkedBoardCardSummary>, String> {
+        let Some((norm_kind, norm_ref)) =
+            super::sync_codec::validate_linked_doc_pair(Some(doc_kind), Some(doc_ref))
+                .map_err(|_| "Invalid linked document reference.".to_string())?
+        else {
+            return Ok(Vec::new());
+        };
+        let effective_ref = if norm_kind == "draft" {
+            match self.resolve_draft_sync_id_readonly(&norm_ref)? {
+                Some(sid) => sid,
+                None => return Ok(Vec::new()),
+            }
+        } else {
+            norm_ref
+        };
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT c.id, c.board_id, b.name, c.column_id, col.name,
+                        c.title, c.card_date, c.completed_at, c.updated_at
+                 FROM board_cards c
+                 JOIN boards b ON b.id = c.board_id
+                 JOIN board_columns col ON col.id = c.column_id
+                 WHERE c.deleted_at IS NULL
+                   AND b.deleted_at IS NULL
+                   AND col.deleted_at IS NULL
+                   AND c.archived_at IS NULL
+                   AND c.linked_doc_kind = ?1
+                   AND c.linked_doc_ref = ?2
+                 ORDER BY c.updated_at DESC, c.id DESC
+                 LIMIT 50",
+            )
+            .map_err(db_card_err)?;
+        let rows = stmt
+            .query_map(params![norm_kind, effective_ref], |r| {
+                Ok(LinkedBoardCardSummary {
+                    card_id: r.get(0)?,
+                    board_id: r.get(1)?,
+                    board_name: r.get(2)?,
+                    column_id: r.get(3)?,
+                    column_name: r.get(4)?,
+                    title: r.get(5)?,
+                    card_date: r.get(6)?,
+                    completed_at: r.get(7)?,
+                    updated_at: r.get(8)?,
+                })
+            })
+            .map_err(db_card_err)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(db_card_err)
+    }
+
+    /// Creates a board card in `(board_id, column_id)` pre-bound to a Draft or Vault note
+    /// inside one atomic `BEGIN IMMEDIATE` transaction (excerpt capped at 500 chars).
+    pub fn spawn_card_for_doc(
+        &self,
+        doc_kind: &str,
+        doc_ref: &str,
+        board_id: i64,
+        column_id: i64,
+        title: &str,
+        excerpt: &str,
+    ) -> Result<BoardCard, String> {
+        let trimmed_title = title.trim();
+        if trimmed_title.is_empty() {
+            return Err("A card needs a title.".to_string());
+        }
+        let Some((norm_kind, norm_ref)) =
+            super::sync_codec::validate_linked_doc_pair(Some(doc_kind), Some(doc_ref))
+                .map_err(|_| "Invalid linked document reference.".to_string())?
+        else {
+            return Err("Invalid linked document reference.".to_string());
+        };
+        let clean_excerpt: String = excerpt.trim().chars().take(500).collect();
+        let sync_device = self.sync_device_id_strict()?;
+
+        run_immediate_tx(&self.conn, || {
+            let effective_ref = if norm_kind == "draft" {
+                self.resolve_or_backfill_draft_sync_id_in_tx(&norm_ref, sync_device.as_deref())?
+            } else {
+                norm_ref
+            };
+            let lane: String = self
+                .conn
+                .query_row(
+                    "SELECT name FROM board_columns WHERE id = ?1 AND board_id = ?2 AND deleted_at IS NULL",
+                    params![column_id, board_id],
+                    |r| r.get(0),
+                )
+                .map_err(|_| "Target column was not found on that board.".to_string())?;
+            let max_pos: i64 = self
+                .conn
+                .query_row(
+                    "SELECT COALESCE(MAX(position), -1) FROM board_cards WHERE column_id = ?1 AND archived_at IS NULL AND deleted_at IS NULL",
+                    [column_id],
+                    |r| r.get(0),
+                )
+                .map_err(db_card_err)?;
+            let desc_opt = if clean_excerpt.is_empty() {
+                None
+            } else {
+                Some(clean_excerpt.as_str())
+            };
+            self.conn
+                .execute(
+                    "INSERT INTO board_cards (
+                        board_id, column_id, title, description, position, lane, card_type,
+                        linked_doc_kind, linked_doc_ref, created_at, updated_at
+                     ) VALUES (
+                        ?1, ?2, ?3, ?4, ?5, ?6, 'simple',
+                        ?7, ?8, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                     )",
+                    params![
+                        board_id,
+                        column_id,
+                        trimmed_title,
+                        desc_opt,
+                        max_pos + 1,
+                        lane,
+                        norm_kind,
+                        effective_ref,
+                    ],
+                )
+                .map_err(db_card_err)?;
+            let card_id = self.conn.last_insert_rowid();
+            let link_val = format!("{norm_kind}:{effective_ref}");
+            self.record_event_in_tx(
+                card_id,
+                "linked_doc",
+                None,
+                Some(&link_val),
+            )?;
+            if let Some(device_id) = sync_device.as_deref() {
+                self.enqueue_sync_upsert_inner(EntityType::BoardCard, card_id, device_id)?;
+            }
+            self.board_card(card_id)
+        })
+    }
+
+    pub(super) fn resolve_or_backfill_draft_sync_id_in_tx(
+        &self,
+        raw_ref: &str,
+        sync_device: Option<&str>,
+    ) -> Result<String, String> {
+        if let Ok(draft_id) = raw_ref.parse::<i64>() {
+            if draft_id > 0 {
+                let row: Option<Option<String>> = self
+                    .conn
+                    .query_row(
+                        "SELECT sync_id FROM drafts WHERE id = ?1 AND deleted_at IS NULL",
+                        [draft_id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(db_card_err)?;
+                let Some(existing_opt) = row else {
+                    return Err(format!("No draft with id {draft_id}"));
+                };
+                if let Some(sid) = existing_opt.filter(|s| !s.trim().is_empty()) {
+                    return Ok(sid);
+                }
+                let new_sid = uuid::Uuid::new_v4().to_string();
+                self.conn
+                    .execute(
+                        "UPDATE drafts SET sync_id = ?1 WHERE id = ?2",
+                        params![new_sid, draft_id],
+                    )
+                    .map_err(db_card_err)?;
+                if let Some(device_id) = sync_device {
+                    self.enqueue_sync_upsert_inner(EntityType::Draft, draft_id, device_id)?;
+                }
+                return Ok(new_sid);
+            }
+        }
+        Ok(raw_ref.to_string())
+    }
+
+    pub(super) fn resolve_draft_sync_id_readonly(
+        &self,
+        raw_ref: &str,
+    ) -> Result<Option<String>, String> {
+        if let Ok(draft_id) = raw_ref.parse::<i64>() {
+            if draft_id > 0 {
+                let sid: Option<Option<String>> = self
+                    .conn
+                    .query_row(
+                        "SELECT sync_id FROM drafts WHERE id = ?1 AND deleted_at IS NULL",
+                        [draft_id],
+                        |r| r.get(0),
+                    )
+                    .optional()
+                    .map_err(db_card_err)?;
+                return Ok(sid.flatten().filter(|s| !s.trim().is_empty()));
+            }
+        }
+        Ok(Some(raw_ref.to_string()))
     }
 
     /// Move a card and set its assignee in one savepoint, so neither write can land alone.
@@ -2676,10 +2942,11 @@ impl Store {
                             c.card_type, c.board_id, b.name, c.completed_at, c.archived_at, c.lane, c.diablo_marked_at, \
                             c.remind_minutes, c.reminded_at, c.cadence, c.assignee, c.priority, \
                             c.assignees_json, c.external_source, c.external_key, c.agent_pulse, c.pulse_note, c.pulse_updated_at, \
-                            c.forgejo_ref \
+                            c.forgejo_ref, c.linked_doc_kind, c.linked_doc_ref, d.id \
                      FROM board_cards_fts f \
                      JOIN board_cards c ON c.id = f.rowid \
                      JOIN boards b ON b.id = c.board_id \
+                     LEFT JOIN drafts d ON c.linked_doc_kind = 'draft' AND d.sync_id = c.linked_doc_ref AND d.deleted_at IS NULL \
                      WHERE board_cards_fts MATCH ?1 \
                        AND c.deleted_at IS NULL AND b.deleted_at IS NULL \
                        AND (LOWER(c.title) LIKE ?2 ESCAPE '\\' OR LOWER(COALESCE(c.description, '')) LIKE ?2 ESCAPE '\\') \
@@ -2694,10 +2961,11 @@ impl Store {
                             c.card_type, c.board_id, b.name, c.completed_at, c.archived_at, c.lane, c.diablo_marked_at, \
                             c.remind_minutes, c.reminded_at, c.cadence, c.assignee, c.priority, \
                             c.assignees_json, c.external_source, c.external_key, c.agent_pulse, c.pulse_note, c.pulse_updated_at, \
-                            c.forgejo_ref \
+                            c.forgejo_ref, c.linked_doc_kind, c.linked_doc_ref, d.id \
                      FROM board_cards_fts f \
                      JOIN board_cards c ON c.id = f.rowid \
                      JOIN boards b ON b.id = c.board_id \
+                     LEFT JOIN drafts d ON c.linked_doc_kind = 'draft' AND d.sync_id = c.linked_doc_ref AND d.deleted_at IS NULL \
                      WHERE board_cards_fts MATCH ?1 \
                        AND c.deleted_at IS NULL AND b.deleted_at IS NULL \
                        AND (?3 IS NULL OR c.board_id = ?3) \
@@ -3141,6 +3409,9 @@ fn map_card(row: &rusqlite::Row<'_>) -> rusqlite::Result<BoardCard> {
         pulse_note: row.get(23)?,
         pulse_updated_at: row.get(24)?,
         forgejo_ref: row.get(25)?,
+        linked_doc_kind: row.get(26)?,
+        linked_doc_ref: row.get(27)?,
+        linked_draft_id: row.get(28)?,
     })
 }
 

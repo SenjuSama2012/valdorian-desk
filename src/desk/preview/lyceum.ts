@@ -4,6 +4,7 @@ import type {
   DraftRecord,
   DraftSummary,
   LaneId,
+  LyceumResearchItem,
   MountedVault,
   VaultReviewDateEntry,
   VaultSearchHit,
@@ -41,6 +42,8 @@ function vaultFileFolder(relPath: string): string {
 export function createPreviewLyceumHost(state: PreviewState): LyceumHost {
   let drafts: DraftRecord[] = [];
   let nextDraftId = 1;
+  let researchItems: LyceumResearchItem[] = [];
+  let nextResearchItemId = 1;
   let nextVaultId = 1;
   let vaultClockMs = 1_700_000_000_000;
   const vaults = new Map<
@@ -610,6 +613,43 @@ export function createPreviewLyceumHost(state: PreviewState): LyceumHost {
     async vaultWatchStart() {},
     async vaultWatchStop() {},
 
+    async vaultScanOkfIndex() {
+      return [];
+    },
+    async vaultReadOkfHoldingPacket(_vaultId, relPath) {
+      return {
+        rel_path: relPath,
+        title: vaultFileTitle(relPath),
+        standing: null,
+        is_principle: false,
+        status: null,
+        holding_body_excerpt: "",
+        breaker: null,
+        foundation: null,
+        end_vs_instrument: null,
+        cost_who_pays: null,
+        impartial_spectator_note: null,
+        scope_qualifier: null,
+        primary_locator: null,
+        revisit_trigger: null,
+        tensions: [],
+        raw_excerpts: [],
+        truncated: false,
+      };
+    },
+    async researchFetchUrlMetadata(url) {
+      const canonical = normalizeSafeHttpUrl(url);
+      if (!canonical) {
+        throw new Error("Invalid URL.");
+      }
+      return {
+        final_url: canonical,
+        title: new URL(canonical).hostname,
+        description: "",
+        author: "",
+      };
+    },
+
     async researchBrowserOpen(url) {
       const canonical = normalizeSafeHttpUrl(url);
       if (!canonical) {
@@ -627,5 +667,62 @@ export function createPreviewLyceumHost(state: PreviewState): LyceumHost {
     async researchBrowserSetVisible() {},
     async researchBrowserPark() {},
     async researchBrowserClose() {},
+
+    async getDraftBySyncId() {
+      return null;
+    },
+
+    async listLyceumResearchItems(docKind, docRef) {
+      return researchItems
+        .filter((i) => i.doc_kind === docKind && i.doc_ref === docRef)
+        .map((i) => ({ ...i }));
+    },
+
+    async addLyceumResearchItem(input) {
+      const title = input.title.trim();
+      if (!title) throw new Error("Title is required.");
+      const stamp = state.nowStamp();
+      const created: LyceumResearchItem = {
+        id: nextResearchItemId,
+        doc_kind: input.doc_kind,
+        doc_ref: input.doc_ref,
+        item_kind: input.item_kind,
+        title,
+        url: input.url ? input.url.trim() : null,
+        excerpt: input.excerpt,
+        note: input.note,
+        author: input.author.trim(),
+        source_meta: input.source_meta,
+        created_at: stamp,
+        updated_at: stamp,
+      };
+      nextResearchItemId += 1;
+      researchItems = [created, ...researchItems];
+      state.emitStoreChanged("lyceum", "research_add", [created.id]);
+      return { ...created };
+    },
+
+    async updateLyceumResearchItem(id, title, excerpt, note, author, url, sourceMeta) {
+      const existing = researchItems.find((i) => i.id === id);
+      if (!existing) throw new Error(`No Sources Basket item with id ${id}`);
+      const updated: LyceumResearchItem = {
+        ...existing,
+        title: title.trim(),
+        excerpt,
+        note,
+        author: author.trim(),
+        url: url ? url.trim() : null,
+        source_meta: sourceMeta,
+        updated_at: state.nowStamp(),
+      };
+      researchItems = researchItems.map((i) => (i.id === id ? updated : i));
+      state.emitStoreChanged("lyceum", "research_update", [id]);
+      return { ...updated };
+    },
+
+    async deleteLyceumResearchItem(id) {
+      researchItems = researchItems.filter((i) => i.id !== id);
+      state.emitStoreChanged("lyceum", "research_delete", [id]);
+    },
   };
 }

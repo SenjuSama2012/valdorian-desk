@@ -22,12 +22,64 @@ pub(crate) fn sanitize_vault_error(default: &str) -> String {
     default.to_string()
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum VaultKind {
+    #[default]
+    Standard,
+    OkfFirstPrinciples,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct MountedVault {
     pub id: String,
     pub name: String,
     pub root_path: String,
     pub read_only: bool,
+    #[serde(default)]
+    pub kind: VaultKind,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OkfEntrySummary {
+    pub rel_path: String,
+    pub doc_type: String,
+    pub title: String,
+    pub standing: Option<String>,
+    pub is_principle: bool,
+    pub foundation_changed_lantern: bool,
+    pub status: Option<String>,
+    pub tags: Vec<String>,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OkfRawExcerpt {
+    pub rel_path: String,
+    pub title: String,
+    pub origin_uri: Option<String>,
+    pub excerpt: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct OkfHoldingPacket {
+    pub rel_path: String,
+    pub title: String,
+    pub standing: Option<String>,
+    pub is_principle: bool,
+    pub status: Option<String>,
+    pub holding_body_excerpt: String,
+    pub breaker: Option<String>,
+    pub foundation: Option<String>,
+    pub end_vs_instrument: Option<String>,
+    pub cost_who_pays: Option<String>,
+    pub impartial_spectator_note: Option<String>,
+    pub scope_qualifier: Option<String>,
+    pub primary_locator: Option<String>,
+    pub revisit_trigger: Option<String>,
+    pub tensions: Vec<String>,
+    pub raw_excerpts: Vec<OkfRawExcerpt>,
+    pub truncated: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -168,16 +220,29 @@ impl VaultRegistry {
 
     pub fn list(&self) -> Result<Vec<MountedVault>, String> {
         let guard = self.vaults.lock().map_err(|err| err.to_string())?;
-        Ok(guard.clone())
+        Ok(guard
+            .iter()
+            .map(|v| {
+                let mut cloned = v.clone();
+                if let Ok(canon) = canonicalize_regular_vault_root(&v.root_path) {
+                    cloned.kind = detect_vault_kind(&canon);
+                }
+                cloned
+            })
+            .collect())
     }
 
     pub fn get(&self, vault_id: &str) -> Result<MountedVault, String> {
         let guard = self.vaults.lock().map_err(|err| err.to_string())?;
-        guard
+        let mut found = guard
             .iter()
             .find(|v| v.id == vault_id)
             .cloned()
-            .ok_or_else(|| "Mounted vault not found.".to_string())
+            .ok_or_else(|| "Mounted vault not found.".to_string())?;
+        if let Ok(canon) = canonicalize_regular_vault_root(&found.root_path) {
+            found.kind = detect_vault_kind(&canon);
+        }
+        Ok(found)
     }
 
     pub fn mount(&self, name: &str, root_path: &str, read_only: bool) -> Result<MountedVault, String> {
@@ -185,11 +250,8 @@ impl VaultRegistry {
         if trimmed_path.is_empty() {
             return Err("Vault folder path is required.".to_string());
         }
-        let canonical = fs::canonicalize(trimmed_path)
-            .map_err(|err| format!("Vault folder could not be resolved: {err}"))?;
-        if !canonical.is_dir() {
-            return Err("Vault path must be an existing directory.".to_string());
-        }
+        let canonical = canonicalize_regular_vault_root(trimmed_path)?;
+        let detected_kind = detect_vault_kind(&canonical);
         let canonical_str = canonical.to_string_lossy().into_owned();
         let display_name = if name.trim().is_empty() {
             canonical
@@ -204,11 +266,18 @@ impl VaultRegistry {
         let mut guard = self.vaults.lock().map_err(|err| err.to_string())?;
         if let Some(existing) = guard.iter_mut().find(|v| v.root_path == canonical_str) {
             existing.name = display_name;
-            existing.read_only = read_only;
+            // Preserve existing read_only flag on re-mount so explicit user choices are respected.
+            existing.kind = detected_kind;
             let updated = existing.clone();
             Self::persist(&self.store_path, &guard)?;
             return Ok(updated);
         }
+
+        let effective_read_only = if detected_kind == VaultKind::OkfFirstPrinciples {
+            true
+        } else {
+            read_only
+        };
 
         let seq = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
         let millis = std::time::SystemTime::now()
@@ -219,7 +288,8 @@ impl VaultRegistry {
             id: format!("vault-{millis}-{seq}"),
             name: display_name,
             root_path: canonical_str,
-            read_only,
+            read_only: effective_read_only,
+            kind: detected_kind,
         };
         guard.push(vault.clone());
         Self::persist(&self.store_path, &guard)?;
@@ -588,7 +658,7 @@ pub(crate) fn open_confined_regular_file_capped(
         let mut dir_fd = openat(
             CWD,
             canonical_root,
-            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::CLOEXEC,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
             Mode::empty(),
         )
         .map_err(|_| sanitize_vault_error("Vault root unavailable."))?;
@@ -1316,6 +1386,426 @@ pub fn search_files_for_vault(
     Ok(hits)
 }
 
+const OKF_MANIFEST_FILE: &str = ".fp-export-manifest.json";
+const OKF_EXPORTER_NAME: &str = "first-principles-ledger-export";
+const MAX_OKF_MANIFEST_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_OKF_INDEX_FILES: usize = 2_000;
+const MAX_OKF_FRONTMATTER_BYTES: usize = 8 * 1024;
+const MAX_OKF_HOLDING_BODY_BYTES: usize = 12 * 1024;
+const MAX_OKF_RAW_EXCERPT_BYTES: usize = 4 * 1024;
+const MAX_OKF_RAW_EXCERPTS: usize = 5;
+const MAX_OKF_PACKET_BYTES: usize = 32 * 1024;
+
+/// Dedicated symlink-free, fail-closed reader for `.fp-export-manifest.json`.
+/// Does not reuse `validate_rel_path` (which rejects dot-prefixed and non-`.md` paths)
+/// or truncating prefix readers.
+pub(crate) fn read_confined_manifest_bytes(canonical_root: &Path) -> Result<Option<Vec<u8>>, String> {
+    #[cfg(unix)]
+    let file: fs::File = {
+        use rustix::fs::{Mode, OFlags, open, openat};
+        let dir_fd = open(
+            canonical_root,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| sanitize_vault_error("Vault root unavailable."))?;
+        match openat(
+            &dir_fd,
+            OKF_MANIFEST_FILE,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        ) {
+            Ok(fd) => fs::File::from(fd),
+            Err(rustix::io::Errno::NOENT) => return Ok(None),
+            Err(_) => return Err(sanitize_vault_error("Manifest unavailable or symlinked.")),
+        }
+    };
+
+    #[cfg(not(unix))]
+    let file: fs::File = {
+        let target = canonical_root.join(OKF_MANIFEST_FILE);
+        let sym_meta = match fs::symlink_metadata(&target) {
+            Ok(m) => m,
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(_) => return Err(sanitize_vault_error("Manifest unavailable.")),
+        };
+        if sym_meta.file_type().is_symlink() || !sym_meta.is_file() {
+            return Err(sanitize_vault_error("Manifest is not a regular file."));
+        }
+        fs::File::open(&target).map_err(|_| sanitize_vault_error("Manifest unavailable."))?
+    };
+
+    let meta = file
+        .metadata()
+        .map_err(|_| sanitize_vault_error("Could not inspect manifest."))?;
+    if !meta.is_file() {
+        return Err(sanitize_vault_error("Manifest is not a regular file."));
+    }
+    if meta.len() > MAX_OKF_MANIFEST_BYTES {
+        return Err(sanitize_vault_error("Manifest exceeds 4 MiB cap."));
+    }
+    let mut buf = Vec::new();
+    file.take(MAX_OKF_MANIFEST_BYTES + 1)
+        .read_to_end(&mut buf)
+        .map_err(|_| sanitize_vault_error("Could not read manifest."))?;
+    if buf.len() as u64 > MAX_OKF_MANIFEST_BYTES {
+        return Err(sanitize_vault_error("Manifest grew beyond 4 MiB cap."));
+    }
+    Ok(Some(buf))
+}
+
+pub(crate) fn detect_vault_kind(canonical_root: &Path) -> VaultKind {
+    let Ok(Some(bytes)) = read_confined_manifest_bytes(canonical_root) else {
+        return VaultKind::Standard;
+    };
+    let Ok(val) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return VaultKind::Standard;
+    };
+    let version_ok = val.get("schema_version").and_then(|v| v.as_u64()) == Some(1);
+    let exporter_ok = val.get("exporter").and_then(|v| v.as_str()) == Some(OKF_EXPORTER_NAME);
+    if version_ok && exporter_ok {
+        VaultKind::OkfFirstPrinciples
+    } else {
+        VaultKind::Standard
+    }
+}
+
+fn unquote_yaml_scalar(raw: &str) -> String {
+    let trimmed = raw.trim();
+    if trimmed.len() >= 2 && trimmed.starts_with('"') && trimmed.ends_with('"') {
+        serde_json::from_str::<String>(trimmed).unwrap_or_else(|_| trimmed[1..trimmed.len() - 1].to_string())
+    } else if trimmed.len() >= 2 && trimmed.starts_with('\'') && trimmed.ends_with('\'') {
+        trimmed[1..trimmed.len() - 1].replace("''", "'")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn parse_yaml_string_array(raw: &str) -> Vec<String> {
+    let trimmed = raw.trim();
+    if !trimmed.starts_with('[') || !trimmed.ends_with(']') {
+        return Vec::new();
+    }
+    serde_json::from_str::<Vec<String>>(trimmed)
+        .unwrap_or_else(|_| {
+            trimmed[1..trimmed.len() - 1]
+                .split(',')
+                .map(unquote_yaml_scalar)
+                .filter(|s| !s.is_empty())
+                .collect()
+        })
+}
+
+fn split_frontmatter(text: &str) -> (&str, &str) {
+    let after_open = if let Some(rest) = text.strip_prefix("---\r\n") {
+        rest
+    } else if let Some(rest) = text.strip_prefix("---\n") {
+        rest
+    } else {
+        return ("", text);
+    };
+    if let Some(pos) = after_open.find("\n---") {
+        let fm = &after_open[..pos];
+        let tail = &after_open[pos + 4..];
+        let body = tail
+            .strip_prefix("\r\n")
+            .or_else(|| tail.strip_prefix('\n'))
+            .unwrap_or(tail);
+        (fm, body)
+    } else {
+        ("", text)
+    }
+}
+
+fn parse_okf_frontmatter(rel_path: &str, text: &str) -> OkfEntrySummary {
+    let (fm, _) = split_frontmatter(text);
+    let mut doc_type = String::new();
+    let mut title = note_title_from_rel(Path::new(rel_path));
+    let mut standing: Option<String> = None;
+    let mut is_principle = false;
+    let mut foundation_changed_lantern = false;
+    let mut status: Option<String> = None;
+    let mut tags: Vec<String> = Vec::new();
+    let mut updated_at = String::new();
+    let mut in_x_fp = false;
+
+    for line in fm.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() || trimmed.starts_with('#') {
+            continue;
+        }
+        let is_indented = line.starts_with(' ') || line.starts_with('\t');
+        if !is_indented {
+            in_x_fp = false;
+            let Some((k, v)) = trimmed.split_once(':') else {
+                continue;
+            };
+            let val = v.trim();
+            match k.trim() {
+                "type" => doc_type = unquote_yaml_scalar(val),
+                "title" => {
+                    let t = unquote_yaml_scalar(val);
+                    if !t.is_empty() {
+                        title = t;
+                    }
+                }
+                "status" => {
+                    let s = unquote_yaml_scalar(val);
+                    if !s.is_empty() {
+                        status = Some(s);
+                    }
+                }
+                "tags" => tags = parse_yaml_string_array(val),
+                "x-first-principles" => in_x_fp = true,
+                _ => {}
+            }
+        } else if in_x_fp {
+            let Some((k, v)) = trimmed.split_once(':') else {
+                continue;
+            };
+            let val = v.trim();
+            match k.trim() {
+                "standing" => {
+                    let s = unquote_yaml_scalar(val);
+                    if !s.is_empty() && s != "null" {
+                        standing = Some(s);
+                    }
+                }
+                "is_principle" => is_principle = val.eq_ignore_ascii_case("true"),
+                "foundation_changed_lantern" => {
+                    foundation_changed_lantern = val.eq_ignore_ascii_case("true")
+                }
+                "updated_at" | "created_at" if updated_at.is_empty() => {
+                    let s = unquote_yaml_scalar(val);
+                    if !s.is_empty() && s != "null" {
+                        updated_at = s;
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
+    OkfEntrySummary {
+        rel_path: rel_path.to_string(),
+        doc_type,
+        title,
+        standing,
+        is_principle,
+        foundation_changed_lantern,
+        status,
+        tags,
+        updated_at,
+    }
+}
+
+fn is_valid_okf_raw_rel_path(rel: &str) -> bool {
+    let Some(rest) = rel.strip_prefix("raw/") else {
+        return false;
+    };
+    let Some(stem) = rest.strip_suffix(".md") else {
+        return false;
+    };
+    if stem.is_empty() || stem.len() > 251 || stem.contains('/') || stem.contains('\\') {
+        return false;
+    }
+    let bytes = stem.as_bytes();
+    (bytes[0].is_ascii_lowercase() || bytes[0].is_ascii_digit())
+        && bytes
+            .iter()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'-')
+}
+
+fn extract_markdown_subsection(body: &str, heading: &str) -> Option<String> {
+    let marker = format!("### {heading}");
+    let mut capturing = false;
+    let mut lines = Vec::new();
+    for line in body.lines() {
+        let trimmed = line.trim_end();
+        if capturing {
+            if trimmed.starts_with("## ") || trimmed.starts_with("### ") {
+                break;
+            }
+            lines.push(line);
+        } else if trimmed == marker {
+            capturing = true;
+        }
+    }
+    if !capturing {
+        return None;
+    }
+    let joined = lines.join("\n").trim().to_string();
+    if joined.is_empty() {
+        None
+    } else {
+        Some(joined)
+    }
+}
+
+fn truncate_str_utf8(input: &str, max_bytes: usize) -> (String, bool) {
+    if input.len() <= max_bytes {
+        return (input.to_string(), false);
+    }
+    let mut end = max_bytes;
+    while end > 0 && !input.is_char_boundary(end) {
+        end -= 1;
+    }
+    (input[..end].to_string(), true)
+}
+
+fn extract_okf_raw_refs(text: &str) -> Vec<String> {
+    let mut refs = Vec::new();
+    let mut rest = text;
+    while let Some(open) = rest.find("[[raw/") {
+        let after = &rest[open + 2..];
+        let Some(close) = after.find("]]") else {
+            break;
+        };
+        let raw_target = after[..close].split('|').next().unwrap_or("").trim();
+        let candidate = if raw_target.ends_with(".md") {
+            raw_target.to_string()
+        } else {
+            format!("{raw_target}.md")
+        };
+        if is_valid_okf_raw_rel_path(&candidate) && !refs.contains(&candidate) {
+            refs.push(candidate);
+            if refs.len() >= MAX_OKF_RAW_EXCERPTS {
+                break;
+            }
+        }
+        rest = &after[close + 2..];
+    }
+    refs
+}
+
+fn extract_okf_tensions(body: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    for line in body.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("- In tension with ") {
+            let clean = rest.trim();
+            if !clean.is_empty() {
+                out.push(clean.to_string());
+                if out.len() >= 12 {
+                    break;
+                }
+            }
+        }
+    }
+    out
+}
+
+pub fn scan_okf_index_for_vault(vault: &MountedVault) -> Result<Vec<OkfEntrySummary>, String> {
+    let canonical_root = canonicalize_regular_vault_root(&vault.root_path)?;
+    if detect_vault_kind(&canonical_root) != VaultKind::OkfFirstPrinciples {
+        return Ok(Vec::new());
+    }
+    let mut found = Vec::new();
+    walk_vault_md(&canonical_root, &canonical_root, &mut found);
+    found.sort_by(|a, b| a.0.cmp(&b.0));
+
+    let mut entries = Vec::new();
+    for (rel, _abs, _meta) in found.into_iter().take(MAX_OKF_INDEX_FILES) {
+        let rel_str = rel.to_string_lossy().replace('\\', "/");
+        if let Ok(prefix) = read_confined_file_prefix(&canonical_root, &rel_str, MAX_OKF_FRONTMATTER_BYTES) {
+            let summary = parse_okf_frontmatter(&rel_str, &prefix);
+            if !summary.doc_type.is_empty() {
+                entries.push(summary);
+            }
+        }
+    }
+    entries.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.rel_path.cmp(&b.rel_path)));
+    Ok(entries)
+}
+
+pub fn read_okf_holding_packet_for_vault(
+    vault: &MountedVault,
+    rel_path: &str,
+) -> Result<OkfHoldingPacket, String> {
+    let canonical_root = canonicalize_regular_vault_root(&vault.root_path)?;
+    if detect_vault_kind(&canonical_root) != VaultKind::OkfFirstPrinciples {
+        return Err("Vault is not a First Principles OKF v0.3 export.".to_string());
+    }
+    let clean_rel = validate_rel_path(rel_path)?;
+    let clean_rel_str = clean_rel.to_string_lossy().replace('\\', "/");
+    let raw_holding = read_confined_file_prefix(
+        &canonical_root,
+        &clean_rel_str,
+        MAX_OKF_FRONTMATTER_BYTES + MAX_OKF_HOLDING_BODY_BYTES,
+    )?;
+    let summary = parse_okf_frontmatter(&clean_rel_str, &raw_holding);
+    let (fm, body) = split_frontmatter(&raw_holding);
+    let (holding_body_excerpt, mut truncated) = truncate_str_utf8(body.trim(), MAX_OKF_HOLDING_BODY_BYTES);
+
+    let mut total_bytes = holding_body_excerpt.len() + summary.title.len() + clean_rel_str.len();
+    let mut raw_excerpts = Vec::new();
+    let mut raw_candidates = extract_okf_raw_refs(fm);
+    for r in extract_okf_raw_refs(body) {
+        if !raw_candidates.contains(&r) && raw_candidates.len() < MAX_OKF_RAW_EXCERPTS {
+            raw_candidates.push(r);
+        }
+    }
+    // Also support frontmatter `sources: ["raw/..."]`.
+    for line in fm.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("sources:") {
+            for item in parse_yaml_string_array(rest) {
+                if is_valid_okf_raw_rel_path(&item)
+                    && !raw_candidates.contains(&item)
+                    && raw_candidates.len() < MAX_OKF_RAW_EXCERPTS
+                {
+                    raw_candidates.push(item);
+                }
+            }
+        }
+    }
+
+    for raw_rel in raw_candidates {
+        if total_bytes >= MAX_OKF_PACKET_BYTES {
+            truncated = true;
+            break;
+        }
+        if let Ok(raw_text) = read_confined_file_prefix(&canonical_root, &raw_rel, MAX_OKF_RAW_EXCERPT_BYTES) {
+            let raw_summary = parse_okf_frontmatter(&raw_rel, &raw_text);
+            let (_, raw_body) = split_frontmatter(&raw_text);
+            let verbatim = extract_markdown_subsection(raw_body, "Verbatim Snapshot")
+                .unwrap_or_else(|| raw_body.trim().to_string());
+            let budget = MAX_OKF_PACKET_BYTES.saturating_sub(total_bytes).min(MAX_OKF_RAW_EXCERPT_BYTES);
+            let (excerpt, cut) = truncate_str_utf8(&verbatim, budget);
+            if cut {
+                truncated = true;
+            }
+            total_bytes += excerpt.len() + raw_summary.title.len() + raw_rel.len();
+            raw_excerpts.push(OkfRawExcerpt {
+                rel_path: raw_rel,
+                title: raw_summary.title,
+                origin_uri: None,
+                excerpt,
+            });
+        }
+    }
+
+    Ok(OkfHoldingPacket {
+        rel_path: clean_rel_str,
+        title: summary.title,
+        standing: summary.standing,
+        is_principle: summary.is_principle,
+        status: summary.status,
+        holding_body_excerpt,
+        breaker: extract_markdown_subsection(body, "Breaker"),
+        foundation: extract_markdown_subsection(body, "Foundation"),
+        end_vs_instrument: extract_markdown_subsection(body, "End vs. Instrument"),
+        cost_who_pays: extract_markdown_subsection(body, "Cost (Who Pays)"),
+        impartial_spectator_note: extract_markdown_subsection(body, "Impartial Spectator Note"),
+        scope_qualifier: extract_markdown_subsection(body, "Scope Qualifier"),
+        primary_locator: extract_markdown_subsection(body, "Primary Locator"),
+        revisit_trigger: extract_markdown_subsection(body, "Revisit Trigger"),
+        tensions: extract_okf_tensions(body),
+        raw_excerpts,
+        truncated,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1406,6 +1896,7 @@ mod tests {
             name: "V".to_string(),
             root_path: vault_dir.to_string_lossy().into_owned(),
             read_only: false,
+            kind: VaultKind::Standard,
         };
         let listed = list_files_for_vault(&vault).expect("list");
         assert!(listed.is_empty());
@@ -1422,6 +1913,7 @@ mod tests {
             name: "Ops".to_string(),
             root_path: vault_dir.to_string_lossy().into_owned(),
             read_only: false,
+            kind: VaultKind::Standard,
         };
         let ro_vault = MountedVault {
             read_only: true,
@@ -1509,6 +2001,7 @@ mod tests {
             name: "Sym".to_string(),
             root_path: vault_dir.to_string_lossy().into_owned(),
             read_only: false,
+            kind: VaultKind::Standard,
         };
 
         assert!(resolve_vault_file(&vault_dir, "Alias/note.md").is_err());
@@ -1532,6 +2025,7 @@ mod tests {
             name: "Cap".to_string(),
             root_path: vault_dir.to_string_lossy().into_owned(),
             read_only: true,
+            kind: VaultKind::Standard,
         };
         let folders = list_folders_for_vault(&vault).expect("list folders");
         assert_eq!(folders.len(), MAX_SCAN_DIRS);
@@ -1582,6 +2076,7 @@ mod tests {
             name: "Q".to_string(),
             root_path: vault_dir.to_string_lossy().into_owned(),
             read_only: true,
+            kind: VaultKind::Standard,
         };
         assert!(search_files_for_vault(&vault, &"a".repeat(201), 10).is_err());
 
@@ -1614,6 +2109,7 @@ mod tests {
             name: "Reviews".to_string(),
             root_path: vault_dir.to_string_lossy().into_owned(),
             read_only: true,
+            kind: VaultKind::Standard,
         };
         let hits = scan_review_dates_for_vaults(&[vault]);
         assert_eq!(hits.len(), 2);
@@ -1623,5 +2119,61 @@ mod tests {
         assert_eq!(hits[1].review_date, "2027-01-15");
 
         let _ = fs::remove_dir_all(&vault_dir);
+    }
+
+    #[test]
+    fn okf_manifest_detection_defaults_first_mount_ro_and_reads_holding_packet() {
+        let vault_dir = temp_dir("okf-v03");
+        let app_dir = temp_dir("okf-app");
+        fs::create_dir_all(vault_dir.join("holdings")).expect("mkdir holdings");
+        fs::create_dir_all(vault_dir.join("raw")).expect("mkdir raw");
+        fs::write(
+            vault_dir.join(".fp-export-manifest.json"),
+            r#"{"schema_version":1,"exporter":"first-principles-ledger-export","files":{}}"#,
+        )
+        .expect("write manifest");
+        fs::write(
+            vault_dir.join("raw/abc123-source.md"),
+            "---\ntype: \"raw-source\"\ntitle: \"Primary Note\"\nstatus: \"stable\"\n---\n\n### Verbatim Snapshot\nExact quote text.\n",
+        )
+        .expect("write raw");
+        fs::write(
+            vault_dir.join("holdings/def456-truth.md"),
+            "---\ntype: \"holding\"\ntitle: \"Truth requires falsifiability\"\ntags: [\"first-principles\", \"principle\"]\nsources: [\"raw/abc123-source.md\"]\nstatus: \"stable\"\nx-first-principles:\n  standing: \"Pressed\"\n  is_principle: true\n  foundation_changed_lantern: false\n  updated_at: \"2026-12-28T12:00:00Z\"\n---\n\n## Press Record\n### Breaker\nShow an unfalsifiable empirical truth.\n### Cost (Who Pays)\nSlows hasty judgment.\n## Confirmed Links\n- In tension with [[holdings/other-one]]\n",
+        )
+        .expect("write holding");
+
+        let reg = VaultRegistry::open(&app_dir, None);
+        // First mount overrides read_only=false to true for OKF vaults.
+        let mounted = reg
+            .mount("FP Export", &vault_dir.to_string_lossy(), false)
+            .expect("mount okf");
+        assert_eq!(mounted.kind, VaultKind::OkfFirstPrinciples);
+        assert!(mounted.read_only);
+
+        // User can toggle read_only explicitly; re-mount preserves it.
+        let rw = reg.set_read_only(&mounted.id, false).expect("set rw");
+        assert!(!rw.read_only);
+        let remounted = reg
+            .mount("FP Export Renamed", &vault_dir.to_string_lossy(), true)
+            .expect("remount");
+        assert!(!remounted.read_only);
+
+        let index = scan_okf_index_for_vault(&mounted).expect("scan okf");
+        assert_eq!(index.len(), 2);
+        let holding = index.iter().find(|e| e.doc_type == "holding").expect("holding");
+        assert_eq!(holding.standing.as_deref(), Some("Pressed"));
+        assert!(holding.is_principle);
+
+        let packet =
+            read_okf_holding_packet_for_vault(&mounted, "holdings/def456-truth.md").expect("packet");
+        assert_eq!(packet.breaker.as_deref(), Some("Show an unfalsifiable empirical truth."));
+        assert_eq!(packet.cost_who_pays.as_deref(), Some("Slows hasty judgment."));
+        assert_eq!(packet.tensions.len(), 1);
+        assert_eq!(packet.raw_excerpts.len(), 1);
+        assert_eq!(packet.raw_excerpts[0].excerpt, "Exact quote text.");
+
+        let _ = fs::remove_dir_all(&vault_dir);
+        let _ = fs::remove_dir_all(&app_dir);
     }
 }

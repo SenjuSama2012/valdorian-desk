@@ -24,7 +24,8 @@ import {
   X,
 } from "lucide-react";
 import { BoardTargetPicker } from "@/boards/BoardTargetPicker";
-import type { BoardRecord } from "@/desk";
+import type { BoardRecord, MountedVault } from "@/desk";
+import { WritingSprintChip } from "@/focus/SprintDeltaChip";
 import {
   computeWordGoalPercent,
   computeWritingPace,
@@ -36,8 +37,10 @@ import {
 import { FactionWatermark } from "@/faction/FactionSeam";
 import { useLook } from "@/look";
 import { Markdown, setFenceLanguage } from "@/markdown";
-import type { CodeMirrorEditorHandle } from "./CodeMirrorEditor";
+import type { CiteCandidate, CodeMirrorEditorHandle } from "./CodeMirrorEditor";
 import { LazyCodeMirrorEditor } from "./LazyCodeMirrorEditor";
+import { OkfHoldingDraftBar } from "./OkfHoldingDraftBar";
+import { PipelineStagePill } from "./PipelineStagePill";
 import { adjustAdjacentSplitRatios, normalizeSplitRatios } from "./lyceumLayout";
 import { computeWritingStats } from "./lyceumModel";
 import type {
@@ -56,7 +59,14 @@ export type LyceumEditorPanesProps = {
   buffers: Readonly<Record<string, DocBuffer>>;
   splitRatios: readonly number[];
   boards: readonly BoardRecord[];
+  vaults?: readonly MountedVault[];
   wikiCandidates: readonly string[];
+  citeCandidates?: readonly CiteCandidate[];
+  onInsertCitationFootnote?: (docKey: string, key: string, referenceLine: string) => void;
+  onOkfDraftCreated?: (
+    target: { kind: "draft"; draftId: number } | { kind: "vault"; vaultId: string; relPath: string },
+  ) => void;
+  onPipelineNotify?: (message: string, tone: "success" | "error" | "info") => void;
   isWikiLinkResolved?: (rawTarget: string) => boolean;
   wikiVersion?: number | string;
   wordGoals?: Readonly<Record<string, number>>;
@@ -118,7 +128,12 @@ export function LyceumEditorPanes({
   buffers,
   splitRatios,
   boards,
+  vaults = [],
   wikiCandidates,
+  citeCandidates = [],
+  onInsertCitationFootnote,
+  onOkfDraftCreated,
+  onPipelineNotify,
   isWikiLinkResolved,
   wikiVersion = 0,
   wordGoals: controlledWordGoals,
@@ -453,6 +468,28 @@ export function LyceumEditorPanes({
 
                     {/* Mode & Action Controls */}
                     <div className="flex flex-wrap items-center gap-1 text-[11px]">
+                      <PipelineStagePill
+                        docKind={buf.ref.kind}
+                        docRef={
+                          buf.ref.kind === "draft"
+                            ? String(buf.ref.draftId)
+                            : `${buf.ref.vaultId}:${buf.ref.relPath}`
+                        }
+                        docTitle={buf.title || "Untitled"}
+                        docExcerpt={buf.body.slice(0, 500)}
+                        boards={boards}
+                        onNotify={onPipelineNotify}
+                      />
+                      <WritingSprintChip
+                        docKind={buf.ref.kind}
+                        docRef={
+                          buf.ref.kind === "draft"
+                            ? String(buf.ref.draftId)
+                            : `${buf.ref.vaultId}:${buf.ref.relPath}`
+                        }
+                        title={buf.title || "Untitled"}
+                        currentWords={computeWritingStats(buf.body).words}
+                      />
                       <div className="inline-flex rounded border border-border bg-background p-0.5">
                         {(
                           [
@@ -546,6 +583,23 @@ export function LyceumEditorPanes({
                       </button>
                     </div>
                   </div>
+
+                  {/* First Principles OKF v0.3 Holding 1-Click Drafting */}
+                  {buf.ref.kind === "vault" &&
+                  vaults.some(
+                    (v) =>
+                      buf.ref.kind === "vault" &&
+                      v.id === buf.ref.vaultId &&
+                      v.kind === "okf_first_principles",
+                  ) ? (
+                    <OkfHoldingDraftBar
+                      vaultId={buf.ref.vaultId}
+                      relPath={buf.ref.relPath}
+                      writableVaults={vaults.filter((v) => !v.read_only)}
+                      onDraftCreated={(target) => onOkfDraftCreated?.(target)}
+                      onNotify={(msg, tone) => onPipelineNotify?.(msg, tone)}
+                    />
+                  ) : null}
 
                   {/* Push to Board inline bar (Desk Drafts) */}
                   {pushPickerOpen && isActivePane && buf.ref.kind === "draft" ? (
@@ -684,6 +738,10 @@ export function LyceumEditorPanes({
                       focusDim={pane.focusDim}
                       readOnly={buf.readOnly}
                       wikiCandidates={wikiCandidates}
+                      citeCandidates={citeCandidates}
+                      onInsertCitationFootnote={(key, referenceLine) =>
+                        onInsertCitationFootnote?.(buf.key, key, referenceLine)
+                      }
                       isWikiLinkResolved={isWikiLinkResolved}
                       wikiVersion={wikiVersion}
                       onWikiLinkClick={(target, opts) => {

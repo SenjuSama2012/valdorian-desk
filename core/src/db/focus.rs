@@ -230,6 +230,52 @@ impl Store {
         self.focus_sitting()
     }
 
+    /// Atomically append one sanitized summary line (<= 500 chars; total body <= 64 KiB)
+    /// to the singleton `focus_sittings` row inside `BEGIN IMMEDIATE` without clobbering edits.
+    pub fn append_focus_sitting_line(&self, line: &str) -> Result<FocusSitting, String> {
+        const MAX_LINE_CHARS: usize = 500;
+        const MAX_BODY_BYTES: usize = 64 * 1024;
+        let cleaned: String = line
+            .chars()
+            .map(|c| if c.is_control() { ' ' } else { c })
+            .collect::<String>()
+            .trim()
+            .chars()
+            .take(MAX_LINE_CHARS)
+            .collect();
+        if cleaned.is_empty() {
+            return Err("Sprint summary line cannot be empty.".to_string());
+        }
+        let sitting = run_immediate_tx(&self.conn, || {
+            self.ensure_focus_sitting_row()?;
+            let current: String = self
+                .conn
+                .query_row("SELECT body FROM focus_sittings WHERE id = 1", [], |r| r.get(0))
+                .map_err(|err| err.to_string())?;
+            let next_body = if current.trim().is_empty() {
+                cleaned.clone()
+            } else {
+                format!("{}\n{}", current.trim_end_matches('\n'), cleaned)
+            };
+            if next_body.len() > MAX_BODY_BYTES {
+                return Err("Focus sitting log has reached its 64 KiB limit.".to_string());
+            }
+            self.conn
+                .execute(
+                    "UPDATE focus_sittings
+                     SET body = ?1, updated_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+                     WHERE id = 1",
+                    [next_body],
+                )
+                .map_err(|err| err.to_string())?;
+            if let Some(device_id) = self.sync_device_id_strict()? {
+                self.enqueue_sync_upsert_inner(EntityType::FocusSitting, 1, &device_id)?;
+            }
+            self.focus_sitting()
+        })?;
+        Ok(sitting)
+    }
+
     /// Pin or unpin one live board card on the Focus sitting.
     pub fn set_focus_pinned_card(&self, card_id: Option<i64>) -> Result<FocusSitting, String> {
         self.ensure_focus_sitting_row()?;

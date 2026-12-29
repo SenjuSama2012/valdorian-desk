@@ -173,4 +173,17 @@ describe("quickCapture parser & executor", () => {
     expect(sixItems.date).toBeNull();
     expect(sixItems.time).toBeNull();
   });
+
+  test("parses +note: and +focus: quick captures ignoring board-only tags/dates", () => {
+    const note = parseQuickCapture("+note: Essay on falsifiability #p1 tomorrow", friday);
+    expect(note.kind).toBe("note");
+    expect(note.title).toBe("Essay on falsifiability #p1 tomorrow");
+    expect(note.date).toBeNull();
+    expect(note.priority).toBeNull();
+
+    const focus = parseQuickCapture("+focus: Review [[draft:4]] @frey", friday);
+    expect(focus.kind).toBe("focus");
+    expect(focus.title).toBe("Review [[draft:4]] @frey");
+    expect(focus.assignee).toBeNull();
+  });
 });

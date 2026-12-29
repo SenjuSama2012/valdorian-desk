@@ -23,6 +23,8 @@ import { useHasBlockingModal } from "@/hooks/use-global-shortcuts";
 import {
   useDraftConflictHandler,
   useOpenAgentDrawer,
+  usePublishActiveLyceumDoc,
+  usePublishDeskContext,
   usePublishScope,
   useStoreRefresh,
 } from "./conclave/deskScope";
@@ -37,6 +39,13 @@ import {
 } from "./lyceum/lyceumActions";
 import { LyceumEditorPanes } from "./lyceum/LyceumEditorPanes";
 import { LyceumInspectorRail, type RightTab } from "./lyceum/LyceumInspectorRail";
+import type { CiteCandidate } from "./lyceum/CodeMirrorEditor";
+import {
+  deriveCitationKey,
+  formatReferenceLine,
+  sanitizeCitationKey,
+  upsertMarkdownReference,
+} from "./lyceum/citations";
 import { defaultSplitRatios, loadSplitRatios, saveSplitRatios } from "./lyceum/lyceumLayout";
 import {
   LyceumModals,
@@ -75,6 +84,7 @@ import {
 import { LyceumSidebar, type LeftTab } from "./lyceum/LyceumSidebar";
 import { LyceumToolbar } from "./lyceum/LyceumToolbar";
 import { createLyceumWorkspace, type LyceumWorkspace } from "./lyceum/lyceumWorkspace";
+import { ProseCompareModal } from "./lyceum/ProseCompareModal";
 import { ResearchBrowserPane } from "./lyceum/ResearchBrowserPane";
 import { useLyceumVaultSync } from "./lyceum/useLyceumVaultSync";
 import { useResearchBrowser } from "./lyceum/useResearchBrowser";
@@ -206,6 +216,17 @@ export function Writer() {
   const [treeFilterQuery, setTreeFilterQuery] = useState("");
   const [previewSnapshot, setPreviewSnapshot] = useState<DocSnapshot | null>(null);
   const [teachBackVeiled, setTeachBackVeiled] = useState(false);
+  const [sourcesRefreshNonce, setSourcesRefreshNonce] = useState(0);
+  const [citeCandidates, setCiteCandidates] = useState<CiteCandidate[]>([]);
+  const [pendingReplaceDiff, setPendingReplaceDiff] = useState<{
+    docKey: string;
+    title: string;
+    currentBody: string;
+    incomingBody: string;
+    vaultId: string | null;
+    relPath: string | null;
+    expectedMtimeMs: number | null;
+  } | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const studioBodyRef = useRef<HTMLDivElement>(null);
@@ -315,11 +336,27 @@ export function Writer() {
         void research.openUrl(action.url, { external: action.external });
         return;
       }
+      if (action.kind === "replace" && activeBuffer) {
+        if (activeBuffer.readOnly) {
+          pushToast("Cannot replace prose in a Read-Only vault note.", "error");
+          return;
+        }
+        setPendingReplaceDiff({
+          docKey: activeBuffer.key,
+          title: activeBuffer.title || "Untitled",
+          currentBody: activeBuffer.body,
+          incomingBody: action.text,
+          vaultId: activeBuffer.ref.kind === "vault" ? activeBuffer.ref.vaultId : null,
+          relPath: activeBuffer.ref.kind === "vault" ? activeBuffer.ref.relPath : null,
+          expectedMtimeMs: activeBuffer.ref.kind === "vault" ? (activeBuffer.mtimeMs ?? null) : null,
+        });
+        return;
+      }
       void workspace.queueAgentAction(action);
     };
     window.addEventListener(LYCEUM_EDITOR_ACTION_EVENT, onAction);
     return () => window.removeEventListener(LYCEUM_EDITOR_ACTION_EVENT, onAction);
-  }, [workspace, research.openUrl]);
+  }, [workspace, research.openUrl, activeBuffer, pushToast]);
 
   const requestedAction = searchParams.get("action");
   useEffect(() => {
@@ -711,6 +748,171 @@ export function Writer() {
     (activeBuffer ? conflicts[activeBuffer.key] : undefined) ?? Object.values(conflicts)[0];
   const conflictBuf = activeConflict ? buffers[activeConflict.key] : undefined;
 
+  const activeDocTarget = useMemo<{ docKind: "draft" | "vault"; docRef: string } | null>(() => {
+    if (!activeBuffer) return null;
+    if (activeBuffer.ref.kind === "draft") {
+      return { docKind: "draft", docRef: String(activeBuffer.ref.draftId) };
+    }
+    return {
+      docKind: "vault",
+      docRef: `${activeBuffer.ref.vaultId}:${activeBuffer.ref.relPath}`,
+    };
+  }, [activeBuffer]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const okfVaults = vaults.filter((v) => v.kind === "okf_first_principles");
+    void Promise.all([
+      desk.listBooks().catch(() => []),
+      desk.libraryAdlerLoad().catch(() => null),
+      activeDocTarget
+        ? desk.listLyceumResearchItems(activeDocTarget.docKind, activeDocTarget.docRef).catch(() => [])
+        : Promise.resolve([]),
+      Promise.all(
+        okfVaults.map((v) =>
+          desk
+            .vaultScanOkfIndex(v.id)
+            .then((entries) => entries.map((e) => ({ vaultId: v.id, entry: e })))
+            .catch(() => []),
+        ),
+      ),
+    ]).then(([books, adlerSnap, sources, okfGroups]) => {
+      if (cancelled) return;
+      const items: CiteCandidate[] = [];
+      for (const s of sources) {
+        const key = deriveCitationKey(s);
+        items.push({
+          id: `src:${s.id}`,
+          key,
+          label: s.title,
+          kind: "source",
+          referenceLine: formatReferenceLine(s, "apa"),
+          quoteText: s.excerpt || s.note || s.title,
+          wikilink: s.url ? `[${s.title}](${s.url})` : `[^${key}]`,
+        });
+      }
+      for (const b of books) {
+        const key = sanitizeCitationKey(
+          `${b.author.split(/\s+/)[0] || b.title.split(/\s+/)[0] || "book"}-${b.id}`,
+          `book-${b.id}`,
+        );
+        const refLine = b.author ? `${b.author}. ${b.title}.` : `${b.title}.`;
+        items.push({
+          id: `book:${b.id}`,
+          key,
+          label: b.author ? `${b.title} — ${b.author}` : b.title,
+          kind: "book",
+          referenceLine: refLine,
+          quoteText: b.title,
+          wikilink: `[[book:${b.id}]]`,
+        });
+        const adler = adlerSnap?.books[String(b.id)];
+        if (adler) {
+          for (const term of adler.terms.slice(0, 25)) {
+            items.push({
+              id: `book-term:${b.id}:${term.id}`,
+              key: sanitizeCitationKey(`${key}-term-${term.term}`, `book-${b.id}`),
+              label: `${b.title} — Term: ${term.term}`,
+              kind: "book",
+              referenceLine: `${refLine}${term.location ? ` (${term.location})` : ""}`,
+              quoteText: `${term.term}: ${term.meaning}`,
+              wikilink: `[[book:${b.id}]]`,
+            });
+          }
+          for (const arg of adler.arguments.slice(0, 25)) {
+            items.push({
+              id: `book-arg:${b.id}:${arg.id}`,
+              key: sanitizeCitationKey(`${key}-arg-${arg.id}`, `book-${b.id}`),
+              label: `${b.title} — Arg: ${arg.conclusion.slice(0, 48)}`,
+              kind: "book",
+              referenceLine: `${refLine}${arg.location ? ` (${arg.location})` : ""}`,
+              quoteText: `${arg.premise} => ${arg.conclusion}`,
+              wikilink: `[[book:${b.id}]]`,
+            });
+          }
+        }
+      }
+      for (const group of okfGroups) {
+        for (const { vaultId, entry } of group) {
+          const slug = entry.rel_path.replace(/\.md$/i, "").split("/").pop() ?? "holding";
+          const key = sanitizeCitationKey(`fp-${slug}`, "fp-holding");
+          items.push({
+            id: `fp:${vaultId}:${entry.rel_path}`,
+            key,
+            label: entry.title,
+            kind: "fp",
+            referenceLine: `${entry.title} (First Principles Holding${entry.standing ? `, ${entry.standing}` : ""}).`,
+            quoteText: entry.title,
+            wikilink: `[[fp:${vaultId}:${entry.rel_path}]]`,
+          });
+        }
+      }
+      setCiteCandidates(items);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [desk, vaults, activeDocTarget, sourcesRefreshNonce]);
+
+  const handleInsertCitationFootnote = useCallback(
+    (docKey: string, key: string, referenceLine: string) => {
+      const buf = buffers[docKey];
+      if (!buf || buf.readOnly) return;
+      const result = upsertMarkdownReference(buf.body, key, referenceLine);
+      if (result.markdown !== buf.body) {
+        workspace.editBuffer(docKey, { body: result.markdown });
+      }
+    },
+    [buffers, workspace],
+  );
+
+  usePublishActiveLyceumDoc(
+    activeDocTarget
+      ? {
+          docKind: activeDocTarget.docKind,
+          docRef: activeDocTarget.docRef,
+          title: activeBuffer?.title || "Untitled",
+        }
+      : null,
+  );
+
+  usePublishDeskContext(() => {
+    const activeEditor = activePane ? editorRefs.current.get(activePane.id) : null;
+    const selection = activeEditor?.getSelection().text ?? "";
+    return {
+      noteTitle: activeBuffer?.title || "Untitled",
+      noteBody: activeBuffer?.body ?? "",
+      selection,
+    };
+  });
+
+  const handleApplyReplaceDiff = useCallback(async () => {
+    if (!pendingReplaceDiff) return;
+    const diff = pendingReplaceDiff;
+    if (diff.vaultId && diff.relPath && diff.expectedMtimeMs !== null) {
+      try {
+        const latest = await desk.vaultReadNote(diff.vaultId, diff.relPath);
+        if (latest.mtime_ms !== diff.expectedMtimeMs) {
+          pushToast(
+            "This vault file changed on disk since you opened it. Resolve the conflict before applying.",
+            "error",
+          );
+          setPendingReplaceDiff(null);
+          return;
+        }
+      } catch (err: unknown) {
+        pushToast(errorMessage(err), "error");
+        setPendingReplaceDiff(null);
+        return;
+      }
+    }
+    saveDocSnapshot(diff.docKey, "Before Hermes rewrite", diff.title, diff.currentBody);
+    setSnapshotTick((t) => t + 1);
+    workspace.editBuffer(diff.docKey, { body: diff.incomingBody });
+    setPendingReplaceDiff(null);
+    pushToast("Applied rewrite (checkpoint saved).", "success");
+  }, [pendingReplaceDiff, desk, workspace, pushToast]);
+
   return (
     <main className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       <LyceumToolbar
@@ -913,7 +1115,22 @@ export function Writer() {
             buffers={buffers}
             splitRatios={splitRatios}
             boards={boards}
+            vaults={vaults}
             wikiCandidates={wikiCandidates}
+            citeCandidates={citeCandidates}
+            onInsertCitationFootnote={handleInsertCitationFootnote}
+            onOkfDraftCreated={(target) => {
+              if (target.kind === "draft") {
+                void workspace.openDocument({ kind: "draft", draftId: target.draftId });
+              } else {
+                void workspace.openDocument({
+                  kind: "vault",
+                  vaultId: target.vaultId,
+                  relPath: target.relPath,
+                });
+              }
+            }}
+            onPipelineNotify={(msg, tone) => pushToast(msg, tone)}
             isWikiLinkResolved={checkWikiLinkResolved}
             wikiVersion={wikiVersion}
             wordGoals={wordGoals}
@@ -958,7 +1175,7 @@ export function Writer() {
             onPushBoardError={(msg) => pushToast(msg, "error")}
             onAskHermes={(buf) =>
               openAgentDrawer(
-                `Lyceum note "${buf.title || "Untitled"}":\n\n${buf.body.slice(0, 900)}${buf.body.length > 900 ? "…" : ""}\n\nPlease review or help me work on this.`,
+                `Help me review or edit "${buf.title || "Untitled"}". Use the Context Scope selector to choose how much note text to include.`,
               )
             }
             onWikiLinkClick={handleWikiLinkClick}
@@ -1015,6 +1232,12 @@ export function Writer() {
                 prefs={research.prefs}
                 canClipToNote={canClipToNote}
                 clipDisabledReason={clipDisabledReason}
+                activeDocTarget={activeDocTarget}
+                onSourceAdded={() => {
+                  setSourcesRefreshNonce((n) => n + 1);
+                  setRightTab("sources");
+                  setRightOpen(true);
+                }}
                 dockRef={research.dockRef}
                 onInputChange={research.setInputUrl}
                 onNavigate={(nextUrl, forceWindow) =>
@@ -1093,6 +1316,26 @@ export function Writer() {
             onPreviewSnapshot={setPreviewSnapshot}
             onCreateTemplateNote={handleCreateTemplateNote}
             onAppendToActiveNote={handleAppendToActiveNote}
+            sourcesRefreshNonce={sourcesRefreshNonce}
+            onInsertCitationQuote={(quoteMd) => {
+              if (!activePane || !activeBuffer || activeBuffer.readOnly) return;
+              const editor = editorRefs.current.get(activePane.id);
+              if (editor) {
+                editor.insertAtCursor(`\n${quoteMd}\n`);
+              } else {
+                workspace.editBuffer(activeBuffer.key, {
+                  body: `${activeBuffer.body}\n${quoteMd}\n`,
+                });
+              }
+            }}
+            onInsertCitationFootnote={(key, refLine) => {
+              if (!activePane || !activeBuffer || activeBuffer.readOnly) return;
+              const editor = editorRefs.current.get(activePane.id);
+              if (editor) {
+                editor.insertAtCursor(`[^${key}]`);
+              }
+              handleInsertCitationFootnote(activeBuffer.key, key, refLine);
+            }}
           />
         ) : null}
       </div>
@@ -1158,6 +1401,23 @@ export function Writer() {
         }}
         onToast={pushToast}
       />
+
+      {pendingReplaceDiff ? (
+        <ProseCompareModal
+          heading="Apply Hermes Rewrite"
+          subtitle="Review the proposed replacement before updating your note. A version checkpoint is saved automatically."
+          currentLabel="Current Note"
+          currentTitle={pendingReplaceDiff.title}
+          currentBody={pendingReplaceDiff.currentBody}
+          incomingLabel="Proposed Rewrite"
+          incomingTitle={pendingReplaceDiff.title}
+          incomingBody={pendingReplaceDiff.incomingBody}
+          applyLabel="Apply (Saves Checkpoint)"
+          keepLabel="Cancel"
+          onApply={() => void handleApplyReplaceDiff()}
+          onKeep={() => setPendingReplaceDiff(null)}
+        />
+      ) : null}
     </main>
   );
 }

@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import {
   ArrowDown,
   ArrowUp,
+  BookMarked,
   Clock,
   Compass,
   GraduationCap,
@@ -15,6 +16,7 @@ import { FactionCorners } from "@/faction/FactionSeam";
 import type { PaintId } from "@/look";
 import { FeynmanTeachBack } from "./FeynmanTeachBack";
 import { FirstPrinciplesRail } from "./FirstPrinciplesRail";
+import { SourcesBasketTab } from "./SourcesBasketTab";
 import {
   findNextNonDescendantHeadingIndex,
   type BacklinkHit,
@@ -24,7 +26,7 @@ import {
 } from "./lyceumModel";
 import type { DocBuffer } from "./lyceumWorkspace";
 
-export type RightTab = "outline" | "backlinks" | "history" | "lenses" | "teachback";
+export type RightTab = "outline" | "backlinks" | "history" | "lenses" | "teachback" | "sources";
 
 export type LyceumInspectorRailProps = {
   paint: PaintId;
@@ -47,6 +49,9 @@ export type LyceumInspectorRailProps = {
   onPreviewSnapshot: (snap: DocSnapshot) => void;
   onCreateTemplateNote: (templateId: "axiom-canvas" | "decision-journal") => void;
   onAppendToActiveNote: (markdown: string) => void;
+  onInsertCitationQuote?: (quoteMarkdown: string) => void;
+  onInsertCitationFootnote?: (key: string, referenceLine: string) => void;
+  sourcesRefreshNonce?: number;
 };
 
 export function LyceumInspectorRail({
@@ -70,6 +75,9 @@ export function LyceumInspectorRail({
   onPreviewSnapshot,
   onCreateTemplateNote,
   onAppendToActiveNote,
+  onInsertCitationQuote,
+  onInsertCitationFootnote,
+  sourcesRefreshNonce = 0,
 }: LyceumInspectorRailProps) {
   const [draggingHeadingIdx, setDraggingHeadingIdx] = useState<number | null>(null);
   const [dragOverHeadingIdx, setDragOverHeadingIdx] = useState<number | null>(null);
@@ -85,11 +93,12 @@ export function LyceumInspectorRail({
       aria-label="Document inspector"
     >
       <FactionCorners paint={paint} />
-      <div className="grid grid-cols-5 gap-1 border-b border-border p-1.5 text-xs" role="tablist">
+      <div className="grid grid-cols-6 gap-0.5 border-b border-border p-1 text-xs" role="tablist">
         {(
           [
             { id: "outline", label: "Outline", icon: ListTree },
             { id: "backlinks", label: "Links", icon: Link2 },
+            { id: "sources", label: "Sources", icon: BookMarked },
             { id: "history", label: "History", icon: History },
             { id: "lenses", label: "Lenses", icon: Compass },
             { id: "teachback", label: "Teach", icon: GraduationCap },
@@ -99,9 +108,11 @@ export function LyceumInspectorRail({
             key={tab.id}
             type="button"
             role="tab"
+            title={tab.label}
+            aria-label={tab.label}
             aria-selected={rightTab === tab.id}
             onClick={() => onChangeRightTab(tab.id)}
-            className={`inline-flex flex-col items-center justify-center gap-0.5 rounded px-1 py-1 text-[10px] font-medium ${
+            className={`inline-flex flex-col items-center justify-center gap-0.5 rounded px-0.5 py-1 text-[9px] font-medium ${
               rightTab === tab.id
                 ? "bg-accent text-accent-foreground"
                 : "text-muted-foreground hover:bg-accent/40"
@@ -129,6 +140,19 @@ export function LyceumInspectorRail({
           />
         ) : !activeBuffer ? (
           <p className="text-muted-foreground">Open a note to inspect it.</p>
+        ) : rightTab === "sources" ? (
+          <SourcesBasketTab
+            docKind={activeBuffer.ref.kind}
+            docRef={
+              activeBuffer.ref.kind === "draft"
+                ? String(activeBuffer.ref.draftId)
+                : `${activeBuffer.ref.vaultId}:${activeBuffer.ref.relPath}`
+            }
+            readOnly={activeBuffer.readOnly}
+            refreshNonce={sourcesRefreshNonce}
+            onInsertQuote={(md) => onInsertCitationQuote?.(md)}
+            onInsertFootnote={(key, refLine) => onInsertCitationFootnote?.(key, refLine)}
+          />
         ) : rightTab === "outline" ? (
           activeHeadings.length === 0 ? (
             <p className="text-muted-foreground">No headings yet (#, ##, ###).</p>

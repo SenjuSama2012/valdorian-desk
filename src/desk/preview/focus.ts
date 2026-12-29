@@ -143,6 +143,22 @@ export function createPreviewFocusHost(state: PreviewState): FocusHost {
       return { ...sitting };
     },
 
+    async appendFocusSittingLine(line) {
+      const cleaned = line.replace(/[\x00-\x1f\x7f]/g, " ").trim().slice(0, 500);
+      if (cleaned.length === 0) {
+        throw new Error("Sprint summary line cannot be empty.");
+      }
+      const nextBody = sitting.body.trim().length === 0
+        ? cleaned
+        : `${sitting.body.replace(/\n+$/, "")}\n${cleaned}`;
+      if (nextBody.length > 64 * 1024) {
+        throw new Error("Focus sitting log has reached its 64 KiB limit.");
+      }
+      sitting = { ...sitting, body: nextBody, updated_at: state.nowStamp() };
+      state.emitStoreChanged("focus", "sitting", [1]);
+      return { ...sitting };
+    },
+
     async setFocusPinnedCard(cardId) {
       if (cardId !== null) {
         const active = state.cards.some(

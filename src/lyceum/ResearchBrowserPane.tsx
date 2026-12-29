@@ -1,4 +1,5 @@
-import { useState, type RefObject } from "react";
+import { useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowLeft,
   ArrowRight,
@@ -8,25 +9,34 @@ import {
   Home,
   Minimize2,
   Pin,
+  Plus,
   Quote,
   RotateCw,
   Settings,
   X,
 } from "lucide-react";
 import { DockedWebviewErrorBanner } from "@/components/EmbeddedWebviewDock";
-import type { BrowserNavAction, ResearchBrowserMode } from "@/desk";
+import { errorMessage, useDesk, type BrowserNavAction, type ResearchBrowserMode } from "@/desk";
 import {
+  DEFAULT_RESEARCH_SEARCH_ENGINE,
   isResearchSearchEngineId,
   RESEARCH_SEARCH_ENGINES,
   setResearchSearchEngine,
   useRoomUiSelector,
 } from "@/desk/roomUiState";
 import { normalizeResearchInputUrl, resolveResearchInput } from "@/desk/urlGuard";
+import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import {
   DEFAULT_RESEARCH_HOMEPAGE,
+  MAX_CUSTOM_SEARCH_ENGINES,
+  MAX_PINNED_TABS,
   MAX_RESEARCH_BOOKMARKS,
+  addCustomSearchEngine,
+  addPinnedResearchTab,
   addResearchBookmark,
+  removeCustomSearchEngine,
+  removePinnedResearchTab,
   removeResearchBookmark,
   type ResearchBrowserPrefs,
 } from "./researchPrefs";
@@ -40,6 +50,8 @@ export type ResearchBrowserPaneProps = {
   prefs: ResearchBrowserPrefs;
   canClipToNote: boolean;
   clipDisabledReason?: string;
+  activeDocTarget?: { docKind: "draft" | "vault"; docRef: string } | null;
+  onSourceAdded?: () => void;
   dockRef: RefObject<HTMLDivElement | null>;
   onInputChange: (next: string) => void;
   onNavigate: (url: string, forceWindow?: boolean) => void;
@@ -62,6 +74,8 @@ export function ResearchBrowserPane({
   prefs,
   canClipToNote,
   clipDisabledReason,
+  activeDocTarget = null,
+  onSourceAdded,
   dockRef,
   onInputChange,
   onNavigate,
@@ -74,12 +88,30 @@ export function ResearchBrowserPane({
   onNotifyError,
   onNotifyInfo,
 }: ResearchBrowserPaneProps) {
-  const searchEngine = useRoomUiSelector((s) => s.researchSearchEngine);
+  const desk = useDesk();
+  const storedSearchEngine = useRoomUiSelector((s) => s.researchSearchEngine);
+  const customEngineExists =
+    !storedSearchEngine.startsWith("custom:") ||
+    prefs.customSearchEngines.some((e) => e.id === storedSearchEngine);
+  const searchEngine = customEngineExists ? storedSearchEngine : DEFAULT_RESEARCH_SEARCH_ENGINE;
+
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [homeDraft, setHomeDraft] = useState(prefs.homepage);
   const [bmLabelDraft, setBmLabelDraft] = useState("");
   const [bmUrlDraft, setBmUrlDraft] = useState("");
+  const [engineNameDraft, setEngineNameDraft] = useState("");
+  const [engineTplDraft, setEngineTplDraft] = useState("");
   const [inlineError, setInlineError] = useState<string | null>(null);
+
+  const [clipOpen, setClipOpen] = useState(false);
+  const [clipFetching, setClipFetching] = useState(false);
+  const [clipTitle, setClipTitle] = useState("");
+  const [clipAuthor, setClipAuthor] = useState("");
+  const [clipExcerpt, setClipExcerpt] = useState("");
+  const [clipNote, setClipNote] = useState("");
+  const [clipSaving, setClipSaving] = useState(false);
+  const [clipError, setClipError] = useState<string | null>(null);
+  const clipFetchSeqRef = useRef(0);
 
   useDismissLayer(
     "lyceum-research-prefs",
@@ -89,17 +121,88 @@ export function ResearchBrowserPane({
     { occludesWebview: true },
   );
 
+  useDismissLayer(
+    "lyceum-research-clip-sources",
+    DISMISS_PRIORITY.contextMenu,
+    clipOpen,
+    () => {
+      clipFetchSeqRef.current += 1;
+      setClipOpen(false);
+      setClipFetching(false);
+    },
+    { occludesWebview: true },
+  );
+
+  const openClipToSources = () => {
+    setSettingsOpen(false);
+    setClipError(null);
+    setClipTitle(url);
+    setClipAuthor("");
+    setClipExcerpt("");
+    setClipNote("");
+    setClipOpen(true);
+    const seq = clipFetchSeqRef.current + 1;
+    clipFetchSeqRef.current = seq;
+    setClipFetching(true);
+    void desk
+      .researchFetchUrlMetadata(url)
+      .then((meta) => {
+        if (clipFetchSeqRef.current !== seq) return;
+        setClipTitle(meta.title || url);
+        setClipAuthor(meta.author || "");
+        setClipExcerpt(meta.description || "");
+      })
+      .catch((err: unknown) => {
+        if (clipFetchSeqRef.current !== seq) return;
+        setClipError(sanitizeDiagnosticsText(errorMessage(err)));
+      })
+      .finally(() => {
+        if (clipFetchSeqRef.current === seq) {
+          setClipFetching(false);
+        }
+      });
+  };
+
+  const handleSaveClipSource = async () => {
+    if (!activeDocTarget) return;
+    setClipSaving(true);
+    setClipError(null);
+    try {
+      await desk.addLyceumResearchItem({
+        doc_kind: activeDocTarget.docKind,
+        doc_ref: activeDocTarget.docRef,
+        item_kind: "clipping",
+        title: (clipTitle.trim() || url).slice(0, 300),
+        url,
+        excerpt: clipExcerpt,
+        note: clipNote,
+        author: clipAuthor.slice(0, 300),
+        source_meta: "",
+      });
+      setClipOpen(false);
+      onSourceAdded?.();
+      onNotifyInfo("Clipped page to Sources Basket.");
+    } catch (err: unknown) {
+      setClipError(sanitizeDiagnosticsText(errorMessage(err)));
+    } finally {
+      setClipSaving(false);
+    }
+  };
+
   const openSettings = () => {
+    setClipOpen(false);
     setHomeDraft(prefs.homepage);
     setBmLabelDraft("");
     setBmUrlDraft("");
+    setEngineNameDraft("");
+    setEngineTplDraft("");
     setInlineError(null);
     setSettingsOpen((prev) => !prev);
   };
 
   const handleSubmitUrl = (event: React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    const safe = resolveResearchInput(inputUrl, searchEngine);
+    const safe = resolveResearchInput(inputUrl, searchEngine, prefs.customSearchEngines);
     if (!safe) {
       const msg = "Only public http:// or https:// URLs (no localhost or credentials) are allowed.";
       setInlineError(msg);
@@ -151,8 +254,41 @@ export function ResearchBrowserPane({
     onNotifyInfo("Pinned current page to Quick Bookmarks.");
   };
 
+  const handleAddCustomEngine = () => {
+    const res = addCustomSearchEngine(prefs, engineNameDraft, engineTplDraft);
+    if (res.error) {
+      setInlineError(res.error);
+      return;
+    }
+    setInlineError(null);
+    onUpdatePrefs(res.prefs);
+    setEngineNameDraft("");
+    setEngineTplDraft("");
+    onNotifyInfo(`Added search engine "${res.engine?.name ?? ""}".`);
+  };
+
+  const handleRemoveCustomEngine = (id: string) => {
+    onUpdatePrefs(removeCustomSearchEngine(prefs, id));
+    if (storedSearchEngine === id) {
+      setResearchSearchEngine(DEFAULT_RESEARCH_SEARCH_ENGINE);
+    }
+  };
+
+  const handlePinTabCurrent = () => {
+    const res = addPinnedResearchTab(prefs, url);
+    if (res.error) {
+      onNotifyError(res.error);
+      return;
+    }
+    onUpdatePrefs(res.prefs);
+    onNotifyInfo("Pinned tab.");
+  };
+
   const isPinned = prefs.bookmarks.some((b) => b.url === url);
   const atBookmarkCap = prefs.bookmarks.length >= MAX_RESEARCH_BOOKMARKS;
+  const isTabPinned = prefs.pinnedTabs.some((t) => t.url === url);
+  const atPinnedTabCap = prefs.pinnedTabs.length >= MAX_PINNED_TABS;
+  const atCustomEngineCap = prefs.customSearchEngines.length >= MAX_CUSTOM_SEARCH_ENGINES;
 
   return (
     <aside
@@ -218,6 +354,11 @@ export function ResearchBrowserPane({
                 {engine.label}
               </option>
             ))}
+            {prefs.customSearchEngines.map((engine) => (
+              <option key={engine.id} value={engine.id}>
+                {engine.name}
+              </option>
+            ))}
           </select>
           <input
             type="text"
@@ -238,9 +379,15 @@ export function ResearchBrowserPane({
         <div className="flex items-center gap-0.5">
           <button
             type="button"
-            onClick={onClipToNote}
-            disabled={!canClipToNote}
-            title={canClipToNote ? "Clip URL citation into active note" : (clipDisabledReason ?? "Open an editable note to clip")}
+            onClick={activeDocTarget ? openClipToSources : onClipToNote}
+            disabled={!canClipToNote && !activeDocTarget}
+            title={
+              activeDocTarget
+                ? "Clip page metadata into Sources Basket"
+                : canClipToNote
+                  ? "Clip URL citation into active note"
+                  : (clipDisabledReason ?? "Open an editable note to clip")
+            }
             className="inline-flex items-center gap-1 rounded border border-border px-1.5 py-1 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground disabled:cursor-not-allowed disabled:opacity-40"
           >
             <Quote size={11} aria-hidden="true" />
@@ -291,7 +438,60 @@ export function ResearchBrowserPane({
         </div>
       </div>
 
-      {/* Row 2: Quick-Bookmarks Strip */}
+      {/* Row 2: Pinned Website Tabs Strip */}
+      <div className="flex items-center gap-1 overflow-x-auto border-b border-border bg-card/65 px-2 py-1">
+        <span className="shrink-0 text-[9px] font-semibold uppercase tracking-wider text-muted-foreground">
+          Tabs
+        </span>
+        {prefs.pinnedTabs.map((tab) => {
+          const active = tab.url === url;
+          return (
+            <div
+              key={tab.id}
+              className={`inline-flex shrink-0 items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] ${
+                active
+                  ? "border-primary/60 bg-primary/15 font-medium text-foreground"
+                  : "border-border/80 bg-background/80 text-muted-foreground hover:text-foreground"
+              }`}
+            >
+              <button
+                type="button"
+                onClick={() => onNavigate(tab.url, mode === "window")}
+                className="max-w-[120px] truncate text-left"
+                title={tab.url}
+              >
+                {tab.label}
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpdatePrefs(removePinnedResearchTab(prefs, tab.id))}
+                aria-label={`Unpin tab ${tab.label}`}
+                className="rounded p-0.5 text-muted-foreground hover:bg-muted hover:text-foreground"
+              >
+                <X size={8} aria-hidden="true" />
+              </button>
+            </div>
+          );
+        })}
+        <button
+          type="button"
+          onClick={handlePinTabCurrent}
+          disabled={isTabPinned || atPinnedTabCap}
+          title={
+            atPinnedTabCap
+              ? `Maximum of ${MAX_PINNED_TABS} pinned tabs reached`
+              : isTabPinned
+                ? "Current page is already a pinned tab"
+                : "Pin current page as a tab"
+          }
+          className="inline-flex shrink-0 items-center gap-0.5 rounded border border-dashed border-border px-1.5 py-0.5 text-[10px] text-muted-foreground hover:border-primary/50 hover:text-foreground disabled:opacity-40"
+        >
+          <Plus size={9} aria-hidden="true" />
+          Tab
+        </button>
+      </div>
+
+      {/* Row 3: Quick-Bookmarks Strip */}
       <div className="flex items-center gap-1 overflow-x-auto border-b border-border bg-card/50 px-2 py-1">
         {prefs.bookmarks.map((bm) => {
           const active = bm.url === url;
@@ -359,14 +559,21 @@ export function ResearchBrowserPane({
         </div>
       )}
 
-      {/* Settings Popover (hides docked webview via occludesWebview: true) */}
-      {settingsOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Research Browser Preferences"
-          className="absolute inset-x-2 top-11 z-30 rounded-lg border border-border bg-card p-3 shadow-xl"
-        >
+      {/* Settings Modal (portaled to document.body, hides docked webview via occludesWebview: true) */}
+      {settingsOpen && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setSettingsOpen(false);
+              }}
+            >
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label="Research Browser Preferences"
+                className="max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-lg border border-border bg-card p-3 shadow-xl"
+              >
           <div className="mb-2 flex items-center justify-between">
             <span className="text-xs font-semibold text-foreground">
               Research Browser Preferences
@@ -480,9 +687,191 @@ export function ResearchBrowserPane({
                 </ul>
               ) : null}
             </div>
+            <div className="border-t border-border pt-2">
+              <label
+                htmlFor="research-custom-engine-name"
+                className="mb-1 block text-[11px] font-medium text-muted-foreground"
+              >
+                Custom Search Engines ({prefs.customSearchEngines.length}/{MAX_CUSTOM_SEARCH_ENGINES})
+              </label>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <input
+                  id="research-custom-engine-name"
+                  type="text"
+                  value={engineNameDraft}
+                  onChange={(e) => setEngineNameDraft(e.target.value)}
+                  placeholder="Name (e.g. MDN)"
+                  maxLength={40}
+                  className="w-28 rounded border border-border bg-background px-2 py-1 text-xs text-foreground focus:border-primary focus:outline-none"
+                />
+                <input
+                  type="text"
+                  aria-label="Custom search URL template"
+                  value={engineTplDraft}
+                  onChange={(e) => setEngineTplDraft(e.target.value)}
+                  placeholder="https://example.org/search?q={query}"
+                  maxLength={512}
+                  className="min-w-[140px] flex-1 rounded border border-border bg-background px-2 py-1 text-xs text-foreground focus:border-primary focus:outline-none"
+                />
+                <button
+                  type="button"
+                  onClick={handleAddCustomEngine}
+                  disabled={atCustomEngineCap}
+                  className="inline-flex items-center gap-1 rounded border border-border px-2 py-1 text-[11px] font-medium text-foreground hover:bg-muted disabled:opacity-40"
+                >
+                  <Plus size={11} aria-hidden="true" />
+                  Add
+                </button>
+              </div>
+              {prefs.customSearchEngines.length > 0 ? (
+                <ul className="mt-2 max-h-24 space-y-1 overflow-y-auto border-t border-border/60 pt-2">
+                  {prefs.customSearchEngines.map((eng) => (
+                    <li
+                      key={eng.id}
+                      className="flex items-center justify-between gap-2 rounded border border-border/70 bg-background/70 px-2 py-1 text-[11px]"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate font-medium text-foreground">{eng.name}</div>
+                        <div className="truncate text-[10px] text-muted-foreground">{eng.template}</div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleRemoveCustomEngine(eng.id)}
+                        aria-label={`Remove search engine ${eng.name}`}
+                        className="shrink-0 rounded border border-border px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-destructive/15 hover:text-destructive"
+                      >
+                        Remove
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              ) : null}
+            </div>
           </div>
-        </div>
-      )}
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
+
+      {/* Clip to Sources Modal (portaled to document.body, hides docked webview via occludesWebview: true) */}
+      {clipOpen && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) {
+                  clipFetchSeqRef.current += 1;
+                  setClipOpen(false);
+                  setClipFetching(false);
+                }
+              }}
+            >
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label="Clip to Sources Basket"
+                className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-lg border border-border bg-card p-3 shadow-xl"
+              >
+          <div className="mb-2 flex items-center justify-between">
+            <span className="text-xs font-semibold text-foreground">
+              Clip to Sources Basket
+            </span>
+            <button
+              type="button"
+              onClick={() => {
+                clipFetchSeqRef.current += 1;
+                setClipOpen(false);
+                setClipFetching(false);
+              }}
+              aria-label="Cancel clip"
+              className="rounded p-1 text-muted-foreground hover:bg-muted hover:text-foreground"
+            >
+              <X size={12} aria-hidden="true" />
+            </button>
+          </div>
+          {clipFetching ? (
+            <div className="mb-2 flex items-center justify-between rounded bg-muted/60 px-2 py-1 text-[11px] text-muted-foreground">
+              <span>Fetching page metadata…</span>
+              <button
+                type="button"
+                onClick={() => {
+                  clipFetchSeqRef.current += 1;
+                  setClipFetching(false);
+                }}
+                className="underline hover:text-foreground"
+              >
+                Cancel
+              </button>
+            </div>
+          ) : null}
+          {clipError ? (
+            <p className="mb-2 rounded bg-destructive/10 px-2 py-1 text-[11px] text-destructive">
+              {clipError}
+            </p>
+          ) : null}
+          <div className="space-y-2 text-xs">
+            <input
+              type="text"
+              value={clipTitle}
+              onChange={(e) => setClipTitle(e.target.value)}
+              placeholder="Title"
+              maxLength={300}
+              className="w-full rounded border border-border bg-background px-2 py-1 text-xs"
+            />
+            <input
+              type="text"
+              value={clipAuthor}
+              onChange={(e) => setClipAuthor(e.target.value)}
+              placeholder="Author (optional)"
+              maxLength={300}
+              className="w-full rounded border border-border bg-background px-2 py-1 text-xs"
+            />
+            <textarea
+              rows={2}
+              value={clipExcerpt}
+              onChange={(e) => setClipExcerpt(e.target.value)}
+              placeholder="Excerpt / description"
+              className="w-full rounded border border-border bg-background px-2 py-1 text-xs"
+            />
+            <textarea
+              rows={2}
+              value={clipNote}
+              onChange={(e) => setClipNote(e.target.value)}
+              placeholder="Your note (optional)"
+              className="w-full rounded border border-border bg-background px-2 py-1 text-xs"
+            />
+            <div className="flex items-center justify-between gap-2 pt-1">
+              {canClipToNote ? (
+                <button
+                  type="button"
+                  onClick={() => {
+                    clipFetchSeqRef.current += 1;
+                    setClipOpen(false);
+                    onClipToNote();
+                  }}
+                  className="rounded border border-border px-2 py-1 text-[11px] text-muted-foreground hover:bg-muted hover:text-foreground"
+                >
+                  Insert Link Only
+                </button>
+              ) : (
+                <span />
+              )}
+              <button
+                type="button"
+                disabled={clipSaving || !activeDocTarget}
+                onClick={() => void handleSaveClipSource()}
+                className="rounded bg-primary px-2.5 py-1 text-[11px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
+              >
+                {clipSaving ? "Saving…" : "Save to Sources"}
+              </button>
+            </div>
+          </div>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
 
       {/* Docked WebView Error Fallback Banner */}
       <DockedWebviewErrorBanner

@@ -24,11 +24,12 @@ export function sanitizeFencedBlock(
   if (!VALID_TAG_RE.test(normalizedTag)) {
     throw new Error(`Invalid fence tag name: ${tagName}`);
   }
-  const tagRe = new RegExp(`<\\/?\\s*${normalizedTag}(?:\\s[^>]*)?>`, "gi");
+  const tagRe = new RegExp(`<\\/?\\s*${normalizedTag}(?:[\\s/>][^>]*)?>`, "gi");
   const backtickRe = /`{3,}/g;
 
   let current = truncateUtf8(text.replace(/\0/g, ""), maxBytes);
-  for (let i = 0; i < 16; i += 1) {
+  const maxPasses = Math.max(16, Math.min(current.length + 1, 256));
+  for (let i = 0; i < maxPasses; i += 1) {
     const next = current.replace(tagRe, "").replace(backtickRe, "''");
     if (next === current) break;
     current = next;

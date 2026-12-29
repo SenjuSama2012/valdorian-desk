@@ -37,15 +37,20 @@ function makeStorage(): Storage {
 }
 
 describe("agentPlaybooks", () => {
-  test("includes all 4 built-in presets by default", () => {
+  test("includes all 9 built-in presets by default", () => {
     const storage = makeStorage();
     const all = listAllPlaybooks(storage);
-    expect(BUILTIN_AGENT_PLAYBOOKS.length).toBe(4);
+    expect(BUILTIN_AGENT_PLAYBOOKS.length).toBe(9);
     expect(all.map((p) => p.label)).toEqual([
       "Break Card into Subtasks",
       "Critique Note Assumptions",
       "Compare Against Library",
       "Draft Test Plan",
+      "Developmental Audit",
+      "Hook & Ending Doctor",
+      "Cut 20%",
+      "Claim & Source Audit",
+      "Repurpose Atomizer",
     ]);
   });
 

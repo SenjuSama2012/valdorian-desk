@@ -83,6 +83,16 @@ pub(crate) async fn save_focus_sitting(
 }
 
 #[tauri::command]
+pub(crate) async fn append_focus_sitting_line(
+    state: tauri::State<'_, HostState>,
+    line: String,
+) -> Result<focus_core::FocusSitting, String> {
+    state
+        .with_store_async(move |store| store.append_focus_sitting_line(&line))
+        .await
+}
+
+#[tauri::command]
 pub(crate) async fn set_focus_pinned_card(
     state: tauri::State<'_, HostState>,
     card_id: Option<i64>,

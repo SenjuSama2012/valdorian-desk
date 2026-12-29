@@ -165,6 +165,50 @@ export type BoardCard = {
   pulse_note: string | null;
   pulse_updated_at: string | null;
   forgejo_ref?: string | null;
+  linked_doc_kind?: "draft" | "vault" | null;
+  linked_doc_ref?: string | null;
+  linked_draft_id?: number | null;
+};
+
+export type LinkedBoardCardSummary = {
+  card_id: number;
+  board_id: number;
+  board_name: string;
+  column_id: number;
+  column_name: string;
+  title: string;
+  card_date: string | null;
+  completed_at: string | null;
+  updated_at: string;
+};
+
+export type LyceumResearchItemKind = "clipping" | "takeaway" | "citation";
+
+export type LyceumResearchItem = {
+  id: number;
+  doc_kind: "draft" | "vault";
+  doc_ref: string;
+  item_kind: LyceumResearchItemKind;
+  title: string;
+  url: string | null;
+  excerpt: string;
+  note: string;
+  author: string;
+  source_meta: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type LyceumResearchItemInput = {
+  doc_kind: "draft" | "vault";
+  doc_ref: string;
+  item_kind: LyceumResearchItemKind;
+  title: string;
+  url: string | null;
+  excerpt: string;
+  note: string;
+  author: string;
+  source_meta: string;
 };
 
 export type CalendarEvent = {
@@ -496,11 +540,60 @@ export type AmbientLoopEntry = {
   sizeBytes: number;
 };
 
+export type VaultKind = "standard" | "okf_first_principles";
+
 export type MountedVault = {
   id: string;
   name: string;
   root_path: string;
   read_only: boolean;
+  kind?: VaultKind;
+};
+
+export type OkfEntrySummary = {
+  rel_path: string;
+  doc_type: string;
+  title: string;
+  standing: string | null;
+  is_principle: boolean;
+  foundation_changed_lantern: boolean;
+  status: string | null;
+  tags: string[];
+  updated_at: string;
+};
+
+export type OkfRawExcerpt = {
+  rel_path: string;
+  title: string;
+  origin_uri: string | null;
+  excerpt: string;
+};
+
+export type OkfHoldingPacket = {
+  rel_path: string;
+  title: string;
+  standing: string | null;
+  is_principle: boolean;
+  status: string | null;
+  holding_body_excerpt: string;
+  breaker: string | null;
+  foundation: string | null;
+  end_vs_instrument: string | null;
+  cost_who_pays: string | null;
+  impartial_spectator_note: string | null;
+  scope_qualifier: string | null;
+  primary_locator: string | null;
+  revisit_trigger: string | null;
+  tensions: string[];
+  raw_excerpts: OkfRawExcerpt[];
+  truncated: boolean;
+};
+
+export type UrlMetadataPreview = {
+  final_url: string;
+  title: string;
+  description: string;
+  author: string;
 };
 
 export type VaultFileEntry = {

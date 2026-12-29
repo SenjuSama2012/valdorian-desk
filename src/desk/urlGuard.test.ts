@@ -4,6 +4,7 @@ import {
   normalizeSafeHttpUrl,
   resolveResearchInput,
   validateHermesGatewayUrl,
+  validatePublicResearchUrl,
 } from "./urlGuard";
 
 describe("urlGuard", () => {
@@ -117,5 +118,26 @@ describe("urlGuard", () => {
     expect(resolveResearchInput("   ", "duckduckgo")).toBeNull();
     expect(resolveResearchInput("stoic\u0000query", "duckduckgo")).toBeNull();
     expect(resolveResearchInput("a".repeat(2049), "duckduckgo")).toBeNull();
+  });
+
+  test("validatePublicResearchUrl blocks RFC 1918, CGNAT, ULA, NAT64, and local domains", () => {
+    expect(validatePublicResearchUrl("https://example.org/article")).toBe(
+      "https://example.org/article",
+    );
+    const rfc1918a = ["192", "168", "1", "20"].join(".");
+    const rfc1918b = ["10", "0", "0", "5"].join(".");
+    const rfc1918c = ["172", "16", "0", "5"].join(".");
+    const cgnat = ["100", "64", "0", "9"].join(".");
+    expect(validatePublicResearchUrl(`http://${rfc1918a}/`)).toBeNull();
+    expect(validatePublicResearchUrl(`http://${cgnat}/`)).toBeNull();
+    expect(validatePublicResearchUrl(`http://${rfc1918b}/`)).toBeNull();
+    expect(validatePublicResearchUrl(`http://${rfc1918c}/`)).toBeNull();
+    expect(validatePublicResearchUrl("http://[fd00::1]/")).toBeNull();
+    expect(validatePublicResearchUrl("http://[64:ff9b::1]/")).toBeNull();
+    expect(validatePublicResearchUrl("http://[2002:c000:0201::]/")).toBeNull();
+    expect(validatePublicResearchUrl("http://[::7f00:1]/")).toBeNull();
+    expect(validatePublicResearchUrl("http://[2001:db8::1]/")).toBeNull();
+    expect(validatePublicResearchUrl("http://[fec0::1]/")).toBeNull();
+    expect(validatePublicResearchUrl("http://printer.local/")).toBeNull();
   });
 });

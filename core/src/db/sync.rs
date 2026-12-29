@@ -14,8 +14,8 @@ use super::sync_codec::{
     BoardColumnPayload, BoardGroupPayload, BoardPayload, BoardTemplatePayload, BookPayload,
     CANONICAL_FOCUS_SITTING_SYNC_ID, CalendarEventPayload, CardDiabloLinePayload,
     DecodePayloadError, DraftPayload, ENTITY_DESCRIPTORS, EntitySyncDescriptor, EntityType,
-    FocusLinePayload, FocusSittingPayload, HighlightPayload, MAX_BOARD_ASSIGNEES,
-    MasteryItemPayload, NotePayload, SyncCodec, SyncOp, SyncPayload, TombstoneMode,
+    FocusLinePayload, FocusSittingPayload, HighlightPayload, LyceumResearchItemPayload,
+    MAX_BOARD_ASSIGNEES, MasteryItemPayload, NotePayload, SyncCodec, SyncOp, SyncPayload, TombstoneMode,
     derive_conflict_sync_id, is_valid_source_url, normalize_assignee_key, normalize_assignee_kind,
     normalize_assignees, normalize_cadence, normalize_card_type, normalize_focus_sitting_sync_id,
     normalize_mirror_fields, normalize_template_input, select_sync_meta, soft_delete_sync_meta,
@@ -1088,6 +1088,9 @@ impl Store {
             SyncPayload::Note(ref p) => self.apply_note(delta, p, eff_hlc),
             SyncPayload::Highlight(ref p) => self.apply_highlight(delta, p, eff_hlc),
             SyncPayload::MasteryItem(ref p) => self.apply_mastery_item(delta, p, eff_hlc),
+            SyncPayload::LyceumResearchItem(ref p) => {
+                self.apply_lyceum_research_item(delta, p, eff_hlc)
+            }
         }
     }
 
@@ -1431,8 +1434,9 @@ impl Store {
                          remind_minutes = ?17, reminded_at = ?18,
                          external_source = ?19, external_key = ?20, agent_pulse = ?21,
                          pulse_note = ?22, pulse_updated_at = ?23, forgejo_ref = ?24,
-                         updated_at = ?25, sync_hlc = ?26, deleted_at = NULL
-                     WHERE id = ?27",
+                         linked_doc_kind = ?25, linked_doc_ref = ?26,
+                         updated_at = ?27, sync_hlc = ?28, deleted_at = NULL
+                     WHERE id = ?29",
                     params![
                         bid,
                         cid,
@@ -1458,6 +1462,8 @@ impl Store {
                         mirror.pulse_note,
                         mirror.pulse_updated_at,
                         forgejo_ref,
+                        p.linked_doc_kind,
+                        p.linked_doc_ref,
                         updated_at,
                         hlc,
                         id
@@ -1473,8 +1479,8 @@ impl Store {
                         completed_at, archived_at, diablo_marked_at,
                         cadence, assignee, assignees_json, lane, remind_minutes, reminded_at,
                         external_source, external_key, agent_pulse, pulse_note, pulse_updated_at,
-                        forgejo_ref, created_at, updated_at, sync_id, sync_hlc
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)",
+                        forgejo_ref, linked_doc_kind, linked_doc_ref, created_at, updated_at, sync_id, sync_hlc
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)",
                     params![
                         bid,
                         cid,
@@ -1500,6 +1506,8 @@ impl Store {
                         mirror.pulse_note,
                         mirror.pulse_updated_at,
                         forgejo_ref,
+                        p.linked_doc_kind,
+                        p.linked_doc_ref,
                         created_at,
                         updated_at,
                         d.entity_sync_id,
@@ -2116,6 +2124,74 @@ impl Store {
                     ],
                 )
                 .map_err(|_| "Failed to insert mastery_item".to_string())?;
+        }
+        Ok(ApplyOutcome::Applied)
+    }
+
+    /// Remote pulls are intentionally exempt from the local 200-item cap so concurrent
+    /// offline multi-peer additions converge without permanent divergence or quarantine.
+    fn apply_lyceum_research_item(
+        &self,
+        d: &DecryptedRemoteDelta,
+        p: &LyceumResearchItemPayload,
+        hlc: &str,
+    ) -> Result<ApplyOutcome, String> {
+        let local_id =
+            match self.lookup_local_lww(EntityType::LyceumResearchItem, &d.entity_sync_id, hlc)? {
+                Ok(id) => id,
+                Err(outcome) => return Ok(outcome),
+            };
+        let now = utc_now_rfc3339(&self.conn);
+        let created_at = non_empty_ts(p.created_at.as_deref(), &now);
+        let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
+        if let Some(id) = local_id {
+            self.conn
+                .execute(
+                    "UPDATE lyceum_research_items
+                     SET doc_kind = ?1, doc_ref = ?2, item_kind = ?3, title = ?4,
+                         url = ?5, excerpt = ?6, note = ?7, author = ?8, source_meta = ?9,
+                         updated_at = ?10, sync_hlc = ?11, deleted_at = NULL
+                     WHERE id = ?12",
+                    params![
+                        p.doc_kind,
+                        p.doc_ref,
+                        p.item_kind,
+                        p.title,
+                        p.url,
+                        p.excerpt,
+                        p.note,
+                        p.author,
+                        p.source_meta,
+                        updated_at,
+                        hlc,
+                        id
+                    ],
+                )
+                .map_err(|_| "Failed to update lyceum_research_item".to_string())?;
+        } else {
+            self.conn
+                .execute(
+                    "INSERT INTO lyceum_research_items (
+                        doc_kind, doc_ref, item_kind, title, url, excerpt, note,
+                        author, source_meta, created_at, updated_at, sync_id, sync_hlc
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    params![
+                        p.doc_kind,
+                        p.doc_ref,
+                        p.item_kind,
+                        p.title,
+                        p.url,
+                        p.excerpt,
+                        p.note,
+                        p.author,
+                        p.source_meta,
+                        created_at,
+                        updated_at,
+                        d.entity_sync_id,
+                        hlc
+                    ],
+                )
+                .map_err(|_| "Failed to insert lyceum_research_item".to_string())?;
         }
         Ok(ApplyOutcome::Applied)
     }

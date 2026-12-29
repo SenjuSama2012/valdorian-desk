@@ -92,11 +92,15 @@ pub fn validate_resolved_ip(ip: IpAddr, is_https: bool, allow_local_http: bool) 
 }
 
 /// Validates that a URL is strictly a public `http://` or `https://` URL with no
-/// credentials, no `localhost`/`.localhost`, and no private/reserved/loopback/CGNAT/metadata IP literals.
+/// credentials, no control chars, length <= 2048, no `localhost`/`.localhost`, and no
+/// private/reserved/loopback/CGNAT/metadata/NAT64/6to4/Teredo IP literals.
 pub(crate) fn validate_public_http_url(raw: &str) -> Result<(), String> {
     let trimmed = raw.trim();
     if trimmed.is_empty() {
         return Err("URL cannot be empty.".to_string());
+    }
+    if trimmed.chars().count() > 2048 || trimmed.chars().any(|c| c.is_control()) {
+        return Err("Invalid URL length or characters.".to_string());
     }
     let parsed = Url::parse(trimmed).map_err(|_| "Invalid URL.".to_string())?;
     match parsed.scheme() {
@@ -111,7 +115,10 @@ pub(crate) fn validate_public_http_url(raw: &str) -> Result<(), String> {
         .ok_or_else(|| "URL must include a valid host.".to_string())?;
     match host {
         Host::Domain(domain) => {
-            let lower = domain.trim_end_matches('.').to_ascii_lowercase();
+            if domain.ends_with('.') {
+                return Err("Trailing-dot hostnames are not permitted.".to_string());
+            }
+            let lower = domain.to_ascii_lowercase();
             if lower.is_empty()
                 || lower == "localhost"
                 || lower.ends_with(".localhost")
@@ -128,7 +135,7 @@ pub(crate) fn validate_public_http_url(raw: &str) -> Result<(), String> {
     }
 }
 
-fn validate_public_ip(ip: IpAddr) -> Result<(), String> {
+pub(crate) fn validate_public_ip(ip: IpAddr) -> Result<(), String> {
     let unwrapped = unwrap_ip(ip);
     if is_always_blocked_ip(unwrapped) {
         return Err("Blocked non-public IP address.".to_string());
@@ -155,7 +162,37 @@ fn validate_public_ip(ip: IpAddr) -> Result<(), String> {
             let is_ula = is_ipv6_ula(v6); // fc00::/7
             let is_site_local = (seg[0] & 0xffc0) == 0xfec0; // fec0::/10
             let is_doc = seg[0] == 0x2001 && seg[1] == 0x0db8; // 2001:db8::/32
-            if v6.is_loopback() || v6.is_unspecified() || is_ula || is_site_local || is_doc {
+            let is_nat64_well_known = seg[0] == 0x0064
+                && seg[1] == 0xff9b
+                && seg[2] == 0
+                && seg[3] == 0
+                && seg[4] == 0
+                && seg[5] == 0; // 64:ff9b::/96
+            let is_nat64_local = seg[0] == 0x0064 && seg[1] == 0xff9b && seg[2] == 0x0001; // 64:ff9b:1::/48
+            let is_ipv4_compat = !v6.is_unspecified()
+                && !v6.is_loopback()
+                && seg[0] == 0
+                && seg[1] == 0
+                && seg[2] == 0
+                && seg[3] == 0
+                && seg[4] == 0
+                && seg[5] == 0; // ::/96 deprecated IPv4-compatible
+            let is_6to4 = seg[0] == 0x2002; // 2002::/16
+            let is_teredo = seg[0] == 0x2001 && seg[1] == 0x0000; // 2001::/32
+            let is_discard =
+                seg[0] == 0x0100 && seg[1] == 0 && seg[2] == 0 && seg[3] == 0; // 100::/64
+            if v6.is_loopback()
+                || v6.is_unspecified()
+                || is_ula
+                || is_site_local
+                || is_doc
+                || is_nat64_well_known
+                || is_nat64_local
+                || is_ipv4_compat
+                || is_6to4
+                || is_teredo
+                || is_discard
+            {
                 return Err("Blocked non-public IPv6 address.".to_string());
             }
             Ok(())
@@ -318,6 +355,54 @@ pub fn build_guarded_client(server_url: &str, allow_local_http: bool) -> Result<
     let (normalized, is_local_http) = validate_sync_server_url(server_url, allow_local_http)?;
     let is_https = !is_local_http && normalized.starts_with("https://");
     build_guarded_client_with_timeout(is_https, allow_local_http, Duration::from_secs(15))
+}
+
+/// Strict public-internet-only DNS resolver enforcing `validate_public_ip` on every
+/// resolved IP address (zero loopback, RFC 1918, CGNAT, ULA, NAT64, 6to4, Teredo, or metadata).
+pub(crate) struct PublicOnlyResolver;
+
+impl Resolve for PublicOnlyResolver {
+    fn resolve(&self, name: Name) -> Resolving {
+        let host = name.as_str().to_string();
+        Box::pin(async move {
+            let addrs: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(|e| Box::new(e) as Box<dyn std::error::Error + Send + Sync>)?
+                .collect();
+            let mut valid = Vec::new();
+            for addr in addrs {
+                validate_public_ip(addr.ip()).map_err(|msg| {
+                    Box::new(std::io::Error::new(
+                        std::io::ErrorKind::PermissionDenied,
+                        msg,
+                    )) as Box<dyn std::error::Error + Send + Sync>
+                })?;
+                valid.push(addr);
+            }
+            if valid.is_empty() {
+                return Err(Box::new(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "No public IP addresses resolved",
+                )) as Box<dyn std::error::Error + Send + Sync>);
+            }
+            let iter: Addrs = Box::new(valid.into_iter());
+            Ok(iter)
+        })
+    }
+}
+
+/// Builds a cookie-free, proxy-free, no-redirect public-only `reqwest::Client`.
+pub(crate) fn build_public_only_client(
+    timeout: std::time::Duration,
+) -> Result<reqwest::Client, String> {
+    reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .no_proxy()
+        .timeout(timeout)
+        .dns_resolver(std::sync::Arc::new(PublicOnlyResolver))
+        .user_agent("ValdorianDesk/1.0")
+        .build()
+        .map_err(|_| "Could not initialize HTTP client.".to_string())
 }
 
 #[cfg(test)]

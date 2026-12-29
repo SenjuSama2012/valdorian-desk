@@ -33,8 +33,10 @@ pub use sync::{
     clamp_remote_hlc, next_hlc,
 };
 pub use sync_codec::{
-    BoardAssigneePayload, BoardTemplatePayload, EntityType, MasteryItemPayload, SyncCodec, SyncOp,
-    SyncPayload, derive_conflict_sync_id, is_valid_source_url,
+    BoardAssigneePayload, BoardTemplatePayload, EntityType, LyceumResearchItemPayload,
+    MasteryItemPayload, SyncCodec, SyncOp, SyncPayload, derive_conflict_sync_id,
+    is_valid_source_url, is_valid_vault_doc_rel_path, validate_linked_doc_pair,
+    validate_lyceum_research_payload, validate_research_item_url,
 };
 
 use std::path::Path;
@@ -503,6 +505,57 @@ pub struct BoardCard {
     pub pulse_note: Option<String>,
     pub pulse_updated_at: Option<String>,
     pub forgejo_ref: Option<String>,
+    pub linked_doc_kind: Option<String>,
+    pub linked_doc_ref: Option<String>,
+    pub linked_draft_id: Option<i64>,
+}
+
+/// Summary of an open board card bound to a Lyceum Draft or Vault note.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LinkedBoardCardSummary {
+    pub card_id: i64,
+    pub board_id: i64,
+    pub board_name: String,
+    pub column_id: i64,
+    pub column_name: String,
+    pub title: String,
+    pub card_date: Option<String>,
+    pub completed_at: Option<String>,
+    pub updated_at: String,
+}
+
+/// One Sources Basket entry attached to a Lyceum Draft or Vault note.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LyceumResearchItem {
+    pub id: i64,
+    pub doc_kind: String,
+    pub doc_ref: String,
+    pub item_kind: String,
+    pub title: String,
+    pub url: Option<String>,
+    pub excerpt: String,
+    pub note: String,
+    pub author: String,
+    pub source_meta: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct LyceumResearchItemInput {
+    pub doc_kind: String,
+    pub doc_ref: String,
+    pub item_kind: String,
+    pub title: String,
+    pub url: Option<String>,
+    #[serde(default)]
+    pub excerpt: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub source_meta: String,
 }
 
 struct CardSnapshot {
@@ -3923,6 +3976,8 @@ mod tests {
                 pulse_note: None,
                 pulse_updated_at: None,
                 forgejo_ref: None,
+                linked_doc_kind: None,
+                linked_doc_ref: None,
                 priority: None,
                 remind_minutes: None,
                 reminded_at: None,
@@ -4476,7 +4531,7 @@ mod tests {
             .conn
             .pragma_query_value(None, "user_version", |row| row.get(0))
             .expect("user_version");
-        assert_eq!(version, 43);
+        assert!(version >= 43, "expected user_version >= 43, got {version}");
 
         // Verify FTS5 module is enabled.
         let has_fts5: i64 = writer

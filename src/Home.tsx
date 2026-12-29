@@ -60,6 +60,7 @@ import {
   type MasteryItem,
   type ReaderBook,
 } from "./desk";
+import { EntityLinkText } from "./components/EntityLinkText";
 import { loadAllBoardsAndCards } from "./desk/boardsCache";
 import { formatCountdown, useFocusTimer } from "./focus/focusTimer";
 import { useOptionalCommandUndo } from "./desk/commandUndo";
@@ -481,12 +482,28 @@ export function Home() {
       try {
         const result = await executeQuickCapture(desk, parsed);
         setCaptureText("");
-        pushToast(
+        const toastMsg =
           result.kind === "calendar"
             ? `Scheduled "${parsed.title}" for ${result.date}.`
-            : `Card "${result.card.title}" added to Boards.`,
-          "success",
-        );
+            : result.kind === "note"
+              ? `Created draft "${result.title}".`
+              : result.kind === "focus"
+                ? `Added Focus line "${result.text}".`
+                : `Card "${result.card.title}" added to Boards.`;
+        pushToast(toastMsg, "success", {
+          actionLabel:
+            result.kind === "note"
+              ? "Open"
+              : result.kind === "focus"
+                ? "Focus"
+                : undefined,
+          onAction:
+            result.kind === "note" || result.kind === "focus"
+              ? () => {
+                  void navigate(result.jumpRoute);
+                }
+              : undefined,
+        });
         await loadDashboard({ silent: true });
       } catch (err: unknown) {
         const message = errorMessage(err);
@@ -926,6 +943,11 @@ export function Home() {
           aria-label="Pinned scratchpad"
           className="mb-2.5 text-xs"
         />
+        {scratchpad.includes("[[") ? (
+          <div className="mb-2.5 rounded border border-border/60 bg-muted/30 px-2 py-1.5 text-[11px] text-muted-foreground">
+            <EntityLinkText text={scratchpad} className="whitespace-pre-wrap break-words" />
+          </div>
+        ) : null}
         <div className="flex flex-wrap items-center gap-1.5">
           <button
             type="button"

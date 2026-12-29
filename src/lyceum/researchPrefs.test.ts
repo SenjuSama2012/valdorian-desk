@@ -2,12 +2,18 @@ import { describe, expect, test } from "bun:test";
 import { normalizeResearchInputUrl, validateResearchUrl } from "@/desk/urlGuard";
 import {
   DEFAULT_RESEARCH_HOMEPAGE,
+  MAX_CUSTOM_SEARCH_ENGINES,
+  MAX_PINNED_TABS,
   MAX_RESEARCH_BOOKMARKS,
+  addCustomSearchEngine,
+  addPinnedResearchTab,
   addResearchBookmark,
   defaultResearchPrefs,
+  expandCustomSearchUrl,
   formatMarkdownCitation,
   parseResearchPrefs,
   removeResearchBookmark,
+  validateCustomSearchTemplate,
 } from "./researchPrefs";
 
 describe("validateResearchUrl & normalizeResearchInputUrl", () => {
@@ -61,7 +67,12 @@ describe("researchPrefs", () => {
   });
 
   test("enforces 24-bookmark cap, deduplication, and removal", () => {
-    let prefs = { homepage: DEFAULT_RESEARCH_HOMEPAGE, bookmarks: [] as { id: string; label: string; url: string }[] };
+    let prefs = {
+      homepage: DEFAULT_RESEARCH_HOMEPAGE,
+      bookmarks: [] as { id: string; label: string; url: string }[],
+      pinnedTabs: [] as { id: string; label: string; url: string }[],
+      customSearchEngines: [] as { id: `custom:${string}`; name: string; template: string }[],
+    };
     for (let i = 0; i < MAX_RESEARCH_BOOKMARKS; i += 1) {
       const res = addResearchBookmark(prefs, `https://site${i}.example.org/`);
       expect(res.error).toBeUndefined();
@@ -83,5 +94,35 @@ describe("researchPrefs", () => {
     const cited = formatMarkdownCitation("https://grokipedia.com/wiki/Stoicism_(philosophy)");
     expect(cited).toBe("\n- [grokipedia.com](https://grokipedia.com/wiki/Stoicism_%28philosophy%29)");
     expect(formatMarkdownCitation("http://127.0.0.1:1420/")).toBeNull();
+  });
+
+  test("validates Browser v2 pinned tabs and custom search templates", () => {
+    expect(validateCustomSearchTemplate("https://example.org/search?q={query}")).toBe(
+      "https://example.org/search?q={query}",
+    );
+    expect(validateCustomSearchTemplate("http://example.org/search?q={query}")).toBeNull();
+    expect(validateCustomSearchTemplate("https://{query}.example.org/search")).toBeNull();
+    expect(validateCustomSearchTemplate("https://user:{query}@example.org/search")).toBeNull();
+    expect(validateCustomSearchTemplate("https://example.org/search?q={query}&x={query}")).toBeNull();
+    const privHost = ["192", "168", "1", "10"].join(".");
+    expect(validateCustomSearchTemplate(`https://${privHost}/search?q={query}`)).toBeNull();
+    expect(expandCustomSearchUrl("https://example.org/s?q={query}", "a b&c")).toBe(
+      "https://example.org/s?q=a%20b%26c",
+    );
+
+    let prefs = defaultResearchPrefs();
+    for (let i = 0; i < MAX_PINNED_TABS; i += 1) {
+      const res = addPinnedResearchTab(prefs, `https://tab${i}.example.org/`);
+      expect(res.error).toBeUndefined();
+      prefs = res.prefs;
+    }
+    expect(addPinnedResearchTab(prefs, "https://overflow.example.org/").error).toBeTruthy();
+
+    for (let i = 0; i < MAX_CUSTOM_SEARCH_ENGINES; i += 1) {
+      const res = addCustomSearchEngine(prefs, `Engine ${i}`, `https://s${i}.example.org/?q={query}`);
+      expect(res.error).toBeUndefined();
+      prefs = res.prefs;
+    }
+    expect(addCustomSearchEngine(prefs, "Extra", "https://extra.example.org/?q={query}").error).toBeTruthy();
   });
 });

@@ -46,6 +46,8 @@ export function LazyCodeMirrorEditor({
   readOnly,
   placeholder,
   wikiCandidates,
+  citeCandidates,
+  onInsertCitationFootnote,
   isWikiLinkResolved,
   wikiVersion,
   onWikiLinkClick,
@@ -132,6 +134,8 @@ export function LazyCodeMirrorEditor({
           readOnly={readOnly}
           placeholder={placeholder}
           wikiCandidates={wikiCandidates}
+          citeCandidates={citeCandidates}
+          onInsertCitationFootnote={onInsertCitationFootnote}
           isWikiLinkResolved={isWikiLinkResolved}
           wikiVersion={wikiVersion}
           onWikiLinkClick={onWikiLinkClick}

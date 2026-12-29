@@ -758,3 +758,45 @@ pub(crate) async fn list_queued_diablo_cards(
         .with_store_read_async(|store| store.queued_diablo_cards())
         .await
 }
+
+#[tauri::command]
+pub(crate) async fn set_board_card_linked_doc(
+    state: tauri::State<'_, HostState>,
+    card_id: i64,
+    doc_kind: Option<String>,
+    doc_ref: Option<String>,
+) -> Result<focus_core::BoardCard, String> {
+    state
+        .with_store_async(move |store| {
+            store.set_board_card_linked_doc(card_id, doc_kind.as_deref(), doc_ref.as_deref())
+        })
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn list_cards_for_linked_doc(
+    state: tauri::State<'_, HostState>,
+    doc_kind: String,
+    doc_ref: String,
+) -> Result<Vec<focus_core::LinkedBoardCardSummary>, String> {
+    state
+        .with_store_read_async(move |store| store.list_cards_for_linked_doc(&doc_kind, &doc_ref))
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn spawn_card_for_doc(
+    state: tauri::State<'_, HostState>,
+    doc_kind: String,
+    doc_ref: String,
+    board_id: i64,
+    column_id: i64,
+    title: String,
+    excerpt: String,
+) -> Result<focus_core::BoardCard, String> {
+    state
+        .with_store_async(move |store| {
+            store.spawn_card_for_doc(&doc_kind, &doc_ref, board_id, column_id, &title, &excerpt)
+        })
+        .await
+}

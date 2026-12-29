@@ -245,6 +245,109 @@ export function validateResearchUrl(raw: string): string | null {
   }
 }
 
+function isBlockedPublicIpv4(host: string): boolean {
+  const parts = host.split(".");
+  if (parts.length !== 4) {
+    return false;
+  }
+  const octets: number[] = [];
+  for (const part of parts) {
+    if (!/^\d+$/.test(part)) {
+      return false;
+    }
+    const n = Number(part);
+    if (!Number.isInteger(n) || n < 0 || n > 255) {
+      return false;
+    }
+    octets.push(n);
+  }
+  const [a, b, c, d] = octets;
+  if (a === 0 || a === 10 || a === 127) return true; // unspecified, RFC 1918, loopback
+  if (a === 100 && b >= 64 && b <= 127) return true; // RFC 6598 CGNAT
+  if (a === 169 && b === 254) return true; // link-local / cloud metadata
+  if (a === 172 && b >= 16 && b <= 31) return true; // RFC 1918
+  if (a === 192 && b === 0 && c === 0) return true; // IETF protocol assignments
+  if (a === 192 && b === 0 && c === 2) return true; // TEST-NET-1
+  if (a === 192 && b === 168) return true; // RFC 1918
+  if (a === 198 && (b === 18 || b === 19)) return true; // benchmarking
+  if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
+  if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
+  if (a >= 224) return true; // multicast, reserved, broadcast
+  if (a === 255 && b === 255 && c === 255 && d === 255) return true;
+  return false;
+}
+
+function isBlockedPublicIpv6(rawHost: string): boolean {
+  if (!rawHost.startsWith("[") || !rawHost.endsWith("]")) {
+    return false;
+  }
+  const inner = rawHost.slice(1, -1).toLowerCase();
+  if (
+    inner === "::" ||
+    inner === "::1" ||
+    inner === "0:0:0:0:0:0:0:0" ||
+    inner === "0:0:0:0:0:0:0:1"
+  ) {
+    return true;
+  }
+  if (
+    inner.startsWith("fe8") ||
+    inner.startsWith("fe9") ||
+    inner.startsWith("fea") ||
+    inner.startsWith("feb") ||
+    inner.startsWith("fec") ||
+    inner.startsWith("fed") ||
+    inner.startsWith("fee") ||
+    inner.startsWith("fef") ||
+    inner.startsWith("fc") ||
+    inner.startsWith("fd") ||
+    inner.startsWith("ff") ||
+    inner.startsWith("::ffff:") ||
+    inner.startsWith("64:ff9b:") ||
+    inner.startsWith("2002:") ||
+    inner.startsWith("2001:0:") ||
+    inner.startsWith("2001:0000:") ||
+    inner.startsWith("2001:db8:") ||
+    inner.startsWith("2001:0db8:") ||
+    inner.startsWith("100:")
+  ) {
+    return true;
+  }
+  return /^::(?:[0-9]{1,3}\.|[0-9a-f]{1,4}(?::[0-9a-f]{1,4})?$)/.test(inner); // deprecated IPv4-compatible IPv6 (dotted or hex)
+}
+
+/**
+ * Strict public-only HTTP(S) URL validator for Browser v2 pinned tabs and custom search engines.
+ * Blocks RFC 1918, RFC 6598 CGNAT, IPv6 ULA, NAT64, 6to4, Teredo, discard, loopback, link-local,
+ * multicast, broadcast, and local hostnames while leaving `validateResearchUrl` untouched.
+ */
+export function validatePublicResearchUrl(raw: string): string | null {
+  const canonical = validateResearchUrl(raw);
+  if (!canonical || canonical.length > MAX_RESEARCH_INPUT_CHARS) {
+    return null;
+  }
+  try {
+    const parsed = new URL(canonical);
+    const rawHost = parsed.hostname.toLowerCase();
+    const trimmedHost = rawHost.replace(/\.+$/, "");
+    if (
+      !trimmedHost ||
+      trimmedHost === "local" ||
+      trimmedHost.endsWith(".local") ||
+      trimmedHost.endsWith(".internal") ||
+      trimmedHost.endsWith(".home.arpa")
+    ) {
+      return null;
+    }
+    if (isBlockedPublicIpv4(trimmedHost) || isBlockedPublicIpv6(rawHost)) {
+      return null;
+    }
+    return canonical;
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Normalizes user input from the Research Browser URL bar:
  * - Rejects non-http(s) explicit schemes (e.g. javascript:, file:, data:) BEFORE prefixing.
@@ -288,6 +391,7 @@ function looksLikeHostnameInput(trimmed: string): boolean {
 export function resolveResearchInput(
   raw: string,
   engine: ResearchSearchEngineId = DEFAULT_RESEARCH_SEARCH_ENGINE,
+  customEngines?: readonly { id: string; template: string }[],
 ): string | null {
   const trimmed = raw.trim();
   if (!trimmed || trimmed.length > MAX_RESEARCH_INPUT_CHARS || CONTROL_CHARS_RE.test(trimmed)) {
@@ -302,6 +406,13 @@ export function resolveResearchInput(
   }
   if (looksLikeHostnameInput(trimmed)) {
     return validateResearchUrl(`https://${trimmed}`);
+  }
+  if (engine.startsWith("custom:") && customEngines) {
+    const match = customEngines.find((entry) => entry.id === engine);
+    if (match && match.template.includes("{query}")) {
+      const expanded = match.template.replace("{query}", encodeURIComponent(trimmed));
+      return validatePublicResearchUrl(expanded);
+    }
   }
   const template =
     SEARCH_ENGINE_TEMPLATES.get(engine) ??

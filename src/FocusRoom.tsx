@@ -39,6 +39,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { BoardTargetPicker } from "@/boards/BoardTargetPicker";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useDeskToast } from "@/components/ui/toast";
+import { EntityLinkText } from "@/components/EntityLinkText";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import { useOpenAgentDrawer, useStoreRefresh } from "./conclave/deskScope";
 import { sanitizeDiagnosticsText } from "./diagnosticsFormat";
@@ -460,15 +461,17 @@ export function FocusRoom() {
     () => filterFocusLines(lines, filter, celebratingIds),
     [lines, filter, celebratingIds],
   );
-  const activeTaskId = timer.activeTaskRef?.id ?? null;
+  const activeTaskId =
+    timer.activeTaskRef?.kind === "focus_line" ? timer.activeTaskRef.id : null;
   const activeTaskLine = useMemo(() => {
-    if (!timer.activeTaskRef) {
+    const taskRef = timer.activeTaskRef;
+    if (!taskRef || taskRef.kind !== "focus_line") {
       return null;
     }
     return (
-      lines.find((l) => l.id === timer.activeTaskRef?.id) ?? {
-        id: timer.activeTaskRef.id,
-        text: timer.activeTaskRef.title,
+      lines.find((l) => l.id === taskRef.id) ?? {
+        id: taskRef.id,
+        text: taskRef.title,
       }
     );
   }, [timer.activeTaskRef, lines]);
@@ -1346,7 +1349,7 @@ export function FocusRoom() {
                                   line.done ? "text-muted-foreground line-through" : ""
                                 }`}
                               >
-                                {line.text}
+                                <EntityLinkText text={line.text} />
                               </span>
                               <div className="flex shrink-0 items-center gap-0.5">
                                 {visibleLines.length > 1 ? (

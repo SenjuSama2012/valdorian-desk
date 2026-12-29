@@ -1,4 +1,4 @@
-import { useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent, type RefObject } from "react";
 import {
   ArrowDownAZ,
   CalendarDays,
@@ -26,7 +26,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { useDeskToast } from "@/components/ui/toast";
 import { useOpenAgentDrawer } from "@/conclave/deskScope";
 import { isoDate } from "@/calendar/calendarModel";
-import { errorMessage, useDesk, type DraftRecord, type MountedVault, type VaultSearchHit } from "@/desk";
+import { errorMessage, useDesk, type DraftRecord, type MountedVault, type OkfEntrySummary, type VaultSearchHit } from "@/desk";
 import { formatEntityLink } from "@/desk/entityLinks";
 import {
   LYCEUM_SIDEBAR_WIDTH_DEFAULT,
@@ -181,7 +181,74 @@ export function LyceumSidebar({
   const { pushToast } = useDeskToast();
   const openAgentDrawer = useOpenAgentDrawer();
   const [templateMenuOpen, setTemplateMenuOpen] = useState(false);
+  const [okfIndex, setOkfIndex] = useState<OkfEntrySummary[]>([]);
+  const [okfLoading, setOkfLoading] = useState(false);
+  const [okfError, setOkfError] = useState<string | null>(null);
   const dragRef = useRef<{ startX: number; startWidth: number } | null>(null);
+
+  const isOkfVault = activeVault?.kind === "okf_first_principles";
+
+  useEffect(() => {
+    if (!activeVault || activeVault.kind !== "okf_first_principles") {
+      setOkfIndex([]);
+      setOkfError(null);
+      setOkfLoading(false);
+      return;
+    }
+    let cancelled = false;
+    setOkfLoading(true);
+    setOkfError(null);
+    void desk
+      .vaultScanOkfIndex(activeVault.id)
+      .then((entries) => {
+        if (!cancelled) {
+          setOkfIndex(entries);
+        }
+      })
+      .catch((err: unknown) => {
+        if (!cancelled) {
+          setOkfError(errorMessage(err));
+        }
+      })
+      .finally(() => {
+        if (!cancelled) {
+          setOkfLoading(false);
+        }
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [desk, activeVault?.id, activeVault?.kind]);
+
+  const okfByRelPath = useMemo(() => {
+    const map = new Map<string, OkfEntrySummary>();
+    for (const entry of okfIndex) {
+      map.set(entry.rel_path, entry);
+    }
+    return map;
+  }, [okfIndex]);
+
+  function okfStandingBadge(relPath: string): { label: string; className: string } | null {
+    const entry = okfByRelPath.get(relPath);
+    if (!entry) return null;
+    if (entry.is_principle) {
+      return {
+        label: "Principle",
+        className: "border-primary/40 bg-primary/15 text-foreground",
+      };
+    }
+    const lower = (entry.standing ?? "").toLowerCase();
+    if (lower.includes("press")) {
+      return { label: "Pressed", className: "border-primary/30 bg-primary/10 text-foreground" };
+    }
+    if (entry.doc_type.toLowerCase() === "source") {
+      return { label: "Source", className: "border-border bg-muted text-muted-foreground" };
+    }
+    if (lower.includes("review") || entry.foundation_changed_lantern) {
+      return { label: "Under Review", className: "border-amber-500/40 bg-amber-500/10 text-foreground" };
+    }
+    return null;
+  }
 
   const isVaultView = activeVaultId !== "desk" && activeVault !== null;
   const isVaultWritable = isVaultView && !activeVault.read_only;
@@ -402,6 +469,16 @@ export function LyceumSidebar({
                 >
                   <FileText size={12} className="shrink-0 text-muted-foreground" aria-hidden="true" />
                   <span className="truncate">{item.title}</span>
+                  {isOkfVault && item.ref.kind === "vault" ? (() => {
+                    const badge = okfStandingBadge(item.ref.relPath);
+                    return badge ? (
+                      <span
+                        className={`ml-auto shrink-0 rounded border px-1 py-0 text-[9px] font-medium ${badge.className}`}
+                      >
+                        {badge.label}
+                      </span>
+                    ) : null;
+                  })() : null}
                 </button>
                 <div className="flex shrink-0 items-center gap-0.5 opacity-0 group-hover:opacity-100 group-focus-within:opacity-100">
                   <button
@@ -501,7 +578,23 @@ export function LyceumSidebar({
         </div>
 
         {activeVault ? (
-          <div className="flex items-center justify-between gap-1 text-[11px] text-muted-foreground">
+          <div className="space-y-1">
+            {isOkfVault ? (
+              <div className="flex items-center justify-between gap-1 rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-foreground">
+                <span>OKF v0.3 · {activeVault.read_only ? "Read-Only" : "Read-Write"}</span>
+                {okfLoading ? (
+                  <span className="text-muted-foreground">Scanning…</span>
+                ) : (
+                  <span className="text-muted-foreground">{okfIndex.length} entries</span>
+                )}
+              </div>
+            ) : null}
+            {isOkfVault && okfError ? (
+              <p className="rounded bg-destructive/10 px-1.5 py-0.5 text-[10px] text-destructive">
+                OKF scan unavailable
+              </p>
+            ) : null}
+            <div className="flex items-center justify-between gap-1 text-[11px] text-muted-foreground">
             <button
               type="button"
               onClick={() => onToggleVaultReadOnly(activeVault)}
@@ -527,6 +620,7 @@ export function LyceumSidebar({
               >
                 Unmount
               </button>
+            </div>
             </div>
           </div>
         ) : null}

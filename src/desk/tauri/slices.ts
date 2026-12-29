@@ -106,6 +106,12 @@ export function createTauriBoardsHost(): BoardsHost {
     setBoardCardAssignee: tauriCmd2("set_board_card_assignee", "id", "assignee"),
     setBoardCardPriority: tauriCmd2("set_board_card_priority", "id", "priority"),
     setBoardCardForgejoRef: tauriCmd2("set_board_card_forgejo_ref", "cardId", "forgejoRef"),
+    setBoardCardLinkedDoc: (cardId, docKind, docRef) =>
+      invoke("set_board_card_linked_doc", { cardId, docKind, docRef }),
+    listCardsForLinkedDoc: (docKind, docRef) =>
+      invoke("list_cards_for_linked_doc", { docKind, docRef }),
+    spawnCardForDoc: (docKind, docRef, boardId, columnId, title, excerpt) =>
+      invoke("spawn_card_for_doc", { docKind, docRef, boardId, columnId, title, excerpt }),
     setBoardCardDiabloMark: tauriCmd2("set_board_card_diablo_mark", "id", "marked"),
     setBoardCardReminder: tauriCmd2("set_board_card_reminder", "id", "minutes"),
     dismissBoardCardReminder: tauriCmd1("dismiss_board_card_reminder", "id"),
@@ -344,6 +350,7 @@ export function createTauriFocusHost(bus: InProcessBus): FocusHost {
     },
     focusSitting: tauriCmd("focus_sitting"),
     saveFocusSitting: tauriCmd1("save_focus_sitting", "body"),
+    appendFocusSittingLine: tauriCmd1("append_focus_sitting_line", "line"),
     setFocusPinnedCard: tauriCmd1("set_focus_pinned_card", "cardId"),
     graduateFocusLine: async (lineId, boardId, columnId) => {
       const res = await invoke<Awaited<ReturnType<FocusHost["graduateFocusLine"]>>>(
@@ -486,6 +493,7 @@ export function createTauriLyceumHost(): LyceumHost {
         limit: limit ?? null,
       }),
     getDraft: tauriCmd1("get_draft", "id"),
+    getDraftBySyncId: tauriCmd1("get_draft_by_sync_id", "syncId"),
     saveDraft: tauriCmd3("save_draft", "id", "title", "body"),
     saveDraftMeta: (id, title, body, folder, tags) =>
       invoke("save_draft_meta", { id, title, body, folder, tags }),
@@ -498,6 +506,20 @@ export function createTauriLyceumHost(): LyceumHost {
       "columnId",
       "includeBody",
     ),
+    listLyceumResearchItems: (docKind, docRef) =>
+      invoke("list_lyceum_research_items", { docKind, docRef }),
+    addLyceumResearchItem: (input) => invoke("add_lyceum_research_item", { input }),
+    updateLyceumResearchItem: (id, title, excerpt, note, author, url, sourceMeta) =>
+      invoke("update_lyceum_research_item", {
+        id,
+        title,
+        excerpt,
+        note,
+        author,
+        url,
+        sourceMeta,
+      }),
+    deleteLyceumResearchItem: tauriCmd1("delete_lyceum_research_item", "id"),
     exportDraftMarkdown: tauriCmd2("export_draft_markdown", "path", "content"),
 
     vaultListMounted: tauriCmd("vault_list_mounted"),
@@ -525,8 +547,11 @@ export function createTauriLyceumHost(): LyceumHost {
     vaultSearchFiles: (vaultId, query, limit) =>
       invoke("vault_search_files", { vaultId, query, limit: limit ?? 50 }),
     vaultScanReviewDates: tauriCmd("vault_scan_review_dates"),
+    vaultScanOkfIndex: tauriCmd1("vault_scan_okf_index", "vaultId"),
+    vaultReadOkfHoldingPacket: tauriCmd2("vault_read_okf_holding_packet", "vaultId", "relPath"),
     vaultWatchStart: tauriCmd1("vault_watch_start", "vaultId"),
     vaultWatchStop: tauriCmd("vault_watch_stop"),
+    researchFetchUrlMetadata: tauriCmd1("research_fetch_url_metadata", "url"),
 
     researchBrowserOpen: (
       url,

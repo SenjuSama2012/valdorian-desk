@@ -1,7 +1,7 @@
 import { readCaptureDestination } from "../home/homeModel";
 import type { BoardCard, CalendarEvent, DeskHost } from "./index";
 
-export type QuickCaptureDestinationKind = "card" | "calendar";
+export type QuickCaptureDestinationKind = "card" | "calendar" | "note" | "focus";
 
 export type ParsedQuickCapture = {
   kind: QuickCaptureDestinationKind;
@@ -24,6 +24,18 @@ export type QuickCaptureResult =
       kind: "calendar";
       event: CalendarEvent | null;
       date: string;
+      jumpRoute: string;
+    }
+  | {
+      kind: "note";
+      draftId: number;
+      title: string;
+      jumpRoute: string;
+    }
+  | {
+      kind: "focus";
+      lineId: number;
+      text: string;
       jumpRoute: string;
     };
 
@@ -127,12 +139,13 @@ type DetailedQuickCapture = {
   dateHadPreposition: boolean;
 };
 
-function parseQuickCaptureDetailed(
+export function parseQuickCaptureDetailed(
   rawInput: string,
   now: Date = new Date(),
 ): DetailedQuickCapture {
   let working = rawInput.trim();
-  if (working.startsWith("+")) {
+  const hasPlusPrefix = working.startsWith("+");
+  if (hasPlusPrefix) {
     working = working.slice(1).trim();
   }
 
@@ -142,6 +155,36 @@ function parseQuickCaptureDetailed(
     kind = "calendar";
     hasExplicitCalPrefix = true;
     working = working.replace(/^cal:\s*/i, "").trim();
+  } else if (/^note:\s*/i.test(working)) {
+    const noteTitle = working.replace(/^note:\s*/i, "").trim();
+    return {
+      parsed: {
+        kind: "note",
+        title: noteTitle,
+        date: null,
+        time: null,
+        priority: null,
+        assignee: null,
+      },
+      hasExplicitCalPrefix: false,
+      dateSource: null,
+      dateHadPreposition: false,
+    };
+  } else if (/^focus:\s*/i.test(working)) {
+    const focusText = working.replace(/^focus:\s*/i, "").trim();
+    return {
+      parsed: {
+        kind: "focus",
+        title: focusText,
+        date: null,
+        time: null,
+        priority: null,
+        assignee: null,
+      },
+      hasExplicitCalPrefix: false,
+      dateSource: null,
+      dateHadPreposition: false,
+    };
   }
 
   const tokens = working.length > 0 ? working.split(/\s+/) : [];
@@ -301,6 +344,26 @@ export async function executeQuickCapture(
   const title = parsed.title.trim();
   if (title.length === 0) {
     throw new Error("Quick-capture needs a title.");
+  }
+
+  if (parsed.kind === "note") {
+    const draft = await desk.saveDraft(null, title, "");
+    return {
+      kind: "note",
+      draftId: draft.id,
+      title: draft.title,
+      jumpRoute: `/lyceum?draft=${draft.id}`,
+    };
+  }
+
+  if (parsed.kind === "focus") {
+    const line = await desk.addFocusLine(title);
+    return {
+      kind: "focus",
+      lineId: line.id,
+      text: line.text,
+      jumpRoute: "/focus",
+    };
   }
 
   if (parsed.kind === "calendar") {
