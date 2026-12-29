@@ -9,6 +9,15 @@ type KatexModule = {
   ) => void;
 };
 
+function isKatexModule(value: unknown): value is KatexModule {
+  return (
+    typeof value === "object" &&
+    value !== null &&
+    "render" in value &&
+    typeof value.render === "function"
+  );
+}
+
 let katexLoaderPromise: Promise<KatexModule> | null = null;
 
 function loadKatex(): Promise<KatexModule> {
@@ -17,8 +26,14 @@ function loadKatex(): Promise<KatexModule> {
       import("katex"),
       import("katex/dist/katex.min.css"),
     ]).then(([mod]) => {
-      const api = (mod.default ?? mod) as KatexModule;
-      return api;
+      const candidate: unknown = mod.default ?? mod;
+      if (isKatexModule(candidate)) {
+        return candidate;
+      }
+      if (isKatexModule(mod)) {
+        return mod;
+      }
+      throw new Error("KaTeX module failed to expose render().");
     });
   }
   return katexLoaderPromise;
@@ -58,14 +73,13 @@ function MathNodeInner({
   displayMode: boolean;
 }) {
   const containerRef = useRef<HTMLSpanElement | HTMLDivElement | null>(null);
-  const [status, setStatus] = useState<"loading" | "ready" | "error">(() =>
-    isValidMathExpr(expr) ? "loading" : "error",
-  );
+  const trimmed = expr.trim();
+  const valid = isValidMathExpr(trimmed);
+  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
+  const effectiveStatus = valid ? status : "error";
 
   useEffect(() => {
-    const trimmed = expr.trim();
-    if (!isValidMathExpr(trimmed)) {
-      setStatus("error");
+    if (!valid) {
       return;
     }
     let cancelled = false;
@@ -89,7 +103,7 @@ function MathNodeInner({
     return () => {
       cancelled = true;
     };
-  }, [expr, displayMode]);
+  }, [trimmed, valid, displayMode]);
 
   if (displayMode) {
     return (
@@ -98,9 +112,9 @@ function MathNodeInner({
           ref={(node) => {
             containerRef.current = node;
           }}
-          className={status === "ready" ? "inline-block max-w-full" : "sr-only"}
+          className={effectiveStatus === "ready" ? "inline-block max-w-full" : "sr-only"}
         />
-        {status !== "ready" ? (
+        {effectiveStatus !== "ready" ? (
           <code className="font-mono text-xs text-muted-foreground">{`$$${expr}$$`}</code>
         ) : null}
       </div>
@@ -113,9 +127,9 @@ function MathNodeInner({
         ref={(node) => {
           containerRef.current = node;
         }}
-        className={status === "ready" ? "" : "sr-only"}
+        className={effectiveStatus === "ready" ? "" : "sr-only"}
       />
-      {status !== "ready" ? (
+      {effectiveStatus !== "ready" ? (
         <code className="rounded bg-muted/60 px-1 font-mono text-xs text-muted-foreground">
           {`$${expr}$`}
         </code>

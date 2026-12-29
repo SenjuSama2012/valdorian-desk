@@ -25,6 +25,7 @@ export function MarginaliaPanel({
   const [editingId, setEditingId] = useState<number | null>(null);
   const [editBody, setEditBody] = useState("");
   const [showResolved, setShowResolved] = useState(false);
+  const [armedDeleteId, setArmedDeleteId] = useState<number | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -207,11 +208,22 @@ export function MarginaliaPanel({
                   </button>
                   <button
                     type="button"
-                    title="Delete comment"
-                    onClick={() => void remove(item)}
-                    className="rounded p-1 hover:bg-destructive/10 hover:text-destructive"
+                    title={armedDeleteId === item.id ? "Click again to confirm delete" : "Delete comment"}
+                    onClick={() => {
+                      if (armedDeleteId === item.id) {
+                        setArmedDeleteId(null);
+                        void remove(item);
+                      } else {
+                        setArmedDeleteId(item.id);
+                      }
+                    }}
+                    className={`rounded p-1 ${
+                      armedDeleteId === item.id
+                        ? "bg-destructive/15 px-1.5 font-medium text-destructive"
+                        : "hover:bg-destructive/10 hover:text-destructive"
+                    }`}
                   >
-                    <Trash2 size={11} aria-hidden="true" />
+                    {armedDeleteId === item.id ? "Confirm" : <Trash2 size={11} aria-hidden="true" />}
                   </button>
                 </div>
               </li>

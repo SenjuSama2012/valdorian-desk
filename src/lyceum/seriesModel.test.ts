@@ -31,10 +31,11 @@ describe("Series Manifest model", () => {
     );
     expect(groups).toHaveLength(1);
     const group = groups[0];
-    expect(group?.slug).toBe("field-notes");
-    expect(group?.members.map((m) => m.title)).toEqual(["Part One", "Part Two"]);
-    expect(group?.totalGoalWords).toBe(1000);
-    const compiled = compileSeriesManuscript(group!);
+    if (!group) throw new Error("Expected series group");
+    expect(group.slug).toBe("field-notes");
+    expect(group.members.map((m) => m.title)).toEqual(["Part One", "Part Two"]);
+    expect(group.totalGoalWords).toBe(1000);
+    const compiled = compileSeriesManuscript(group);
     expect(compiled.body).toContain("## Part One");
     expect(compiled.body).toContain("---");
     expect(compiled.body).toContain("## Part Two");

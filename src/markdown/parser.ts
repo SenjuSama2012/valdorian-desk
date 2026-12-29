@@ -79,26 +79,25 @@ export function resolveAllowedMarkdownImageSrc(
     return null;
   }
 
-  // Exact scheme-qualified desk-asset URLs
-  if (src.startsWith("desk-asset://localhost/")) {
-    const rest = src.slice("desk-asset://localhost/".length);
-    const parts = rest.split("/");
-    if (parts.length !== 3) return null;
-    const [kind, id, file] = parts;
-    if (!file || !ASSET_FILENAME_RE.test(file)) return null;
-    if (kind === "vault" && id && VAULT_ID_RE.test(id)) return src;
-    if (kind === "draft" && id && /^\d+$/.test(id) && Number(id) > 0) return src;
-    return null;
-  }
-  if (src.startsWith("http://desk-asset.localhost/")) {
-    const rest = src.slice("http://desk-asset.localhost/".length);
-    const parts = rest.split("/");
-    if (parts.length !== 3) return null;
-    const [kind, id, file] = parts;
-    if (!file || !ASSET_FILENAME_RE.test(file)) return null;
-    if (kind === "vault" && id && VAULT_ID_RE.test(id)) return src;
-    if (kind === "draft" && id && /^\d+$/.test(id) && Number(id) > 0) return src;
-    return null;
+  // Exact scheme-qualified desk-asset URLs (shared prefix validation + cross-draft ownership check)
+  for (const prefix of ["desk-asset://localhost/", "http://desk-asset.localhost/"]) {
+    if (src.startsWith(prefix)) {
+      const rest = src.slice(prefix.length);
+      const parts = rest.split("/");
+      if (parts.length !== 3) return null;
+      const [kind, id, file] = parts;
+      if (!file || !ASSET_FILENAME_RE.test(file)) return null;
+      if (kind === "vault" && id && VAULT_ID_RE.test(id)) {
+        if (assetContext?.kind === "vault" && assetContext.vaultId !== id) return null;
+        return src;
+      }
+      if (kind === "draft" && id && /^\d+$/.test(id) && Number(id) > 0) {
+        if (assetContext?.kind === "draft" && assetContext.draftId !== Number(id)) return null;
+        if (assetContext?.kind === "vault") return null;
+        return src;
+      }
+      return null;
+    }
   }
 
   // Relative vault asset: `_assets/<filename>`

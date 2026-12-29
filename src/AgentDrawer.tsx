@@ -280,7 +280,7 @@ export function AgentDrawer({
   }, [activeDocKeyForVoice]);
 
   useEffect(() => {
-    if (!voiceModalOpen) return;
+    if (!inLyceum && !voiceModalOpen) return;
     let cancelled = false;
     setVoiceLoading(true);
     setVoiceError(null);
@@ -298,7 +298,7 @@ export function AgentDrawer({
     return () => {
       cancelled = true;
     };
-  }, [desk, voiceModalOpen]);
+  }, [desk, inLyceum, voiceModalOpen]);
 
   const activeVoiceProfileId = useMemo(
     () => resolveAssignedVoiceProfileId(voiceAssignments, activeDocKeyForVoice, null),

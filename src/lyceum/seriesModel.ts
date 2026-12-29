@@ -149,7 +149,8 @@ export function upsertYamlScalarInFrontmatter(
   key: string,
   value: string,
 ): string {
-  const keyRe = new RegExp(`^(${key}\\s*:\\s*).*$`, "im");
+  const escapedKey = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  const keyRe = new RegExp(`^(${escapedKey}\\s*:\\s*).*$`, "im");
   const trimmed = rawFrontmatter.trim();
   if (!trimmed) {
     return `---\n${key}: ${value}\n---`;

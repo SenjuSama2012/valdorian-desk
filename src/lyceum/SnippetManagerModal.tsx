@@ -42,6 +42,7 @@ export function SnippetManagerModal({
   const [body, setBody] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [armedDeleteId, setArmedDeleteId] = useState<number | null>(null);
 
   function startNew() {
     setEditingId(null);
@@ -155,11 +156,26 @@ export function SnippetManagerModal({
                     </button>
                     <button
                       type="button"
-                      aria-label={`Delete snippet /${s.trigger}`}
-                      onClick={() => void onDelete(s.id)}
-                      className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                      aria-label={
+                        armedDeleteId === s.id
+                          ? `Confirm delete snippet /${s.trigger}`
+                          : `Delete snippet /${s.trigger}`
+                      }
+                      onClick={() => {
+                        if (armedDeleteId === s.id) {
+                          setArmedDeleteId(null);
+                          void onDelete(s.id);
+                        } else {
+                          setArmedDeleteId(s.id);
+                        }
+                      }}
+                      className={`rounded p-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring ${
+                        armedDeleteId === s.id
+                          ? "bg-destructive/15 px-1.5 text-[10px] font-medium text-destructive"
+                          : "text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                      }`}
                     >
-                      <Trash2 size={12} aria-hidden="true" />
+                      {armedDeleteId === s.id ? "Confirm" : <Trash2 size={12} aria-hidden="true" />}
                     </button>
                   </li>
                 ))}

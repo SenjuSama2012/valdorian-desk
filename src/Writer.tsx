@@ -419,11 +419,14 @@ export function Writer() {
           if (existingBuf) {
             workspace.editBuffer(existingBuf.key, { body: nextBody });
           } else {
-            const orig = drafts.find((d) => d.id === (member.ref as { kind: "draft"; draftId: number }).draftId);
-            if (orig) {
-              void desk
-                .saveDraftMeta(orig.id, orig.title, nextBody, orig.folder, orig.tags)
-                .then(() => workspace.handleMcpDraftChanged([orig.id]));
+            const memberRef = member.ref;
+            if (memberRef.kind === "draft") {
+              const orig = drafts.find((d) => d.id === memberRef.draftId);
+              if (orig) {
+                void desk
+                  .saveDraftMeta(orig.id, orig.title, nextBody, orig.folder, orig.tags)
+                  .then(() => workspace.handleMcpDraftChanged([orig.id]));
+              }
             }
           }
         }

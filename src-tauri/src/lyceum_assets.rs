@@ -205,7 +205,7 @@ fn write_asset_file_atomic(dir: &Path, filename: &str, bytes: &[u8]) -> Result<(
     };
 
     #[cfg(not(unix))]
-    let mut file: fs::File = OpenOptions::new()
+    let mut file: fs::File = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&path)

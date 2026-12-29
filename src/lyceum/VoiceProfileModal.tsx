@@ -39,6 +39,7 @@ export function VoiceProfileModal({
   const [sampleExcerpt, setSampleExcerpt] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
+  const [armedDeleteId, setArmedDeleteId] = useState<number | null>(null);
 
   function startNew() {
     setEditingId(null);
@@ -161,11 +162,26 @@ export function VoiceProfileModal({
                     ) : null}
                     <button
                       type="button"
-                      aria-label={`Delete voice profile ${p.name}`}
-                      onClick={() => void onDelete(p.id)}
-                      className="rounded p-1 text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                      aria-label={
+                        armedDeleteId === p.id
+                          ? `Confirm delete voice profile ${p.name}`
+                          : `Delete voice profile ${p.name}`
+                      }
+                      onClick={() => {
+                        if (armedDeleteId === p.id) {
+                          setArmedDeleteId(null);
+                          void onDelete(p.id);
+                        } else {
+                          setArmedDeleteId(p.id);
+                        }
+                      }}
+                      className={`rounded p-1 ${
+                        armedDeleteId === p.id
+                          ? "bg-destructive/15 px-1.5 text-[10px] font-medium text-destructive"
+                          : "text-muted-foreground hover:bg-destructive/10 hover:text-destructive"
+                      }`}
                     >
-                      <Trash2 size={12} aria-hidden="true" />
+                      {armedDeleteId === p.id ? "Confirm" : <Trash2 size={12} aria-hidden="true" />}
                     </button>
                   </li>
                 ))}

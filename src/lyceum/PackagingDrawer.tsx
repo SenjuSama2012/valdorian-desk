@@ -56,8 +56,16 @@ export function PackagingDrawer({
   const xThread = useMemo(() => buildXThread(body), [body]);
   const substackNote = useMemo(() => buildSubstackNote(title, body), [title, body]);
   const script = useMemo(() => buildScriptBreakdown(body), [body]);
+  const fallbackSwatch = OG_COVER_SWATCHES[0] ?? {
+    id: "obsidian",
+    label: "Obsidian",
+    bg: "#111318",
+    fg: "#f4f4f5",
+    accent: "#6366f1",
+    muted: "#a1a1aa",
+  };
   const activeSwatch = useMemo(
-    () => OG_COVER_SWATCHES.find((s) => s.id === swatchId) ?? OG_COVER_SWATCHES[0]!,
+    () => OG_COVER_SWATCHES.find((s) => s.id === swatchId) ?? fallbackSwatch,
     [swatchId],
   );
 
@@ -107,7 +115,7 @@ export function PackagingDrawer({
         a.href = url;
         a.download = `${safeSlug(title)}.html`;
         a.click();
-        URL.revokeObjectURL(url);
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
         onNotify("Downloaded standalone HTML.", "success");
         return;
       }
@@ -166,7 +174,7 @@ export function PackagingDrawer({
         a.href = url;
         a.download = `${safeSlug(title)}-og.png`;
         a.click();
-        URL.revokeObjectURL(url);
+        window.setTimeout(() => URL.revokeObjectURL(url), 1000);
         onNotify("Downloaded OG Cover PNG.", "success");
         return;
       }
@@ -186,21 +194,34 @@ export function PackagingDrawer({
   }
 
   function handlePrint() {
-    const win = window.open("", "_blank", "noopener,noreferrer");
-    if (!win) {
-      window.print();
-      return;
-    }
     const blob = new Blob([printHtml], { type: "text/html" });
     const url = URL.createObjectURL(blob);
-    win.location.href = url;
-    window.setTimeout(() => {
-      try {
-        win.print();
-      } finally {
-        URL.revokeObjectURL(url);
-      }
-    }, 350);
+    const frame = document.createElement("iframe");
+    frame.setAttribute("aria-hidden", "true");
+    frame.style.position = "fixed";
+    frame.style.right = "0";
+    frame.style.bottom = "0";
+    frame.style.width = "0";
+    frame.style.height = "0";
+    frame.style.border = "0";
+    const cleanup = () => {
+      frame.remove();
+      URL.revokeObjectURL(url);
+    };
+    frame.addEventListener(
+      "load",
+      () => {
+        try {
+          frame.contentWindow?.focus();
+          frame.contentWindow?.print();
+        } finally {
+          window.setTimeout(cleanup, 1000);
+        }
+      },
+      { once: true },
+    );
+    frame.src = url;
+    document.body.appendChild(frame);
   }
 
   const drawerNode = (

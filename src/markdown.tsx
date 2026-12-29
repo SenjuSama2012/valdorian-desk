@@ -1,4 +1,6 @@
 import { useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import { useDesk } from "./desk";
 import { resolveEntityLinkRoute } from "./desk/entityLinks";
 import { MathNode } from "./markdown/MathNode";
@@ -76,25 +78,35 @@ function FootnoteRefButton({
   definition?: FootnoteDefinition;
 }) {
   const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
   const popId = useId();
   const rootRef = useRef<HTMLSpanElement>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+
+  useDismissLayer(`footnote-pop-${popId}`, DISMISS_PRIORITY.boardOverlay, open, () => setOpen(false), {
+    occludesWebview: true,
+  });
+
+  function updateAnchorAndOpen(nextOpen: boolean) {
+    if (nextOpen && btnRef.current) {
+      const rect = btnRef.current.getBoundingClientRect();
+      setPos({
+        top: Math.max(8, rect.top - 8),
+        left: Math.max(136, Math.min(window.innerWidth - 136, rect.left + rect.width / 2)),
+      });
+    }
+    setOpen(nextOpen);
+  }
 
   useEffect(() => {
     if (!open) return;
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setOpen(false);
-      }
-    };
     const onDown = (event: globalThis.MouseEvent) => {
       if (rootRef.current && event.target instanceof Node && !rootRef.current.contains(event.target)) {
         setOpen(false);
       }
     };
-    document.addEventListener("keydown", onKey);
     document.addEventListener("mousedown", onDown);
     return () => {
-      document.removeEventListener("keydown", onKey);
       document.removeEventListener("mousedown", onDown);
     };
   }, [open]);
@@ -103,31 +115,36 @@ function FootnoteRefButton({
     <span
       ref={rootRef}
       className="relative inline-block align-super"
-      onMouseEnter={() => setOpen(true)}
+      onMouseEnter={() => updateAnchorAndOpen(true)}
       onMouseLeave={() => setOpen(false)}
     >
       <button
+        ref={btnRef}
         type="button"
         aria-expanded={open}
         aria-describedby={open ? popId : undefined}
-        onFocus={() => setOpen(true)}
-        onClick={() => setOpen((v) => !v)}
+        onFocus={() => updateAnchorAndOpen(true)}
+        onClick={() => updateAnchorAndOpen(!open)}
         className="rounded px-0.5 text-[10px] font-semibold text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
       >
         [{fnKey}]
       </button>
-      {open ? (
-        <span
-          id={popId}
-          role="tooltip"
-          className="absolute bottom-full left-1/2 z-40 mb-1 w-64 max-w-[80vw] -translate-x-1/2 rounded-[var(--desk-radius)] border border-border bg-popover px-2.5 py-2 text-left text-[11px] font-normal leading-snug text-popover-foreground shadow-lg"
-        >
-          <span className="mb-0.5 block font-mono text-[10px] font-semibold text-primary">
-            [^{fnKey}]
-          </span>
-          {definition ? definition.text : "Footnote definition not found."}
-        </span>
-      ) : null}
+      {open && typeof document !== "undefined"
+        ? createPortal(
+            <span
+              id={popId}
+              role="tooltip"
+              style={{ top: pos.top, left: pos.left }}
+              className="fixed z-50 w-64 max-w-[80vw] -translate-x-1/2 -translate-y-full rounded-[var(--desk-radius)] border border-border bg-popover px-2.5 py-2 text-left text-[11px] font-normal leading-snug text-popover-foreground shadow-lg"
+            >
+              <span className="mb-0.5 block font-mono text-[10px] font-semibold text-primary">
+                [^{fnKey}]
+              </span>
+              {definition ? definition.text : "Footnote definition not found."}
+            </span>,
+            document.body,
+          )
+        : null}
     </span>
   );
 }

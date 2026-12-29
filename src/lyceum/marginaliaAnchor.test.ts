@@ -7,8 +7,9 @@ describe("Marginalia exact anchor extraction & relocation", () => {
     const idx = text.indexOf("target", 20);
     const anchor = buildMarginaliaAnchor(text, idx, idx + "target".length);
     expect(anchor).not.toBeNull();
-    expect(anchor?.quote_text).toBe("target");
-    expect(findMarginaliaAnchorRange(text, anchor!)).toEqual({ from: idx, to: idx + 6 });
-    expect(findMarginaliaAnchorRange("Completely rewritten note.", anchor!)).toBeNull();
+    if (!anchor) throw new Error("Expected anchor to be created");
+    expect(anchor.quote_text).toBe("target");
+    expect(findMarginaliaAnchorRange(text, anchor)).toEqual({ from: idx, to: idx + 6 });
+    expect(findMarginaliaAnchorRange("Completely rewritten note.", anchor)).toBeNull();
   });
 });

@@ -1267,10 +1267,11 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
               view.state.selection.main.head;
             void uploader(file).then((relPath) => {
               if (!relPath || viewRef.current !== view) return;
+              const safePos = Math.min(pos, view.state.doc.length);
               const md = `![image](${relPath})`;
               view.dispatch({
-                changes: { from: pos, to: pos, insert: md },
-                selection: { anchor: pos + md.length },
+                changes: { from: safePos, to: safePos, insert: md },
+                selection: { anchor: safePos + md.length },
               });
             });
             return true;

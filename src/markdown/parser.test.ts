@@ -127,6 +127,18 @@ describe("Pure O(N) Markdown parser (src/markdown/parser.ts)", () => {
     expect(
       resolveAllowedMarkdownImageSrc("http://desk-asset.localhost/vault/v_1/pic.png"),
     ).toBe("http://desk-asset.localhost/vault/v_1/pic.png");
+    expect(
+      resolveAllowedMarkdownImageSrc("desk-asset://localhost/draft/8/pic.png", {
+        kind: "draft",
+        draftId: 7,
+      }),
+    ).toBeNull();
+    expect(
+      resolveAllowedMarkdownImageSrc("http://desk-asset.localhost/draft/8/pic.png", {
+        kind: "vault",
+        vaultId: "v_1",
+      }),
+    ).toBeNull();
   });
 
   test("extracts footnotes once, suppresses duplicate ## References heading, and parses $$ math + ![[embed]]", () => {
