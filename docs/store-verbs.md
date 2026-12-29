@@ -276,3 +276,7 @@ Each line is the method name, what it does in plain words, and the day it appear
 - `recover_stale_sending_outbox_items` — Marks any interrupted `'sending'` offline outbox turns as `'failed'` with `"Interrupted before delivery"` on startup or AppLock teardown. Landed 2026-12-15.
 - `update_offline_outbox_status` — Updates an offline outbox turn's validated status (`queued`, `sending`, or `failed`) and caps `last_error` to 240 characters. Landed 2026-12-15.
 - `delete_offline_outbox_item` — Deletes a non-sending offline outbox turn by id and returns whether a row was removed. Landed 2026-12-15.
+
+## Diagnostics & Retention
+
+- `prune_mcp_audit_log_older_than` — Prunes `mcp_audit_log` rows beyond the newest `max_rows` (hard floor `100`, no-op when within cap) inside `BEGIN IMMEDIATE`, unconditionally recreating the append-only delete trigger and appending one immutable `mcp_audit_prune` summary row. Landed 2026-12-28.

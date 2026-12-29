@@ -567,6 +567,9 @@ export function createPreviewBoardsHost(state: PreviewState): BoardsHost {
       if (trimmed.length > 120) {
         throw new Error("Board name must be 120 characters or fewer.");
       }
+      if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
+        throw new Error("Board name cannot contain control characters.");
+      }
       const source = state.boards.find((item) => item.id === sourceBoardId);
       if (!source) {
         throw new Error("That board could not be duplicated.");
@@ -694,8 +697,11 @@ export function createPreviewBoardsHost(state: PreviewState): BoardsHost {
             : c;
         });
       } else if (patch.kind === "set_priority") {
-        if (patch.priority !== null && (patch.priority < 1 || patch.priority > 99)) {
-          throw new Error("Priority must be between 1 and 99.");
+        if (
+          patch.priority !== null &&
+          (!Number.isInteger(patch.priority) || patch.priority < 1 || patch.priority > 99)
+        ) {
+          throw new Error("Priority must be an integer between 1 and 99.");
         }
         state.cards = state.cards.map((c) => {
           if (!targetIdSet.has(c.id)) {

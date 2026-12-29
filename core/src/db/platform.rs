@@ -358,6 +358,58 @@ impl Store {
             .map_err(|err| err.to_string())
     }
 
+    /// Prunes `mcp_audit_log` rows older than the newest `max_rows`, enforcing a hard
+    /// minimum floor of `100` rows. Short-circuits with `Ok(0)` (zero DDL and zero summary
+    /// row) when `COUNT(*) <= max_rows`. When pruning runs, temporarily drops and
+    /// unconditionally recreates `mcp_audit_log_no_delete` inside `BEGIN IMMEDIATE` and
+    /// appends one immutable summary row (`tool_name = "mcp_audit_prune"`, `outcome = "ok"`).
+    pub fn prune_mcp_audit_log_older_than(&self, max_rows: usize) -> Result<usize, String> {
+        if max_rows < 100 {
+            return Err("Audit log retention cap must be at least 100 rows.".to_string());
+        }
+        run_immediate_tx(&self.conn, || {
+            let total: i64 = self
+                .conn
+                .query_row("SELECT COUNT(*) FROM mcp_audit_log", [], |r| r.get(0))
+                .map_err(|err| err.to_string())?;
+            if total <= max_rows as i64 {
+                return Ok(0);
+            }
+            self.conn
+                .execute_batch("DROP TRIGGER IF EXISTS mcp_audit_log_no_delete;")
+                .map_err(|err| err.to_string())?;
+            let deleted_res = self.conn.execute(
+                "DELETE FROM mcp_audit_log
+                 WHERE id NOT IN (
+                     SELECT id FROM mcp_audit_log ORDER BY id DESC LIMIT ?1
+                 )",
+                params![max_rows as i64],
+            );
+            let recreate_res = self.conn.execute_batch(
+                "CREATE TRIGGER IF NOT EXISTS mcp_audit_log_no_delete
+                 BEFORE DELETE ON mcp_audit_log
+                 BEGIN
+                     SELECT RAISE(ABORT, 'mcp_audit_log is append-only');
+                 END;",
+            );
+            let pruned = deleted_res.map_err(|err| err.to_string())?;
+            recreate_res.map_err(|err| err.to_string())?;
+            let summary_json = serde_json::json!({
+                "pruned_rows": pruned,
+                "retained_cap": max_rows,
+            })
+            .to_string();
+            self.conn
+                .execute(
+                    "INSERT INTO mcp_audit_log (tool_name, args_json, outcome, actor, created_at)
+                     VALUES ('mcp_audit_prune', ?1, 'ok', NULL, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))",
+                    params![summary_json],
+                )
+                .map_err(|err| err.to_string())?;
+            Ok(pruned)
+        })
+    }
+
     /// Append one MCP audit row and return the log, oldest first.
     pub fn append_mcp_audit(
         &self,
@@ -649,4 +701,58 @@ fn is_netbird_cgnat(text: &str) -> bool {
     };
     let [first, second, _, _] = addr.octets();
     first == 100 && (64..128).contains(&second)
+}
+
+#[cfg(test)]
+mod audit_prune_tests {
+    use super::*;
+
+    #[test]
+    fn prune_mcp_audit_log_enforces_floor_noop_and_restores_trigger() {
+        let path = std::env::temp_dir().join(format!(
+            "valdorian-audit-prune-{}-{}.db",
+            std::process::id(),
+            uuid::Uuid::new_v4()
+        ));
+        let store = Store::open(&path).expect("open");
+
+        // Floor < 100 rejected fail-closed.
+        assert!(store.prune_mcp_audit_log_older_than(99).is_err());
+
+        // Seed 50 rows: within cap 100 -> strict no-op (0 deleted, no summary row).
+        for i in 0..50 {
+            store
+                .record_mcp_audit("test_tool", &format!(r#"{{"i":{i}}}"#), "ok", None)
+                .expect("seed 50");
+        }
+        assert_eq!(store.prune_mcp_audit_log_older_than(100).expect("noop"), 0);
+        let count_after_noop: i64 = store
+            .conn
+            .query_row("SELECT COUNT(*) FROM mcp_audit_log", [], |r| r.get(0))
+            .expect("count");
+        assert_eq!(count_after_noop, 50);
+
+        // Seed 75 more (total 125) -> prune to 100 deletes 25 and appends 1 summary row.
+        for i in 50..125 {
+            store
+                .record_mcp_audit("test_tool", &format!(r#"{{"i":{i}}}"#), "ok", None)
+                .expect("seed 75");
+        }
+        assert_eq!(store.prune_mcp_audit_log_older_than(100).expect("prune"), 25);
+        let rows = store
+            .list_mcp_audit_log(5, None, None, None)
+            .expect("list latest");
+        assert_eq!(rows[0].tool_name, "mcp_audit_prune");
+        assert_eq!(rows[0].outcome, "ok");
+        assert!(rows[0].actor.is_none());
+        let parsed: serde_json::Value =
+            serde_json::from_str(&rows[0].args_json).expect("summary json");
+        assert_eq!(parsed["pruned_rows"], 25);
+        assert_eq!(parsed["retained_cap"], 100);
+
+        // Append-only DELETE trigger must be restored unconditionally.
+        assert!(store.conn.execute("DELETE FROM mcp_audit_log", []).is_err());
+
+        let _ = std::fs::remove_file(&path);
+    }
 }

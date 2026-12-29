@@ -594,7 +594,7 @@ impl ProposalEngine {
     ) -> Result<Value, String> {
         let recheck_res = self
             .host
-            .with_store(|store| Ok(recheck(store, &proposal)))?;
+            .with_store_read(|store| Ok(recheck(store, &proposal)))?;
         if let Err(fail) = recheck_res {
             return self.settle(&proposal, Err(fail));
         }
@@ -602,7 +602,7 @@ impl ProposalEngine {
             Ok(()) => {
                 let updated_at = self
                     .host
-                    .with_store(|store| {
+                    .with_store_local_write(|store| {
                         audit(
                             store,
                             &proposal.tool,

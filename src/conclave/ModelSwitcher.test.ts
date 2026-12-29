@@ -308,5 +308,16 @@ describe("HERMES_MODEL_PRESETS and placement helpers", () => {
     expect(flipDown.resolvedPlacement).toBe("down");
     expect(flipDown.left).toBe(100);
     expect(flipDown.top).toBe(74);
+
+    // Placement "down" near bottom flips to "up"
+    const flipUp = computeAnchoredPopoverPosition(
+      { top: 550, bottom: 578, left: 100, right: 200, width: 100 },
+      { width: 800, height: 600 },
+      "down",
+      { align: "left", preferredWidth: 240, preferredMaxHeight: 220 },
+    );
+    expect(flipUp.resolvedPlacement).toBe("up");
+    expect(flipUp.left).toBe(100);
+    expect(flipUp.top).toBeLessThan(550);
   });
 });

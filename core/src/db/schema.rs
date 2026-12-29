@@ -960,6 +960,13 @@ impl Store {
                 ",
             )
             .map_err(|err| err.to_string())?;
+            let has_fk_violations = tx
+                .prepare("PRAGMA foreign_key_check")
+                .and_then(|mut stmt| stmt.exists([]))
+                .map_err(|err| err.to_string())?;
+            if has_fk_violations {
+                return Err("Foreign key check failed during board_cards rebuild; rolled back.".to_string());
+            }
             tx.commit().map_err(|err| err.to_string())?;
             Ok(())
         })();

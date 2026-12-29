@@ -905,8 +905,7 @@ fn walk_vault_md(
 }
 
 pub fn list_folders_for_vault(vault: &MountedVault) -> Result<Vec<String>, String> {
-    let canonical_root =
-        fs::canonicalize(&vault.root_path).map_err(|_| "Vault root unavailable.".to_string())?;
+    let canonical_root = canonicalize_regular_vault_root(&vault.root_path)?;
     let mut folders = Vec::new();
     let mut stack = vec![canonical_root.clone()];
     let mut visited_dirs: usize = 0;
@@ -951,8 +950,7 @@ pub fn create_folder_for_vault(vault: &MountedVault, rel_folder: &str) -> Result
     if vault.read_only {
         return Err("This vault is locked Read-Only.".to_string());
     }
-    let canonical_root =
-        fs::canonicalize(&vault.root_path).map_err(|_| "Vault root unavailable.".to_string())?;
+    let canonical_root = canonicalize_regular_vault_root(&vault.root_path)?;
     let clean_rel = validate_rel_folder(rel_folder)?;
     let full = canonical_root.join(&clean_rel);
     if fs::symlink_metadata(&full).is_ok() {
@@ -960,6 +958,38 @@ pub fn create_folder_for_vault(vault: &MountedVault, rel_folder: &str) -> Result
     }
     let _ = ensure_vault_dir_chain(&canonical_root, &clean_rel)?;
     Ok(normalize_rel_display(&clean_rel))
+}
+
+fn rename_noreplace(
+    src: &Path,
+    dst: &Path,
+    exists_msg: &str,
+    err_msg: &str,
+) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::{renameat_with, RenameFlags, CWD};
+        use rustix::io::Errno;
+        match renameat_with(CWD, src, CWD, dst, RenameFlags::NOREPLACE) {
+            Ok(()) => return Ok(()),
+            Err(Errno::EXIST) => return Err(exists_msg.to_string()),
+            Err(Errno::NOSYS | Errno::INVAL | Errno::OPNOTSUPP) => {
+                // FUSE/exFAT/NFS fallback: check symlink_metadata first, fail closed if exists.
+                if fs::symlink_metadata(dst).is_ok() {
+                    return Err(exists_msg.to_string());
+                }
+                return fs::rename(src, dst).map_err(|_| err_msg.to_string());
+            }
+            Err(_) => return Err(err_msg.to_string()),
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        if fs::symlink_metadata(dst).is_ok() {
+            return Err(exists_msg.to_string());
+        }
+        fs::rename(src, dst).map_err(|_| err_msg.to_string())
+    }
 }
 
 pub fn rename_note_for_vault(
@@ -970,8 +1000,7 @@ pub fn rename_note_for_vault(
     if vault.read_only {
         return Err("This vault is locked Read-Only.".to_string());
     }
-    let canonical_root =
-        fs::canonicalize(&vault.root_path).map_err(|_| "Vault root unavailable.".to_string())?;
+    let canonical_root = canonicalize_regular_vault_root(&vault.root_path)?;
     let old_clean = validate_rel_path(old_rel_path)?;
     let new_clean = validate_rel_path(new_rel_path)?;
     let (src, meta) = resolve_vault_file(&canonical_root, old_rel_path)?;
@@ -1013,10 +1042,12 @@ pub fn rename_note_for_vault(
             return Err("Missing destination file name.".to_string());
         };
         let target = dst_parent.join(file_name);
-        if fs::symlink_metadata(&target).is_ok() {
-            return Err("A note with that path already exists.".to_string());
-        }
-        fs::rename(&src, &target).map_err(|_| "Could not rename vault note.".to_string())?;
+        rename_noreplace(
+            &src,
+            &target,
+            "A note with that path already exists.",
+            "Could not rename vault note.",
+        )?;
         target
     };
 
@@ -1039,8 +1070,7 @@ pub fn rename_folder_for_vault(
     if vault.read_only {
         return Err("This vault is locked Read-Only.".to_string());
     }
-    let canonical_root =
-        fs::canonicalize(&vault.root_path).map_err(|_| "Vault root unavailable.".to_string())?;
+    let canonical_root = canonicalize_regular_vault_root(&vault.root_path)?;
     let old_clean = validate_rel_folder(old_rel_folder)?;
     let new_clean = validate_rel_folder(new_rel_folder)?;
     let src = resolve_vault_dir(&canonical_root, old_rel_folder)?;
@@ -1082,10 +1112,12 @@ pub fn rename_folder_for_vault(
             return Err("Missing destination folder name.".to_string());
         };
         let target = dst_parent.join(folder_name);
-        if fs::symlink_metadata(&target).is_ok() {
-            return Err("A folder with that path already exists.".to_string());
-        }
-        fs::rename(&src, &target).map_err(|_| "Could not rename vault folder.".to_string())?;
+        rename_noreplace(
+            &src,
+            &target,
+            "A folder with that path already exists.",
+            "Could not rename vault folder.",
+        )?;
     }
 
     Ok(new_norm)
@@ -1120,8 +1152,7 @@ pub fn resolve_reveal_target(
     vault: &MountedVault,
     rel_path: Option<&str>,
 ) -> Result<PathBuf, String> {
-    let canonical_root =
-        fs::canonicalize(&vault.root_path).map_err(|_| "Vault root unavailable.".to_string())?;
+    let canonical_root = canonicalize_regular_vault_root(&vault.root_path)?;
     let root_meta = fs::symlink_metadata(&vault.root_path)
         .map_err(|_| "Vault root unavailable.".to_string())?;
     if root_meta.file_type().is_symlink() || !root_meta.is_dir() {

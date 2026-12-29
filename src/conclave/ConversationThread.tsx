@@ -237,7 +237,8 @@ function ComposerShortcutHintButton() {
             <div
               ref={popoverRef}
               id={`${hintId}-panel`}
-              role="tooltip"
+              role="dialog"
+              aria-label="Composer keyboard shortcuts"
               style={{
                 top: pos.top,
                 left: pos.left,

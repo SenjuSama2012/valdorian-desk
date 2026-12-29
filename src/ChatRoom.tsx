@@ -1114,7 +1114,7 @@ export function ChatRoom() {
                     aria-label="Sort agents"
                     value={roomUi.chatAgentSort}
                     onChange={(e) => setChatAgentSort(parseAgentSortMode(e.currentTarget.value))}
-                    className="rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-foreground focus:outline-none focus:ring-1 focus:ring-ring"
+                    className="rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
                   >
                     <option value="recent">Last Chat</option>
                     <option value="active_first">Active / Approval First</option>
@@ -1136,7 +1136,7 @@ export function ChatRoom() {
                       onChange={(e) => setAgentSearchQuery(e.currentTarget.value)}
                       placeholder="Filter agents..."
                       aria-label="Filter agents"
-                      className="w-full rounded-[var(--desk-radius)] border border-border bg-background py-1 pr-6 pl-7 text-[11px] text-foreground placeholder:text-muted-foreground focus:border-primary focus:outline-none"
+                      className="w-full rounded-[var(--desk-radius)] border border-border bg-background py-1 pr-6 pl-7 text-[11px] text-foreground placeholder:text-muted-foreground focus-visible:border-primary focus-visible:outline-none"
                     />
                     {agentSearchQuery.length > 0 ? (
                       <button
@@ -1306,7 +1306,7 @@ export function ChatRoom() {
                       onChange={(event) => setRoomName(event.currentTarget.value)}
                       placeholder="Room name…"
                       aria-label="New room name"
-                      className="w-full rounded border border-border bg-card px-2 py-1 text-xs outline-none focus:border-primary"
+                      className="w-full rounded border border-border bg-card px-2 py-1 text-xs focus-visible:outline-none focus-visible:border-primary"
                     />
                     <div className="flex justify-end gap-1">
                       <button
@@ -1459,7 +1459,7 @@ export function ChatRoom() {
                               setRenameRoomDraft("");
                             }
                           }}
-                          className="h-6 min-w-0 rounded border border-primary bg-background px-2 text-xs font-medium text-foreground outline-none focus-visible:ring-2 focus-visible:ring-ring"
+                          className="h-6 min-w-0 rounded border border-primary bg-background px-2 text-xs font-medium text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                         />
                         <button
                           type="button"

@@ -57,6 +57,34 @@ mod tests {
         dir
     }
 
+    const TEST_SESSION_ID: &str = "sess-1234567890abcdef";
+
+    async fn init_session(router: &axum::Router, token: &str) -> String {
+        let req = Request::builder()
+            .method("POST")
+            .uri("/mcp")
+            .header(header::HOST, "127.0.0.1:14210")
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .body(Body::from(
+                serde_json::to_vec(&json!({
+                    "jsonrpc": "2.0",
+                    "id": 1,
+                    "method": "initialize",
+                    "params": { "protocolVersion": "2025-06-18" }
+                }))
+                .expect("json"),
+            ))
+            .expect("req");
+        let resp = router.clone().oneshot(req).await.expect("oneshot");
+        assert_eq!(resp.status(), StatusCode::OK, "initialize failed");
+        resp.headers()
+            .get("mcp-session-id")
+            .expect("mcp-session-id header")
+            .to_str()
+            .expect("utf8 sid")
+            .to_string()
+    }
+
     fn build_test_mcp(
         name: &str,
         locked: bool,
@@ -88,11 +116,20 @@ mod tests {
             Arc::new(SystemTime::now),
         );
         let token = "a".repeat(64);
+        let mut sessions = std::collections::HashMap::new();
+        sessions.insert(
+            TEST_SESSION_ID.to_string(),
+            super::server::McpSession {
+                principal_id: format!("shared:{}", super::trust::sha256_hex(&token)),
+                negotiated_protocol: "2025-06-18",
+                last_seen: SystemTime::now(),
+            },
+        );
         let state = Arc::new(McpState {
             proposals: engine,
             trust,
             token,
-            session_id: "sess-1234567890".to_string(),
+            sessions: Arc::new(Mutex::new(sessions)),
             pairing: Arc::new(Mutex::new(None)),
             mcp_port: 14210,
             allowed_hosts: vec![
@@ -139,7 +176,12 @@ mod tests {
     #[tokio::test]
     async fn host_header_dns_rebinding_and_origin_hardening() {
         let (_host, _lock, _wn, _ev, state, router) = build_test_mcp("dns-rebind", false);
-        let init_body = json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"});
+        let init_body = json!({
+            "jsonrpc": "2.0",
+            "id": 1,
+            "method": "initialize",
+            "params": { "protocolVersion": "2025-06-18" }
+        });
 
         // Missing Host -> 403
         let (st, _) = post_json(&router, "/mcp", None, None, Some(&state.token), None, init_body.clone()).await;
@@ -203,7 +245,7 @@ mod tests {
             Some("127.0.0.1:14210"),
             None,
             Some(&state.token),
-            Some(&state.session_id),
+            Some(TEST_SESSION_ID),
             json!({
                 "jsonrpc": "2.0",
                 "id": 2,
@@ -347,6 +389,7 @@ mod tests {
             .trust
             .create_agent_token(agent.id, McpTrustTier::ReadOnly)
             .expect("create agent token");
+        let agent_sid = init_session(&router, &created.token).await;
 
         // Read tool succeeds with per-agent token
         let (st, body) = post_json(
@@ -355,7 +398,7 @@ mod tests {
             Some("127.0.0.1:14210"),
             None,
             Some(&created.token),
-            Some(&state.session_id),
+            Some(&agent_sid),
             json!({
                 "jsonrpc": "2.0",
                 "id": 10,
@@ -374,7 +417,7 @@ mod tests {
             Some("127.0.0.1:14210"),
             None,
             Some(&created.token),
-            Some(&state.session_id),
+            Some(&agent_sid),
             json!({
                 "jsonrpc": "2.0",
                 "id": 11,
@@ -400,7 +443,7 @@ mod tests {
             Some("127.0.0.1:14210"),
             None,
             Some(&created.token),
-            Some(&state.session_id),
+            Some(&agent_sid),
             json!({
                 "jsonrpc": "2.0",
                 "id": 12,
@@ -418,7 +461,7 @@ mod tests {
             Some("127.0.0.1:14210"),
             None,
             Some(&state.token),
-            Some(&state.session_id),
+            Some(TEST_SESSION_ID),
             json!({
                 "jsonrpc": "2.0",
                 "id": 13,
@@ -453,13 +496,14 @@ mod tests {
             .trust
             .create_external_token("Antigravity RO", None)
             .expect("create external ro");
+        let ro_sid = init_session(&router, &ro.token).await;
         let (st, body) = post_json(
             &router,
             "/mcp",
             Some("127.0.0.1:14210"),
             None,
             Some(&ro.token),
-            Some(&state.session_id),
+            Some(&ro_sid),
             json!({
                 "jsonrpc": "2.0",
                 "id": 20,
@@ -482,13 +526,14 @@ mod tests {
             .trust
             .create_external_token("Antigravity", Some(McpTrustTier::Standard))
             .expect("create external standard");
+        let std_sid = init_session(&router, &std_tok.token).await;
         let (st, body) = post_json(
             &router,
             "/mcp",
             Some("127.0.0.1:14210"),
             None,
             Some(&std_tok.token),
-            Some(&state.session_id),
+            Some(&std_sid),
             json!({
                 "jsonrpc": "2.0",
                 "id": 21,
@@ -525,7 +570,7 @@ mod tests {
             Some("127.0.0.1:14210"),
             None,
             Some(&std_tok.token),
-            Some(&state.session_id),
+            Some(&std_sid),
             json!({
                 "jsonrpc": "2.0",
                 "id": 22,
@@ -632,7 +677,7 @@ mod tests {
     async fn wave3_initialize_negotiation_instructions_annotations_and_tools_list_filtering() {
         let (host, _lock, _wn, _ev, state, router) = build_test_mcp("wave3-proto", false);
 
-        // 1. Default initialize -> 2025-03-26 with concise instructions
+        // 1. Missing params.protocolVersion -> HTTP 400 / JSON-RPC -32602
         let (st, body) = post_json_with_proto(
             &router,
             &state.token,
@@ -641,19 +686,15 @@ mod tests {
             json!({"jsonrpc": "2.0", "id": 1, "method": "initialize"}),
         )
         .await;
-        assert_eq!(st, StatusCode::OK);
-        assert_eq!(body["result"]["protocolVersion"], json!("2025-03-26"));
-        let instr = body["result"]["instructions"].as_str().expect("instructions");
-        assert!(instr.len() >= 200 && instr.len() <= 1400, "instructions len={}", instr.len());
-        assert!(instr.contains("get_boards_structure"));
-        assert!(instr.contains("move_board_card"));
+        assert_eq!(st, StatusCode::BAD_REQUEST);
+        assert_eq!(body["error"]["code"], json!(-32602));
 
-        // 2. params.protocolVersion takes precedence over header
+        // 2. Valid initialize returns 2025-06-18 and concise instructions
         let (st, body) = post_json_with_proto(
             &router,
             &state.token,
             None,
-            Some("2024-11-05"),
+            None,
             json!({
                 "jsonrpc": "2.0",
                 "id": 2,
@@ -664,49 +705,40 @@ mod tests {
         .await;
         assert_eq!(st, StatusCode::OK);
         assert_eq!(body["result"]["protocolVersion"], json!("2025-06-18"));
+        let instr = body["result"]["instructions"].as_str().expect("instructions");
+        assert!(instr.len() >= 200 && instr.len() <= 1400, "instructions len={}", instr.len());
+        assert!(instr.contains("get_boards_structure"));
+        assert!(instr.contains("move_board_card"));
 
-        // 3. Header fallback when params.protocolVersion omitted
-        let (st, body) = post_json_with_proto(
-            &router,
-            &state.token,
-            None,
-            Some("2025-06-18"),
-            json!({"jsonrpc": "2.0", "id": 3, "method": "initialize"}),
-        )
-        .await;
-        assert_eq!(st, StatusCode::OK);
-        assert_eq!(body["result"]["protocolVersion"], json!("2025-06-18"));
-
-        // 3b. Unknown version in header fallback negotiates to latest supported (2025-06-18)
-        for unknown_hdr in ["2024-11-05", "2025-11-25"] {
-            let (st, body) = post_json_with_proto(
+        // 3. Invalid/unsupported non-absent MCP-Protocol-Version header on initialize -> HTTP 400
+        for bad_hdr in ["", "   ", "2024-11-05", "2025-11-25"] {
+            let (st, _) = post_json_with_proto(
                 &router,
                 &state.token,
                 None,
-                Some(unknown_hdr),
-                json!({"jsonrpc": "2.0", "id": 31, "method": "initialize"}),
-            )
-            .await;
-            assert_eq!(st, StatusCode::OK);
-            assert_eq!(body["result"]["protocolVersion"], json!("2025-06-18"));
-        }
-
-        // 3c. Empty / whitespace-only header fallback is rejected with -32600
-        for empty_hdr in ["", "   "] {
-            let (st, body) = post_json_with_proto(
-                &router,
-                &state.token,
-                None,
-                Some(empty_hdr),
-                json!({"jsonrpc": "2.0", "id": 32, "method": "initialize"}),
+                Some(bad_hdr),
+                json!({
+                    "jsonrpc": "2.0",
+                    "id": 3,
+                    "method": "initialize",
+                    "params": {"protocolVersion": "2025-06-18"}
+                }),
             )
             .await;
             assert_eq!(st, StatusCode::BAD_REQUEST);
-            assert_eq!(body["error"]["code"], json!(-32600));
         }
 
-        // 4. Reject non-string and empty/whitespace protocolVersion with -32600
-        for bad in [json!(20250618), json!(null), json!(""), json!("   ")] {
+        // 4. Reject non-string, empty, whitespace, oversize, and non-ASCII protocolVersion with -32602
+        let oversize = "2".repeat(65);
+        for bad in [
+            json!(20250618),
+            json!(null),
+            json!(""),
+            json!("   "),
+            json!("2025 06 18"),
+            json!(oversize),
+            json!("2025-06-\u{00e9}"),
+        ] {
             let (st, body) = post_json_with_proto(
                 &router,
                 &state.token,
@@ -721,10 +753,10 @@ mod tests {
             )
             .await;
             assert_eq!(st, StatusCode::BAD_REQUEST);
-            assert_eq!(body["error"]["code"], json!(-32600));
+            assert_eq!(body["error"]["code"], json!(-32602));
         }
 
-        // 4b. Unknown non-empty protocolVersion strings negotiate to latest supported (2025-06-18)
+        // 4b. Unknown valid printable-ASCII protocolVersion strings negotiate to latest supported (2025-06-18)
         for unknown in ["2024-11-05", "2025-11-25", "2099-01-01"] {
             let (st, body) = post_json_with_proto(
                 &router,
@@ -743,12 +775,12 @@ mod tests {
             assert_eq!(body["result"]["protocolVersion"], json!("2025-06-18"));
         }
 
-        // 5. Post-init rejects unsupported MCP-Protocol-Version headers, accepts 2025-06-18
-        for bad_hdr in ["2024-11-05", "2025-11-25"] {
+        // 5. Post-init rejects unsupported/mismatched MCP-Protocol-Version headers, accepts 2025-06-18
+        for bad_hdr in ["2024-11-05", "2025-11-25", "2025-03-26"] {
             let (st, _) = post_json_with_proto(
                 &router,
                 &state.token,
-                Some(&state.session_id),
+                Some(TEST_SESSION_ID),
                 Some(bad_hdr),
                 json!({"jsonrpc": "2.0", "id": 5, "method": "ping"}),
             )
@@ -758,7 +790,7 @@ mod tests {
         let (st, _) = post_json_with_proto(
             &router,
             &state.token,
-            Some(&state.session_id),
+            Some(TEST_SESSION_ID),
             Some("2025-06-18"),
             json!({"jsonrpc": "2.0", "id": 6, "method": "ping"}),
         )
@@ -769,7 +801,7 @@ mod tests {
         let (_, body) = post_json_with_proto(
             &router,
             &state.token,
-            Some(&state.session_id),
+            Some(TEST_SESSION_ID),
             None,
             json!({"jsonrpc": "2.0", "id": 7, "method": "tools/list"}),
         )
@@ -791,11 +823,12 @@ mod tests {
         assert_eq!(patch_card["annotations"]["idempotentHint"], json!(true));
         assert_eq!(patch_card["inputSchema"]["properties"]["card_type"]["enum"], json!(["simple", "advanced"]));
 
-        // 7. ReadOnly and BoardsCalendarWrite filtering + allow_vault_read toggle
+        // 7. ReadOnly and BoardsCalendarWrite filtering + allow_vault_read toggle (each with its own session!)
         let agent_ro = host
             .with_store(|s| s.insert_agent("Reader", "read", None, None, None, None, None))
             .expect("agent ro");
         let tok_ro = state.trust.create_agent_token(agent_ro.id, McpTrustTier::ReadOnly).expect("tok ro");
+        let sid_ro = init_session(&router, &tok_ro.token).await;
         let agent_bcw = host
             .with_store(|s| s.insert_agent("Planner", "plan", None, None, None, None, None))
             .expect("agent bcw");
@@ -803,13 +836,14 @@ mod tests {
             .trust
             .create_agent_token(agent_bcw.id, McpTrustTier::BoardsCalendarWrite)
             .expect("tok bcw");
+        let sid_bcw = init_session(&router, &tok_bcw.token).await;
 
         state.trust.set_allow_vault_read(true).expect("enable vault read");
 
         let (_, ro_body) = post_json_with_proto(
             &router,
             &tok_ro.token,
-            Some(&state.session_id),
+            Some(&sid_ro),
             None,
             json!({"jsonrpc": "2.0", "id": 8, "method": "tools/list"}),
         )
@@ -822,7 +856,7 @@ mod tests {
         let (_, bcw_body) = post_json_with_proto(
             &router,
             &tok_bcw.token,
-            Some(&state.session_id),
+            Some(&sid_bcw),
             None,
             json!({"jsonrpc": "2.0", "id": 9, "method": "tools/list"}),
         )
@@ -856,46 +890,49 @@ mod tests {
             .expect("mount");
 
         // Disabled by default -> fail closed even for Standard
-        let (is_err, text) = call_mcp_tool(&router, &state.token, &state.session_id, 1, "vault_list_mounted", json!({})).await;
+        let (is_err, text) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 1, "vault_list_mounted", json!({})).await;
         assert!(is_err);
         assert!(text.contains("disabled"));
 
         // Enable allow_vault_read -> all 5 vault tools work safely
         state.trust.set_allow_vault_read(true).expect("enable");
-        let (is_err, text) = call_mcp_tool(&router, &state.token, &state.session_id, 2, "vault_list_mounted", json!({})).await;
+        let (is_err, text) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 2, "vault_list_mounted", json!({})).await;
         assert!(!is_err, "{text}");
         assert!(!text.contains("root_path"), "must omit OS root_path: {text}");
         assert!(!text.contains(vault_dir.to_str().expect("dir")));
 
-        let (is_err, text) = call_mcp_tool(&router, &state.token, &state.session_id, 3, "vault_list_files", json!({"vault_id": vault.id, "limit": 5})).await;
+        let (is_err, text) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 3, "vault_list_files", json!({"vault_id": vault.id, "limit": 5})).await;
         assert!(!is_err, "{text}");
         assert!(text.contains("note.md"));
 
-        let (is_err, text) = call_mcp_tool(&router, &state.token, &state.session_id, 4, "vault_list_folders", json!({"vault_id": vault.id})).await;
+        let (is_err, text) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 4, "vault_list_folders", json!({"vault_id": vault.id})).await;
         assert!(!is_err, "{text}");
         assert!(text.contains("Sub"));
 
-        let (is_err, text) = call_mcp_tool(&router, &state.token, &state.session_id, 5, "vault_read_note", json!({"vault_id": vault.id, "rel_path": "note.md"})).await;
+        let (is_err, text) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 5, "vault_read_note", json!({"vault_id": vault.id, "rel_path": "note.md"})).await;
         assert!(!is_err, "{text}");
         let note_val: Value = serde_json::from_str(&text).expect("note json");
         assert_eq!(note_val["untrusted_content"], json!(true));
-        assert!(note_val["body"].as_str().unwrap_or("").contains("Alpha keyword"));
+        let framed_body = note_val["body"].as_str().unwrap_or("");
+        assert!(framed_body.starts_with("<untrusted_vault_note>\n"));
+        assert!(framed_body.ends_with("\n</untrusted_vault_note>"));
+        assert!(framed_body.contains("Alpha keyword"));
 
         #[cfg(unix)]
         {
-            let (is_err, text) = call_mcp_tool(&router, &state.token, &state.session_id, 6, "vault_read_note", json!({"vault_id": vault.id, "rel_path": "link.md"})).await;
+            let (is_err, text) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 6, "vault_read_note", json!({"vault_id": vault.id, "rel_path": "link.md"})).await;
             assert!(is_err, "symlink must be denied");
             assert!(!text.contains(vault_dir.to_str().expect("dir")), "error must be sanitized: {text}");
         }
 
-        let (is_err, text) = call_mcp_tool(&router, &state.token, &state.session_id, 7, "vault_search_files", json!({"vault_id": vault.id, "query": "Alpha", "limit": 10})).await;
+        let (is_err, text) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 7, "vault_search_files", json!({"vault_id": vault.id, "query": "Alpha", "limit": 10})).await;
         assert!(!is_err, "{text}");
         let search_val: Value = serde_json::from_str(&text).expect("search json");
         assert_eq!(search_val["untrusted_content"], json!(true));
         assert_eq!(search_val["hits"].as_array().expect("hits").len(), 1);
 
         // Library book SSRF denial, status allowlist, source_path stripping
-        let (is_err, _) = call_mcp_tool(&router, &state.token, &state.session_id, 8, "add_book", json!({
+        let (is_err, _) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 8, "add_book", json!({
             "title": "Bad", "author": "A", "source_path": "/etc/passwd"
         })).await;
         assert!(is_err);
@@ -907,13 +944,13 @@ mod tests {
             "file:///tmp/b.epub",
             "http://localhost./b",
         ] {
-            let (is_err, _) = call_mcp_tool(&router, &state.token, &state.session_id, 9, "add_book", json!({
+            let (is_err, _) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 9, "add_book", json!({
                 "title": "Bad URL", "author": "A", "source_kind": "url", "source_url": bad_url
             })).await;
             assert!(is_err, "SSRF URL must fail closed: {bad_url}");
         }
 
-        let (is_err, _) = call_mcp_tool(&router, &state.token, &state.session_id, 10, "add_book", json!({
+        let (is_err, _) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 10, "add_book", json!({
             "title": "Missing URL", "author": "A", "source_kind": "url"
         })).await;
         assert!(is_err);
@@ -926,13 +963,13 @@ mod tests {
             ("list_books", json!({})),
             ("search_library", json!({"query": "Local"})),
         ] {
-            let (is_err, text) = call_mcp_tool(&router, &state.token, &state.session_id, 11, tool, args).await;
+            let (is_err, text) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 11, tool, args).await;
             assert!(!is_err, "{tool}: {text}");
             assert!(!text.contains("source_path"), "{tool} leaked source_path: {text}");
             assert!(!text.contains("/secret/local/book.epub"), "{tool} leaked OS path: {text}");
         }
 
-        let (is_err, text) = call_mcp_tool(&router, &state.token, &state.session_id, 12, "add_book", json!({
+        let (is_err, text) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 12, "add_book", json!({
             "title": "Public Book", "author": "Pub Author", "source_kind": "url", "source_url": "https://example.invalid/book"
         })).await;
         assert!(!is_err, "{text}");
@@ -940,15 +977,15 @@ mod tests {
         let pub_book: Value = serde_json::from_str(&text).expect("pub book");
         let pub_id = pub_book["id"].as_i64().expect("pub id");
 
-        let (is_err, _) = call_mcp_tool(&router, &state.token, &state.session_id, 13, "update_book", json!({
+        let (is_err, _) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 13, "update_book", json!({
             "id": pub_id, "status": "bogus_status"
         })).await;
         assert!(is_err);
-        let (is_err, _) = call_mcp_tool(&router, &state.token, &state.session_id, 14, "update_book", json!({
+        let (is_err, _) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 14, "update_book", json!({
             "id": pub_id, "source_url": null
         })).await;
         assert!(is_err, "cannot clear source_url on url-backed book");
-        let (is_err, text) = call_mcp_tool(&router, &state.token, &state.session_id, 15, "update_book", json!({
+        let (is_err, text) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 15, "update_book", json!({
             "id": pub_id, "status": "finished"
         })).await;
         assert!(!is_err, "{text}");
@@ -971,12 +1008,12 @@ mod tests {
             )
             .expect("attach audio");
 
-        let (is_err, text) = call_mcp_tool(&router, &state.token, &state.session_id, 16, "get_book_adler_state", json!({"book_id": local_book.id})).await;
+        let (is_err, text) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 16, "get_book_adler_state", json!({"book_id": local_book.id})).await;
         assert!(!is_err, "{text}");
         assert!(!text.contains("sourcePath"));
         assert!(!text.contains("/secret/audio/dir"));
 
-        let (is_err, text) = call_mcp_tool(&router, &state.token, &state.session_id, 17, "save_book_adler_study", json!({
+        let (is_err, text) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 17, "save_book_adler_study", json!({
             "book_id": local_book.id,
             "xray": {"wholeSummary": "ADLER_SECRET_SUMMARY"},
             "terms": [{"term": "Logos", "meaning": "Reason"}]
@@ -989,18 +1026,18 @@ mod tests {
         assert_eq!(adler_val["terms"].as_array().expect("terms").len(), 1);
 
         // Orphan book_id & unknown nested key rejected
-        let (is_err, _) = call_mcp_tool(&router, &state.token, &state.session_id, 18, "save_book_adler_study", json!({"book_id": 999999})).await;
+        let (is_err, _) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 18, "save_book_adler_study", json!({"book_id": 999999})).await;
         assert!(is_err);
-        let (is_err, _) = call_mcp_tool(&router, &state.token, &state.session_id, 19, "save_book_adler_study", json!({
+        let (is_err, _) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 19, "save_book_adler_study", json!({
             "book_id": local_book.id, "xray": {"unknownKey": "x"}
         })).await;
         assert!(is_err);
 
         // Read tools must NOT wake sync_write_notify
         let _ = tokio::time::timeout(Duration::from_millis(20), write_notify.notified()).await;
-        let (is_err, _) = call_mcp_tool(&router, &state.token, &state.session_id, 20, "get_boards_structure", json!({})).await;
+        let (is_err, _) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 20, "get_boards_structure", json!({})).await;
         assert!(!is_err);
-        let (is_err, _) = call_mcp_tool(&router, &state.token, &state.session_id, 21, "get_daily_brief", json!({})).await;
+        let (is_err, _) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 21, "get_daily_brief", json!({})).await;
         assert!(!is_err);
         assert!(
             tokio::time::timeout(Duration::from_millis(50), write_notify.notified())
@@ -1017,7 +1054,7 @@ mod tests {
             Some("127.0.0.1:14210"),
             None,
             Some(&state.token),
-            Some(&state.session_id),
+            Some(TEST_SESSION_ID),
             json!({"jsonrpc": "2.0", "id": 22, "method": "tools/call", "params": {"name": "vault_list_mounted", "arguments": {}}}),
         )
         .await;
@@ -1055,6 +1092,7 @@ mod tests {
             .trust
             .create_agent_token(agent.id, McpTrustTier::Standard)
             .expect("agent std token");
+        let std_sid = init_session(&router, &tok_std.token).await;
         let expected_actor = format!("Agent #{}", agent.id);
 
         let sentinel = "SENTINEL_SECRET_9f8e7d6c";
@@ -1062,58 +1100,58 @@ mod tests {
         // Seed board & column
         let board = host.with_store(|s| s.list_boards()).expect("boards").remove(0);
         let col_a = host.with_store(|s| s.list_columns(board.id)).expect("cols").remove(0);
-        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 1, "create_column", json!({"board_id": board.id, "name": format!("Col {sentinel}")})).await;
+        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &std_sid, 1, "create_column", json!({"board_id": board.id, "name": format!("Col {sentinel}")})).await;
         assert!(!is_err, "{text}");
         let cols: Vec<Value> = serde_json::from_str(&text).expect("cols json");
         let col_b_id = cols.last().expect("col b")["id"].as_i64().expect("col b id");
 
-        let (is_err, _) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 2, "rename_column", json!({"id": col_b_id, "name": format!("Ren {sentinel}")})).await;
+        let (is_err, _) = call_mcp_tool(&router, &tok_std.token, &std_sid, 2, "rename_column", json!({"id": col_b_id, "name": format!("Ren {sentinel}")})).await;
         assert!(!is_err);
-        let (is_err, _) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 3, "move_column", json!({"id": col_b_id, "index": 0})).await;
+        let (is_err, _) = call_mcp_tool(&router, &tok_std.token, &std_sid, 3, "move_column", json!({"id": col_b_id, "index": 0})).await;
         assert!(!is_err);
-        let (is_err, _) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 4, "rename_board", json!({"id": board.id, "name": format!("Board {sentinel}")})).await;
+        let (is_err, _) = call_mcp_tool(&router, &tok_std.token, &std_sid, 4, "rename_board", json!({"id": board.id, "name": format!("Board {sentinel}")})).await;
         assert!(!is_err);
 
         // Template create + confirm delete
-        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 5, "create_board_template", json!({"name": format!("Tpl {sentinel}"), "columns": ["One", "Two"]})).await;
+        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &std_sid, 5, "create_board_template", json!({"name": format!("Tpl {sentinel}"), "columns": ["One", "Two"]})).await;
         assert!(!is_err, "{text}");
         let tpl_id = serde_json::from_str::<Value>(&text).expect("tpl")["id"].as_i64().expect("tpl id");
 
         // Assignee create + confirm delete
-        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 6, "create_board_assignee", json!({"display_name": format!("Role {sentinel}"), "kind": "role"})).await;
+        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &std_sid, 6, "create_board_assignee", json!({"display_name": format!("Role {sentinel}"), "kind": "role"})).await;
         assert!(!is_err, "{text}");
         let assignee_id = serde_json::from_str::<Value>(&text).expect("asg")["id"].as_i64().expect("asg id");
 
         // Duplicate board
-        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 7, "duplicate_board", json!({"source_board_id": board.id, "name": format!("Dup {sentinel}")})).await;
+        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &std_sid, 7, "duplicate_board", json!({"source_board_id": board.id, "name": format!("Dup {sentinel}")})).await;
         assert!(!is_err, "{text}");
 
         // Card writes across prose-bearing tools + patch_board_card co-assignee preservation
-        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 8, "add_board_card", json!({"board_id": board.id, "column_id": col_a.id, "title": format!("Title {sentinel}")})).await;
+        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &std_sid, 8, "add_board_card", json!({"board_id": board.id, "column_id": col_a.id, "title": format!("Title {sentinel}")})).await;
         assert!(!is_err, "{text}");
         let card_id = serde_json::from_str::<Value>(&text).expect("card")["id"].as_i64().expect("card id");
 
-        call_mcp_tool(&router, &tok_std.token, &state.session_id, 9, "set_board_card_assignees", json!({"id": card_id, "assignees": ["alpha", "beta"]})).await;
-        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 10, "patch_board_card", json!({
+        call_mcp_tool(&router, &tok_std.token, &std_sid, 9, "set_board_card_assignees", json!({"id": card_id, "assignees": ["alpha", "beta"]})).await;
+        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &std_sid, 10, "patch_board_card", json!({
             "id": card_id, "description": format!("Desc {sentinel}"), "column_id": col_b_id, "card_type": "advanced", "day": "2026-12-26"
         })).await;
         assert!(!is_err, "{text}");
         let patched: Value = serde_json::from_str(&text).expect("patched");
         assert_eq!(patched["assignees"], json!(["alpha", "beta"]), "column move must preserve co-assignees 2-5");
 
-        let (is_err, _) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 11, "set_board_card_forgejo_ref", json!({"card_id": card_id, "forgejo_ref": "org/repo#42"})).await;
+        let (is_err, _) = call_mcp_tool(&router, &tok_std.token, &std_sid, 11, "set_board_card_forgejo_ref", json!({"card_id": card_id, "forgejo_ref": "org/repo#42"})).await;
         assert!(!is_err);
-        let (is_err, _) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 12, "set_board_card_diablo_mark", json!({"id": card_id, "marked": true})).await;
+        let (is_err, _) = call_mcp_tool(&router, &tok_std.token, &std_sid, 12, "set_board_card_diablo_mark", json!({"id": card_id, "marked": true})).await;
         assert!(!is_err);
-        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 13, "list_queued_diablo_cards", json!({})).await;
+        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &std_sid, 13, "list_queued_diablo_cards", json!({})).await;
         assert!(!is_err && text.contains(&card_id.to_string()));
-        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 14, "search_board_cards", json!({"query": sentinel, "board_id": board.id})).await;
+        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &std_sid, 14, "search_board_cards", json!({"query": sentinel, "board_id": board.id})).await;
         assert!(!is_err && text.contains(&card_id.to_string()));
-        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 15, "get_board_snapshot", json!({"board_id": board.id, "include_archived": true})).await;
+        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &std_sid, 15, "get_board_snapshot", json!({"board_id": board.id, "include_archived": true})).await;
         assert!(!is_err && text.contains("archived_cards"));
 
         // Confirm dispatch_diablo_calendar uses "Hermes Calendar"
-        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 16, "dispatch_diablo_calendar", json!({"id": card_id})).await;
+        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &std_sid, 16, "dispatch_diablo_calendar", json!({"id": card_id})).await;
         assert!(!is_err, "{text}");
         assert!(text.contains("Hermes Calendar."), "expected Hermes copy: {text}");
 
@@ -1134,12 +1172,12 @@ mod tests {
         assert!(pending.iter().any(|p| p.tool == "dispatch_diablo_calendar" && p.actor.as_deref() == Some(expected_actor.as_str())));
 
         // Calendar patch preserves omitted text & supports day reschedule
-        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 17, "add_calendar_event", json!({
+        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &std_sid, 17, "add_calendar_event", json!({
             "day": "2026-12-20", "kind": "task", "text": format!("Cal {sentinel}"), "at": "09:00", "duration_minutes": 45
         })).await;
         assert!(!is_err, "{text}");
         let ev_id = serde_json::from_str::<Value>(&text).expect("ev")["id"].as_i64().expect("ev id");
-        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 18, "update_calendar_event", json!({
+        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &std_sid, 18, "update_calendar_event", json!({
             "id": ev_id, "day": "2026-12-25"
         })).await;
         assert!(!is_err, "{text}");
@@ -1149,53 +1187,53 @@ mod tests {
         assert_eq!(ev_after["duration_minutes"], json!(45));
 
         // Draft save preserves omitted folder/tags & include_body=false works
-        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 19, "save_draft", json!({
+        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &std_sid, 19, "save_draft", json!({
             "title": format!("Draft {sentinel}"), "body": format!("Body {sentinel}"), "folder": "Inbox", "tags": ["t1", "t2"]
         })).await;
         assert!(!is_err, "{text}");
         let draft_id = serde_json::from_str::<Value>(&text).expect("draft")["id"].as_i64().expect("draft id");
-        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 20, "save_draft", json!({
+        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &std_sid, 20, "save_draft", json!({
             "id": draft_id, "title": format!("Draft2 {sentinel}"), "body": format!("Body2 {sentinel}")
         })).await;
         assert!(!is_err, "{text}");
         let draft_after: Value = serde_json::from_str(&text).expect("draft after");
         assert_eq!(draft_after["folder"], json!("Inbox"));
         assert_eq!(draft_after["tags"], json!(["t1", "t2"]));
-        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 21, "list_drafts", json!({"include_body": false})).await;
+        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &std_sid, 21, "list_drafts", json!({"include_body": false})).await;
         assert!(!is_err);
         let drafts_arr: Vec<Value> = serde_json::from_str(&text).expect("drafts");
         assert!(drafts_arr.iter().all(|d| d["body"] == json!("")));
 
         // Focus + Mastery + Conclave rooms/seats/outbox
-        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 22, "add_focus_line", json!({"text": format!("Focus {sentinel}")})).await;
+        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &std_sid, 22, "add_focus_line", json!({"text": format!("Focus {sentinel}")})).await;
         assert!(!is_err);
         let focus_id = serde_json::from_str::<Value>(&text).expect("focus")["id"].as_i64().expect("focus id");
-        let (is_err, _) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 23, "save_focus_sitting", json!({"body": format!("Sit {sentinel}")})).await;
+        let (is_err, _) = call_mcp_tool(&router, &tok_std.token, &std_sid, 23, "save_focus_sitting", json!({"body": format!("Sit {sentinel}")})).await;
         assert!(!is_err);
-        let (is_err, _) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 24, "graduate_focus_line", json!({"line_id": focus_id, "board_id": board.id, "column_id": col_a.id})).await;
+        let (is_err, _) = call_mcp_tool(&router, &tok_std.token, &std_sid, 24, "graduate_focus_line", json!({"line_id": focus_id, "board_id": board.id, "column_id": col_a.id})).await;
         assert!(!is_err);
 
-        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 25, "upsert_mastery_item", json!({"title": format!("Mast {sentinel}"), "prompt": format!("Prompt {sentinel}")})).await;
+        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &std_sid, 25, "upsert_mastery_item", json!({"title": format!("Mast {sentinel}"), "prompt": format!("Prompt {sentinel}")})).await;
         assert!(!is_err, "{text}");
         let mastery_id = serde_json::from_str::<Value>(&text).expect("mastery")["id"].as_i64().expect("mastery id");
-        let (is_err, _) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 26, "record_mastery_review", json!({"id": mastery_id, "rating": "good", "advance_rung": true})).await;
+        let (is_err, _) = call_mcp_tool(&router, &tok_std.token, &std_sid, 26, "record_mastery_review", json!({"id": mastery_id, "rating": "good", "advance_rung": true})).await;
         assert!(!is_err);
-        let (is_err, _) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 27, "record_mastery_review", json!({"id": mastery_id, "rating": "bad"})).await;
+        let (is_err, _) = call_mcp_tool(&router, &tok_std.token, &std_sid, 27, "record_mastery_review", json!({"id": mastery_id, "rating": "bad"})).await;
         assert!(is_err);
 
-        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 28, "create_room", json!({"name": format!("Room {sentinel}"), "description": format!("RDesc {sentinel}")})).await;
+        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &std_sid, 28, "create_room", json!({"name": format!("Room {sentinel}"), "description": format!("RDesc {sentinel}")})).await;
         assert!(!is_err, "{text}");
         let room_id = serde_json::from_str::<Value>(&text).expect("room")["id"].as_i64().expect("room id");
-        let (is_err, _) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 29, "add_room_agent", json!({"room_id": room_id, "agent_id": agent.id})).await;
+        let (is_err, _) = call_mcp_tool(&router, &tok_std.token, &std_sid, 29, "add_room_agent", json!({"room_id": room_id, "agent_id": agent.id})).await;
         assert!(!is_err);
-        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 30, "list_room_seats", json!({"room_id": room_id})).await;
+        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &std_sid, 30, "list_room_seats", json!({"room_id": room_id})).await;
         assert!(!is_err && text.contains(&agent.id.to_string()));
         for i in 0..4 {
-            call_mcp_tool(&router, &tok_std.token, &state.session_id, 40 + i, "append_room_message", json!({
+            call_mcp_tool(&router, &tok_std.token, &std_sid, 40 + i, "append_room_message", json!({
                 "room_id": room_id, "role": "user", "speaker": "me", "content": format!("Msg{i} {sentinel}")
             })).await;
         }
-        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 50, "room_thread", json!({"room_id": room_id, "limit": 2})).await;
+        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &std_sid, 50, "room_thread", json!({"room_id": room_id, "limit": 2})).await;
         assert!(!is_err);
         let room_msgs: Vec<Value> = serde_json::from_str(&text).expect("room msgs");
         assert_eq!(room_msgs.len(), 2);
@@ -1217,7 +1255,7 @@ mod tests {
             )
         })
         .expect("fail outbox");
-        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 51, "list_offline_outbox", json!({})).await;
+        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &std_sid, 51, "list_offline_outbox", json!({})).await;
         assert!(!is_err, "{text}");
         assert!(!text.contains("gateway_origin"));
         assert!(!text.contains("198.51.100.7"));
@@ -1230,7 +1268,7 @@ mod tests {
         // Book note/highlight stamp uses note.id / mark.id (NOT book_id)
         let book = host.with_store(|s| s.add_book("B1", "A1")).expect("b1");
         let _book2 = host.with_store(|s| s.add_book("B2", "A2")).expect("b2");
-        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 52, "add_book_note", json!({
+        let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &std_sid, 52, "add_book_note", json!({
             "book_id": book.id, "content": format!("Note {sentinel}"), "location": "p.1"
         })).await;
         assert!(!is_err);
@@ -1248,7 +1286,7 @@ mod tests {
             ("delete_focus_line", json!({"id": focus_id})),
             ("delete_mastery_item", json!({"id": mastery_id})),
         ] {
-            let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &state.session_id, 60, tool, args).await;
+            let (is_err, text) = call_mcp_tool(&router, &tok_std.token, &std_sid, 60, tool, args).await;
             assert!(!is_err, "{tool}: {text}");
             let pid = serde_json::from_str::<Value>(&text).expect("p")["proposal_id"].as_str().expect("pid").to_string();
             let approved = state.proposals.approve(&pid, None).await.expect("approve");
@@ -1293,9 +1331,183 @@ mod tests {
         assert!(scrubbed.chars().count() <= 240);
 
         // Shared legacy token Vox Bell uses "Shared" (not "MCP")
-        call_mcp_tool(&router, &state.token, &state.session_id, 99, "rename_board", json!({"id": board.id, "name": "Shared Rename"})).await;
+        call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 99, "rename_board", json!({"id": board.id, "name": "Shared Rename"})).await;
         assert!(events.events.lock().expect("evs").iter().any(|(n, p)| {
             n == VOX_BELL_EVENT && p["title"].as_str().unwrap_or("").starts_with("Shared ran rename_board")
         }));
+    }
+
+    fn assert_schema_compliant(tool_name: &str, node: &Value, depth: usize) {
+        assert!(depth <= 16, "{tool_name}: schema recursion depth > 16");
+        let Some(obj) = node.as_object() else {
+            return;
+        };
+        for banned in ["$ref", "$defs", "definitions", "oneOf", "anyOf", "allOf", "dependentRequired", "if", "then", "else", "not"] {
+            assert!(!obj.contains_key(banned), "{tool_name}: banned schema keyword '{banned}' at depth {depth}");
+        }
+        if let Some(t) = obj.get("type") {
+            assert!(t.is_string(), "{tool_name}: non-scalar JSON Schema 'type' {t:?} at depth {depth}");
+        }
+        if let Some(e) = obj.get("enum").and_then(Value::as_array) {
+            for item in e {
+                assert!(!item.is_null(), "{tool_name}: null in enum array at depth {depth}");
+            }
+        }
+        if let Some(props) = obj.get("properties").and_then(Value::as_object) {
+            for (k, v) in props {
+                assert_schema_compliant(&format!("{tool_name}.{k}"), v, depth + 1);
+            }
+        }
+        if let Some(items) = obj.get("items") {
+            assert_schema_compliant(&format!("{tool_name}[]"), items, depth + 1);
+        }
+    }
+
+    #[tokio::test]
+    async fn wave4_recursive_tools_list_catalog_linter_test() {
+        let (_host, _lock, _wn, _ev, state, router) = build_test_mcp("wave4-linter", false);
+        state.trust.set_allow_vault_read(true).expect("enable vault read");
+
+        let (st, body) = post_json_with_proto(
+            &router,
+            &state.token,
+            Some(TEST_SESSION_ID),
+            None,
+            json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"}),
+        )
+        .await;
+        assert_eq!(st, StatusCode::OK);
+        let tools_arr = body["result"]["tools"].as_array().expect("tools array");
+        assert!(tools_arr.len() >= 100, "unexpectedly few tools: {}", tools_arr.len());
+
+        let mut names = std::collections::HashSet::new();
+        for tool in tools_arr {
+            let name = tool["name"].as_str().expect("tool name");
+            assert!(names.insert(name.to_string()), "duplicate tool {name}");
+            let schema = &tool["inputSchema"];
+            assert_eq!(schema["type"], json!("object"), "{name}: root type must be object");
+            assert!(schema["properties"].is_object(), "{name}: root properties must be object");
+            assert_schema_compliant(name, schema, 0);
+
+            let ann = &tool["annotations"];
+            assert!(ann["readOnlyHint"].is_boolean(), "{name}: missing readOnlyHint");
+            assert!(ann["destructiveHint"].is_boolean(), "{name}: missing destructiveHint");
+            assert!(ann["openWorldHint"].is_boolean(), "{name}: missing openWorldHint");
+        }
+        // Static allowlist parity
+        for &allowed in super::trust::BOARDS_CALENDAR_WRITE_ALLOWLIST {
+            assert!(names.contains(allowed), "BCW allowlist references unknown tool {allowed}");
+        }
+    }
+
+    #[tokio::test]
+    async fn wave4_wire_handshake_conformance_matrix() {
+        let (host, _lock, _wn, _ev, state, router) = build_test_mcp("wave4-handshake", false);
+        let agent = host
+            .with_store(|s| {
+                s.insert_agent(
+                    "PeerA",
+                    "helper",
+                    Some("http://198.51.100.42:8642"),
+                    Some(8642),
+                    Some("claude-sonnet-4"),
+                    Some("peer-a"),
+                    None,
+                )
+            })
+            .expect("agent");
+        let tok_peer = state
+            .trust
+            .create_agent_token(agent.id, McpTrustTier::Standard)
+            .expect("peer token");
+
+        // Cross-principal session reuse -> 403 Forbidden
+        let (st, _) = post_json(
+            &router,
+            "/mcp",
+            Some("127.0.0.1:14210"),
+            None,
+            Some(&tok_peer.token),
+            Some(TEST_SESSION_ID),
+            json!({"jsonrpc": "2.0", "id": 1, "method": "ping"}),
+        )
+        .await;
+        assert_eq!(st, StatusCode::FORBIDDEN);
+
+        // Missing session id -> 400; unknown session id -> 404
+        let (st_missing, _) = post_json(
+            &router,
+            "/mcp",
+            Some("127.0.0.1:14210"),
+            None,
+            Some(&state.token),
+            None,
+            json!({"jsonrpc": "2.0", "id": 2, "method": "ping"}),
+        )
+        .await;
+        assert_eq!(st_missing, StatusCode::BAD_REQUEST);
+        let (st_unknown, _) = post_json(
+            &router,
+            "/mcp",
+            Some("127.0.0.1:14210"),
+            None,
+            Some(&state.token),
+            Some("00000000000000000000000000000000"),
+            json!({"jsonrpc": "2.0", "id": 3, "method": "ping"}),
+        )
+        .await;
+        assert_eq!(st_unknown, StatusCode::NOT_FOUND);
+
+        // tools/list invalid cursor -> JSON-RPC -32602
+        let (st_cur, cur_body) = post_json(
+            &router,
+            "/mcp",
+            Some("127.0.0.1:14210"),
+            None,
+            Some(&state.token),
+            Some(TEST_SESSION_ID),
+            json!({"jsonrpc": "2.0", "id": 4, "method": "tools/list", "params": {"cursor": "bad"}}),
+        )
+        .await;
+        assert_eq!(st_cur, StatusCode::OK);
+        assert_eq!(cur_body["error"]["code"], json!(-32602));
+
+        // tools/call non-object arguments -> JSON-RPC -32602
+        let (st_args, args_body) = post_json(
+            &router,
+            "/mcp",
+            Some("127.0.0.1:14210"),
+            None,
+            Some(&state.token),
+            Some(TEST_SESSION_ID),
+            json!({"jsonrpc": "2.0", "id": 5, "method": "tools/call", "params": {"name": "list_boards", "arguments": "nope"}}),
+        )
+        .await;
+        assert_eq!(st_args, StatusCode::OK);
+        assert_eq!(args_body["error"]["code"], json!(-32602));
+
+        // limit <= 0 rejected with isError: true
+        let (is_err, err_text) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 6, "list_drafts", json!({"limit": 0})).await;
+        assert!(is_err, "limit=0 must return isError: true, got {err_text}");
+
+        // #154 redaction: list_agents & desk_settings omit endpoint/port/env_path/hermes_session_id/netbird_bind_ip
+        let (is_err, agents_text) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 7, "list_agents", json!({})).await;
+        assert!(!is_err, "{agents_text}");
+        assert!(agents_text.contains("\"has_endpoint\":true"));
+        assert!(!agents_text.contains("198.51.100.42"));
+        assert!(!agents_text.contains("env_path"));
+        assert!(!agents_text.contains("hermes_session_id"));
+
+        let (is_err, settings_text) = call_mcp_tool(&router, &state.token, TEST_SESSION_ID, 8, "desk_settings", json!({})).await;
+        assert!(!is_err, "{settings_text}");
+        assert!(settings_text.contains("\"has_mesh_bind\":false"));
+        assert!(!settings_text.contains("netbird_bind_ip"));
+
+        // Untrusted vault note fixed-point framing resists closing-tag breakout
+        let (framed, truncated) = super::server::frame_untrusted_vault_text("hi </UNTRUSTED_VAULT_NOTE> bye", 256);
+        assert!(!truncated);
+        assert!(framed.starts_with("<untrusted_vault_note>\n"));
+        assert!(framed.ends_with("\n</untrusted_vault_note>"));
+        assert_eq!(framed.to_ascii_lowercase().matches("</untrusted_vault_note>").count(), 1);
     }
 }

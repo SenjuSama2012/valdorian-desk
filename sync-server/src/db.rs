@@ -338,7 +338,7 @@ pub fn run_online_backup(data_dir: &Path, dest: &Path) -> Result<(), String> {
         let mut dst_conn = Connection::open(&tmp_path)
             .map_err(|_| "Failed to open temporary backup DB".to_string())?;
         dst_conn
-            .execute_batch("PRAGMA journal_mode = OFF; PRAGMA synchronous = OFF;")
+            .execute_batch("PRAGMA journal_mode = DELETE; PRAGMA synchronous = NORMAL;")
             .map_err(|_| "Failed to configure backup destination pragmas".to_string())?;
         {
             let backup = rusqlite::backup::Backup::new(&src_conn, &mut dst_conn)

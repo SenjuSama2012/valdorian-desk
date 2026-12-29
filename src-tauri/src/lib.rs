@@ -46,6 +46,7 @@ impl HostState {
     pub fn open(dir: &Path) -> Result<Self, String> {
         let db_path = dir.join("focus.db");
         let store = focus_core::Store::open(&db_path)?;
+        let _ = store.prune_mcp_audit_log_older_than(10_000);
         let read_store = focus_core::Store::open_readonly(&db_path)?;
         Ok(Self(Arc::new(HostStateInner {
             store: Mutex::new(store),
