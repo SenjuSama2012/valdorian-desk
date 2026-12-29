@@ -5,9 +5,9 @@ description: "Implement a piece of work based on a spec or set of tickets."
 
 Implement the work described by the user in the spec or tickets.
 
-If the user passes a ticket reference, fetch it from the issue tracker and state its title before starting. If the reference is ambiguous, ask.
+If the user passes a ticket reference, fetch it (and its spec, if any) from the issue tracker and state its title before starting. If the reference is ambiguous, ask.
 
-Call the Skill tool with "tdd" where possible, at pre-agreed seams.
+Before you change behaviour, call the Skill tool with "tdd".
 
 Call the Skill tool with "rust-best-practices" when the work touches Rust.
 
@@ -33,6 +33,6 @@ Run typechecking regularly, single test files regularly, and the full test suite
 
 **Stay focused on the feature (anti-churn):** If you spot an unrelated or pre-existing bug outside the current ticket's scope, do **not** derail into fixing it — file a `review-followup` issue on Forgejo or GitHub using the 7-section agent-ready template in `skills/code-review/SKILL.md` (Step 6) and keep shipping the feature.
 
-Once done, call the Skill tool with "code-review" **once** to review the work. Fix only hard standard violations and spec failures in **one** pass (never loop into a second `code-review`), auto-file any remaining non-blocking Majors or non-trivial Minors/smells as `review-followup` issues, and pass their `#<n>` numbers forward to `commit-push-pr`.
+Once done, commit your work to the current branch.
 
-Commit your work to the current branch.
+Then call the Skill tool with "code-review" **once** to review all commits made in this session (comparing against the pre-session base ref / `git merge-base HEAD <base>`, defaulting to `<remote>/<default-branch>` when unset). Fix only hard standard violations and spec failures in **one** pass, commit any fixes on top (never loop into a second `code-review`), auto-file any remaining non-blocking Majors or non-trivial Minors/smells as `review-followup` issues, and pass their `#<n>` numbers forward to `commit-push-pr`.

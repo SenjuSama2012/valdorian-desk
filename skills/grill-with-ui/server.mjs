@@ -2,13 +2,14 @@
 // Grill with Senju. One process per grill. Plain node:http, no dependencies.
 //
 //   node skills/grill-with-ui/server.mjs new --topic T [--intent I] [--doc P]
-//   node skills/grill-with-ui/server.mjs serve --session DIR [--port N]
+//   node skills/grill-with-ui/server.mjs serve --session DIR [--port N] [--detach] [--open]
 //   node skills/grill-with-ui/server.mjs stop --session DIR
 //   node skills/grill-with-ui/server.mjs patch --session DIR          (JSON patch on stdin)
 //   node skills/grill-with-ui/server.mjs wait --session DIR [--timeout SEC]
 //   node skills/grill-with-ui/server.mjs pending --session DIR
 //   node skills/grill-with-ui/server.mjs list
 //   node skills/grill-with-ui/server.mjs url --session DIR
+//   node skills/grill-with-ui/server.mjs token --session DIR [--copy]
 //
 // serve prints one JSON line per Send on stdout so a Monitor can wake the agent.
 // wait blocks until a Send past agent.handled arrives (or times out cleanly).
@@ -114,12 +115,83 @@ function readJson(file) {
   return JSON.parse(fs.readFileSync(file, "utf8"));
 }
 
-function writeJsonAtomic(file, value) {
+const ASSETS_MAX_BYTES = 262_144;
+const LISTENER_MAX_BYTES = 4096;
+const SERVE_LOG_TAIL_BYTES = 4096;
+const DETACH_PROBE_TIMEOUT_MS = 1500;
+const DETACH_WAIT_MS = 8000;
+const WAIT_HEARTBEAT_MS = 5000;
+const WAIT_STALE_MS = 20000;
+const PATCH_STALE_MS = 15000;
+const CLOCK_SKEW_MS = 2000;
+const ALLOWED_ACTION_TYPES = new Set(["answer", "thread", "defer", "reopen", "deeper"]);
+const ALLOWED_ANSWER_KINDS = new Set(["accept", "option", "options", "text"]);
+const DANGEROUS_KEYS = new Set(["__proto__", "constructor", "prototype"]);
+
+function isDangerousKey(k) {
+  return DANGEROUS_KEYS.has(k);
+}
+
+function writeJsonAtomic(file, value, opts = {}) {
   const dir = path.dirname(file);
   fs.mkdirSync(dir, { recursive: true });
-  const tmp = path.join(dir, "." + path.basename(file) + "." + process.pid + "." + crypto.randomBytes(2).toString("hex") + ".tmp");
-  fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n");
-  fs.renameSync(tmp, file);
+  const tmp = path.join(dir, "." + path.basename(file) + "." + process.pid + "." + crypto.randomBytes(4).toString("hex") + ".tmp");
+  const mode = opts && Number.isInteger(opts.mode) ? opts.mode : undefined;
+  const openOpts = mode !== undefined ? { flag: "wx", mode } : { flag: "wx" };
+  try {
+    fs.writeFileSync(tmp, JSON.stringify(value, null, 2) + "\n", openOpts);
+    if (mode !== undefined) {
+      try { fs.chmodSync(tmp, mode); } catch { /* ignore non-POSIX fs */ }
+    }
+    fs.renameSync(tmp, file);
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    throw err;
+  }
+}
+
+function readBoundedNoFollow(filePath, maxBytes) {
+  const noFollow = fs.constants.O_NOFOLLOW || 0;
+  let fd = -1;
+  try {
+    fd = fs.openSync(filePath, fs.constants.O_RDONLY | noFollow);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile()) return null;
+    if (st.size > maxBytes) return { tooLarge: true, buf: null };
+    const cap = maxBytes + 1;
+    const chunks = [];
+    let total = 0;
+    while (total < cap) {
+      const buf = Buffer.alloc(Math.min(16384, cap - total));
+      const n = fs.readSync(fd, buf, 0, buf.length, null);
+      if (n <= 0) break;
+      chunks.push(buf.subarray(0, n));
+      total += n;
+      if (total > maxBytes) return { tooLarge: true, buf: null };
+    }
+    return { tooLarge: false, buf: Buffer.concat(chunks, total) };
+  } catch {
+    return null;
+  } finally {
+    if (fd >= 0) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+}
+
+function readJsonBoundedNoFollow(filePath, maxBytes = LISTENER_MAX_BYTES) {
+  const res = readBoundedNoFollow(filePath, maxBytes);
+  if (!res || res.tooLarge || !res.buf) return null;
+  try {
+    const parsed = JSON.parse(res.buf.toString("utf8"));
+    return isObj(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function isValidPort(p) {
+  return Number.isInteger(p) && p >= 1 && p <= 65535;
 }
 
 function withStateLock(lockFile, fn) {
@@ -169,6 +241,12 @@ function pidAlive(pid) {
   }
   // On Linux, verify PID reuse hasn't assigned this pid to an unrelated or zombie process.
   try {
+    const statPath = "/proc/" + pid + "/stat";
+    if (fs.existsSync(statPath)) {
+      const stat = fs.readFileSync(statPath, "utf8");
+      const rp = stat.lastIndexOf(")");
+      if (rp >= 0 && rp + 2 < stat.length && stat[rp + 2] === "Z") return false;
+    }
     const cmdlinePath = "/proc/" + pid + "/cmdline";
     if (fs.existsSync(cmdlinePath)) {
       const cmdline = fs.readFileSync(cmdlinePath, "utf8");
@@ -186,21 +264,32 @@ function sessionFiles(dir) {
     lock: path.join(root, ".state.lock"),
     events: path.join(root, "events.jsonl"),
     server: path.join(root, "server.json"),
+    listener: path.join(root, "listener.json"),
+    serveLog: path.join(root, "serve.log"),
     secret: path.join(root, "session.secret"),
     audit: path.join(root, "audit.jsonl"),
   };
 }
 
 function ensureSessionSecret(files) {
-  if (fs.existsSync(files.secret)) {
-    const existing = fs.readFileSync(files.secret, "utf8").trim();
+  const existingRes = readBoundedNoFollow(files.secret, 512);
+  if (existingRes && !existingRes.tooLarge && existingRes.buf) {
+    const existing = existingRes.buf.toString("utf8").trim();
     if (existing.length >= 32) {
       try { fs.chmodSync(files.secret, 0o600); } catch { /* ignore */ }
       return existing;
     }
   }
   const secret = crypto.randomBytes(32).toString("hex");
-  fs.writeFileSync(files.secret, secret + "\n", { mode: 0o600 });
+  const tmp = path.join(path.dirname(files.secret), ".session.secret." + process.pid + "." + crypto.randomBytes(4).toString("hex") + ".tmp");
+  try {
+    fs.writeFileSync(tmp, secret + "\n", { flag: "wx", mode: 0o600 });
+    try { fs.chmodSync(tmp, 0o600); } catch { /* ignore */ }
+    fs.renameSync(tmp, files.secret);
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch { /* ignore */ }
+    throw err;
+  }
   try { fs.chmodSync(files.secret, 0o600); } catch { /* ignore */ }
   return secret;
 }
@@ -266,7 +355,10 @@ function clean(v) {
   if (Array.isArray(v)) return v.map(clean);
   if (!isObj(v)) return v;
   const out = {};
-  for (const [k, x] of Object.entries(v)) if (x !== null) out[k] = clean(x);
+  for (const [k, x] of Object.entries(v)) {
+    if (isDangerousKey(k)) continue;
+    if (x !== null) out[k] = clean(x);
+  }
   return out;
 }
 
@@ -274,11 +366,13 @@ function applyPatch(state, patch) {
   if (!isObj(patch)) throw new Error("patch must be an object");
   const out = { ...state };
   for (const [k, v] of Object.entries(patch)) {
+    if (isDangerousKey(k)) continue;
     if (k === "agent") {
       if (v === null) throw new Error("agent cannot be deleted");
       if (!isObj(v)) throw new Error("agent must be an object");
       const merged = { ...(isObj(out.agent) ? out.agent : { status: "waiting", handled: 0 }) };
       for (const [ak, av] of Object.entries(v)) {
+        if (isDangerousKey(ak)) continue;
         if (av === null) {
           if (ak === "handled") merged.handled = 0;
           else delete merged[ak];
@@ -316,7 +410,7 @@ function patchQuestions(current, list) {
     if (i >= 0) {
       const prev = { ...qs[i] };
       for (const [k, v] of Object.entries(p)) {
-        if (k === "id") continue;
+        if (k === "id" || isDangerousKey(k)) continue;
         if (v === null) delete prev[k];
         else if (k === "thread") {
           if (!Array.isArray(v)) throw new Error(p.id + " thread must be an array");
@@ -382,11 +476,51 @@ function validate(s) {
     }
     if (q.level != null && !LEVELS.has(q.level)) throw new Error(q.id + " has a bad level");
     if (q.status != null && !STATUSES.has(q.status)) throw new Error(q.id + " has a bad status");
+    if (q.multiSelect !== undefined && typeof q.multiSelect !== "boolean") {
+      throw new Error(q.id + " multiSelect must be a boolean");
+    }
+    const optKeys = new Set();
     for (const o of q.options || []) {
-      if (!o || typeof o.k !== "string") throw new Error(q.id + " option missing k");
+      if (!o || typeof o.k !== "string" || !o.k) throw new Error(q.id + " option missing k");
+      optKeys.add(o.k);
       if (o.ratings) {
         for (const [axis, mark] of Object.entries(o.ratings)) {
           if (!RATINGS.has(mark)) throw new Error(q.id + " rating " + axis + " is bad");
+        }
+      }
+    }
+    if (q.rec !== undefined) {
+      if (!isObj(q.rec)) throw new Error(q.id + " rec must be an object");
+      if (q.rec.options !== undefined) {
+        if (!Array.isArray(q.rec.options) || q.rec.options.length === 0) {
+          throw new Error(q.id + " rec.options must be a non-empty array of strings");
+        }
+        const seenRec = new Set();
+        for (const rk of q.rec.options) {
+          if (typeof rk !== "string" || !rk.trim()) throw new Error(q.id + " rec.options entries must be non-empty strings");
+          if (seenRec.has(rk)) throw new Error(q.id + " rec.options contains duplicate " + rk);
+          seenRec.add(rk);
+        }
+      }
+    }
+    if (q.answer !== undefined) {
+      if (!isObj(q.answer)) throw new Error(q.id + " answer must be an object");
+      if (q.answer.option !== undefined && q.answer.options !== undefined) {
+        throw new Error(q.id + " answer cannot have both option and options");
+      }
+      if (q.answer.options !== undefined) {
+        if (q.multiSelect !== true) throw new Error(q.id + " answer.options requires multiSelect: true");
+        if (!Array.isArray(q.answer.options) || q.answer.options.length === 0) {
+          throw new Error(q.id + " answer.options must be a non-empty array");
+        }
+        const seenAns = new Set();
+        for (const ak of q.answer.options) {
+          if (typeof ak !== "string" || !ak.trim()) throw new Error(q.id + " answer.options entries must be non-empty strings");
+          if (seenAns.has(ak)) throw new Error(q.id + " answer.options contains duplicate " + ak);
+          seenAns.add(ak);
+          if (optKeys.size > 0 && !optKeys.has(ak)) {
+            throw new Error(q.id + " answer.options references unknown option " + ak);
+          }
         }
       }
     }
@@ -587,19 +721,194 @@ function json(res, status, value) {
   send(res, status, JSON.stringify(value), "application/json");
 }
 
+function listenerOf(files) {
+  const now = Date.now();
+  let staleListenerAgeMs = null;
+
+  // 1. Live wait heartbeat (listener.json).
+  const lf = readJsonBoundedNoFollow(files.listener, LISTENER_MAX_BYTES);
+  if (lf && typeof lf.at === "string" && Number.isInteger(lf.pid)) {
+    const t = Date.parse(lf.at);
+    if (Number.isFinite(t)) {
+      const age = now - t;
+      if (pidAlive(lf.pid) && age >= -CLOCK_SKEW_MS && age <= WAIT_STALE_MS) {
+        return { listening: true, via: "wait", ageMs: Math.max(0, Math.round(age)) };
+      }
+      if (age >= -CLOCK_SKEW_MS) staleListenerAgeMs = Math.max(0, Math.round(age));
+    }
+  }
+
+  // 2. Monitor hook configured (GRILL_AGENT_CMD).
+  if (String(process.env.GRILL_AGENT_CMD || "").trim().length > 0) {
+    return { listening: true, via: "monitor", ageMs: null };
+  }
+
+  // 3. Recent state.json patch grace window (only once questions exist).
+  try {
+    const st = fs.lstatSync(files.state);
+    if (st.isFile() && !st.isSymbolicLink()) {
+      const age = now - st.mtimeMs;
+      if (age >= -CLOCK_SKEW_MS && age <= PATCH_STALE_MS) {
+        const state = readJson(files.state);
+        if (isObj(state) && Array.isArray(state.questions) && state.questions.length > 0) {
+          return { listening: true, via: "patch", ageMs: Math.max(0, Math.round(age)) };
+        }
+      }
+    }
+  } catch { /* ignore */ }
+
+  return { listening: false, via: null, ageMs: staleListenerAgeMs };
+}
+
+function openBrowser(validatedPort) {
+  if (!isValidPort(validatedPort)) return;
+  const safeUrl = "http://127.0.0.1:" + validatedPort + "/";
+  let bin, args;
+  if (process.platform === "darwin") {
+    bin = "open";
+    args = [safeUrl];
+  } else if (process.platform === "win32") {
+    bin = "rundll32.exe";
+    args = ["url.dll,FileProtocolHandler", safeUrl];
+  } else {
+    bin = "xdg-open";
+    args = [safeUrl];
+  }
+  try {
+    const child = spawn(bin, args, { shell: false, detached: true, stdio: "ignore" });
+    child.on("error", () => {});
+    child.unref();
+  } catch { /* best-effort opener */ }
+}
+
+function readServeLogTail(logPath) {
+  const noFollow = fs.constants.O_NOFOLLOW || 0;
+  let fd = -1;
+  try {
+    fd = fs.openSync(logPath, fs.constants.O_RDONLY | noFollow);
+    const st = fs.fstatSync(fd);
+    if (!st.isFile() || st.size === 0) return "";
+    const len = Math.min(st.size, SERVE_LOG_TAIL_BYTES);
+    const start = Math.max(0, st.size - len);
+    const buf = Buffer.alloc(len);
+    const n = fs.readSync(fd, buf, 0, len, start);
+    if (n <= 0) return "";
+    const lines = buf.subarray(0, n).toString("utf8").split("\n").map((l) => l.trim()).filter(Boolean);
+    if (!lines.length) return "";
+    const last = lines[lines.length - 1];
+    return last.length > 240 ? last.slice(0, 240) : last;
+  } catch {
+    return "";
+  } finally {
+    if (fd >= 0) {
+      try { fs.closeSync(fd); } catch { /* ignore */ }
+    }
+  }
+}
+
+async function probeDetachedListener(port, secret) {
+  if (!isValidPort(port)) return false;
+  const probeUrl = "http://127.0.0.1:" + port + "/listener";
+  try {
+    const res = await fetch(probeUrl, {
+      headers: { "x-grill-token": secret },
+      redirect: "error",
+      signal: AbortSignal.timeout(DETACH_PROBE_TIMEOUT_MS),
+    });
+    if (!res.ok) return false;
+    const buf = await res.arrayBuffer();
+    if (buf.byteLength > LISTENER_MAX_BYTES) return false;
+    const parsed = JSON.parse(Buffer.from(buf).toString("utf8"));
+    return isObj(parsed) && typeof parsed.listening === "boolean";
+  } catch {
+    return false;
+  }
+}
+
+function serveDetached(files, portArg) {
+  const existing = readServerInfo(files.server);
+  if (existing && pidAlive(existing.pid)) {
+    if (!isValidPort(existing.port)) {
+      die("existing server has invalid port in server.json");
+    }
+    if (portArg !== null && portArg !== 0 && portArg !== existing.port) {
+      die("server already running on port " + existing.port + " (requested --port " + portArg + ")");
+    }
+    if (hasFlag("open")) openBrowser(existing.port);
+    const url = "http://127.0.0.1:" + existing.port + "/";
+    process.stdout.write(JSON.stringify({ type: "ready", url, session: files.root, pid: existing.pid }) + "\n");
+    return;
+  }
+
+  const secret = ensureSessionSecret(files);
+  const noFollow = fs.constants.O_NOFOLLOW || 0;
+  let logFd;
+  try {
+    logFd = fs.openSync(files.serveLog, fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | noFollow, 0o600);
+    try { fs.fchmodSync(logFd, 0o600); } catch { /* ignore non-POSIX fs */ }
+  } catch (err) {
+    die("cannot open serve.log safely: " + (err && err.message ? err.message : String(err)));
+  }
+
+  const childArgs = [fileURLToPath(import.meta.url), ...argv.filter((a) => a !== "--detach")];
+  let child;
+  try {
+    child = spawn(process.execPath, childArgs, {
+      detached: true,
+      windowsHide: true,
+      stdio: ["ignore", logFd, logFd],
+    });
+  } finally {
+    try { fs.closeSync(logFd); } catch { /* ignore */ }
+  }
+
+  let exited = false;
+  let exitCode = null;
+  child.on("error", () => { exited = true; exitCode = 1; });
+  child.on("exit", (code) => { exited = true; exitCode = code; });
+  child.unref();
+
+  const deadline = Date.now() + DETACH_WAIT_MS;
+  (async () => {
+    while (Date.now() < deadline) {
+      if (exited) {
+        const tail = readServeLogTail(files.serveLog);
+        die("serve --detach: server exited early (" + String(exitCode) + ")" + (tail ? ": " + tail : ""));
+      }
+      const info = readServerInfo(files.server);
+      if (info && info.pid === child.pid && isValidPort(info.port)) {
+        const ok = await probeDetachedListener(info.port, secret);
+        if (ok) {
+          const url = "http://127.0.0.1:" + info.port + "/";
+          process.stdout.write(JSON.stringify({ type: "ready", url, session: files.root, pid: info.pid }) + "\n");
+          process.exit(0);
+        }
+      }
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    try { process.kill(child.pid, "SIGTERM"); } catch { /* best effort */ }
+    const tail = readServeLogTail(files.serveLog);
+    die("serve --detach: timed out waiting for server" + (tail ? ": " + tail : ""));
+  })();
+}
+
 function serve(dir) {
   const files = sessionFiles(dir);
   if (!fs.existsSync(files.state)) die("no session at " + files.root);
-  const existing = readServerInfo(files.server);
-  if (existing && pidAlive(existing.pid)) {
-    die("server already running for " + files.root + " at " + existing.url + " (pid " + existing.pid + ")");
-  }
   const portFlag = flag("port");
   let port = 0;
   if (portFlag !== null) {
     if (!/^\d+$/.test(portFlag)) die("--port must be an integer between 0 and 65535");
     port = Number(portFlag);
     if (!Number.isInteger(port) || port < 0 || port > 65535) die("--port must be an integer between 0 and 65535");
+  }
+  if (hasFlag("detach")) {
+    serveDetached(files, portFlag !== null ? port : null);
+    return;
+  }
+  const existing = readServerInfo(files.server);
+  if (existing && pidAlive(existing.pid)) {
+    die("server already running for " + files.root + " at " + existing.url + " (pid " + existing.pid + ")");
   }
 
   const sessionSecret = ensureSessionSecret(files);
@@ -617,29 +926,64 @@ function serve(dir) {
         const filename = rawPath.slice("/assets/".length);
         if (
           !filename ||
-          filename === "." ||
-          filename === ".." ||
           filename.includes("/") ||
           filename.includes("\\") ||
           filename.includes("%") ||
-          !/^[a-zA-Z0-9._-]+$/.test(filename)
+          !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(filename)
         ) {
           return json(res, 400, { error: "invalid asset path" });
         }
-        if (!filename.endsWith(".js")) {
-          return json(res, 404, { error: "not found" });
-        }
+        let mime = null;
+        if (filename.endsWith(".js")) mime = "application/javascript; charset=utf-8";
+        else if (filename.endsWith(".webp")) mime = "image/webp";
+        else return json(res, 404, { error: "not found" });
+
         const full = path.join(ASSETS_DIR, filename);
-        if (!fs.existsSync(full) || !fs.statSync(full).isFile()) {
+        const noFollow = fs.constants.O_NOFOLLOW || 0;
+        let fd = -1;
+        try {
+          if (!noFollow) {
+            const realRoot = fs.realpathSync(ASSETS_DIR);
+            const realFull = fs.realpathSync(full);
+            if (!realFull.startsWith(realRoot + path.sep)) return json(res, 404, { error: "not found" });
+          }
+          fd = fs.openSync(full, fs.constants.O_RDONLY | noFollow);
+          const st = fs.fstatSync(fd);
+          if (!st.isFile() || st.size > ASSETS_MAX_BYTES) return json(res, 404, { error: "not found" });
+          const cap = ASSETS_MAX_BYTES + 1;
+          const chunks = [];
+          let total = 0;
+          while (total < cap) {
+            const chunk = Buffer.alloc(Math.min(65536, cap - total));
+            const n = fs.readSync(fd, chunk, 0, chunk.length, null);
+            if (n <= 0) break;
+            chunks.push(chunk.subarray(0, n));
+            total += n;
+            if (total > ASSETS_MAX_BYTES) return json(res, 413, { error: "asset too large" });
+          }
+          return send(res, 200, Buffer.concat(chunks, total), mime);
+        } catch {
           return json(res, 404, { error: "not found" });
+        } finally {
+          if (fd >= 0) {
+            try { fs.closeSync(fd); } catch { /* ignore */ }
+          }
         }
-        return send(res, 200, fs.readFileSync(full), "application/javascript; charset=utf-8");
       }
       const url = new URL(req.url || "/", "http://127.0.0.1");
       if (req.method === "GET" && (url.pathname === "/" || url.pathname === "/page.html")) {
         return send(res, 200, fs.readFileSync(PAGE), "text/html; charset=utf-8", {
           "content-security-policy": PAGE_CSP,
         });
+      }
+      if (req.method === "GET" && url.pathname === "/listener") {
+        if (!tokenOk(req, sessionSecret)) {
+          auditLog(files, { method: req.method, pathname: url.pathname, status: 401, result: "reject_auth", secretPresent });
+          return json(res, 401, { error: "unauthorized" });
+        }
+        const status = listenerOf(files);
+        auditLog(files, { method: req.method, pathname: url.pathname, status: 200, result: "accept", secretPresent });
+        return json(res, 200, status);
       }
       if (req.method === "GET" && url.pathname === "/state") {
         if (!tokenOk(req, sessionSecret)) {
@@ -687,9 +1031,33 @@ function serve(dir) {
           return json(res, 400, { error: "body must be a JSON object with a non-empty actions array" });
         }
         for (const a of body.actions) {
-          if (!isObj(a) || typeof a.type !== "string") {
+          if (!isObj(a) || typeof a.type !== "string" || !ALLOWED_ACTION_TYPES.has(a.type)) {
             auditLog(files, { method: req.method, pathname: url.pathname, status: 400, result: "reject_action", secretPresent });
-            return json(res, 400, { error: "each action needs a type" });
+            return json(res, 400, { error: "each action needs an allowed type" });
+          }
+          if (typeof a.q !== "string" || !a.q.trim()) {
+            auditLog(files, { method: req.method, pathname: url.pathname, status: 400, result: "reject_action_q", secretPresent });
+            return json(res, 400, { error: "each action needs a non-empty q" });
+          }
+          if (a.type === "answer") {
+            if (typeof a.kind !== "string" || !ALLOWED_ANSWER_KINDS.has(a.kind)) {
+              auditLog(files, { method: req.method, pathname: url.pathname, status: 400, result: "reject_answer_kind", secretPresent });
+              return json(res, 400, { error: "answer action needs a valid kind" });
+            }
+            if (a.kind === "options") {
+              if (!Array.isArray(a.options) || a.options.length === 0) {
+                auditLog(files, { method: req.method, pathname: url.pathname, status: 400, result: "reject_answer_options", secretPresent });
+                return json(res, 400, { error: "options answer needs a non-empty options array" });
+              }
+              const seen = new Set();
+              for (const ok of a.options) {
+                if (typeof ok !== "string" || !ok.trim() || seen.has(ok)) {
+                  auditLog(files, { method: req.method, pathname: url.pathname, status: 400, result: "reject_answer_options", secretPresent });
+                  return json(res, 400, { error: "options answer must contain unique non-empty strings" });
+                }
+                seen.add(ok);
+              }
+            }
           }
         }
         const event = appendSend(files, body.actions);
@@ -729,8 +1097,9 @@ function serve(dir) {
       "http://[::1]:" + live,
     ]);
     const url = "http://127.0.0.1:" + live + "/";
-    writeJsonAtomic(files.server, { url, port: live, pid: process.pid });
+    writeJsonAtomic(files.server, { url, port: live, pid: process.pid }, { mode: 0o600 });
     process.stdout.write(JSON.stringify({ type: "ready", url, session: files.root, pid: process.pid }) + "\n");
+    if (hasFlag("open")) openBrowser(live);
   });
 }
 
@@ -833,16 +1202,55 @@ function cmdWait() {
     process.exit(0);
   }
 
-  const startedAt = Date.now();
+  const waitStartedAt = Date.now();
+  const startedAt = waitStartedAt;
   const deadline = startedAt + timeoutSec * 1000;
   const startupGraceMs = Math.min(3000, Math.floor(timeoutSec * 1000));
   const pollMs = 200;
   let sawLiveServer = false;
+  let heartbeatTimer = null;
+  let cleanedUp = false;
+
+  function writeHeartbeat() {
+    try {
+      const existing = readJsonBoundedNoFollow(files.listener, LISTENER_MAX_BYTES);
+      if (existing && Number.isInteger(existing.pid) && existing.pid !== process.pid && pidAlive(existing.pid)) {
+        const existingAt = typeof existing.at === "string" ? Date.parse(existing.at) : NaN;
+        if (Number.isFinite(existingAt) && existingAt > waitStartedAt) {
+          return; // Skip only this tick; keep interval alive in case other waiter exits.
+        }
+      }
+      writeJsonAtomic(files.listener, { via: "wait", pid: process.pid, at: new Date().toISOString() }, { mode: 0o600 });
+    } catch { /* retry next tick */ }
+  }
+
+  function cleanupListener() {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    if (heartbeatTimer) {
+      clearInterval(heartbeatTimer);
+      heartbeatTimer = null;
+    }
+    try {
+      const existing = readJsonBoundedNoFollow(files.listener, LISTENER_MAX_BYTES);
+      if (existing && existing.pid === process.pid) {
+        fs.unlinkSync(files.listener);
+      }
+    } catch { /* best effort */ }
+  }
+
+  writeHeartbeat();
+  heartbeatTimer = setInterval(writeHeartbeat, WAIT_HEARTBEAT_MS);
+  if (typeof heartbeatTimer.unref === "function") heartbeatTimer.unref();
+
+  process.on("SIGINT", () => { cleanupListener(); process.exit(130); });
+  process.on("SIGTERM", () => { cleanupListener(); process.exit(143); });
 
   function check() {
     try {
       const pending = readPendingEvents(files);
       if (pending.length > 0) {
+        cleanupListener();
         for (const ev of pending) process.stdout.write(JSON.stringify(ev) + "\n");
         process.exit(0);
       }
@@ -854,6 +1262,7 @@ function cmdWait() {
     if (alive) {
       sawLiveServer = true;
     } else if (sawLiveServer || Date.now() - startedAt >= startupGraceMs) {
+      cleanupListener();
       process.stdout.write(JSON.stringify({
         type: "server_gone",
         session: files.root,
@@ -862,6 +1271,7 @@ function cmdWait() {
       process.exit(2);
     }
     if (Date.now() >= deadline) {
+      cleanupListener();
       process.stdout.write(JSON.stringify({
         type: "timeout",
         session: files.root,
@@ -1015,7 +1425,7 @@ else if (cmd === "token") cmdToken();
 else {
   die(`Usage:
   node skills/grill-with-ui/server.mjs new --topic T [--intent I] [--doc P]
-  node skills/grill-with-ui/server.mjs serve --session DIR [--port N]
+  node skills/grill-with-ui/server.mjs serve --session DIR [--port N] [--detach] [--open]
   node skills/grill-with-ui/server.mjs stop --session DIR
   node skills/grill-with-ui/server.mjs patch --session DIR < patch.json
   node skills/grill-with-ui/server.mjs wait --session DIR [--timeout SEC]

@@ -32,6 +32,53 @@ const SCANNED_EXTS = new Set([
   ".qml",
 ]);
 
+const DEF_EXTS = new Set([
+  ".css",
+  ".scss",
+  ".html",
+  ".htm",
+  ".vue",
+  ".svelte",
+  ".jsx",
+  ".tsx",
+  ".js",
+  ".mjs",
+  ".cjs",
+  ".ts",
+  ".mts",
+  ".cts",
+]);
+
+const TAILWIND_BARE_SELECTORS = new Set([
+  "*",
+  "html",
+  "body",
+  "button",
+  "input",
+  "textarea",
+  "select",
+  "a",
+  "h1",
+  "h2",
+  "h3",
+  "h4",
+  "h5",
+  "h6",
+  "p",
+  "ul",
+  "ol",
+  "li",
+]);
+
+const TAILWIND_RESET_PROP_RE =
+  /(?<![-\w])(?:margin(?:-[a-z]+)?|padding(?:-[a-z]+)?|color|background(?:-color)?|font(?:-size|-family)?|border(?:-[a-z]+)?|line-height|box-sizing|display)\s*:/i;
+
+const TAILWIND_IMPORT_RE =
+  /@import\s+(?:url\(\s*)?["']tailwindcss["']/i;
+
+const BATCH_MAX_BYTES = 48 * 1024 * 1024;
+const BATCH_SHA_RE = /^[0-9a-f]{40,64}$/i;
+
 const SKIP_SEGMENTS = new Set([
   ".git",
   "node_modules",
@@ -163,7 +210,7 @@ function normalizeRelPath(p) {
   return p.split(path.sep).join("/");
 }
 
-function shouldSkipPath(rel, ignorePaths) {
+function shouldSkipPath(rel, ignorePaths, extSet = SCANNED_EXTS, isDefIndex = false) {
   if (!rel) return true;
   const segments = rel.split("/");
   if (segments[0] === "skills") return true;
@@ -174,8 +221,14 @@ function shouldSkipPath(rel, ignorePaths) {
   if (lower.endsWith(".min.css") || lower.endsWith(".min.js") || lower.endsWith(".md")) {
     return true;
   }
+  if (isDefIndex) {
+    const base = segments[segments.length - 1].toLowerCase();
+    if (lower.endsWith(".d.ts") || /\.test\.[^.]+$/.test(base) || /\.spec\.[^.]+$/.test(base)) {
+      return true;
+    }
+  }
   const ext = path.extname(lower);
-  if (!SCANNED_EXTS.has(ext)) return true;
+  if (!extSet.has(ext)) return true;
 
   for (const ign of ignorePaths) {
     if (rel === ign || rel.startsWith(ign + "/")) return true;
@@ -325,7 +378,7 @@ function readContainedDiskFile(realRepo, rel, warnings) {
   return buf.toString("utf8");
 }
 
-function walkNonGitTree(realRepo, ignorePaths) {
+function walkNonGitTree(realRepo, ignorePaths, extSet = SCANNED_EXTS, isDefIndex = false) {
   const rels = [];
   function walk(dir, relPrefix, depth) {
     if (depth > MAX_WALK_DEPTH) return;
@@ -345,7 +398,7 @@ function walkNonGitTree(realRepo, ignorePaths) {
         if (ignorePaths.some((ign) => rel === ign || rel.startsWith(ign + "/"))) continue;
         walk(path.join(dir, name), rel, depth + 1);
       } else if (ent.isFile()) {
-        if (!shouldSkipPath(rel, ignorePaths)) {
+        if (!shouldSkipPath(rel, ignorePaths, extSet, isDefIndex)) {
           rels.push(rel);
         }
       }
@@ -358,6 +411,8 @@ function walkNonGitTree(realRepo, ignorePaths) {
 
 function collectFiles(opts, repoRoot, isGitRepo, config, warnings) {
   const files = [];
+  const indexMap = new Map();
+  const treeMap = new Map();
   const realRepo = fs.realpathSync(repoRoot);
 
   if (opts.mode === "default") {
@@ -384,7 +439,7 @@ function collectFiles(opts, repoRoot, isGitRepo, config, warnings) {
       const content = readContainedDiskFile(realRepo, rel, warnings);
       if (content !== null) files.push({ rel, content });
     }
-    return files;
+    return { files, indexMap, treeMap };
   }
 
   if (opts.mode === "staged") {
@@ -393,10 +448,9 @@ function collectFiles(opts, repoRoot, isGitRepo, config, warnings) {
       encoding: "utf8",
     });
     const stagedPaths = stagedRaw.split("\0").filter(Boolean).map(normalizeRelPath);
-    if (stagedPaths.length === 0) return files;
+    if (stagedPaths.length === 0) return { files, indexMap, treeMap };
 
     const indexRaw = runGit(repoRoot, ["--literal-pathspecs", "ls-files", "-s", "-z"], { encoding: "utf8" });
-    const indexMap = new Map();
     for (const entry of indexRaw.split("\0")) {
       if (!entry) continue;
       const tab = entry.indexOf("\t");
@@ -418,7 +472,7 @@ function collectFiles(opts, repoRoot, isGitRepo, config, warnings) {
       const meta = indexMap.get(rel);
       if (!meta) continue;
       if (meta.mode === "120000" || meta.mode === "160000") continue;
-      if (!/^[0-9a-f]{40,64}$/i.test(meta.sha)) continue;
+      if (!BATCH_SHA_RE.test(meta.sha)) continue;
       const sizeStr = runGit(repoRoot, ["cat-file", "-s", meta.sha], { encoding: "utf8" }).trim();
       const size = Number(sizeStr);
       if (!Number.isFinite(size) || size > MAX_FILE_BYTES) {
@@ -434,7 +488,7 @@ function collectFiles(opts, repoRoot, isGitRepo, config, warnings) {
       if (isBinaryBuffer(buf)) continue;
       files.push({ rel, content: buf.toString("utf8") });
     }
-    return files;
+    return { files, indexMap, treeMap };
   }
 
   if (opts.mode === "diff") {
@@ -450,12 +504,11 @@ function collectFiles(opts, repoRoot, isGitRepo, config, warnings) {
       { encoding: "utf8" }
     );
     const diffPaths = diffRaw.split("\0").filter(Boolean).map(normalizeRelPath);
-    if (diffPaths.length === 0) return files;
+    if (diffPaths.length === 0) return { files, indexMap, treeMap };
 
     const treeRaw = runGit(repoRoot, ["--literal-pathspecs", "ls-tree", "-r", "-l", "-z", "HEAD"], {
       encoding: "utf8",
     });
-    const treeMap = new Map();
     for (const entry of treeRaw.split("\0")) {
       if (!entry) continue;
       const tab = entry.indexOf("\t");
@@ -472,7 +525,7 @@ function collectFiles(opts, repoRoot, isGitRepo, config, warnings) {
       const meta = treeMap.get(rel);
       if (!meta || meta.type !== "blob") continue;
       if (meta.mode === "120000" || meta.mode === "160000") continue;
-      if (!/^[0-9a-f]{40,64}$/i.test(meta.sha)) continue;
+      if (!BATCH_SHA_RE.test(meta.sha)) continue;
       if (!Number.isFinite(meta.size) || meta.size > MAX_FILE_BYTES) {
         warnings.push({
           rule: "file-size-skip",
@@ -486,7 +539,7 @@ function collectFiles(opts, repoRoot, isGitRepo, config, warnings) {
       if (isBinaryBuffer(buf)) continue;
       files.push({ rel, content: buf.toString("utf8") });
     }
-    return files;
+    return { files, indexMap, treeMap };
   }
 
   // --full-tree
@@ -510,7 +563,7 @@ function collectFiles(opts, repoRoot, isGitRepo, config, warnings) {
     const content = readContainedDiskFile(realRepo, rel, warnings);
     if (content !== null) files.push({ rel, content });
   }
-  return files;
+  return { files, indexMap, treeMap };
 }
 
 // --- Linear-time Extension-Aware Comment Masking ---
@@ -879,7 +932,415 @@ function hasStandaloneUniversalSelector(header) {
   return false;
 }
 
-function scanFile(rel, rawContent, { allowExternalFonts, hasDesignMd }, hardViolations, warnings) {
+function hasTopLevelTailwindImport(maskedCss) {
+  const n = maskedCss.length;
+  let depth = 0;
+  let quote = null;
+  let stmtStart = 0;
+  for (let i = 0; i < n; i++) {
+    const ch = maskedCss[i];
+    if (quote) {
+      if (ch === "\\" && i + 1 < n) {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === "{") {
+      depth++;
+      continue;
+    }
+    if (ch === "}") {
+      if (depth > 0) depth--;
+      if (depth === 0) stmtStart = i + 1;
+      continue;
+    }
+    if (depth === 0 && ch === ";") {
+      const stmt = maskedCss.slice(stmtStart, i).trim();
+      if (/^@import\s/i.test(stmt) && TAILWIND_IMPORT_RE.test(stmt)) {
+        return true;
+      }
+      stmtStart = i + 1;
+    }
+  }
+  if (depth === 0 && stmtStart < n) {
+    const stmt = maskedCss.slice(stmtStart).trim();
+    if (/^@import\s/i.test(stmt) && TAILWIND_IMPORT_RE.test(stmt)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function stripQuotedStringsForResetCheck(decl) {
+  let out = "";
+  let quote = null;
+  for (let i = 0; i < decl.length; i++) {
+    const ch = decl[i];
+    if (quote) {
+      if (ch === "\\" && i + 1 < decl.length) {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      out += " ";
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      out += " ";
+      continue;
+    }
+    out += ch;
+  }
+  return out;
+}
+
+function isBareBaseSelector(header) {
+  const parts = header.split(",");
+  for (const rawPart of parts) {
+    const tok = rawPart.trim().toLowerCase();
+    if (TAILWIND_BARE_SELECTORS.has(tok)) return true;
+  }
+  return false;
+}
+
+function checkUnlayeredTailwindResets(maskedCss, addHard) {
+  if (!hasTopLevelTailwindImport(maskedCss)) return;
+  const n = maskedCss.length;
+  const stack = [];
+  let quote = null;
+  let segStart = 0;
+
+  const topFrame = () => (stack.length > 0 ? stack[stack.length - 1] : null);
+
+  for (let i = 0; i < n; i++) {
+    const ch = maskedCss[i];
+    if (quote) {
+      if (ch === "\\" && i + 1 < n) {
+        i++;
+        continue;
+      }
+      if (ch === quote) quote = null;
+      continue;
+    }
+    if (ch === '"' || ch === "'") {
+      quote = ch;
+      continue;
+    }
+    if (ch === ";") {
+      const cur = topFrame();
+      if (cur && cur.kind === "rule" && !cur.hasResetProp) {
+        const decl = stripQuotedStringsForResetCheck(maskedCss.slice(segStart, i));
+        if (TAILWIND_RESET_PROP_RE.test(decl)) cur.hasResetProp = true;
+      }
+      segStart = i + 1;
+      continue;
+    }
+    if (ch === "{") {
+      const rawHeader = maskedCss.slice(segStart, i);
+      const headerTrim = rawHeader.trim();
+      const leadingWs = rawHeader.length - rawHeader.trimStart().length;
+      const headerOffset = segStart + leadingWs;
+      const parent = topFrame();
+      const parentInLayer = parent ? parent.inLayer : false;
+      const parentInRule = parent ? parent.inRule : false;
+
+      if (/^@layer(?:\s|$)/i.test(headerTrim)) {
+        stack.push({
+          kind: "layer",
+          inLayer: true,
+          inRule: parentInRule,
+          parentInRule,
+          isBareBase: false,
+          hasResetProp: false,
+          headerOffset,
+        });
+      } else if (headerTrim.startsWith("@")) {
+        stack.push({
+          kind: "at",
+          inLayer: parentInLayer,
+          inRule: parentInRule,
+          parentInRule,
+          isBareBase: false,
+          hasResetProp: false,
+          headerOffset,
+        });
+      } else {
+        stack.push({
+          kind: "rule",
+          inLayer: parentInLayer,
+          inRule: true,
+          parentInRule,
+          isBareBase: isBareBaseSelector(headerTrim),
+          hasResetProp: false,
+          headerOffset,
+        });
+      }
+      segStart = i + 1;
+      continue;
+    }
+    if (ch === "}") {
+      const cur = topFrame();
+      if (cur) {
+        if (cur.kind === "rule" && !cur.hasResetProp) {
+          const tail = stripQuotedStringsForResetCheck(maskedCss.slice(segStart, i));
+          if (TAILWIND_RESET_PROP_RE.test(tail)) cur.hasResetProp = true;
+        }
+        const popped = stack.pop();
+        if (
+          popped &&
+          popped.kind === "rule" &&
+          !popped.inLayer &&
+          !popped.parentInRule &&
+          popped.isBareBase &&
+          popped.hasResetProp
+        ) {
+          addHard(
+            "unlayered-tailwind-v4-reset",
+            popped.headerOffset,
+            "Unlayered base/universal CSS rule in Tailwind v4 stylesheet overrides utility classes; wrap in @layer base { ... }."
+          );
+        }
+      }
+      segStart = i + 1;
+      continue;
+    }
+  }
+}
+
+function extractTokensFromText(text, isCssContext, definedTokens) {
+  if (isCssContext) {
+    const cssDefRe = /(?<![-\w])(--[A-Za-z0-9_-]+)\s*:/g;
+    for (const m of text.matchAll(cssDefRe)) {
+      definedTokens.add(m[1]);
+    }
+  }
+  const setPropRe = /setProperty\(\s*['"](--[A-Za-z0-9_-]+)['"]/g;
+  for (const m of text.matchAll(setPropRe)) {
+    definedTokens.add(m[1]);
+  }
+  const objKeyRe = /['"](--[A-Za-z0-9_-]+)['"]\s*:/g;
+  for (const m of text.matchAll(objKeyRe)) {
+    definedTokens.add(m[1]);
+  }
+}
+
+function extractTokensFromFile(rel, rawContent, definedTokens) {
+  const ext = path.extname(rel).toLowerCase();
+  if (ext === ".css" || ext === ".scss") {
+    const masked = maskCssComments(rawContent, ext === ".scss");
+    extractTokensFromText(masked, true, definedTokens);
+    return;
+  }
+  if (ext === ".html" || ext === ".htm" || ext === ".vue" || ext === ".svelte") {
+    const { masked, styleBlocks } = maskMarkupAndExtractStyles(rawContent);
+    for (const sb of styleBlocks) {
+      extractTokensFromText(sb.text, true, definedTokens);
+    }
+    const inlineStyleRe = /(?<![-\w])style\s*=\s*(?:"([^"]*)"|'([^']*)')/gi;
+    for (const m of masked.matchAll(inlineStyleRe)) {
+      extractTokensFromText(m[1] ?? m[2] ?? "", true, definedTokens);
+    }
+    extractTokensFromText(masked, false, definedTokens);
+    return;
+  }
+  const isJsx = ext === ".jsx" || ext === ".tsx";
+  const masked = maskJsComments(rawContent, isJsx);
+  extractTokensFromText(masked, false, definedTokens);
+}
+
+function gitBatchReadBlobs(repoRoot, shaToSize, definedTokens, relsBySha) {
+  const uniqueShas = Array.from(shaToSize.keys()).filter((s) => BATCH_SHA_RE.test(s));
+  if (uniqueShas.length === 0) return;
+
+  let chunk = [];
+  let chunkBytes = 0;
+
+  const flushChunk = () => {
+    if (chunk.length === 0) return;
+    let out;
+    try {
+      out = execFileSync("git", ["cat-file", "--batch"], {
+        cwd: repoRoot,
+        input: Buffer.from(chunk.join("\n") + "\n", "utf8"),
+        maxBuffer: MAX_BUFFER,
+        encoding: "buffer",
+        shell: false,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+    } catch {
+      chunk = [];
+      chunkBytes = 0;
+      return;
+    }
+    let pos = 0;
+    while (pos < out.length) {
+      const nl = out.indexOf(0x0a, pos);
+      if (nl === -1) break;
+      const header = out.subarray(pos, nl).toString("utf8");
+      pos = nl + 1;
+      const parts = header.split(" ");
+      if (parts.length < 3) continue;
+      const sha = parts[0];
+      const size = Number(parts[2]);
+      if (parts[1] !== "blob") {
+        if (Number.isFinite(size) && size >= 0 && pos + size < out.length) {
+          pos += size + 1;
+        }
+        continue;
+      }
+      if (!Number.isFinite(size) || size < 0 || pos + size >= out.length) break;
+      const blobBuf = out.subarray(pos, pos + size);
+      pos += size;
+      if (out[pos] !== 0x0a) break;
+      pos += 1;
+      if (size > MAX_FILE_BYTES || isBinaryBuffer(blobBuf)) continue;
+      const text = blobBuf.toString("utf8");
+      const rels = relsBySha.get(sha) || [];
+      for (const rel of rels) {
+        extractTokensFromFile(rel, text, definedTokens);
+      }
+    }
+    chunk = [];
+    chunkBytes = 0;
+  };
+
+  for (const sha of uniqueShas) {
+    const sz = shaToSize.get(sha);
+    if (!Number.isFinite(sz) || sz < 0 || sz > MAX_FILE_BYTES) continue;
+    const est = sz + 128;
+    if (chunk.length > 0 && chunkBytes + est > BATCH_MAX_BYTES) {
+      flushChunk();
+    }
+    chunk.push(sha);
+    chunkBytes += est;
+  }
+  flushChunk();
+}
+
+function collectDefinedTokens(opts, repoRoot, isGitRepo, config, files, indexMap, treeMap) {
+  const definedTokens = new Set();
+  for (const f of files) {
+    extractTokensFromFile(f.rel, f.content, definedTokens);
+  }
+
+  const scannedSet = new Set(files.map((f) => f.rel));
+  if (opts.mode === "staged" || opts.mode === "diff") {
+    const map = opts.mode === "staged" ? indexMap : treeMap;
+    const shaToSize = new Map();
+    const relsBySha = new Map();
+    const needSizeSet = new Set();
+
+    for (const [rel, meta] of map.entries()) {
+      if (scannedSet.has(rel)) continue;
+      if (shouldSkipPath(rel, config.ignorePaths, DEF_EXTS, true)) continue;
+      if (meta.mode === "120000" || meta.mode === "160000") continue;
+      if (opts.mode === "diff" && meta.type !== "blob") continue;
+      if (!BATCH_SHA_RE.test(meta.sha)) continue;
+      if (!relsBySha.has(meta.sha)) relsBySha.set(meta.sha, []);
+      relsBySha.get(meta.sha).push(rel);
+      if (opts.mode === "diff") {
+        if (Number.isFinite(meta.size) && meta.size <= MAX_FILE_BYTES) {
+          shaToSize.set(meta.sha, meta.size);
+        }
+      } else {
+        needSizeSet.add(meta.sha);
+      }
+    }
+
+    const needSizeShas = Array.from(needSizeSet);
+
+    if (opts.mode === "staged" && needSizeShas.length > 0) {
+      try {
+        const checkOut = execFileSync("git", ["cat-file", "--batch-check"], {
+          cwd: repoRoot,
+          input: Buffer.from(needSizeShas.join("\n") + "\n", "utf8"),
+          maxBuffer: MAX_BUFFER,
+          encoding: "utf8",
+          shell: false,
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        for (const line of checkOut.split("\n")) {
+          if (!line) continue;
+          const parts = line.split(" ");
+          if (parts.length < 3 || parts[1] !== "blob") continue;
+          const sha = parts[0];
+          const sz = Number(parts[2]);
+          if (Number.isFinite(sz) && sz >= 0 && sz <= MAX_FILE_BYTES) {
+            shaToSize.set(sha, sz);
+          }
+        }
+      } catch {
+        return definedTokens;
+      }
+    }
+
+    gitBatchReadBlobs(repoRoot, shaToSize, definedTokens, relsBySha);
+    return definedTokens;
+  }
+
+  // "default" or "full-tree": read DEF_EXTS files from disk silently
+  const realRepo = fs.realpathSync(repoRoot);
+  let defRels;
+  if (isGitRepo) {
+    const lsRaw = runGit(repoRoot, ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+      encoding: "utf8",
+    });
+    const set = new Set();
+    for (const rawPath of lsRaw.split("\0")) {
+      if (!rawPath) continue;
+      const rel = normalizeRelPath(rawPath);
+      if (!scannedSet.has(rel) && !shouldSkipPath(rel, config.ignorePaths, DEF_EXTS, true)) {
+        set.add(rel);
+      }
+    }
+    defRels = Array.from(set).sort();
+  } else {
+    defRels = walkNonGitTree(realRepo, config.ignorePaths, DEF_EXTS, true).filter(
+      (rel) => !scannedSet.has(rel)
+    );
+  }
+  const silentWarnings = [];
+  for (const rel of defRels) {
+    const content = readContainedDiskFile(realRepo, rel, silentWarnings);
+    if (content !== null) extractTokensFromFile(rel, content, definedTokens);
+  }
+  return definedTokens;
+}
+
+function scanUndefinedCssTokens(masked, definedTokens, rel, lineStarts, warnings) {
+  const seen = new Set();
+  const varRe = /(?<![-\w])var\s*\(/gi;
+  for (const m of masked.matchAll(varRe)) {
+    const afterOpen = m.index + m[0].length;
+    const slice = masked.slice(afterOpen, Math.min(masked.length, afterOpen + 256));
+    const tokMatch = /^\s*(--[A-Za-z0-9_-]+)\s*([,)])/.exec(slice);
+    if (!tokMatch) continue;
+    const tokenName = tokMatch[1];
+    const sep = tokMatch[2];
+    if (sep === ",") continue;
+    if (tokenName.startsWith("--tw-")) continue;
+    if (definedTokens.has(tokenName)) continue;
+    const ln = lineNumberAt(lineStarts, m.index);
+    const key = `${ln}:${tokenName}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    warnings.push({
+      rule: "undefined-css-token",
+      file: rel,
+      line: ln,
+      message: "CSS custom property reference has no matching repo definition or fallback; verify token spelling or add a fallback.",
+    });
+  }
+}
+
+function scanFile(rel, rawContent, { allowExternalFonts, hasDesignMd, definedTokens }, hardViolations, warnings) {
   const ext = path.extname(rel).toLowerCase();
   const isCss = ext === ".css" || ext === ".scss";
   const isMarkup = ext === ".html" || ext === ".htm" || ext === ".vue" || ext === ".svelte";
@@ -1213,6 +1674,15 @@ function scanFile(rel, rawContent, { allowExternalFonts, hasDesignMd }, hardViol
       }
     }
   }
+  // --- Rule 8: unlayered-tailwind-v4-reset ---
+  if (isCss) {
+    checkUnlayeredTailwindResets(masked, addHard);
+  }
+
+  // --- Warning 5: undefined-css-token ---
+  if (definedTokens && (isCss || isMarkup || ext === ".jsx" || ext === ".tsx")) {
+    scanUndefinedCssTokens(masked, definedTokens, rel, lineStarts, warnings);
+  }
 }
 
 function main() {
@@ -1233,10 +1703,14 @@ function main() {
   const hardViolations = [];
   const warnings = [];
 
-  const files = collectFiles(opts, repoRoot, isGitRepo, config, warnings);
+  const { files, indexMap, treeMap } = collectFiles(opts, repoRoot, isGitRepo, config, warnings);
+  const definedTokens =
+    files.length > 0
+      ? collectDefinedTokens(opts, repoRoot, isGitRepo, config, files, indexMap, treeMap)
+      : new Set();
 
   for (const f of files) {
-    scanFile(f.rel, f.content, { allowExternalFonts, hasDesignMd }, hardViolations, warnings);
+    scanFile(f.rel, f.content, { allowExternalFonts, hasDesignMd, definedTokens }, hardViolations, warnings);
   }
 
   const ok = hardViolations.length === 0;
