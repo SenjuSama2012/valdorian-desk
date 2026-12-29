@@ -715,6 +715,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::library::delete_book_highlight,
             commands::library::read_book_file,
             commands::system::log_frontend_error,
+            commands::system::log_slow_ipc,
             commands::system::read_desk_logs,
             commands::system::clear_desk_logs,
             commands::system::desk_log_path,

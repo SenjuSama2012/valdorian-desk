@@ -10,9 +10,9 @@ import {
 } from "react";
 import { useDeskToast } from "@/components/ui/toast";
 import { errorMessage, useDesk, type AmbientLoopEntry } from "../desk";
-import { buildDeskAudioAmbientUrl, useAudiobookPlayer } from "./audiobookPlayer";
+import { buildDeskAudioAmbientUrl, useAudiobookControls } from "./audiobookPlayer";
 import { useFocusTimerControls } from "./focusTimer";
-import { useMediaStatus } from "./mediaStatus";
+import { useMediaControls } from "./mediaStatus";
 
 export type AmbientSoundId =
   | "rain"
@@ -472,9 +472,15 @@ const AmbientSoundContext = createContext<AmbientSoundValue | null>(null);
 export function AmbientAudioProvider({ children }: { children: ReactNode }) {
   const host = useDesk();
   const { pushToast } = useDeskToast();
-  const media = useMediaStatus();
-  const audiobook = useAudiobookPlayer();
+  const media = useMediaControls();
+  const audiobook = useAudiobookControls();
   const timer = useFocusTimerControls();
+  const [mediaPlaying, setMediaPlaying] = useState<boolean>(() => media.isMediaPlaying());
+
+  useEffect(() => {
+    setMediaPlaying(media.isMediaPlaying());
+    return media.subscribeMediaPlaying(setMediaPlaying);
+  }, [media]);
 
   const initialPrefs = useMemo(() => readPersistedMixer(), []);
   const [volume, setVolumeState] = useState<number>(initialPrefs.volume);
@@ -504,8 +510,7 @@ export function AmbientAudioProvider({ children }: { children: ReactNode }) {
   const autoPausedLayersRef = useRef<string[] | null>(null);
   const wasBreakRunningRef = useRef(false);
 
-  const shouldDuck =
-    autoDuck && (media.activePlayer?.status === "Playing" || audiobook.playing);
+  const shouldDuck = autoDuck && (mediaPlaying || audiobook.playing);
   const shouldDuckRef = useRef(shouldDuck);
   shouldDuckRef.current = shouldDuck;
 

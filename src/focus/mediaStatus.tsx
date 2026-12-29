@@ -9,7 +9,7 @@ import {
   type ReactNode,
 } from "react";
 import { useDeskToast } from "@/components/ui/toast";
-import { setPreferredAudioSinkName, useRoomUiState } from "@/desk/roomUiState";
+import { setPreferredAudioSinkName, useRoomUiSelector } from "@/desk/roomUiState";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import {
   useDesk,
@@ -107,41 +107,56 @@ function isWindowActive(): boolean {
   return !document.hidden && document.hasFocus();
 }
 
-export type MediaStatusValue = {
-  media: MediaStatusSnapshot;
-  activePlayer: MediaPlayerInfo | null;
-  mediaChecked: boolean;
-  preferredBus: string | null;
+export type MediaControlsValue = {
   setPreferredBus: (bus: string) => void;
   sendMediaAction: (action: MediaAction) => Promise<void>;
   control: (action: MediaAction) => Promise<void>;
   refreshMedia: () => Promise<void>;
-  systemVolume: SystemVolumeSnapshot;
   refreshSystemVolume: () => Promise<void>;
   setSystemVolume: (volume: number) => Promise<void>;
   toggleSystemMute: () => Promise<void>;
   setVolumeDragging: (dragging: boolean) => void;
+  refreshAudioDevices: () => Promise<AudioDevicesSnapshot>;
+  selectAudioSink: (sinkName: string | null) => void;
+  isMediaPlaying: () => boolean;
+  subscribeMediaPlaying: (cb: (playing: boolean) => void) => () => void;
+};
+
+export type MediaSnapshotValue = {
+  media: MediaStatusSnapshot;
+  activePlayer: MediaPlayerInfo | null;
+  mediaChecked: boolean;
+  preferredBus: string | null;
+  systemVolume: SystemVolumeSnapshot;
   audioDevices: AudioDevicesSnapshot;
   audioDevicesLoading: boolean;
   audioDevicesError: string | null;
   preferredAudioSinkName: string | null;
   activeAudioSink: AudioDeviceInfo | null;
-  refreshAudioDevices: () => Promise<AudioDevicesSnapshot>;
-  selectAudioSink: (sinkName: string | null) => void;
 };
+
+export type MediaStatusValue = MediaControlsValue & MediaSnapshotValue;
 
 type FastPollControl = {
   acquireFastPoll: () => () => void;
 };
 
-const MediaStatusContext = createContext<MediaStatusValue | null>(null);
+const MediaControlsContext = createContext<MediaControlsValue | null>(null);
+const MediaSnapshotContext = createContext<MediaSnapshotValue | null>(null);
 const FastPollContext = createContext<FastPollControl | null>(null);
+
+function computeIsPlaying(snapshot: MediaStatusSnapshot): boolean {
+  const player =
+    snapshot.players.find((p) => p.bus_name === snapshot.active_bus) ??
+    snapshot.players[0] ??
+    null;
+  return player?.status === "Playing";
+}
 
 export function MediaStatusProvider({ children }: { children: ReactNode }) {
   const desk = useDesk();
   const { pushToast } = useDeskToast();
-  const { state: roomUiState } = useRoomUiState();
-  const preferredAudioSinkName = roomUiState.preferredAudioSinkName;
+  const preferredAudioSinkName = useRoomUiSelector((s) => s.preferredAudioSinkName);
 
   const [media, setMedia] = useState<MediaStatusSnapshot>(EMPTY_MEDIA);
   const [systemVolume, setSystemVolumeState] = useState<SystemVolumeSnapshot>(EMPTY_SYSTEM_VOLUME);
@@ -189,7 +204,29 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
     );
   }, [resolvedSink.matchedDevice, audioDevices.devices]);
 
+  const activeBusRef = useRef<string | null>(EMPTY_MEDIA.active_bus);
+  const mediaPlayingRef = useRef(false);
+  const mediaPlayingListenersRef = useRef<Set<(playing: boolean) => void>>(new Set());
+
+  const isMediaPlaying = useCallback(() => mediaPlayingRef.current, []);
+
+  const subscribeMediaPlaying = useCallback((cb: (playing: boolean) => void) => {
+    const listeners = mediaPlayingListenersRef.current;
+    listeners.add(cb);
+    return () => {
+      listeners.delete(cb);
+    };
+  }, []);
+
   const applySnapshot = useCallback((snapshot: MediaStatusSnapshot) => {
+    activeBusRef.current = snapshot.active_bus;
+    const nextPlaying = computeIsPlaying(snapshot);
+    if (nextPlaying !== mediaPlayingRef.current) {
+      mediaPlayingRef.current = nextPlaying;
+      for (const listener of mediaPlayingListenersRef.current) {
+        listener(nextPlaying);
+      }
+    }
     setMedia((prev) => (mediaSnapshotsEqual(prev, snapshot) ? prev : snapshot));
   }, []);
 
@@ -547,7 +584,7 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
 
   const sendMediaAction = useCallback(
     async (action: MediaAction) => {
-      const bus = media.active_bus;
+      const bus = activeBusRef.current;
       if (!bus) {
         return;
       }
@@ -561,7 +598,7 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
         pushToast(`Media control failed: ${errorMessage(err)}`, "error");
       }
     },
-    [media.active_bus, applySnapshot, pushToast],
+    [desk, applySnapshot, pushToast],
   );
 
   const refreshPublic = useCallback(() => refreshMedia(), [refreshMedia]);
@@ -573,49 +610,60 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
     [media],
   );
 
-  const value = useMemo<MediaStatusValue>(
+  const controlsValue = useMemo<MediaControlsValue>(
+    () => ({
+      setPreferredBus,
+      sendMediaAction,
+      control: sendMediaAction,
+      refreshMedia: refreshPublic,
+      refreshSystemVolume: refreshSystemVolumePublic,
+      setSystemVolume,
+      toggleSystemMute,
+      setVolumeDragging,
+      refreshAudioDevices,
+      selectAudioSink,
+      isMediaPlaying,
+      subscribeMediaPlaying,
+    }),
+    [
+      setPreferredBus,
+      sendMediaAction,
+      refreshPublic,
+      refreshSystemVolumePublic,
+      setSystemVolume,
+      toggleSystemMute,
+      setVolumeDragging,
+      refreshAudioDevices,
+      selectAudioSink,
+      isMediaPlaying,
+      subscribeMediaPlaying,
+    ],
+  );
+
+  const snapshotValue = useMemo<MediaSnapshotValue>(
     () => ({
       media,
       activePlayer,
       mediaChecked,
       preferredBus,
-      setPreferredBus,
-      sendMediaAction,
-      control: sendMediaAction,
-      refreshMedia: refreshPublic,
       systemVolume,
-      refreshSystemVolume: refreshSystemVolumePublic,
-      setSystemVolume,
-      toggleSystemMute,
-      setVolumeDragging,
       audioDevices,
       audioDevicesLoading,
       audioDevicesError,
       preferredAudioSinkName,
       activeAudioSink,
-      refreshAudioDevices,
-      selectAudioSink,
     }),
     [
       media,
       activePlayer,
       mediaChecked,
       preferredBus,
-      setPreferredBus,
-      sendMediaAction,
-      refreshPublic,
       systemVolume,
-      refreshSystemVolumePublic,
-      setSystemVolume,
-      toggleSystemMute,
-      setVolumeDragging,
       audioDevices,
       audioDevicesLoading,
       audioDevicesError,
       preferredAudioSinkName,
       activeAudioSink,
-      refreshAudioDevices,
-      selectAudioSink,
     ],
   );
 
@@ -623,21 +671,44 @@ export function MediaStatusProvider({ children }: { children: ReactNode }) {
 
   return (
     <FastPollContext.Provider value={fastControl}>
-      <MediaStatusContext.Provider value={value}>{children}</MediaStatusContext.Provider>
+      <MediaControlsContext.Provider value={controlsValue}>
+        <MediaSnapshotContext.Provider value={snapshotValue}>
+          {children}
+        </MediaSnapshotContext.Provider>
+      </MediaControlsContext.Provider>
     </FastPollContext.Provider>
   );
 }
 
-export function useMediaStatus(): MediaStatusValue {
-  const ctx = useContext(MediaStatusContext);
+export function useMediaControls(): MediaControlsValue {
+  const ctx = useContext(MediaControlsContext);
   if (!ctx) {
-    throw new Error("useMediaStatus must be used inside MediaStatusProvider");
+    throw new Error("useMediaControls must be used inside MediaStatusProvider");
   }
   return ctx;
 }
 
+export function useMediaSnapshot(): MediaSnapshotValue {
+  const ctx = useContext(MediaSnapshotContext);
+  if (!ctx) {
+    throw new Error("useMediaSnapshot must be used inside MediaStatusProvider");
+  }
+  return ctx;
+}
+
+export function useMediaStatus(): MediaStatusValue {
+  const controls = useMediaControls();
+  const snapshot = useMediaSnapshot();
+  return useMemo(() => ({ ...controls, ...snapshot }), [controls, snapshot]);
+}
+
 export function useOptionalMediaStatus(): MediaStatusValue | null {
-  return useContext(MediaStatusContext);
+  const controls = useContext(MediaControlsContext);
+  const snapshot = useContext(MediaSnapshotContext);
+  return useMemo(
+    () => (controls && snapshot ? { ...controls, ...snapshot } : null),
+    [controls, snapshot],
+  );
 }
 
 export function useFastMediaPolling(active: boolean): void {

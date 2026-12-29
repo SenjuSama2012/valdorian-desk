@@ -38,7 +38,8 @@ import {
 import {
   AUDIOBOOK_SPEEDS,
   formatAudioTime,
-  useAudiobookPlayer,
+  useAudiobookClock,
+  useAudiobookControls,
   type SleepTimerPreset,
 } from "@/focus/audiobookPlayer";
 import {
@@ -109,6 +110,40 @@ type ReadingCarrelProps = {
   researchLabel: string;
 };
 
+function AudiobookScrubberBar({
+  isLoaded,
+  fallbackPos,
+  onSeek,
+}: {
+  isLoaded: boolean;
+  fallbackPos: number;
+  onSeek: (seconds: number) => void;
+}) {
+  const clock = useAudiobookClock();
+  const currentPos = isLoaded ? clock.currentTime : fallbackPos;
+  const totalDur = isLoaded ? clock.duration : 0;
+  return (
+    <div className="flex min-w-32 flex-1 items-center gap-2">
+      <span className="font-mono text-[10px] text-muted-foreground">
+        {formatAudioTime(currentPos)}
+      </span>
+      <input
+        type="range"
+        min={0}
+        max={Math.max(1, Math.floor(totalDur || Math.max(currentPos, 1)))}
+        value={Math.floor(currentPos)}
+        aria-label="Audiobook position"
+        disabled={!isLoaded || totalDur <= 0}
+        onChange={(e) => onSeek(Number(e.target.value))}
+        className="h-1.5 flex-1 cursor-pointer accent-primary disabled:opacity-40"
+      />
+      <span className="font-mono text-[10px] text-muted-foreground">
+        {totalDur > 0 ? formatAudioTime(totalDur) : "--:--"}
+      </span>
+    </div>
+  );
+}
+
 export function ReadingCarrel({
   books,
   activeBook,
@@ -138,7 +173,7 @@ export function ReadingCarrel({
 }: ReadingCarrelProps) {
   const host = useDesk();
   const { pushToast } = useDeskToast();
-  const audiobook = useAudiobookPlayer();
+  const audiobook = useAudiobookControls();
   const hasBlockingModal = useHasBlockingModal();
   const instanceId = useId();
 
@@ -184,7 +219,7 @@ export function ReadingCarrel({
         event.preventDefault();
         const isLoaded = audiobook.activeBookId === bookId;
         const trackIdx = isLoaded ? audiobook.trackIndex : bookAudio.trackIndex;
-        const pos = isLoaded ? audiobook.currentTime : bookAudio.positionSeconds;
+        const pos = isLoaded ? audiobook.getCurrentTime() : bookAudio.positionSeconds;
         const stamp = formatAudioTime(pos);
         const label = `Track ${trackIdx + 1} · ${stamp}`;
         void onAddAudioBookmark(bookId, trackIdx, pos, label);
@@ -772,8 +807,6 @@ export function ReadingCarrel({
             const isLoaded = audiobook.activeBookId === activeBook.id;
             const tracks = isLoaded ? audiobook.tracks : bookAudio.tracks;
             const trackIdx = isLoaded ? audiobook.trackIndex : bookAudio.trackIndex;
-            const currentPos = isLoaded ? audiobook.currentTime : bookAudio.positionSeconds;
-            const totalDur = isLoaded ? audiobook.duration : 0;
             const rate = isLoaded ? audiobook.playbackRate : bookAudio.playbackRate;
             const isPlaying = isLoaded && audiobook.playing;
 
@@ -790,7 +823,7 @@ export function ReadingCarrel({
                   <button
                     type="button"
                     aria-label="Previous track"
-                    disabled={trackIdx <= 0 && currentPos <= 5}
+                    disabled={trackIdx <= 0 && !isLoaded}
                     onClick={() => (isLoaded ? audiobook.prevTrack() : ensureLoaded(true, Math.max(0, trackIdx - 1)))}
                     className="rounded border border-border bg-background p-1 hover:bg-accent disabled:opacity-40"
                   >
@@ -871,24 +904,11 @@ export function ReadingCarrel({
                   </span>
                 )}
 
-                <div className="flex min-w-32 flex-1 items-center gap-2">
-                  <span className="font-mono text-[10px] text-muted-foreground">
-                    {formatAudioTime(currentPos)}
-                  </span>
-                  <input
-                    type="range"
-                    min={0}
-                    max={Math.max(1, Math.floor(totalDur || Math.max(currentPos, 1)))}
-                    value={Math.floor(currentPos)}
-                    aria-label="Audiobook position"
-                    disabled={!isLoaded || totalDur <= 0}
-                    onChange={(e) => audiobook.seek(Number(e.target.value))}
-                    className="h-1.5 flex-1 cursor-pointer accent-primary disabled:opacity-40"
-                  />
-                  <span className="font-mono text-[10px] text-muted-foreground">
-                    {totalDur > 0 ? formatAudioTime(totalDur) : "--:--"}
-                  </span>
-                </div>
+                <AudiobookScrubberBar
+                  isLoaded={isLoaded}
+                  fallbackPos={bookAudio.positionSeconds}
+                  onSeek={audiobook.seek}
+                />
 
                 <div className="flex flex-wrap items-center gap-1.5">
                   <select
@@ -941,9 +961,10 @@ export function ReadingCarrel({
                     title="Save timestamped audio bookmark (Alt+B)"
                     onClick={() => {
                       const trackNum = trackIdx + 1;
-                      const stamp = formatAudioTime(currentPos);
+                      const pos = isLoaded ? audiobook.getCurrentTime() : bookAudio.positionSeconds;
+                      const stamp = formatAudioTime(pos);
                       const label = `Track ${trackNum} · ${stamp}`;
-                      void onAddAudioBookmark(activeBook.id, trackIdx, currentPos, label);
+                      void onAddAudioBookmark(activeBook.id, trackIdx, pos, label);
                     }}
                     className="inline-flex items-center gap-1 rounded border border-border bg-background px-2 py-1 text-[11px] font-medium hover:bg-accent"
                   >

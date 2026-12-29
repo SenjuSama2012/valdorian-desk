@@ -90,7 +90,9 @@ import {
   formatCountdown,
   POMODORO_ROUNDS_PER_CYCLE,
   useFocusTimer,
+  useFocusTimerControls,
 } from "./focus/focusTimer";
+import { loadAllBoardsAndCards } from "./desk/boardsCache";
 import { FocusTimeline } from "./focus/FocusTimeline";
 import { PlanDayModal } from "./focus/PlanDayModal";
 import { ShutdownRitualModal } from "./focus/ShutdownRitualModal";
@@ -112,6 +114,104 @@ function safeError(err: unknown): string {
   return sanitizeDiagnosticsText(errorMessage(err));
 }
 
+function FocusVigilClockDisplay({
+  hasSkin,
+  activeModeLabel,
+  activeModeDefaultMinutes,
+}: {
+  hasSkin: boolean;
+  activeModeLabel: string;
+  activeModeDefaultMinutes: number;
+}) {
+  const timer = useFocusTimer();
+  const isTimerActive = timer.running || timer.paused;
+  const isStopwatch = timer.timerKind === "stopwatch";
+  const ringProgress = isStopwatch
+    ? isTimerActive
+      ? (timer.elapsedSec % 60) / 60
+      : 1
+    : isTimerActive
+      ? Math.max(0, Math.min(1, timer.remainingSec / timer.totalSec))
+      : 1;
+  const ringDashOffset = RING_CIRCUMFERENCE * (1 - ringProgress);
+  const displayTime = isStopwatch
+    ? formatCountdown(timer.elapsedSec)
+    : isTimerActive
+      ? formatCountdown(timer.remainingSec)
+      : formatCountdown(activeModeDefaultMinutes * 60);
+  return (
+    <div className="mb-4 flex flex-col items-center">
+      <div className="relative flex h-36 w-36 items-center justify-center">
+        <svg className="-rotate-90 h-36 w-36" viewBox="0 0 140 140" aria-hidden="true">
+          <circle
+            cx="70"
+            cy="70"
+            r={RING_RADIUS}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="7"
+            className="text-muted/40"
+          />
+          <circle
+            cx="70"
+            cy="70"
+            r={RING_RADIUS}
+            fill="none"
+            stroke="currentColor"
+            strokeWidth="7"
+            strokeLinecap="round"
+            strokeDasharray={RING_CIRCUMFERENCE}
+            strokeDashoffset={ringDashOffset}
+            className={
+              hasSkin
+                ? "text-[var(--desk-ornament)] transition-[stroke-dashoffset] duration-500"
+                : "text-primary transition-[stroke-dashoffset] duration-500"
+            }
+          />
+        </svg>
+        <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
+          <span className="font-mono text-2xl font-bold tracking-tight">
+            {displayTime}
+          </span>
+          <span className="text-[11px] text-muted-foreground">
+            {timer.running
+              ? activeModeLabel
+              : timer.paused
+                ? `${activeModeLabel} · Paused`
+                : `${activeModeLabel} · Ready`}
+          </span>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+function FocusDailyGoalRing({ hasSkin }: { hasSkin: boolean }) {
+  const timer = useFocusTimer();
+  const goalPct = computeFocusProgressPct(
+    timer.dailyLog.focusedMinutes,
+    timer.dailyLog.goalMinutes,
+  );
+  return (
+    <>
+      <div className="mb-1.5 flex items-center justify-between gap-2">
+        <span className="font-medium">
+          Daily Goal · {timer.dailyLog.focusedMinutes}m / {timer.dailyLog.goalMinutes}m
+        </span>
+        <span className="text-muted-foreground">{goalPct}%</span>
+      </div>
+      <div className="mb-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
+        <div
+          className={`h-full w-full origin-left rounded-full transition-transform ${
+            hasSkin ? "bg-[var(--desk-ornament)]" : "bg-primary"
+          }`}
+          style={{ transform: `scaleX(${Math.max(0, Math.min(100, goalPct)) / 100})` }}
+        />
+      </div>
+    </>
+  );
+}
+
 export function FocusRoom() {
   const desk = useDesk();
   const { paint, subFaction } = useLook();
@@ -119,7 +219,7 @@ export function FocusRoom() {
   const [searchParams, setSearchParams] = useSearchParams();
   const { pushToast } = useDeskToast();
   const openAgentDrawer = useOpenAgentDrawer();
-  const timer = useFocusTimer();
+  const timer = useFocusTimerControls();
   const audio = useAmbientSound();
   const mediaCtx = useMediaStatus();
   useFastMediaPolling(true);
@@ -203,15 +303,14 @@ export function FocusRoom() {
         setLoadError(null);
       }
       try {
-        const [nextLines, nextSitting, nextBoards, nextBoardGroups] = await Promise.all([
+        const [nextLines, nextSitting, boardsSnapshot, nextBoardGroups] = await Promise.all([
           desk.listFocusLines(),
           desk.focusSitting(),
-          desk.listBoards(),
+          loadAllBoardsAndCards(desk, { force: silent }),
           desk.listBoardGroups(),
         ]);
-        const cardBatches = await Promise.all(
-          nextBoards.map((board) => desk.listBoardCards(board.id)),
-        );
+        const nextBoards = boardsSnapshot.boards;
+        const cardBatches = nextBoards.map((board) => boardsSnapshot.cardsByBoardId.get(board.id) ?? []);
         if (seq !== loadSeqRef.current) {
           return;
         }
@@ -384,22 +483,8 @@ export function FocusRoom() {
   const boardsLabel = wornName("Boards", "boards", paint);
 
   const activeModeOpt = focusModeOption(timer.mode);
-  const goalPct = computeFocusProgressPct(timer.dailyLog.focusedMinutes, timer.dailyLog.goalMinutes);
   const isTimerActive = timer.running || timer.paused;
   const isStopwatch = timer.timerKind === "stopwatch";
-  const ringProgress = isStopwatch
-    ? isTimerActive
-      ? ((timer.elapsedSec % 60) / 60)
-      : 1
-    : isTimerActive
-      ? Math.max(0, Math.min(1, timer.remainingSec / timer.totalSec))
-      : 1;
-  const ringDashOffset = RING_CIRCUMFERENCE * (1 - ringProgress);
-  const displayTime = isStopwatch
-    ? formatCountdown(timer.elapsedSec)
-    : isTimerActive
-      ? formatCountdown(timer.remainingSec)
-      : formatCountdown(activeModeOpt.defaultMinutes * 60);
 
   const parkingLotLines = useMemo(() => {
     const rawLines = sitting.split(/\r?\n/);
@@ -1645,49 +1730,11 @@ export function FocusRoom() {
                 ) : null}
 
                 {/* SVG Circular Progress Ring */}
-                <div className="mb-4 flex flex-col items-center">
-                  <div className="relative flex h-36 w-36 items-center justify-center">
-                    <svg className="-rotate-90 h-36 w-36" viewBox="0 0 140 140" aria-hidden="true">
-                      <circle
-                        cx="70"
-                        cy="70"
-                        r={RING_RADIUS}
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="7"
-                        className="text-muted/40"
-                      />
-                      <circle
-                        cx="70"
-                        cy="70"
-                        r={RING_RADIUS}
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="7"
-                        strokeLinecap="round"
-                        strokeDasharray={RING_CIRCUMFERENCE}
-                        strokeDashoffset={ringDashOffset}
-                        className={
-                          hasSkin
-                            ? "text-[var(--desk-ornament)] transition-[stroke-dashoffset] duration-500"
-                            : "text-primary transition-[stroke-dashoffset] duration-500"
-                        }
-                      />
-                    </svg>
-                    <div className="absolute inset-0 flex flex-col items-center justify-center text-center">
-                      <span className="font-mono text-2xl font-bold tracking-tight">
-                        {displayTime}
-                      </span>
-                      <span className="text-[11px] text-muted-foreground">
-                        {timer.running
-                          ? activeModeOpt.label
-                          : timer.paused
-                            ? `${activeModeOpt.label} · Paused`
-                            : `${activeModeOpt.label} · Ready`}
-                      </span>
-                    </div>
-                  </div>
-                </div>
+                <FocusVigilClockDisplay
+                  hasSkin={hasSkin}
+                  activeModeLabel={activeModeOpt.label}
+                  activeModeDefaultMinutes={activeModeOpt.defaultMinutes}
+                />
 
                 {/* Primary Controls */}
                 <div className="mb-3 flex flex-wrap items-center justify-center gap-2">
@@ -1813,20 +1860,7 @@ export function FocusRoom() {
 
                 {/* Daily Focus Goal Progress */}
                 <div className="border-t border-border pt-3 text-xs">
-                  <div className="mb-1.5 flex items-center justify-between gap-2">
-                    <span className="font-medium">
-                      Daily Goal · {timer.dailyLog.focusedMinutes}m / {timer.dailyLog.goalMinutes}m
-                    </span>
-                    <span className="text-muted-foreground">{goalPct}%</span>
-                  </div>
-                  <div className="mb-2 h-1.5 w-full overflow-hidden rounded-full bg-muted">
-                    <div
-                      className={`h-full w-full origin-left rounded-full transition-transform ${
-                        hasSkin ? "bg-[var(--desk-ornament)]" : "bg-primary"
-                      }`}
-                      style={{ transform: `scaleX(${Math.max(0, Math.min(100, goalPct)) / 100})` }}
-                    />
-                  </div>
+                  <FocusDailyGoalRing hasSkin={hasSkin} />
                   <div className="flex flex-wrap items-center justify-between gap-1 text-[11px] text-muted-foreground">
                     <span>
                       {timer.dailyLog.completedSittings} sitting

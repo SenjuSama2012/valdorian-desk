@@ -10,7 +10,7 @@ import {
 import { X } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router";
 import { isSafeNoteRelPath, parseEntityLinkTarget, resolveEntityLinkRoute } from "@/desk/entityLinks";
-import { useRoomUiState } from "@/desk/roomUiState";
+import { useRoomUiActions, useRoomUiSelector } from "@/desk/roomUiState";
 import {
   readLyceumWordGoals,
   setLyceumWordGoalEntry,
@@ -96,15 +96,19 @@ export function Writer() {
   const pushToastRef = useRef(pushToast);
   pushToastRef.current = pushToast;
 
+  const lyceumActiveVaultId = useRoomUiSelector((s) => s.lyceumActiveVaultId);
+  const lyceumSessionByStorage = useRoomUiSelector((s) => s.lyceumSessionByStorage);
+  const lyceumTreeSort = useRoomUiSelector((s) => s.lyceumTreeSort);
+  const lyceumSidebarWidthPx = useRoomUiSelector((s) => s.lyceumSidebarWidthPx);
+  const lyceumCollapsedFolders = useRoomUiSelector((s) => s.lyceumCollapsedFolders);
   const {
-    state: roomUiState,
     setLyceumSidebarWidthPx,
     setLyceumActiveVaultId,
     toggleLyceumFolderCollapsed,
     setLyceumFoldersCollapsedBulk,
     setLyceumTreeSort,
     setLyceumSessionForStorage,
-  } = useRoomUiState();
+  } = useRoomUiActions();
 
   const setLyceumSessionRef = useRef(setLyceumSessionForStorage);
   setLyceumSessionRef.current = setLyceumSessionForStorage;
@@ -113,8 +117,8 @@ export function Writer() {
   if (workspaceRef.current === null) {
     workspaceRef.current = createLyceumWorkspace({
       host: desk,
-      initialActiveVaultId: roomUiState.lyceumActiveVaultId,
-      initialSessions: roomUiState.lyceumSessionByStorage,
+      initialActiveVaultId: lyceumActiveVaultId,
+      initialSessions: lyceumSessionByStorage,
       onSessionChange: (storageKey, session) =>
         setLyceumSessionRef.current(storageKey, session),
       onToast: (msg, tone) => pushToastRef.current(msg, tone),
@@ -398,10 +402,10 @@ export function Writer() {
       buildFolderTree(
         treeItems,
         activeVaultId !== "desk" ? (vaultFolders[activeVaultId] ?? []) : [],
-        roomUiState.lyceumTreeSort,
+        lyceumTreeSort,
         treeFilterQuery,
       ),
-    [treeItems, activeVaultId, vaultFolders, roomUiState.lyceumTreeSort, treeFilterQuery],
+    [treeItems, activeVaultId, vaultFolders, lyceumTreeSort, treeFilterQuery],
   );
   const wikiCandidates = useMemo(() => selectWikiCandidates(drafts, vaultFiles), [drafts, vaultFiles]);
   const wikiVersion = useMemo(() => {
@@ -780,16 +784,16 @@ export function Writer() {
             onRequestDeleteDraft={setConfirmDeleteDraft}
             onSearchQueryChange={setSearchQuery}
             onSelectTag={setSelectedTag}
-            sidebarWidthPx={roomUiState.lyceumSidebarWidthPx}
+            sidebarWidthPx={lyceumSidebarWidthPx}
             onSidebarWidthChange={setLyceumSidebarWidthPx}
             onSidebarResizeEnd={bumpLayoutEpochRaf}
             treeFilterQuery={treeFilterQuery}
             onTreeFilterChange={setTreeFilterQuery}
-            treeSortMode={roomUiState.lyceumTreeSort}
+            treeSortMode={lyceumTreeSort}
             onToggleTreeSort={() =>
-              setLyceumTreeSort(roomUiState.lyceumTreeSort === "alpha_asc" ? "mtime_desc" : "alpha_asc")
+              setLyceumTreeSort(lyceumTreeSort === "alpha_asc" ? "mtime_desc" : "alpha_asc")
             }
-            collapsedFoldersMap={roomUiState.lyceumCollapsedFolders}
+            collapsedFoldersMap={lyceumCollapsedFolders}
             onToggleFolderCollapsed={toggleLyceumFolderCollapsed}
             onSetAllFoldersCollapsed={(paths, collapsed) =>
               setLyceumFoldersCollapsedBulk(activeVaultId, paths, collapsed)

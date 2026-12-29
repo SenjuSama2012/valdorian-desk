@@ -44,7 +44,7 @@ import {
 } from "../desk";
 import { buildSyntopicalRoundtablePrompt } from "./adlerCoach";
 import { FactionCorners, FactionWatermark, hasFactionSkin } from "../faction/FactionSeam";
-import { formatAudioTime, useAudiobookPlayer } from "../focus/audiobookPlayer";
+import { formatAudioTime, useAudiobookControls } from "../focus/audiobookPlayer";
 import { useLook } from "../look";
 import {
   createSafeCoverBlob,
@@ -138,7 +138,7 @@ export function AthenaeumHall({
   const navigate = useNavigate();
   const { pushToast } = useDeskToast();
   const openAgentDrawer = useOpenAgentDrawer();
-  const audiobook = useAudiobookPlayer();
+  const audiobook = useAudiobookControls();
 
   function bookContextActions(book: ReaderBook): DeskContextAction[] {
     const deskLink = formatEntityLink({ kind: "book", id: book.id });

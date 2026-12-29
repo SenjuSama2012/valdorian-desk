@@ -1365,22 +1365,6 @@ div[data-slot="sidebar-group-label"] {
   outline-offset: 2px;
 }
 
-.room-stub {
-  padding: 32px;
-}
-
-.room-stub h1 {
-  font-family: var(--serif);
-  font-size: 32px;
-  line-height: 1.2;
-  color: var(--ink);
-}
-
-.room-stub p {
-  color: var(--ink-soft);
-  font-size: 18px;
-}
-
 /* Ultrawide Studio Mode — unlocks wider studio grids only at >= 1536px so narrow or 150%-zoomed viewports never clip */
 :root {
   --desk-studio-max-width: 1440px;

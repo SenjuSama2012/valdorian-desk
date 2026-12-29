@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import type { PDFDocumentProxy, RenderTask } from "pdfjs-dist";
 import { useDesk, errorMessage, normalizeSafeHttpUrl, type ReaderBook } from "../desk";
-import { setPdfTwoPageSpread, useRoomUiState } from "../desk/roomUiState";
+import { setPdfTwoPageSpread, useRoomUiSelector } from "../desk/roomUiState";
 import { DISMISS_PRIORITY, useDismissLayer, useHasBlockingModal } from "../hooks/use-global-shortcuts";
 import { isEditableKeyboardEvent } from "../home/homeModel";
 import { Markdown } from "../markdown";
@@ -306,10 +306,11 @@ function PdfViewer({
   studyCoachLabel: string;
   researchLabel: string;
 }) {
-  const { state: roomUi } = useRoomUiState();
+  const pdfTwoPageSpread = useRoomUiSelector((s) => s.pdfTwoPageSpread);
+  const ultrawideStudio = useRoomUiSelector((s) => s.ultrawideStudio);
   const hasBlockingModal = useHasBlockingModal();
   const effectiveSpread =
-    roomUi.pdfTwoPageSpread !== null ? roomUi.pdfTwoPageSpread : roomUi.ultrawideStudio;
+    pdfTwoPageSpread !== null ? pdfTwoPageSpread : ultrawideStudio;
 
   const leftCanvasRef = useRef<HTMLCanvasElement | null>(null);
   const rightCanvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -978,11 +979,10 @@ function EpubViewer({
   researchLabel: string;
 }) {
   const desk = useDesk();
-  const { state: roomUi } = useRoomUiState();
+  const appZoom = useRoomUiSelector((s) => s.appZoom);
   const hasBlockingModal = useHasBlockingModal();
   const hasBlockingModalRef = useRef(hasBlockingModal);
   hasBlockingModalRef.current = hasBlockingModal;
-  const appZoom = roomUi.appZoom;
   const hostRef = useRef<HTMLDivElement | null>(null);
   const renditionRef = useRef<{
     prev: () => Promise<void>;

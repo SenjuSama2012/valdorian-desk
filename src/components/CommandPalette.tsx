@@ -16,7 +16,8 @@ import {
 import { useNavigate } from "react-router";
 import { isoDate } from "@/calendar/calendarModel";
 import { useDeskToast } from "@/components/ui/toast";
-import { errorMessage, useDesk, type AgentSummary, type BoardCard, type BoardRecord, type CalendarEvent, type DraftRecord, type MountedVault, type ReaderBook, type VaultFileEntry } from "@/desk";
+import { errorMessage, useDesk, type AgentSummary, type BoardCard, type BoardRecord, type CalendarEvent, type DraftSummary, type MountedVault, type ReaderBook, type VaultFileEntry } from "@/desk";
+import { loadAllBoardsAndCards } from "@/desk/boardsCache";
 import { useCommandUndo } from "@/desk/commandUndo";
 import {
   detectNaturalCalendarIntent,
@@ -86,7 +87,7 @@ export const PALETTE_CAPS = {
 export type CommandPaletteIndexSnapshot = {
   builtAt: number;
   cards: ReadonlyArray<{ board: BoardRecord; card: BoardCard }>;
-  drafts: readonly DraftRecord[];
+  drafts: readonly DraftSummary[];
   vaultFiles: ReadonlyArray<{ vault: MountedVault; file: VaultFileEntry }>;
   books: readonly ReaderBook[];
   calendarEvents: readonly CalendarEvent[];
@@ -526,10 +527,10 @@ export function CommandPalette({
     setLoading(true);
 
     void (async () => {
-      const [boardsRes, draftsRes, booksRes, calRes, agentsRes, vaultsRes] =
+      const [boardsSnapRes, draftsRes, booksRes, calRes, agentsRes, vaultsRes] =
         await Promise.allSettled([
-          desk.listBoards(),
-          desk.listDrafts(),
+          loadAllBoardsAndCards(desk),
+          desk.listDraftSummaries(undefined, 200),
           desk.listBooks(),
           desk.listCalendarEvents(),
           desk.listAgents(),
@@ -540,27 +541,21 @@ export function CommandPalette({
 
       let truncated = false;
       const cards: Array<{ board: BoardRecord; card: BoardCard }> = [];
-      if (boardsRes.status === "fulfilled") {
-        if (boardsRes.value.length > PALETTE_CAPS.boards) {
+      if (boardsSnapRes.status === "fulfilled") {
+        const snap = boardsSnapRes.value;
+        if (snap.boards.length > PALETTE_CAPS.boards) {
           truncated = true;
         }
-        const boardCardResults = await Promise.allSettled(
-          boardsRes.value.slice(0, PALETTE_CAPS.boards).map(async (b) => ({
-            board: b,
-            cards: await desk.listBoardCards(b.id),
-          })),
-        );
-        for (const res of boardCardResults) {
-          if (res.status !== "fulfilled") continue;
-          const { board, cards: boardCards } = res.value;
+        for (const b of snap.boards.slice(0, PALETTE_CAPS.boards)) {
+          const boardCards = snap.cardsByBoardId.get(b.id) ?? [];
           for (const card of boardCards) {
             if (card.archived_at) continue;
-            cards.push({ board, card });
+            cards.push({ board: b, card });
           }
         }
       }
 
-      const drafts: DraftRecord[] = [];
+      const drafts: DraftSummary[] = [];
       if (draftsRes.status === "fulfilled") {
         if (draftsRes.value.length > PALETTE_CAPS.drafts) {
           truncated = true;

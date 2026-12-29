@@ -1062,6 +1062,90 @@ pub(crate) fn log_frontend_error(
     Ok(())
 }
 
+const SLOW_IPC_MAX_ELAPSED_MS: u64 = 3_600_000;
+const SLOW_IPC_THROTTLE_SECS: u64 = 10;
+const SLOW_IPC_THROTTLE_CAP: usize = 256;
+
+static SLOW_IPC_LAST_LOGGED: std::sync::OnceLock<
+    std::sync::Mutex<std::collections::HashMap<String, std::time::Instant>>,
+> = std::sync::OnceLock::new();
+
+pub(crate) fn is_valid_slow_ipc_command(name: &str) -> bool {
+    let bytes = name.as_bytes();
+    if bytes.is_empty() || bytes.len() > 64 {
+        return false;
+    }
+    if !bytes[0].is_ascii_lowercase() {
+        return false;
+    }
+    bytes
+        .iter()
+        .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || *b == b'_')
+}
+
+pub(crate) fn should_record_slow_ipc_in_map(
+    map: &mut std::collections::HashMap<String, std::time::Instant>,
+    command_name: &str,
+    now: std::time::Instant,
+) -> bool {
+    let window = std::time::Duration::from_secs(SLOW_IPC_THROTTLE_SECS);
+    if let Some(prev) = map.get(command_name) {
+        if now.saturating_duration_since(*prev) < window {
+            return false;
+        }
+    }
+    if map.len() >= SLOW_IPC_THROTTLE_CAP && !map.contains_key(command_name) {
+        map.retain(|_, ts| now.saturating_duration_since(*ts) < window);
+        if map.len() >= SLOW_IPC_THROTTLE_CAP {
+            return false;
+        }
+    }
+    map.insert(command_name.to_string(), now);
+    true
+}
+
+#[tauri::command]
+pub(crate) async fn log_slow_ipc(
+    log: tauri::State<'_, diagnostics::DiagnosticsLog>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    command_name: String,
+    elapsed_ms: u64,
+) -> Result<(), String> {
+    app_lock.require_unlocked()?;
+    if !is_valid_slow_ipc_command(&command_name) {
+        return Err("Invalid command name.".to_string());
+    }
+    if elapsed_ms > SLOW_IPC_MAX_ELAPSED_MS {
+        return Err("Elapsed time exceeds maximum bound.".to_string());
+    }
+    let cmd_clone = command_name.clone();
+    let lock_clone = std::sync::Arc::clone(app_lock.inner());
+    let should_log = tauri::async_runtime::spawn_blocking(move || {
+        lock_clone.require_unlocked()?;
+        let map_mutex = SLOW_IPC_LAST_LOGGED
+            .get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+        let mut map = map_mutex
+            .lock()
+            .map_err(|_| "Slow IPC throttle lock error.".to_string())?;
+        Ok::<bool, String>(should_record_slow_ipc_in_map(
+            &mut map,
+            &cmd_clone,
+            std::time::Instant::now(),
+        ))
+    })
+    .await
+    .map_err(|_| "Background diagnostics task failed.".to_string())??;
+    if should_log {
+        app_lock.require_unlocked()?;
+        log.record(
+            "WARN",
+            "ipc:slow",
+            &format!("op={command_name} elapsed_ms={elapsed_ms}"),
+        );
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub(crate) fn read_desk_logs(
     log: tauri::State<'_, diagnostics::DiagnosticsLog>,
@@ -2268,6 +2352,60 @@ mod updater_transport_tests {
         }
 
         let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn slow_ipc_validation_and_bounded_throttle_enforce_fail_closed_limits() {
+        use std::collections::HashMap;
+        use std::time::{Duration, Instant};
+
+        assert!(super::is_valid_slow_ipc_command("list_board_cards"));
+        assert!(super::is_valid_slow_ipc_command("a"));
+        assert!(!super::is_valid_slow_ipc_command(""));
+        assert!(!super::is_valid_slow_ipc_command("ListBoards"));
+        assert!(!super::is_valid_slow_ipc_command("1bad"));
+        assert!(!super::is_valid_slow_ipc_command("bad command"));
+        assert!(!super::is_valid_slow_ipc_command("bad-cmd"));
+        assert!(!super::is_valid_slow_ipc_command(&"a".repeat(65)));
+        assert!(super::is_valid_slow_ipc_command(&"a".repeat(64)));
+
+        let mut map: HashMap<String, Instant> = HashMap::new();
+        let t0 = Instant::now();
+        assert!(super::should_record_slow_ipc_in_map(&mut map, "cmd_0", t0));
+        // Throttled inside 10s window.
+        assert!(!super::should_record_slow_ipc_in_map(
+            &mut map,
+            "cmd_0",
+            t0 + Duration::from_secs(5)
+        ));
+        // Allowed once window expires.
+        assert!(super::should_record_slow_ipc_in_map(
+            &mut map,
+            "cmd_0",
+            t0 + Duration::from_secs(11)
+        ));
+
+        // Fill map to 256 active entries.
+        for i in 1..super::SLOW_IPC_THROTTLE_CAP {
+            assert!(super::should_record_slow_ipc_in_map(
+                &mut map,
+                &format!("cmd_{i}"),
+                t0 + Duration::from_secs(11)
+            ));
+        }
+        assert_eq!(map.len(), super::SLOW_IPC_THROTTLE_CAP);
+        // New key dropped fail-closed when full and nothing is expired.
+        assert!(!super::should_record_slow_ipc_in_map(
+            &mut map,
+            "cmd_overflow",
+            t0 + Duration::from_secs(12)
+        ));
+        // After expiry window, sweep frees slots and accepts new key.
+        assert!(super::should_record_slow_ipc_in_map(
+            &mut map,
+            "cmd_overflow",
+            t0 + Duration::from_secs(25)
+        ));
     }
 }
 

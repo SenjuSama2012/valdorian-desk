@@ -1,4 +1,4 @@
-import { useCallback, useSyncExternalStore } from "react";
+import { useCallback, useMemo, useRef, useSyncExternalStore } from "react";
 
 export const ROOM_UI_STATE_STORAGE_KEY = "valdorian:room-ui-state:v1";
 export const MAX_RECORD_ENTRIES = 256;
@@ -960,12 +960,33 @@ export function purgeCalibreUrlsFromSessionStorage(): void {
   }
 }
 
-export function useRoomUiState() {
-  const state = useSyncExternalStore(
-    subscribeRoomUiState,
-    readRoomUiState,
-    () => SERVER_SNAPSHOT,
-  );
+export function useRoomUiSelector<T>(
+  selector: (state: RoomUiState) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): T {
+  const selectorRef = useRef(selector);
+  selectorRef.current = selector;
+  const isEqualRef = useRef(isEqual);
+  isEqualRef.current = isEqual;
+  const lastRef = useRef<{ has: false } | { has: true; value: T }>({
+    has: false,
+  });
+
+  const getSnapshot = useCallback((): T => {
+    const next = selectorRef.current(readRoomUiState());
+    if (lastRef.current.has && isEqualRef.current(lastRef.current.value, next)) {
+      return lastRef.current.value;
+    }
+    lastRef.current = { has: true, value: next };
+    return next;
+  }, []);
+
+  const getServerSnapshot = useCallback((): T => selectorRef.current(SERVER_SNAPSHOT), []);
+
+  return useSyncExternalStore(subscribeRoomUiState, getSnapshot, getServerSnapshot);
+}
+
+export function useRoomUiActions() {
 
   const toggleBoardGroup = useCallback((groupKey: string) => {
     updateRoomUiState((prev) => ({
@@ -1179,26 +1200,57 @@ export function useRoomUiState() {
     }));
   }, []);
 
-  return {
-    state,
-    update: updateRoomUiState,
-    toggleBoardGroup,
-    setColumnSort,
-    toggleAssigneeGroup,
-    toggleChatHost,
-    toggleGateway,
-    toggleMcpGateway,
-    setChatAgentSort,
-    touchRecentCard,
-    setAgentDrawerWidthPx,
-    setLyceumSidebarWidthPx,
-    setLyceumActiveVaultId,
-    toggleLyceumFolderCollapsed,
-    setLyceumFoldersCollapsedBulk,
-    setLyceumTreeSort,
-    setLyceumSessionForStorage,
-    setLibraryStudyCoachAgentId,
-    setLibraryResearchAgentId,
-    setCalendarView,
-  };
+  return useMemo(
+    () => ({
+      update: updateRoomUiState,
+      toggleBoardGroup,
+      setColumnSort,
+      toggleAssigneeGroup,
+      toggleChatHost,
+      toggleGateway,
+      toggleMcpGateway,
+      setChatAgentSort,
+      touchRecentCard,
+      setAgentDrawerWidthPx,
+      setLyceumSidebarWidthPx,
+      setLyceumActiveVaultId,
+      toggleLyceumFolderCollapsed,
+      setLyceumFoldersCollapsedBulk,
+      setLyceumTreeSort,
+      setLyceumSessionForStorage,
+      setLibraryStudyCoachAgentId,
+      setLibraryResearchAgentId,
+      setCalendarView,
+    }),
+    [
+      toggleBoardGroup,
+      setColumnSort,
+      toggleAssigneeGroup,
+      toggleChatHost,
+      toggleGateway,
+      toggleMcpGateway,
+      setChatAgentSort,
+      touchRecentCard,
+      setAgentDrawerWidthPx,
+      setLyceumSidebarWidthPx,
+      setLyceumActiveVaultId,
+      toggleLyceumFolderCollapsed,
+      setLyceumFoldersCollapsedBulk,
+      setLyceumTreeSort,
+      setLyceumSessionForStorage,
+      setLibraryStudyCoachAgentId,
+      setLibraryResearchAgentId,
+      setCalendarView,
+    ],
+  );
+}
+
+export function useRoomUiState() {
+  const state = useSyncExternalStore(
+    subscribeRoomUiState,
+    readRoomUiState,
+    () => SERVER_SNAPSHOT,
+  );
+  const actions = useRoomUiActions();
+  return useMemo(() => ({ state, ...actions }), [state, actions]);
 }
