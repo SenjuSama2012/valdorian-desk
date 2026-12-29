@@ -298,6 +298,9 @@ export function createPreviewLyceumHost(state: PreviewState): LyceumHost {
     },
 
     async exportDraftMarkdown() {},
+    async exportDraftHtml() {},
+    async exportDraftPng() {},
+    async exportDraftEpub() {},
 
     async vaultListMounted() {
       return Array.from(vaults.values()).map((entry) => ({ ...entry.meta }));

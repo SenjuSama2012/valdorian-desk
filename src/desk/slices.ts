@@ -60,6 +60,7 @@ import type {
   LyceumSnippetInput,
   LyceumVoiceProfile,
   LyceumVoiceProfileInput,
+  EpubExportRequest,
   SavedAssetRef,
   LinuxGraphicsMode,
   LinuxGraphicsModeStatusDto,
@@ -599,6 +600,9 @@ export interface LyceumHost {
     bytes: ArrayBuffer | Uint8Array,
   ): Promise<SavedAssetRef>;
   exportDraftMarkdown(path: string, content: string): Promise<void>;
+  exportDraftHtml(path: string, content: string): Promise<void>;
+  exportDraftPng(path: string, bytes: ArrayBuffer | Uint8Array): Promise<void>;
+  exportDraftEpub(payload: EpubExportRequest): Promise<void>;
 
   // Mounted local Obsidian vaults
   vaultListMounted(): Promise<MountedVault[]>;

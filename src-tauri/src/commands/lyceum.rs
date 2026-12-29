@@ -1,5 +1,5 @@
 use tauri::Manager;
-use crate::{library_files, lyceum_assets, research_browser, vault_watcher, vaults, HostState};
+use crate::{epub_export, library_files, lyceum_assets, research_browser, vault_watcher, vaults, HostState};
 
 #[tauri::command]
 pub(crate) async fn latest_draft(
@@ -312,6 +312,96 @@ pub(crate) fn export_draft_markdown(app: tauri::AppHandle, path: String, content
     app_lock.require_unlocked()?;
     let app_data_dir = app.path().app_data_dir().ok();
     library_files::write_markdown_file(&path, &content, app_data_dir.as_deref())
+}
+
+#[tauri::command]
+pub(crate) async fn export_draft_html(
+    app: tauri::AppHandle,
+    path: String,
+    content: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<(), String> {
+    app_lock.require_unlocked()?;
+    let app_data_dir = app.path().app_data_dir().ok();
+    let lock = std::sync::Arc::clone(app_lock.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        lock.require_unlocked()?;
+        library_files::write_user_export_file(
+            &path,
+            content.as_bytes(),
+            &["html"],
+            library_files::MAX_HTML_EXPORT_BYTES,
+            app_data_dir.as_deref(),
+        )
+    })
+    .await
+    .map_err(|_| "Export task failed.".to_string())??;
+    app_lock.require_unlocked()?;
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn export_draft_png(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<(), String> {
+    app_lock.require_unlocked()?;
+    let path = request
+        .headers()
+        .get("x-desk-export-path")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| "Missing export path header.".to_string())?
+        .to_string();
+    let bytes = lyceum_assets::extract_raw_image_body(
+        request.body(),
+        library_files::MAX_PNG_EXPORT_BYTES,
+    )?;
+    if lyceum_assets::sniff_raster_image(&bytes).map(|s| s.mime) != Some("image/png") {
+        return Err("Export payload is not a valid PNG image.".to_string());
+    }
+    let app_data_dir = app.path().app_data_dir().ok();
+    let lock = std::sync::Arc::clone(app_lock.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        lock.require_unlocked()?;
+        library_files::write_user_export_file(
+            &path,
+            &bytes,
+            &["png"],
+            library_files::MAX_PNG_EXPORT_BYTES,
+            app_data_dir.as_deref(),
+        )
+    })
+    .await
+    .map_err(|_| "Export task failed.".to_string())??;
+    app_lock.require_unlocked()?;
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn export_draft_epub(
+    app: tauri::AppHandle,
+    payload: epub_export::EpubExportRequest,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<(), String> {
+    app_lock.require_unlocked()?;
+    let app_data_dir = app.path().app_data_dir().ok();
+    let lock = std::sync::Arc::clone(app_lock.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        lock.require_unlocked()?;
+        let zip_bytes = epub_export::build_epub_bytes(&payload)?;
+        library_files::write_user_export_file(
+            &payload.path,
+            &zip_bytes,
+            &["epub"],
+            epub_export::MAX_EPUB_BYTES,
+            app_data_dir.as_deref(),
+        )
+    })
+    .await
+    .map_err(|_| "EPUB export task failed.".to_string())??;
+    app_lock.require_unlocked()?;
+    Ok(())
 }
 
 

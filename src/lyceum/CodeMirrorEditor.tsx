@@ -21,7 +21,8 @@ import {
   type ViewUpdate,
 } from "@codemirror/view";
 import { BUILTIN_AGENT_PLAYBOOKS, renderPlaybookPrompt } from "@/conclave/agentPlaybooks";
-import { Bot, CheckSquare, Quote, Sparkles } from "lucide-react";
+import { Bot, CheckSquare, MessageSquarePlus, Quote, Sparkles } from "lucide-react";
+import { buildMarginaliaAnchor, type MarginaliaAnchor } from "./marginaliaAnchor";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import {
   planListIndentChanges,
@@ -46,6 +47,7 @@ export type CodeMirrorEditorHandle = {
   insertAtCursor: (text: string) => void;
   replaceSelection: (text: string) => void;
   scrollToLine: (lineNumber: number) => void;
+  selectRange: (from: number, to: number) => void;
   getSelection: () => { text: string; surrounding: string };
   focus: () => void;
 };
@@ -570,7 +572,9 @@ export type CodeMirrorEditorProps = {
     action: "explain" | "tighten" | "expand" | "quote" | "focus",
     selectionText: string,
     surrounding: string,
+    options?: { playbookMode?: boolean },
   ) => void;
+  onCommentSelection?: (anchor: MarginaliaAnchor) => void;
 };
 
 function tryExitEnclosingWikiLink(
@@ -623,6 +627,7 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
       onWikiLinkClick,
       onChange,
       onSelectionAction,
+      onCommentSelection,
     },
     ref,
   ) {
@@ -1458,6 +1463,18 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
           });
           view.focus();
         },
+        selectRange(from: number, to: number) {
+          const view = viewRef.current;
+          if (!view) return;
+          const max = view.state.doc.length;
+          const anchor = Math.max(0, Math.min(max, from));
+          const head = Math.max(0, Math.min(max, to));
+          view.dispatch({
+            selection: { anchor, head },
+            effects: EditorView.scrollIntoView(anchor, { y: "center" }),
+          });
+          view.focus();
+        },
         getSelection: getSelectionDetails,
         focus() {
           viewRef.current?.focus();
@@ -1538,6 +1555,23 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
               <CheckSquare size={11} aria-hidden="true" />
               To Focus
             </button>
+            {onCommentSelection ? (
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  const view = viewRef.current;
+                  if (!view) return;
+                  const sel = view.state.selection.main;
+                  const anchor = buildMarginaliaAnchor(view.state.doc.toString(), sel.from, sel.to);
+                  if (anchor) onCommentSelection(anchor);
+                }}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-accent"
+              >
+                <MessageSquarePlus size={11} aria-hidden="true" />
+                Comment
+              </button>
+            ) : null}
             <div className="relative">
               <button
                 type="button"
@@ -1554,15 +1588,7 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
                   aria-label="Writing Playbooks for selection"
                   className="absolute right-0 top-6 z-40 w-48 rounded-[var(--desk-radius)] border border-border bg-popover p-1 text-[11px] shadow-lg"
                 >
-                  {BUILTIN_AGENT_PLAYBOOKS.filter((p) =>
-                    [
-                      "builtin-developmental-audit",
-                      "builtin-hook-ending-doctor",
-                      "builtin-cut-20-percent",
-                      "builtin-claim-source-audit",
-                      "builtin-repurpose-atomizer",
-                    ].includes(p.id),
-                  ).map((pb) => (
+                  {BUILTIN_AGENT_PLAYBOOKS.filter((p) => p.isWritingPlaybook === true).map((pb) => (
                     <button
                       key={pb.id}
                       type="button"
@@ -1571,7 +1597,9 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
                       onClick={() => {
                         setSelectionPlaybooksOpen(false);
                         const { text, surrounding } = getSelectionDetails();
-                        onSelectionAction("explain", renderPlaybookPrompt(pb, text), surrounding);
+                        onSelectionAction("explain", renderPlaybookPrompt(pb, text), surrounding, {
+                          playbookMode: true,
+                        });
                       }}
                       className="flex w-full rounded px-2 py-1 text-left hover:bg-accent"
                     >

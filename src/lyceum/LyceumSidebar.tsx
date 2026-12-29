@@ -42,8 +42,10 @@ import {
   type FolderNode,
   type TreeItem,
 } from "./lyceumModel";
+import { SeriesSidebarPanel } from "./SeriesSidebarPanel";
+import type { SeriesGroup, SeriesMember } from "./seriesModel";
 
-export type LeftTab = "files" | "search" | "tags";
+export type LeftTab = "files" | "series" | "search" | "tags";
 
 export type DeskSearchHit = {
   draftId: number;
@@ -92,6 +94,10 @@ export type LyceumSidebarProps = {
   onRequestDeleteDraft: (draft: DraftRecord) => void;
   onSearchQueryChange: (query: string) => void;
   onSelectTag: (tag: string | null) => void;
+  seriesGroups?: readonly SeriesGroup[];
+  onReorderSeriesMember?: (group: SeriesGroup, index: number, delta: -1 | 1) => void;
+  onCompileSeriesDraft?: (group: SeriesGroup) => void;
+  onCompileSeriesPackage?: (group: SeriesGroup) => void;
   sidebarWidthPx?: number;
   onSidebarWidthChange?: (widthPx: number) => void;
   onSidebarResizeEnd?: () => void;
@@ -156,6 +162,10 @@ export function LyceumSidebar({
   onRequestDeleteDraft,
   onSearchQueryChange,
   onSelectTag,
+  seriesGroups = [],
+  onReorderSeriesMember,
+  onCompileSeriesDraft,
+  onCompileSeriesPackage,
   sidebarWidthPx = LYCEUM_SIDEBAR_WIDTH_DEFAULT,
   onSidebarWidthChange,
   onSidebarResizeEnd,
@@ -626,10 +636,11 @@ export function LyceumSidebar({
         ) : null}
 
         {/* Left Sidebar Mode Tabs */}
-        <div className="grid grid-cols-3 gap-1 pt-0.5" role="tablist">
+        <div className="grid grid-cols-4 gap-1 pt-0.5" role="tablist">
           {(
             [
               { id: "files", label: "Files" },
+              { id: "series", label: "Series" },
               { id: "search", label: "Search" },
               { id: "tags", label: "Tags" },
             ] as const
@@ -640,7 +651,7 @@ export function LyceumSidebar({
               role="tab"
               aria-selected={leftTab === tab.id}
               onClick={() => onChangeLeftTab(tab.id)}
-              className={`rounded px-2 py-1 text-center text-[11px] font-medium ${
+              className={`truncate rounded px-1 py-1 text-center text-[11px] font-medium ${
                 leftTab === tab.id
                   ? "bg-accent text-accent-foreground"
                   : "text-muted-foreground hover:bg-accent/40"
@@ -654,7 +665,16 @@ export function LyceumSidebar({
 
       {/* Left Sidebar Content */}
       <div className="min-h-0 flex-1 overflow-y-auto p-2 text-xs">
-        {leftTab === "files" ? (
+        {leftTab === "series" ? (
+          <SeriesSidebarPanel
+            groups={seriesGroups}
+            activeKey={activeKey}
+            onOpenMember={(member: SeriesMember) => onOpenDocument(member.ref)}
+            onReorderMember={(group, index, delta) => onReorderSeriesMember?.(group, index, delta)}
+            onCompileDraft={(group) => onCompileSeriesDraft?.(group)}
+            onCompileToPackage={(group) => onCompileSeriesPackage?.(group)}
+          />
+        ) : leftTab === "files" ? (
           <div className="space-y-3">
             <div className="flex flex-wrap items-center gap-1">
               <button

@@ -17,6 +17,8 @@ import type { PaintId } from "@/look";
 import { FeynmanTeachBack } from "./FeynmanTeachBack";
 import { FirstPrinciplesRail } from "./FirstPrinciplesRail";
 import { SourcesBasketTab } from "./SourcesBasketTab";
+import { buildRevisionTimeline } from "./revisionTimeline";
+import { MarginaliaPanel } from "./MarginaliaPanel";
 import {
   findNextNonDescendantHeadingIndex,
   type BacklinkHit,
@@ -52,6 +54,9 @@ export type LyceumInspectorRailProps = {
   onInsertCitationQuote?: (quoteMarkdown: string) => void;
   onInsertCitationFootnote?: (key: string, referenceLine: string) => void;
   sourcesRefreshNonce?: number;
+  marginaliaRefreshNonce?: number;
+  onJumpToMarginaliaRange?: (from: number, to: number) => void;
+  onNotify?: (message: string, tone: "success" | "error" | "info") => void;
 };
 
 export function LyceumInspectorRail({
@@ -78,9 +83,13 @@ export function LyceumInspectorRail({
   onInsertCitationQuote,
   onInsertCitationFootnote,
   sourcesRefreshNonce = 0,
+  marginaliaRefreshNonce = 0,
+  onJumpToMarginaliaRange,
+  onNotify,
 }: LyceumInspectorRailProps) {
   const [draggingHeadingIdx, setDraggingHeadingIdx] = useState<number | null>(null);
   const [dragOverHeadingIdx, setDragOverHeadingIdx] = useState<number | null>(null);
+  const [sourcesSubTab, setSourcesSubTab] = useState<"sources" | "margin">("sources");
   const didDragHeadingRef = useRef(false);
   const canReorderHeadings = Boolean(
     activeBuffer && !activeBuffer.readOnly && onReorderHeading && activeHeadings.length > 1,
@@ -141,18 +150,59 @@ export function LyceumInspectorRail({
         ) : !activeBuffer ? (
           <p className="text-muted-foreground">Open a note to inspect it.</p>
         ) : rightTab === "sources" ? (
-          <SourcesBasketTab
-            docKind={activeBuffer.ref.kind}
-            docRef={
-              activeBuffer.ref.kind === "draft"
-                ? String(activeBuffer.ref.draftId)
-                : `${activeBuffer.ref.vaultId}:${activeBuffer.ref.relPath}`
-            }
-            readOnly={activeBuffer.readOnly}
-            refreshNonce={sourcesRefreshNonce}
-            onInsertQuote={(md) => onInsertCitationQuote?.(md)}
-            onInsertFootnote={(key, refLine) => onInsertCitationFootnote?.(key, refLine)}
-          />
+          <div className="space-y-2">
+            <div className="grid grid-cols-2 gap-1 rounded border border-border bg-background p-0.5 text-[10px]">
+              <button
+                type="button"
+                onClick={() => setSourcesSubTab("sources")}
+                className={`rounded px-2 py-1 font-medium ${
+                  sourcesSubTab === "sources"
+                    ? "bg-accent text-accent-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Sources
+              </button>
+              <button
+                type="button"
+                onClick={() => setSourcesSubTab("margin")}
+                className={`rounded px-2 py-1 font-medium ${
+                  sourcesSubTab === "margin"
+                    ? "bg-accent text-accent-foreground"
+                    : "text-muted-foreground hover:text-foreground"
+                }`}
+              >
+                Margin
+              </button>
+            </div>
+            {sourcesSubTab === "margin" ? (
+              <MarginaliaPanel
+                docKind={activeBuffer.ref.kind}
+                docRef={
+                  activeBuffer.ref.kind === "draft"
+                    ? String(activeBuffer.ref.draftId)
+                    : `${activeBuffer.ref.vaultId}:${activeBuffer.ref.relPath}`
+                }
+                docBody={activeBuffer.body}
+                refreshNonce={marginaliaRefreshNonce}
+                onJumpToRange={onJumpToMarginaliaRange}
+                onNotify={onNotify}
+              />
+            ) : (
+              <SourcesBasketTab
+                docKind={activeBuffer.ref.kind}
+                docRef={
+                  activeBuffer.ref.kind === "draft"
+                    ? String(activeBuffer.ref.draftId)
+                    : `${activeBuffer.ref.vaultId}:${activeBuffer.ref.relPath}`
+                }
+                readOnly={activeBuffer.readOnly}
+                refreshNonce={sourcesRefreshNonce}
+                onInsertQuote={(md) => onInsertCitationQuote?.(md)}
+                onInsertFootnote={(key, refLine) => onInsertCitationFootnote?.(key, refLine)}
+              />
+            )}
+          </div>
         ) : rightTab === "outline" ? (
           activeHeadings.length === 0 ? (
             <p className="text-muted-foreground">No headings yet (#, ##, ###).</p>
@@ -385,18 +435,37 @@ export function LyceumInspectorRail({
                 No checkpoints yet. Checkpoints are saved automatically before agent edits.
               </p>
             ) : (
-              <ul className="space-y-1">
-                {activeSnapshots.map((snap) => (
-                  <li key={snap.id}>
+              <ul className="space-y-1.5">
+                {buildRevisionTimeline(activeSnapshots).map((entry) => (
+                  <li key={entry.snapshot.id}>
                     <button
                       type="button"
-                      onClick={() => onPreviewSnapshot(snap)}
+                      onClick={() => onPreviewSnapshot(entry.snapshot)}
                       className="w-full rounded border border-border/60 bg-background/60 p-2 text-left hover:bg-accent/50"
                     >
-                      <div className="font-medium">{snap.label}</div>
-                      <div className="inline-flex items-center gap-1 text-[10px] text-muted-foreground">
-                        <Clock size={10} aria-hidden="true" />
-                        {new Date(snap.createdAt).toLocaleString()}
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-medium">{entry.snapshot.label}</span>
+                        <span className="shrink-0 font-mono text-[10px] tabular-nums">
+                          <span className="text-emerald-600 dark:text-emerald-400">
+                            +{entry.addedWords}
+                          </span>{" "}
+                          <span className="text-rose-600 dark:text-rose-400">
+                            -{entry.removedWords}
+                          </span>
+                        </span>
+                      </div>
+                      <div className="mt-1 h-1 w-full overflow-hidden rounded-full bg-muted">
+                        <div
+                          className="h-full rounded-full bg-primary/70"
+                          style={{ width: `${entry.magnitudePct}%` }}
+                        />
+                      </div>
+                      <div className="mt-1 flex items-center justify-between text-[10px] text-muted-foreground">
+                        <span className="inline-flex items-center gap-1">
+                          <Clock size={10} aria-hidden="true" />
+                          {new Date(entry.snapshot.createdAt).toLocaleString()}
+                        </span>
+                        <span className="tabular-nums">{entry.words}w</span>
                       </div>
                     </button>
                   </li>

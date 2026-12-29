@@ -88,6 +88,25 @@ import { ProseCompareModal } from "./lyceum/ProseCompareModal";
 import { ResearchBrowserPane } from "./lyceum/ResearchBrowserPane";
 import { useLyceumVaultSync } from "./lyceum/useLyceumVaultSync";
 import { useResearchBrowser } from "./lyceum/useResearchBrowser";
+import { SnippetManagerModal } from "./lyceum/SnippetManagerModal";
+import {
+  buildSeriesGroups,
+  compileSeriesManuscript,
+  upsertYamlScalarInFrontmatter,
+  type SeriesGroup,
+} from "./lyceum/seriesModel";
+import {
+  readVoiceAssignments,
+  remapVoiceAssignmentKeys,
+  writeVoiceAssignments,
+} from "./lyceum/voiceAssignments";
+import type { MarginaliaAnchor } from "./lyceum/marginaliaAnchor";
+import type { LyceumSnippet } from "./desk";
+import { parseFrontmatter } from "./lyceum/lyceumModel";
+import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
+import { createPortal } from "react-dom";
+import type { TransclusionLookup } from "./markdown/transclusion";
+import { PackagingDrawer } from "./lyceum/PackagingDrawer";
 import { parseWikiLinkRaw, sanitizeWikiSpawnPath } from "./lyceum/wikilinkModel";
 
 export function Writer() {
@@ -168,6 +187,10 @@ export function Writer() {
           wordGoalsRef.current = persisted;
           setWordGoals(persisted);
         }
+        const remaps = pairs.map(([fromKey, toKey]) => ({ fromKey, toKey }));
+        const currentVoices = readVoiceAssignments();
+        const nextVoices = remapVoiceAssignmentKeys(currentVoices, remaps);
+        writeVoiceAssignments(nextVoices);
       },
     });
   }
@@ -200,6 +223,21 @@ export function Writer() {
     typeof window !== "undefined" ? window.innerWidth >= 1280 : true,
   );
   const [leftTab, setLeftTab] = useState<LeftTab>("files");
+  const [snippets, setSnippets] = useState<LyceumSnippet[]>([]);
+  const [snippetsLoading, setSnippetsLoading] = useState(false);
+  const [snippetsError, setSnippetsError] = useState<string | null>(null);
+  const [snippetModalOpen, setSnippetModalOpen] = useState(false);
+  const [marginaliaRefreshNonce, setMarginaliaRefreshNonce] = useState(0);
+  const [commentDraft, setCommentDraft] = useState<{
+    docKind: "draft" | "vault";
+    docRef: string;
+    anchor: MarginaliaAnchor;
+    body: string;
+  } | null>(null);
+  const [commentSaving, setCommentSaving] = useState(false);
+  const [packagingTarget, setPackagingTarget] = useState<{ title: string; body: string } | null>(
+    null,
+  );
   const [rightTab, setRightTab] = useState<RightTab>("outline");
   const [pinnedKeys, setPinnedKeys] = useState<string[]>(() => readPinnedDocKeys());
   const [selectedTag, setSelectedTag] = useState<string | null>(null);
@@ -269,6 +307,162 @@ export function Writer() {
   const activeKey = activePane?.activeKey ?? null;
   const activeBuffer = activeKey ? (buffers[activeKey] ?? null) : null;
   const activeVault = vaults.find((v) => v.id === activeVaultId) ?? null;
+
+  useEffect(() => {
+    let cancelled = false;
+    setSnippetsLoading(true);
+    setSnippetsError(null);
+    desk
+      .listLyceumSnippets()
+      .then((rows) => {
+        if (!cancelled) setSnippets(rows);
+      })
+      .catch((err) => {
+        if (!cancelled) setSnippetsError(errorMessage(err));
+      })
+      .finally(() => {
+        if (!cancelled) setSnippetsLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [desk]);
+
+  const seriesGroups = useMemo(
+    () => buildSeriesGroups(drafts, buffers, wordGoals),
+    [drafts, buffers, wordGoals],
+  );
+
+  const transclusionLookup = useMemo<TransclusionLookup>(() => {
+    return (rawTarget: string) => {
+      const target = rawTarget.trim().toLowerCase();
+      if (!target) return null;
+      const matchedDraft = drafts.find((d) => d.title.trim().toLowerCase() === target);
+      if (matchedDraft) {
+        const buf = buffers[`draft:${matchedDraft.id}`];
+        return {
+          key: `draft:${matchedDraft.id}`,
+          title: buf ? buf.title : matchedDraft.title,
+          body: buf ? buf.body : matchedDraft.body,
+        };
+      }
+      for (const buf of Object.values(buffers)) {
+        if (buf.ref.kind === "vault") {
+          if (
+            buf.title.trim().toLowerCase() === target ||
+            buf.ref.relPath.toLowerCase() === target ||
+            buf.ref.relPath.toLowerCase() === `${target}.md`
+          ) {
+            return { key: buf.key, title: buf.title, body: buf.body };
+          }
+        }
+      }
+      return null;
+    };
+  }, [drafts, buffers]);
+
+  const handleUploadImageAsset = useCallback(
+    async (buf: (typeof buffers)[string], file: File): Promise<string | null> => {
+      if (buf.readOnly) {
+        pushToast("This note is Read-Only. Image drops are disabled.", "error");
+        return null;
+      }
+      if (file.size > 10 * 1024 * 1024) {
+        pushToast("Image exceeds the 10 MiB limit.", "error");
+        return null;
+      }
+      if (file.type === "image/svg+xml" || /\.svg$/i.test(file.name)) {
+        pushToast("SVG image drops are blocked for security. Use PNG, JPEG, GIF, or WebP.", "error");
+        return null;
+      }
+      try {
+        const bytes = await file.arrayBuffer();
+        const targetKind = buf.ref.kind;
+        const targetId = buf.ref.kind === "draft" ? String(buf.ref.draftId) : buf.ref.vaultId;
+        const saved = await desk.lyceumSaveImageAsset(targetKind, targetId, bytes);
+        pushToast("Attached image.", "success");
+        return saved.rel_path;
+      } catch (err) {
+        pushToast(errorMessage(err), "error");
+        return null;
+      }
+    },
+    [desk, pushToast],
+  );
+
+  const handleReorderSeriesMember = useCallback(
+    (group: SeriesGroup, index: number, delta: -1 | 1) => {
+      const targetIdx = index + delta;
+      if (targetIdx < 0 || targetIdx >= group.members.length) return;
+      const reordered = [...group.members];
+      const [moved] = reordered.splice(index, 1);
+      if (!moved) return;
+      reordered.splice(targetIdx, 0, moved);
+      reordered.forEach((member, idx) => {
+        if (member.readOnly) return;
+        const nextOrder = String(idx + 1);
+        const existingBuf = buffers[member.docKey];
+        if (member.ref.kind === "vault") {
+          if (!existingBuf) return;
+          const nextRaw = upsertYamlScalarInFrontmatter(
+            existingBuf.rawFrontmatter ?? "",
+            "series_order",
+            nextOrder,
+          );
+          const { properties } = parseFrontmatter(`${nextRaw}\n`);
+          workspace.editBuffer(existingBuf.key, { rawFrontmatter: nextRaw, properties });
+        } else {
+          const sourceBody = existingBuf ? existingBuf.body : member.body;
+          const { rawFrontmatter, body } = parseFrontmatter(sourceBody);
+          const nextFm = upsertYamlScalarInFrontmatter(rawFrontmatter ?? "", "series_order", nextOrder);
+          const nextBody = `${nextFm}\n\n${body}`;
+          if (existingBuf) {
+            workspace.editBuffer(existingBuf.key, { body: nextBody });
+          } else {
+            const orig = drafts.find((d) => d.id === (member.ref as { kind: "draft"; draftId: number }).draftId);
+            if (orig) {
+              void desk
+                .saveDraftMeta(orig.id, orig.title, nextBody, orig.folder, orig.tags)
+                .then(() => workspace.handleMcpDraftChanged([orig.id]));
+            }
+          }
+        }
+      });
+    },
+    [buffers, drafts, workspace, desk],
+  );
+
+  const handleSubmitCommentDraft = useCallback(async () => {
+    if (!commentDraft || !commentDraft.body.trim()) return;
+    setCommentSaving(true);
+    try {
+      await desk.addLyceumMarginalia({
+        doc_kind: commentDraft.docKind,
+        doc_ref: commentDraft.docRef,
+        quote_text: commentDraft.anchor.quote_text,
+        prefix_context: commentDraft.anchor.prefix_context,
+        suffix_context: commentDraft.anchor.suffix_context,
+        body: commentDraft.body.trim(),
+      });
+      setCommentDraft(null);
+      setRightOpen(true);
+      setRightTab("sources");
+      setMarginaliaRefreshNonce((n) => n + 1);
+      pushToast("Saved margin note.", "success");
+    } catch (err) {
+      pushToast(errorMessage(err), "error");
+    } finally {
+      setCommentSaving(false);
+    }
+  }, [commentDraft, desk, pushToast]);
+
+  useDismissLayer(
+    "lyceum-comment-modal",
+    DISMISS_PRIORITY.blockingModal,
+    commentDraft !== null,
+    () => setCommentDraft(null),
+    { occludesWebview: true },
+  );
 
   const { vaultSearchHits, searchingVault, vaultBacklinkHits } = useLyceumVaultSync({
     desk,
@@ -996,6 +1190,17 @@ export function Writer() {
             onRequestDeleteDraft={setConfirmDeleteDraft}
             onSearchQueryChange={setSearchQuery}
             onSelectTag={setSelectedTag}
+            seriesGroups={seriesGroups}
+            onReorderSeriesMember={handleReorderSeriesMember}
+            onCompileSeriesDraft={(group) => {
+              const compiled = compileSeriesManuscript(group);
+              void workspace.createNewNote(compiled);
+              pushToast(`Compiled "${group.slug}" into a new draft.`, "success");
+            }}
+            onCompileSeriesPackage={(group) => {
+              const compiled = compileSeriesManuscript(group);
+              setPackagingTarget(compiled);
+            }}
             sidebarWidthPx={lyceumSidebarWidthPx}
             onSidebarWidthChange={setLyceumSidebarWidthPx}
             onSidebarResizeEnd={bumpLayoutEpochRaf}
@@ -1118,6 +1323,10 @@ export function Writer() {
             vaults={vaults}
             wikiCandidates={wikiCandidates}
             citeCandidates={citeCandidates}
+            customSnippets={snippets}
+            onOpenSnippetManager={() => setSnippetModalOpen(true)}
+            onUploadImage={handleUploadImageAsset}
+            transclusionLookup={transclusionLookup}
             onInsertCitationFootnote={handleInsertCitationFootnote}
             onOkfDraftCreated={(target) => {
               if (target.kind === "draft") {
@@ -1166,6 +1375,7 @@ export function Writer() {
                 .catch(() => pushToast("Clipboard unavailable.", "error"));
             }}
             onExportMarkdown={(buf) => void exportBufferAsMarkdown(desk, buf, pushToast)}
+            onOpenPackaging={(buf) => setPackagingTarget({ title: buf.title, body: buf.body })}
             onPushDraftToBoard={async (buf, boardId, columnId) => {
               if (buf.ref.kind !== "draft") return;
               await workspace.flushBuffer(buf.key);
@@ -1182,7 +1392,7 @@ export function Writer() {
             onExternalLinkClick={(href, shiftKey) =>
               void research.openUrl(href, { external: shiftKey })
             }
-            onSelectionAction={(paneId, buf, action, selectionText, surrounding) =>
+            onSelectionAction={(paneId, buf, action, selectionText, surrounding, opts) =>
               void runSelectionAction({
                 desk,
                 workspace,
@@ -1194,10 +1404,22 @@ export function Writer() {
                 action,
                 selectionText,
                 surrounding,
+                playbookMode: opts?.playbookMode,
                 openAgentDrawer,
                 onToast: pushToast,
               })
             }
+            onCommentSelection={(buf, anchor) => {
+              setCommentDraft({
+                docKind: buf.ref.kind,
+                docRef:
+                  buf.ref.kind === "draft"
+                    ? String(buf.ref.draftId)
+                    : `${buf.ref.vaultId}:${buf.ref.relPath}`,
+                anchor,
+                body: "",
+              });
+            }}
             consumePendingAction={workspace.consumePendingEditorAction}
             consumePendingScroll={workspace.consumePendingScroll}
             onEditorHandleReady={(id, inst) => {
@@ -1313,6 +1535,12 @@ export function Writer() {
               setSnapshotTick((t) => t + 1);
               pushToast("Checkpoint saved.", "success");
             }}
+            marginaliaRefreshNonce={marginaliaRefreshNonce}
+            onJumpToMarginaliaRange={(from, to) => {
+              if (!activePane) return;
+              editorRefs.current.get(activePane.id)?.selectRange(from, to);
+            }}
+            onNotify={pushToast}
             onPreviewSnapshot={setPreviewSnapshot}
             onCreateTemplateNote={handleCreateTemplateNote}
             onAppendToActiveNote={handleAppendToActiveNote}
@@ -1414,8 +1642,106 @@ export function Writer() {
           incomingBody={pendingReplaceDiff.incomingBody}
           applyLabel="Apply (Saves Checkpoint)"
           keepLabel="Cancel"
+          assetContext={
+            activeBuffer
+              ? activeBuffer.ref.kind === "draft"
+                ? { kind: "draft", draftId: activeBuffer.ref.draftId }
+                : { kind: "vault", vaultId: activeBuffer.ref.vaultId }
+              : undefined
+          }
           onApply={() => void handleApplyReplaceDiff()}
           onKeep={() => setPendingReplaceDiff(null)}
+        />
+      ) : null}
+
+      {snippetModalOpen ? (
+        <SnippetManagerModal
+          snippets={snippets}
+          loading={snippetsLoading}
+          error={snippetsError}
+          onUpsert={async (input) => {
+            const saved = await desk.upsertLyceumSnippet(input);
+            setSnippets((prev) => {
+              const exists = prev.some((s) => s.id === saved.id);
+              return exists ? prev.map((s) => (s.id === saved.id ? saved : s)) : [...prev, saved];
+            });
+            pushToast(`Saved snippet /${saved.trigger}.`, "success");
+          }}
+          onDelete={async (id) => {
+            await desk.deleteLyceumSnippet(id);
+            setSnippets((prev) => prev.filter((s) => s.id !== id));
+            pushToast("Deleted snippet.", "info");
+          }}
+          onClose={() => setSnippetModalOpen(false)}
+        />
+      ) : null}
+
+      {commentDraft && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4 backdrop-blur-[1px]"
+              role="dialog"
+              aria-modal="true"
+              aria-label="Add margin note"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setCommentDraft(null);
+              }}
+            >
+              <div className="flex max-h-[85vh] w-full max-w-md flex-col gap-3 overflow-y-auto rounded-[var(--desk-radius)] border border-border bg-card p-4 text-xs shadow-xl">
+                <div className="flex items-center justify-between border-b border-border pb-2">
+                  <h2 className="text-sm font-semibold text-foreground">Add Margin Note</h2>
+                  <button
+                    type="button"
+                    aria-label="Close margin note dialog"
+                    onClick={() => setCommentDraft(null)}
+                    className="rounded p-1 text-muted-foreground hover:bg-accent hover:text-foreground"
+                  >
+                    <X size={14} aria-hidden="true" />
+                  </button>
+                </div>
+                <blockquote className="border-l-2 border-primary/50 pl-2 italic text-muted-foreground line-clamp-3">
+                  “{commentDraft.anchor.quote_text}”
+                </blockquote>
+                <textarea
+                  autoFocus
+                  rows={4}
+                  value={commentDraft.body}
+                  onChange={(e) =>
+                    setCommentDraft((prev) =>
+                      prev ? { ...prev, body: e.target.value } : null,
+                    )
+                  }
+                  placeholder="Write an editorial note (never modifies your Markdown prose)…"
+                  className="w-full rounded border border-border bg-background px-2 py-1.5 text-xs outline-none focus:border-primary"
+                />
+                <div className="flex justify-end gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCommentDraft(null)}
+                    className="rounded border border-border bg-background px-3 py-1.5 font-medium hover:bg-accent"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="button"
+                    disabled={commentSaving || !commentDraft.body.trim()}
+                    onClick={() => void handleSubmitCommentDraft()}
+                    className="rounded bg-primary px-3 py-1.5 font-medium text-primary-foreground hover:opacity-90 disabled:opacity-50"
+                  >
+                    {commentSaving ? "Saving…" : "Save Comment"}
+                  </button>
+                </div>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
+      {packagingTarget ? (
+        <PackagingDrawer
+          title={packagingTarget.title}
+          body={packagingTarget.body}
+          onClose={() => setPackagingTarget(null)}
+          onNotify={pushToast}
         />
       ) : null}
     </main>

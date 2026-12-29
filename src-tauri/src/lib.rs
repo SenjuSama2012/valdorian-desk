@@ -5,6 +5,7 @@ mod commands;
 mod coordinator;
 mod diagnostics;
 mod docked_webview;
+mod epub_export;
 mod forgejo;
 mod hermes;
 mod host_ops;
@@ -733,6 +734,9 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::lyceum::delete_lyceum_marginalia,
             commands::lyceum::lyceum_save_image_asset,
             commands::lyceum::export_draft_markdown,
+            commands::lyceum::export_draft_html,
+            commands::lyceum::export_draft_png,
+            commands::lyceum::export_draft_epub,
             commands::boards::set_board_card_linked_doc,
             commands::boards::list_cards_for_linked_doc,
             commands::boards::spawn_card_for_doc,

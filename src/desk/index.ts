@@ -107,6 +107,8 @@ export type {
   LyceumSnippetInput,
   LyceumVoiceProfile,
   LyceumVoiceProfileInput,
+  EpubChapterInput,
+  EpubExportRequest,
   SavedAssetRef,
   MarkInk,
   MarkMeta,

@@ -537,6 +537,10 @@ export function createTauriLyceumHost(): LyceumHost {
         "x-desk-target-id": targetId,
       }),
     exportDraftMarkdown: tauriCmd2("export_draft_markdown", "path", "content"),
+    exportDraftHtml: tauriCmd2("export_draft_html", "path", "content"),
+    exportDraftPng: (path, bytes) =>
+      invokeBinary("export_draft_png", bytes, { "x-desk-export-path": path }),
+    exportDraftEpub: tauriCmd1("export_draft_epub", "payload"),
 
     vaultListMounted: tauriCmd("vault_list_mounted"),
     vaultMount: tauriCmd3("vault_mount", "name", "rootPath", "readOnly"),

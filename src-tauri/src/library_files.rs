@@ -97,13 +97,18 @@ fn libc_o_nofollow_nonblock() -> i32 {
 }
 
 /// Maximum writable markdown export size (5 MiB).
-const MAX_MARKDOWN_EXPORT_BYTES: usize = 5 * 1024 * 1024;
+pub(crate) const MAX_MARKDOWN_EXPORT_BYTES: usize = 5 * 1024 * 1024;
+pub(crate) const MAX_HTML_EXPORT_BYTES: usize = 16 * 1024 * 1024;
+pub(crate) const MAX_PNG_EXPORT_BYTES: usize = 10 * 1024 * 1024;
 
-/// Write a Lyceum markdown export to a user-selected `.md` path safely (no symlinks,
-/// bounded size, excluded from `app_data_dir`, and written atomically via temp + rename).
-pub(crate) fn write_markdown_file(
+/// Generalized atomic export writer shared by `.md`, `.html`, `.png`, and `.epub`.
+/// Enforces allowed extensions, max byte cap, canonical parent resolution, `<app_data_dir>`
+/// exclusion, symlink refusal, and UUID temp file `create_new` + `sync_all` + `rename`.
+pub(crate) fn write_user_export_file(
     raw_path: &str,
-    content: &str,
+    bytes: &[u8],
+    allowed_exts: &[&str],
+    max_bytes: usize,
     app_data_dir: Option<&Path>,
 ) -> Result<(), String> {
     use std::io::Write;
@@ -111,16 +116,32 @@ pub(crate) fn write_markdown_file(
     if trimmed.is_empty() {
         return Err("Choose a file path to export.".to_string());
     }
-    if content.len() > MAX_MARKDOWN_EXPORT_BYTES {
-        return Err("Markdown export exceeds the 5 MiB safety limit.".to_string());
+    if bytes.is_empty() {
+        return Err("Export payload is empty.".to_string());
+    }
+    if bytes.len() > max_bytes {
+        return Err(format!(
+            "Export exceeds the {} MiB safety limit.",
+            max_bytes / (1024 * 1024)
+        ));
     }
     let path = Path::new(trimmed);
     let ext = path
         .extension()
         .and_then(|value| value.to_str())
         .map(str::to_ascii_lowercase);
-    if ext.as_deref() != Some("md") {
-        return Err("Markdown exports must end with .md.".to_string());
+    if !ext
+        .as_deref()
+        .is_some_and(|e| allowed_exts.contains(&e))
+    {
+        return Err(format!(
+            "Export file must end with {}.",
+            allowed_exts
+                .iter()
+                .map(|e| format!(".{e}"))
+                .collect::<Vec<_>>()
+                .join(" or ")
+        ));
     }
     let parent = path
         .parent()
@@ -131,7 +152,7 @@ pub(crate) fn write_markdown_file(
     if let Some(app_dir) = app_data_dir {
         if let Ok(canonical_app) = fs::canonicalize(app_dir) {
             if canonical_parent.starts_with(&canonical_app) {
-                return Err("Cannot export Markdown inside the application data directory.".to_string());
+                return Err("Cannot export inside the application data directory.".to_string());
             }
         }
     }
@@ -148,17 +169,13 @@ pub(crate) fn write_markdown_file(
             return Err("Export destination must be a regular file.".to_string());
         }
     }
-    let stamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let tmp_path = canonical_parent.join(format!(".valdorian-export-{}-{stamp}.tmp", std::process::id()));
+    let tmp_path = canonical_parent.join(format!(".valdorian-export-{}.tmp", uuid::Uuid::new_v4()));
     let mut tmp = fs::OpenOptions::new()
         .write(true)
         .create_new(true)
         .open(&tmp_path)
         .map_err(|err| format!("Could not create export file: {err}"))?;
-    if let Err(err) = tmp.write_all(content.as_bytes()).and_then(|_| tmp.sync_all()) {
+    if let Err(err) = tmp.write_all(bytes).and_then(|_| tmp.sync_all()) {
         let _ = fs::remove_file(&tmp_path);
         return Err(format!("Could not write export file: {err}"));
     }
@@ -167,6 +184,21 @@ pub(crate) fn write_markdown_file(
         let _ = fs::remove_file(&tmp_path);
         format!("Could not finalize export file: {err}")
     })
+}
+
+/// Write a Lyceum markdown export to a user-selected `.md` path safely.
+pub(crate) fn write_markdown_file(
+    raw_path: &str,
+    content: &str,
+    app_data_dir: Option<&Path>,
+) -> Result<(), String> {
+    write_user_export_file(
+        raw_path,
+        content.as_bytes(),
+        &["md"],
+        MAX_MARKDOWN_EXPORT_BYTES,
+        app_data_dir,
+    )
 }
 
 #[cfg(test)]
@@ -218,5 +250,47 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn write_user_export_file_blocks_app_data_dir_and_symlinks() {
+        let root = temp_dir("export-guard");
+        let app_dir = root.join("app_data");
+        fs::create_dir_all(&app_dir).expect("app_data");
+        let inside = app_dir.join("leak.html");
+        assert!(write_user_export_file(
+            &inside.to_string_lossy(),
+            b"<html></html>",
+            &["html"],
+            1024,
+            Some(&app_dir),
+        )
+        .is_err());
+
+        let good = root.join("essay.html");
+        write_user_export_file(
+            &good.to_string_lossy(),
+            b"<h1>Hi</h1>",
+            &["html"],
+            1024,
+            Some(&app_dir),
+        )
+        .expect("export ok");
+        assert_eq!(fs::read(&good).expect("read"), b"<h1>Hi</h1>");
+
+        #[cfg(unix)]
+        {
+            let link = root.join("sym.html");
+            std::os::unix::fs::symlink(&good, &link).expect("symlink");
+            assert!(write_user_export_file(
+                &link.to_string_lossy(),
+                b"<h1>Bad</h1>",
+                &["html"],
+                1024,
+                Some(&app_dir),
+            )
+            .is_err());
+        }
+        let _ = fs::remove_dir_all(&root);
     }
 }

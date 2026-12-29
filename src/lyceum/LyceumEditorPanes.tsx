@@ -17,6 +17,7 @@ import {
   Download,
   Eye,
   Lock,
+  Package,
   Save,
   Send,
   Sparkles,
@@ -41,6 +42,7 @@ import type { AssetContext } from "@/markdown/parser";
 import type { TransclusionLookup } from "@/markdown/transclusion";
 import type { LyceumSnippet } from "@/desk";
 import { ReadabilityChip } from "./ReadabilityChip";
+import type { MarginaliaAnchor } from "./marginaliaAnchor";
 import type { CiteCandidate, CodeMirrorEditorHandle } from "./CodeMirrorEditor";
 import { LazyCodeMirrorEditor } from "./LazyCodeMirrorEditor";
 import { OkfHoldingDraftBar } from "./OkfHoldingDraftBar";
@@ -97,6 +99,7 @@ export type LyceumEditorPanesProps = {
   onSaveCheckpoint: (buf: DocBuffer) => void;
   onCopyCleanMarkdown: (buf: DocBuffer) => void;
   onExportMarkdown: (buf: DocBuffer) => void;
+  onOpenPackaging?: (buf: DocBuffer) => void;
   onPushDraftToBoard: (
     buf: DocBuffer,
     boardId: number,
@@ -115,7 +118,9 @@ export type LyceumEditorPanesProps = {
     action: "explain" | "tighten" | "expand" | "quote" | "focus",
     selectionText: string,
     surrounding: string,
+    options?: { playbookMode?: boolean },
   ) => void;
+  onCommentSelection?: (buf: DocBuffer, anchor: MarginaliaAnchor) => void;
   consumePendingAction: (paneId: string, docKey: string) => PendingEditorAction | null;
   consumePendingScroll: (paneId: string, docKey: string) => PendingScroll | null;
   onEditorHandleReady: (paneId: string, handle: CodeMirrorEditorHandle | null) => void;
@@ -165,12 +170,14 @@ export function LyceumEditorPanes({
   onSaveCheckpoint,
   onCopyCleanMarkdown,
   onExportMarkdown,
+  onOpenPackaging,
   onPushDraftToBoard,
   onPushBoardError,
   onAskHermes,
   onWikiLinkClick,
   onExternalLinkClick,
   onSelectionAction,
+  onCommentSelection,
   consumePendingAction,
   consumePendingScroll,
   onEditorHandleReady,
@@ -573,6 +580,17 @@ export function LyceumEditorPanes({
                         <Download size={12} aria-hidden="true" />
                       </button>
 
+                      {onOpenPackaging ? (
+                        <button
+                          type="button"
+                          onClick={() => onOpenPackaging(buf)}
+                          className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 text-[11px] hover:bg-accent"
+                        >
+                          <Package size={12} aria-hidden="true" />
+                          Package
+                        </button>
+                      ) : null}
+
                       {buf.ref.kind === "draft" && boards.length > 0 ? (
                         <button
                           type="button"
@@ -772,8 +790,11 @@ export function LyceumEditorPanes({
                         onWikiLinkClick(target, { ctrlKey: opts.split, metaKey: opts.split });
                       }}
                       onChange={(nextBody) => onUpdateBufferField(buf.key, { body: nextBody })}
-                      onSelectionAction={(action, selText, surrounding) =>
-                        onSelectionAction(pane.id, buf, action, selText, surrounding)
+                      onSelectionAction={(action, selText, surrounding, opts) =>
+                        onSelectionAction(pane.id, buf, action, selText, surrounding, opts)
+                      }
+                      onCommentSelection={
+                        onCommentSelection ? (anchor) => onCommentSelection(buf, anchor) : undefined
                       }
                       pendingActionNonce={pendingEditorActions[pane.id]?.nonce ?? 0}
                       consumePendingAction={consumePendingAction}

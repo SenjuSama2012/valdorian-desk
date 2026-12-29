@@ -284,6 +284,18 @@ export type SavedAssetRef = {
   byte_len: number;
 };
 
+export type EpubChapterInput = {
+  title: string;
+  xhtml_body: string;
+};
+
+export type EpubExportRequest = {
+  path: string;
+  title: string;
+  author: string;
+  chapters: EpubChapterInput[];
+};
+
 export type CalendarEvent = {
   id: number;
   day: string;

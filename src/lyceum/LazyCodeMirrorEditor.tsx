@@ -57,6 +57,7 @@ export function LazyCodeMirrorEditor({
   onWikiLinkClick,
   onChange,
   onSelectionAction,
+  onCommentSelection,
   pendingActionNonce,
   consumePendingAction,
   pendingScrollNonce,
@@ -149,6 +150,7 @@ export function LazyCodeMirrorEditor({
           onWikiLinkClick={onWikiLinkClick}
           onChange={onChange}
           onSelectionAction={onSelectionAction}
+          onCommentSelection={onCommentSelection}
         />
       </Suspense>
     </ErrorBoundary>
