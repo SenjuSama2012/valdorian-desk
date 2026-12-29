@@ -811,6 +811,7 @@ pub(crate) fn perform_lock_now(app: &AppHandle) -> Result<(), String> {
     }
     if let Some(adler) = host.adler() {
         adler.clear_detach_undo();
+        let _ = adler.flush_blocking();
     }
     if let Some(forgejo) = app.try_state::<std::sync::Arc<crate::forgejo::ForgejoBadgeState>>() {
         forgejo.purge_cache();

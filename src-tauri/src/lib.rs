@@ -59,6 +59,7 @@ impl HostState {
         })))
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn new(store: focus_core::Store) -> Self {
         Self(Arc::new(HostStateInner {
             store: Mutex::new(store),
@@ -833,9 +834,15 @@ pub fn run() -> Result<(), tauri::Error> {
             tray::quit_app
         ]);
     let app = builder.build(tauri::generate_context!())?;
-    app.run(|_app, event| {
+    app.run(|app_handle, event| {
         if matches!(event, tauri::RunEvent::Exit) {
             docked_webview::set_app_exiting(true);
+            if let Some(host) = app_handle.try_state::<HostState>() {
+                if let Some(adler) = host.adler() {
+                    adler.set_shutting_down(true);
+                    let _ = adler.flush_blocking();
+                }
+            }
         }
     });
     Ok(())

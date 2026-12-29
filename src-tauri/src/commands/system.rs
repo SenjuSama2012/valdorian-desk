@@ -629,20 +629,91 @@ fn rollback_path_for(appimage: &Path) -> PathBuf {
     PathBuf::from(name)
 }
 
-pub(crate) fn backup_appimage_before_update(appimage: &Path) -> Result<PathBuf, String> {
-    if !appimage.exists() {
-        return Err(format!("Current AppImage not found at {}", appimage.display()));
+pub(crate) fn atomic_copy_regular_file(src: &Path, dst: &Path) -> Result<(), String> {
+    use std::io::Write;
+    let src_sym = std::fs::symlink_metadata(src)
+        .map_err(|_| "Source image is unavailable.".to_string())?;
+    if src_sym.file_type().is_symlink() || !src_sym.is_file() {
+        return Err("Source image must be a regular file.".to_string());
     }
-    let backup = rollback_path_for(appimage);
-    std::fs::copy(appimage, &backup)
-        .map_err(|err| format!("Could not save rollback backup: {err}"))?;
+    let mut open_opts = std::fs::OpenOptions::new();
+    open_opts.read(true);
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(appimage) {
-            let _ = std::fs::set_permissions(&backup, std::fs::Permissions::from_mode(meta.permissions().mode()));
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt;
+        open_opts.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC).bits() as i32);
+    }
+    let mut src_file = open_opts
+        .open(src)
+        .map_err(|_| "Could not open source image.".to_string())?;
+    let src_meta = src_file
+        .metadata()
+        .map_err(|_| "Could not inspect source image.".to_string())?;
+    if !src_meta.is_file() {
+        return Err("Source image must be a regular file.".to_string());
+    }
+    if let Ok(dst_sym) = std::fs::symlink_metadata(dst) {
+        if dst_sym.file_type().is_symlink() || !dst_sym.is_file() {
+            return Err("Refusing to overwrite symlink or non-regular image target.".to_string());
         }
     }
+    let parent = dst
+        .parent()
+        .ok_or_else(|| "Destination image has no parent directory.".to_string())?;
+    let file_name = dst
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or("appimage");
+    let tmp_path = parent.join(format!(".{file_name}.{}.tmp", uuid::Uuid::new_v4().simple()));
+    let copy_res = (|| -> Result<(), String> {
+        let mut tmp_opts = std::fs::OpenOptions::new();
+        tmp_opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+            tmp_opts.mode(src_meta.permissions().mode() & 0o777);
+        }
+        let mut tmp_file = tmp_opts
+            .open(&tmp_path)
+            .map_err(|_| "Could not create temporary image file.".to_string())?;
+        std::io::copy(&mut src_file, &mut tmp_file)
+            .map_err(|_| "Could not copy image file.".to_string())?;
+        tmp_file
+            .flush()
+            .and_then(|_| tmp_file.sync_all())
+            .map_err(|_| "Could not sync temporary image file.".to_string())?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _ = std::fs::set_permissions(
+                &tmp_path,
+                std::fs::Permissions::from_mode(src_meta.permissions().mode() & 0o777),
+            );
+        }
+        drop(tmp_file);
+        if let Ok(dst_sym) = std::fs::symlink_metadata(dst) {
+            if dst_sym.file_type().is_symlink() || !dst_sym.is_file() {
+                return Err("Refusing to overwrite symlink or non-regular image target.".to_string());
+            }
+        }
+        std::fs::rename(&tmp_path, dst)
+            .map_err(|_| "Could not finalize image file write.".to_string())?;
+        Ok(())
+    })();
+    if copy_res.is_err() {
+        let _ = std::fs::remove_file(&tmp_path);
+    }
+    copy_res
+}
+
+pub(crate) fn backup_appimage_before_update(appimage: &Path) -> Result<PathBuf, String> {
+    if !appimage.exists() {
+        return Err("Current AppImage was not found.".to_string());
+    }
+    let backup = rollback_path_for(appimage);
+    atomic_copy_regular_file(appimage, &backup)
+        .map_err(|_| "Could not save rollback backup.".to_string())?;
     Ok(backup)
 }
 
@@ -651,18 +722,8 @@ pub(crate) fn restore_appimage_rollback(appimage: &Path) -> Result<(), String> {
     if !backup.exists() {
         return Err("No previous AppImage backup (.prev) is available for rollback.".to_string());
     }
-    let staged = appimage.with_extension("AppImage.rollback");
-    std::fs::copy(&backup, &staged)
-        .map_err(|err| format!("Could not stage rollback image: {err}"))?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if let Ok(meta) = std::fs::metadata(&backup) {
-            let _ = std::fs::set_permissions(&staged, std::fs::Permissions::from_mode(meta.permissions().mode()));
-        }
-    }
-    std::fs::rename(&staged, appimage)
-        .map_err(|err| format!("Could not restore previous AppImage: {err}"))?;
+    atomic_copy_regular_file(&backup, appimage)
+        .map_err(|_| "Could not restore previous AppImage.".to_string())?;
     Ok(())
 }
 
@@ -686,6 +747,8 @@ async fn download_update(
             total: None,
         },
     );
+    #[cfg(target_os = "linux")]
+    resolve_validated_restart_target()?;
     let channel = current_update_channel(&app);
     let (updater, manifest_origin, _is_downgrade) = updater_at(&app, &url, channel).await?;
     let Some(mut update) = updater
@@ -706,11 +769,16 @@ async fn download_update(
                 total: None,
             },
         );
-        let backup = backup_appimage_before_update(&appimage)?;
+        let _backup = backup_appimage_before_update(&appimage)?;
+        let backup_name = rollback_path_for(&appimage)
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("appimage.prev")
+            .to_string();
         log.record(
             "INFO",
             "updater",
-            &format!("Saved rollback backup to {}", backup.display()),
+            &format!("Saved rollback backup ({backup_name})"),
         );
     }
     log.record(
@@ -762,8 +830,7 @@ async fn download_update(
             log.record("ERROR", "updater", &msg);
             msg
         })?;
-    prepare_safe_restart_cwd(&app);
-    app.restart();
+    perform_clean_restart(&app, log, "Update installed; restarting Valdorian Desk.").await
 }
 
 fn build_update_status_info(app: &tauri::AppHandle, channel: UpdateChannel) -> UpdateStatusInfo {
@@ -865,7 +932,7 @@ pub(crate) async fn install_update(
 }
 
 #[tauri::command]
-pub(crate) fn rollback_update(
+pub(crate) async fn rollback_update(
     app: tauri::AppHandle,
     diag: tauri::State<'_, diagnostics::DiagnosticsLog>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
@@ -873,14 +940,20 @@ pub(crate) fn rollback_update(
     app_lock.require_unlocked()?;
     let appimage = current_appimage_path()
         .ok_or_else(|| "Rollback is only available when running from an installed AppImage.".to_string())?;
-    restore_appimage_rollback(&appimage)?;
+    let backup = rollback_path_for(&appimage);
+    if !backup.exists() {
+        return Err("No previous AppImage backup (.prev) is available for rollback.".to_string());
+    }
+    let appimage_for_restore = appimage.clone();
+    tauri::async_runtime::spawn_blocking(move || restore_appimage_rollback(&appimage_for_restore))
+        .await
+        .map_err(|_| "Background rollback task failed.".to_string())??;
     diag.record(
         "WARN",
         "updater",
-        &format!("Rolled back {} from .prev backup; restarting", appimage.display()),
+        "Rolled back AppImage from .prev backup; restarting.",
     );
-    prepare_safe_restart_cwd(&app);
-    app.restart();
+    perform_clean_restart(&app, diag.inner(), "AppImage rollback complete; restarting.").await
 }
 
 
@@ -1458,22 +1531,223 @@ pub(crate) fn set_linux_graphics_mode(
     }
 }
 
+static RESTART_IN_PROGRESS: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+const FUSE_ENV_KEYS_TO_SCRUB: &[&str] = &[
+    "APPDIR",
+    "APPIMAGE",
+    "LD_LIBRARY_PATH",
+    "GST_PLUGIN_PATH",
+    "GST_PLUGIN_SYSTEM_PATH",
+    "GST_PLUGIN_SCANNER",
+    "GTK_PATH",
+];
+
+/// Scrubs stale AppImage FUSE environment variables before relaunching the executable.
+pub(crate) fn scrub_appimage_env_vars(
+    env_vars: &[(std::ffi::OsString, std::ffi::OsString)],
+) -> Vec<(std::ffi::OsString, std::ffi::OsString)> {
+    let mut out = Vec::with_capacity(env_vars.len());
+    for (k, v) in env_vars {
+        let key_str = k.to_string_lossy();
+        if FUSE_ENV_KEYS_TO_SCRUB.iter().any(|drop_key| key_str == *drop_key) {
+            continue;
+        }
+        if key_str == "XDG_DATA_DIRS" {
+            let filtered: Vec<std::path::PathBuf> = std::env::split_paths(v)
+                .filter(|seg| !seg.to_string_lossy().starts_with("/tmp/.mount_"))
+                .collect();
+            if filtered.is_empty() {
+                continue;
+            }
+            if let Ok(joined) = std::env::join_paths(filtered) {
+                out.push((k.clone(), joined));
+            }
+            continue;
+        }
+        out.push((k.clone(), v.clone()));
+    }
+    out
+}
+
+/// Validates a relaunch executable path before teardown or spawn.
+/// Requires absolute path, zero `..` segments, non-symlink leaf, canonical regular executable,
+/// non-world-writable binary, and non-world-writable or sticky-bit-protected parent directory.
+pub(crate) fn validate_restart_executable_path(candidate: &Path) -> Result<PathBuf, String> {
+    if !candidate.is_absolute() {
+        return Err("Relaunch target must be an absolute path.".to_string());
+    }
+    if candidate
+        .components()
+        .any(|c| matches!(c, std::path::Component::ParentDir))
+    {
+        return Err("Relaunch target must not contain parent directory segments.".to_string());
+    }
+    let sym_meta = std::fs::symlink_metadata(candidate)
+        .map_err(|_| "Relaunch target is unavailable.".to_string())?;
+    if sym_meta.file_type().is_symlink() || !sym_meta.is_file() {
+        return Err("Relaunch target must be a regular non-symlink file.".to_string());
+    }
+    if !is_executable_regular_file(candidate) {
+        return Err("Relaunch target is not an executable regular file.".to_string());
+    }
+    let canonical = std::fs::canonicalize(candidate)
+        .map_err(|_| "Could not resolve relaunch target.".to_string())?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let meta = std::fs::metadata(&canonical)
+            .map_err(|_| "Could not inspect relaunch target.".to_string())?;
+        let mode = meta.permissions().mode();
+        if (mode & 0o111) == 0 {
+            return Err("Relaunch target is missing execute permission.".to_string());
+        }
+        if (mode & 0o002) != 0 {
+            return Err("Relaunch target must not be world-writable.".to_string());
+        }
+        if let Some(parent) = canonical.parent() {
+            let pmeta = std::fs::metadata(parent)
+                .map_err(|_| "Could not inspect relaunch parent directory.".to_string())?;
+            let pmode = pmeta.permissions().mode();
+            let world_writable = (pmode & 0o002) != 0;
+            let sticky = (pmode & 0o1000) != 0;
+            if world_writable && !sticky {
+                return Err("Relaunch target resides in an unsafe world-writable directory.".to_string());
+            }
+        }
+    }
+    Ok(canonical)
+}
+
+pub(crate) fn resolve_validated_restart_target() -> Result<PathBuf, String> {
+    if let Some(appimage) = current_appimage_path() {
+        return validate_restart_executable_path(&appimage);
+    }
+    let exe = std::env::current_exe()
+        .map_err(|_| "Could not locate current executable for restart.".to_string())?;
+    validate_restart_executable_path(&exe)
+}
+
+pub(crate) async fn perform_clean_restart(
+    app: &tauri::AppHandle,
+    diag: &diagnostics::DiagnosticsLog,
+    reason: &str,
+) -> Result<(), String> {
+    if RESTART_IN_PROGRESS
+        .compare_exchange(
+            false,
+            true,
+            std::sync::atomic::Ordering::AcqRel,
+            std::sync::atomic::Ordering::Acquire,
+        )
+        .is_err()
+    {
+        return Err("A restart is already in progress.".to_string());
+    }
+
+    // 1. Validate & resolve relaunch target BEFORE any teardown.
+    let target = match resolve_validated_restart_target() {
+        Ok(t) => t,
+        Err(err) => {
+            RESTART_IN_PROGRESS.store(false, std::sync::atomic::Ordering::Release);
+            return Err(err);
+        }
+    };
+
+    // 2. Mark exiting & allow tray exit.
+    diag.record("INFO", "system", reason);
+    crate::docked_webview::set_app_exiting(true);
+    if let Some(tray) = app.try_state::<std::sync::Arc<crate::tray::TrayState>>() {
+        tray.set_allow_exit(true);
+    }
+
+    // 3. Stop active listeners & background writers FIRST (release MCP port before respawn).
+    if let Some(mcp_runtime) = app.try_state::<mcp::McpRuntime>() {
+        mcp_runtime.stop_and_await().await;
+    }
+    if let Some(host) = app.try_state::<HostState>() {
+        let _ = host.active_runs().cancel_all_runs();
+    }
+    if let Some(watcher) = app.try_state::<crate::vault_watcher::VaultWatcherState>() {
+        watcher.stop();
+    }
+    if let Some(adler) = app.try_state::<std::sync::Arc<crate::library_adler::LibraryAdlerStore>>() {
+        adler.set_shutting_down(true);
+    }
+
+    // 4. Close docked child webviews cleanly before window hide/exit.
+    let _ = crate::research_browser::close_research_browser(app);
+    let _ = crate::calibre_browser::close_calibre_browser(app);
+
+    // 5. Persist sidecar & checkpoint WAL passively off the executor thread.
+    if let Some(adler) = app.try_state::<std::sync::Arc<crate::library_adler::LibraryAdlerStore>>() {
+        let _ = adler.inner().persist_async().await;
+    }
+    if let Some(host) = app.try_state::<HostState>() {
+        let host_clone = host.inner().clone();
+        let _ = tauri::async_runtime::spawn_blocking(move || {
+            let _ = host_clone.with_store_bypass_lock(|store| store.checkpoint_wal_passive());
+        })
+        .await;
+    }
+
+    // 6. Move cwd out of any FUSE mount.
+    prepare_safe_restart_cwd(app);
+
+    // 7. Relaunch cleanly.
+    #[cfg(target_os = "linux")]
+    {
+        let app_hide = app.clone();
+        let _ = app.run_on_main_thread(move || {
+            if let Some(main_win) = app_hide.get_webview_window("main") {
+                let _ = main_win.hide();
+            }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(150)).await;
+
+        let current_env: Vec<(std::ffi::OsString, std::ffi::OsString)> = std::env::vars_os().collect();
+        let clean_env = scrub_appimage_env_vars(&current_env);
+        let mut cmd = std::process::Command::new(&target);
+        cmd.env_clear();
+        for (k, v) in clean_env {
+            cmd.env(k, v);
+        }
+        if cmd.spawn().is_err() {
+            crate::docked_webview::set_app_exiting(false);
+            if let Some(tray) = app.try_state::<std::sync::Arc<crate::tray::TrayState>>() {
+                tray.set_allow_exit(false);
+            }
+            if let Some(adler) = app.try_state::<std::sync::Arc<crate::library_adler::LibraryAdlerStore>>() {
+                adler.set_shutting_down(false);
+            }
+            let app_show = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                if let Some(main_win) = app_show.get_webview_window("main") {
+                    let _ = main_win.show();
+                }
+            });
+            RESTART_IN_PROGRESS.store(false, std::sync::atomic::Ordering::Release);
+            return Err("Could not relaunch Valdorian Desk.".to_string());
+        }
+        app.exit(0);
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = target;
+        app.restart();
+    }
+}
+
 #[tauri::command]
-pub(crate) fn restart_desk_app(
+pub(crate) async fn restart_desk_app(
     app: tauri::AppHandle,
     diag: tauri::State<'_, diagnostics::DiagnosticsLog>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<(), String> {
     app_lock.require_unlocked()?;
-    diag.record("INFO", "system", "Restarting Valdorian Desk from Settings.");
-    crate::docked_webview::set_app_exiting(true);
-    if let Some(tray) = app.try_state::<std::sync::Arc<crate::tray::TrayState>>() {
-        tray.set_allow_exit(true);
-    }
-    let _ = crate::research_browser::close_research_browser(&app);
-    let _ = crate::calibre_browser::close_calibre_browser(&app);
-    prepare_safe_restart_cwd(&app);
-    app.restart();
+    perform_clean_restart(&app, diag.inner(), "Restarting Valdorian Desk from Settings.").await
 }
 
 #[tauri::command]
@@ -1865,6 +2139,135 @@ mod updater_transport_tests {
             ),
             "https://updates.example.test/custom.json"
         );
+    }
+
+    #[test]
+    fn restart_target_validation_enforces_safety_and_tolerates_ancestor_symlinks() {
+        let root = std::env::temp_dir().join(format!(
+            "valdorian-restart-target-{}",
+            uuid::Uuid::new_v4()
+        ));
+        let real_dir = root.join("real");
+        std::fs::create_dir_all(&real_dir).expect("mkdir");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&real_dir, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod dir");
+        }
+        let bin = real_dir.join("desk.AppImage");
+        std::fs::write(&bin, b"#!/bin/sh\n").expect("write bin");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod bin");
+        }
+
+        // Valid regular executable passes.
+        assert!(super::validate_restart_executable_path(&bin).is_ok());
+        // Relative path rejected.
+        assert!(super::validate_restart_executable_path(std::path::Path::new("desk.AppImage")).is_err());
+        // Parent segment rejected.
+        assert!(super::validate_restart_executable_path(&real_dir.join("../real/desk.AppImage")).is_err());
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            // Symlink leaf rejected.
+            let leaf_link = real_dir.join("link.AppImage");
+            std::os::unix::fs::symlink(&bin, &leaf_link).expect("leaf symlink");
+            assert!(super::validate_restart_executable_path(&leaf_link).is_err());
+
+            // Ancestor directory symlink (like /home -> /var/home on ostree distros) tolerated.
+            let ancestor_link = root.join("var_real");
+            std::os::unix::fs::symlink(&real_dir, &ancestor_link).expect("ancestor symlink");
+            assert!(super::validate_restart_executable_path(&ancestor_link.join("desk.AppImage")).is_ok());
+
+            // World-writable binary rejected.
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o777))
+                .expect("chmod 777");
+            assert!(super::validate_restart_executable_path(&bin).is_err());
+            std::fs::set_permissions(&bin, std::fs::Permissions::from_mode(0o755))
+                .expect("restore 755");
+
+            // World-writable non-sticky parent directory rejected.
+            let unsafe_dir = root.join("unsafe");
+            std::fs::create_dir_all(&unsafe_dir).expect("unsafe mkdir");
+            std::fs::set_permissions(&unsafe_dir, std::fs::Permissions::from_mode(0o777))
+                .expect("chmod unsafe dir");
+            let unsafe_bin = unsafe_dir.join("desk.AppImage");
+            std::fs::write(&unsafe_bin, b"#!/bin/sh\n").expect("write unsafe bin");
+            std::fs::set_permissions(&unsafe_bin, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod unsafe bin");
+            assert!(super::validate_restart_executable_path(&unsafe_bin).is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn scrub_appimage_env_vars_removes_fuse_vars_and_mount_segments() {
+        use std::ffi::OsString;
+        let input = vec![
+            (OsString::from("HOME"), OsString::from("/var/empty")),
+            (OsString::from("APPDIR"), OsString::from("/tmp/.mount_old123")),
+            (OsString::from("APPIMAGE"), OsString::from("/opt/desk.AppImage")),
+            (OsString::from("LD_LIBRARY_PATH"), OsString::from("/tmp/.mount_old123/usr/lib")),
+            (OsString::from("GST_PLUGIN_PATH"), OsString::from("/tmp/.mount_old123/gst")),
+            (
+                OsString::from("XDG_DATA_DIRS"),
+                OsString::from("/tmp/.mount_old123/usr/share:/usr/share"),
+            ),
+        ];
+        let cleaned = super::scrub_appimage_env_vars(&input);
+        let keys: Vec<String> = cleaned.iter().map(|(k, _)| k.to_string_lossy().into_owned()).collect();
+        assert!(keys.contains(&"HOME".to_string()));
+        assert!(!keys.contains(&"APPDIR".to_string()));
+        assert!(!keys.contains(&"APPIMAGE".to_string()));
+        assert!(!keys.contains(&"LD_LIBRARY_PATH".to_string()));
+        assert!(!keys.contains(&"GST_PLUGIN_PATH".to_string()));
+        let xdg = cleaned
+            .iter()
+            .find(|(k, _)| k == "XDG_DATA_DIRS")
+            .expect("xdg kept")
+            .1
+            .to_string_lossy();
+        assert_eq!(xdg, "/usr/share");
+    }
+
+    #[test]
+    fn atomic_appimage_backup_and_rollback_preserve_bytes_and_refuse_symlinks() {
+        let root = std::env::temp_dir().join(format!(
+            "valdorian-appimage-backup-{}",
+            uuid::Uuid::new_v4()
+        ));
+        std::fs::create_dir_all(&root).expect("mkdir");
+        let appimage = root.join("desk.AppImage");
+        std::fs::write(&appimage, b"v1-bytes").expect("write v1");
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(&appimage, std::fs::Permissions::from_mode(0o755))
+                .expect("chmod 755");
+        }
+        let backup = super::backup_appimage_before_update(&appimage).expect("backup");
+        assert_eq!(std::fs::read(&backup).expect("read backup"), b"v1-bytes");
+
+        std::fs::write(&appimage, b"v2-bytes").expect("overwrite v2");
+        super::restore_appimage_rollback(&appimage).expect("rollback");
+        assert_eq!(std::fs::read(&appimage).expect("read v1"), b"v1-bytes");
+
+        #[cfg(unix)]
+        {
+            let decoy = root.join("decoy");
+            std::fs::write(&decoy, b"nope").expect("decoy");
+            std::fs::remove_file(&backup).expect("rm backup");
+            std::os::unix::fs::symlink(&decoy, &backup).expect("symlink backup");
+            assert!(super::backup_appimage_before_update(&appimage).is_err());
+        }
+
+        let _ = std::fs::remove_dir_all(&root);
     }
 }
 

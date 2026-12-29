@@ -185,7 +185,7 @@ pub(crate) fn library_adler_load(
 }
 
 #[tauri::command]
-pub(crate) fn library_adler_save_book(
+pub(crate) async fn library_adler_save_book(
     state: tauri::State<'_, HostState>,
     adler: tauri::State<'_, std::sync::Arc<library_adler::LibraryAdlerStore>>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
@@ -196,8 +196,17 @@ pub(crate) fn library_adler_save_book(
     if book_id <= 0 {
         return Err("Invalid book ID.".to_string());
     }
-    state.with_store_read(|store| store.get_book(book_id))?;
-    adler.save_book(book_id, book_state)
+    state
+        .with_store_read_async(move |store| store.get_book(book_id))
+        .await?;
+    let adler_clone = std::sync::Arc::clone(adler.inner());
+    let lock_clone = std::sync::Arc::clone(app_lock.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        lock_clone.require_unlocked()?;
+        adler_clone.save_book(book_id, book_state)
+    })
+    .await
+    .map_err(|_| "Background library save task failed.".to_string())?
 }
 
 #[tauri::command]
@@ -213,41 +222,63 @@ pub(crate) async fn library_attach_audiobook(
     if book_id <= 0 {
         return Err("Invalid book ID.".to_string());
     }
-    state.with_store_read(|store| store.get_book(book_id))?;
+    state
+        .with_store_read_async(move |store| store.get_book(book_id))
+        .await?;
     let app_data_dir = app.path().app_data_dir().ok();
-    let scanned = tauri::async_runtime::spawn_blocking(move || {
-        audiobook::scan_audiobook_source(&path, app_data_dir.as_deref())
+    let adler_clone = std::sync::Arc::clone(adler.inner());
+    let lock_clone = std::sync::Arc::clone(app_lock.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        let scanned = audiobook::scan_audiobook_source(&path, app_data_dir.as_deref())?;
+        lock_clone.require_unlocked()?;
+        adler_clone.attach_audiobook(book_id, scanned)
     })
     .await
-    .map_err(|err| err.to_string())??;
-    adler.attach_audiobook(book_id, scanned)
+    .map_err(|_| "Background audiobook attach task failed.".to_string())?
 }
 
 #[tauri::command]
-pub(crate) fn library_detach_audiobook(
+pub(crate) async fn library_detach_audiobook(
     adler: tauri::State<'_, std::sync::Arc<library_adler::LibraryAdlerStore>>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
     book_id: i64,
 ) -> Result<library_adler::DetachAudiobookResult, String> {
     app_lock.require_unlocked()?;
-    adler.detach_audiobook(book_id)
+    let adler_clone = std::sync::Arc::clone(adler.inner());
+    let lock_clone = std::sync::Arc::clone(app_lock.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        lock_clone.require_unlocked()?;
+        adler_clone.detach_audiobook(book_id)
+    })
+    .await
+    .map_err(|_| "Background audiobook detach task failed.".to_string())?
 }
 
 #[tauri::command]
-pub(crate) fn library_undo_detach_audiobook(
+pub(crate) async fn library_undo_detach_audiobook(
     state: tauri::State<'_, HostState>,
     adler: tauri::State<'_, std::sync::Arc<library_adler::LibraryAdlerStore>>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
     token: String,
 ) -> Result<library_adler::BookAdlerState, String> {
     app_lock.require_unlocked()?;
-    adler.undo_detach_audiobook(&token, |book_id| {
-        state.with_store_read(|store| store.get_book(book_id)).map(|_| ())
+    let adler_clone = std::sync::Arc::clone(adler.inner());
+    let state_clone = state.inner().clone();
+    let lock_clone = std::sync::Arc::clone(app_lock.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        lock_clone.require_unlocked()?;
+        adler_clone.undo_detach_audiobook(&token, |book_id| {
+            state_clone
+                .with_store_read(|store| store.get_book(book_id))
+                .map(|_| ())
+        })
     })
+    .await
+    .map_err(|_| "Background audiobook restore task failed.".to_string())?
 }
 
 #[tauri::command]
-pub(crate) fn library_audiobook_add_bookmark(
+pub(crate) async fn library_audiobook_add_bookmark(
     adler: tauri::State<'_, std::sync::Arc<library_adler::LibraryAdlerStore>>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
     book_id: i64,
@@ -256,45 +287,78 @@ pub(crate) fn library_audiobook_add_bookmark(
     label: String,
 ) -> Result<library_adler::BookAdlerState, String> {
     app_lock.require_unlocked()?;
-    adler.add_audiobook_bookmark(book_id, track_index, position_seconds, label)
+    let adler_clone = std::sync::Arc::clone(adler.inner());
+    let lock_clone = std::sync::Arc::clone(app_lock.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        lock_clone.require_unlocked()?;
+        adler_clone.add_audiobook_bookmark(book_id, track_index, position_seconds, label)
+    })
+    .await
+    .map_err(|_| "Background bookmark save task failed.".to_string())?
 }
 
 #[tauri::command]
-pub(crate) fn library_audiobook_delete_bookmark(
+pub(crate) async fn library_audiobook_delete_bookmark(
     adler: tauri::State<'_, std::sync::Arc<library_adler::LibraryAdlerStore>>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
     book_id: i64,
     bookmark_id: String,
 ) -> Result<library_adler::BookAdlerState, String> {
     app_lock.require_unlocked()?;
-    adler.delete_audiobook_bookmark(book_id, &bookmark_id)
+    let adler_clone = std::sync::Arc::clone(adler.inner());
+    let lock_clone = std::sync::Arc::clone(app_lock.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        lock_clone.require_unlocked()?;
+        adler_clone.delete_audiobook_bookmark(book_id, &bookmark_id)
+    })
+    .await
+    .map_err(|_| "Background bookmark delete task failed.".to_string())?
 }
 
 #[tauri::command]
-pub(crate) fn library_audiobook_save_progress(
+pub(crate) async fn library_audiobook_save_progress(
     adler: tauri::State<'_, std::sync::Arc<library_adler::LibraryAdlerStore>>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
     book_id: i64,
     track_index: usize,
     position_seconds: f64,
     playback_rate: f64,
+    flush: Option<bool>,
 ) -> Result<library_adler::BookAudiobookState, String> {
     app_lock.require_unlocked()?;
-    adler.save_audiobook_progress(book_id, track_index, position_seconds, playback_rate)
+    let updated = adler.save_audiobook_progress_staged(
+        book_id,
+        track_index,
+        position_seconds,
+        playback_rate,
+    )?;
+    if flush.unwrap_or(false) {
+        adler.inner().persist_async().await?;
+    } else {
+        adler.inner().schedule_debounced_persist();
+    }
+    Ok(updated)
 }
 
 #[tauri::command]
-pub(crate) fn library_adler_delete_book(
+pub(crate) async fn library_adler_delete_book(
     adler: tauri::State<'_, std::sync::Arc<library_adler::LibraryAdlerStore>>,
     book_id: i64,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<(), String> {
     app_lock.require_unlocked()?;
-    adler.delete_book(book_id)
+    let adler_clone = std::sync::Arc::clone(adler.inner());
+    let lock_clone = std::sync::Arc::clone(app_lock.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        lock_clone.require_unlocked()?;
+        adler_clone.delete_book(book_id)
+    })
+    .await
+    .map_err(|_| "Background library delete task failed.".to_string())?
 }
 
 #[tauri::command]
-pub(crate) fn library_calibre_save_config(
+pub(crate) async fn library_calibre_save_config(
     adler: tauri::State<'_, std::sync::Arc<library_adler::LibraryAdlerStore>>,
     primary_url: String,
     lan_url: String,
@@ -302,7 +366,14 @@ pub(crate) fn library_calibre_save_config(
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<library_adler::CalibreConfig, String> {
     app_lock.require_unlocked()?;
-    adler.save_calibre_config(primary_url, lan_url, active_endpoint)
+    let adler_clone = std::sync::Arc::clone(adler.inner());
+    let lock_clone = std::sync::Arc::clone(app_lock.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        lock_clone.require_unlocked()?;
+        adler_clone.save_calibre_config(primary_url, lan_url, active_endpoint)
+    })
+    .await
+    .map_err(|_| "Background Calibre config save task failed.".to_string())?
 }
 
 #[tauri::command]
@@ -417,11 +488,27 @@ pub(crate) fn calibre_browser_close(app: tauri::AppHandle) -> Result<(), String>
 }
 
 #[tauri::command]
-pub(crate) fn read_book_file(state: tauri::State<'_, HostState>, book_id: i64) -> Result<Vec<u8>, String> {
-    let book = state.with_store_read(|store| store.get_book(book_id))?;
+pub(crate) async fn read_book_file(
+    state: tauri::State<'_, HostState>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+    book_id: i64,
+) -> Result<tauri::ipc::Response, String> {
+    app_lock.require_unlocked()?;
+    let book = state
+        .with_store_read_async(move |store| store.get_book(book_id))
+        .await?;
     if book.source_path.trim().is_empty() {
         return Err("This book does not have a local file attached.".to_string());
     }
-    library_files::read_validated_book_bytes(&book.source_path)
+    let source_path = book.source_path;
+    let lock_clone = std::sync::Arc::clone(app_lock.inner());
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        lock_clone.require_unlocked()?;
+        library_files::read_validated_book_bytes(&source_path)
+    })
+    .await
+    .map_err(|_| "Background book read task failed.".to_string())??;
+    app_lock.require_unlocked()?;
+    Ok(tauri::ipc::Response::new(bytes))
 }
 

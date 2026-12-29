@@ -383,7 +383,13 @@ export function createTauriLibraryHost(): LibraryHost {
     updateBookHighlight: tauriCmd3("update_book_highlight", "id", "text", "location"),
     deleteBookHighlight: tauriCmd1("delete_book_highlight", "id"),
     readBookFile: async (bookId) => {
-      const raw = await invoke<number[]>("read_book_file", { bookId });
+      const raw = await invoke<ArrayBuffer | Uint8Array | number[]>("read_book_file", { bookId });
+      if (raw instanceof Uint8Array) {
+        return raw;
+      }
+      if (raw instanceof ArrayBuffer) {
+        return new Uint8Array(raw);
+      }
       return new Uint8Array(raw);
     },
 
@@ -405,13 +411,14 @@ export function createTauriLibraryHost(): LibraryHost {
       "bookId",
       "bookmarkId",
     ),
-    libraryAudiobookSaveProgress: tauriCmd4(
-      "library_audiobook_save_progress",
-      "bookId",
-      "trackIndex",
-      "positionSeconds",
-      "playbackRate",
-    ),
+    libraryAudiobookSaveProgress: (bookId, trackIndex, positionSeconds, playbackRate, options) =>
+      invoke("library_audiobook_save_progress", {
+        bookId,
+        trackIndex,
+        positionSeconds,
+        playbackRate,
+        flush: options?.flush ?? false,
+      }),
     libraryCalibreSaveConfig: tauriCmd3(
       "library_calibre_save_config",
       "primaryUrl",

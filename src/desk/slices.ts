@@ -459,6 +459,7 @@ export interface LibraryHost {
     trackIndex: number,
     positionSeconds: number,
     playbackRate: number,
+    options?: { flush?: boolean },
   ): Promise<BookAudiobookState>;
   libraryCalibreSaveConfig(
     primaryUrl: string,

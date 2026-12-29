@@ -704,6 +704,12 @@ impl McpRuntime {
         self.tasks.lock().ok().and_then(|mut slot| slot.take())
     }
 
+    pub(crate) async fn stop_and_await(&self) {
+        if let Some(tasks) = self.take_tasks() {
+            tasks.stop().await;
+        }
+    }
+
     pub(crate) fn record_error(&self, err: &str) {
         if let Ok(mut error) = self.last_error.lock() {
             *error = Some(err.to_string());
