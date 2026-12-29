@@ -118,7 +118,7 @@ A persisted assistant message together with its collapsible reasoning trace, too
 _Avoid_: raw reply, log dump
 
 **SyncCodec**:
-The single typed Rust module inside `focus-core` that defines canonical `SyncOp` (`Upsert` | `Tombstone`) and `SyncPayload` across all 16 synced workspace entities for backfill, live capture, and remote apply.
+The single typed Rust module inside `focus-core` that defines canonical `SyncOp` (`Upsert` | `Tombstone`) and `SyncPayload` across all synced workspace entities for backfill, live capture, and remote apply.
 _Avoid_: sync JSON helper, delta mapper
 
 **DeskHost**:
@@ -359,3 +359,19 @@ _Avoid_: synced search index, in-memory scan
 **Tick Isolation**:
 Splitting high-frequency clock and playback state (1 Hz Focus timer, 4 Hz audiobook `timeupdate`, media polls) into leaf contexts or selector subscriptions so root `ShellFrame` and room components perform zero root re-renders per tick.
 _Avoid_: global timer rerender
+
+**Content Pipeline Binding**:
+Two-way link between a `Boards` card and a `Lyceum` draft or mounted vault note persisted on `board_cards` (`linked_doc_kind`, `linked_doc_ref`) so `Lyceum` shows a live Pipeline Stage pill and `Boards` cards open or spawn their linked document in one click.
+_Avoid_: card copy, detached draft
+
+**OKF Vault Bridge**:
+Auto-detection of a mounted First Principles OKF v0.3 export vault (`.fp-export-manifest.json`), defaulting it to Read-Only, surfacing Holding standing badges (`Pressed`, `Principle`, `Under Review`, `Source`) in `Vault Explorer`, and seeding drafts into writable storage with fenced quotes and `[[fp:...]]` backlinks.
+_Avoid_: direct export edit, obsidian sync hack
+
+**Sources Basket**:
+The per-document synced collection (`lyceum_research_items`) of Research Browser clippings, Librarian Hermes takeaways, and formatted citations attached to a `Lyceum` draft or mounted vault note without mutating Read-Only files.
+_Avoid_: frontmatter dump, clipboard history
+
+**Writing Sprint**:
+A `Focus` Vigil timer launched directly from `Lyceum` or `Library` (`ReadingCarrel`) that tracks live word or page deltas in a tick-isolated header chip and appends a linked one-line summary to `FocusSitting` on completion.
+_Avoid_: separate pomodoro app
