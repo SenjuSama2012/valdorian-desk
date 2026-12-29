@@ -1,4 +1,5 @@
 import { useRef, useState, type RefObject } from "react";
+import { createPortal } from "react-dom";
 import {
   ArrowLeft,
   ArrowRight,
@@ -558,14 +559,21 @@ export function ResearchBrowserPane({
         </div>
       )}
 
-      {/* Settings Popover (hides docked webview via occludesWebview: true) */}
-      {settingsOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Research Browser Preferences"
-          className="absolute inset-x-2 top-11 z-30 rounded-lg border border-border bg-card p-3 shadow-xl"
-        >
+      {/* Settings Modal (portaled to document.body, hides docked webview via occludesWebview: true) */}
+      {settingsOpen && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) setSettingsOpen(false);
+              }}
+            >
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label="Research Browser Preferences"
+                className="max-h-[85vh] w-full max-w-lg overflow-y-auto rounded-lg border border-border bg-card p-3 shadow-xl"
+              >
           <div className="mb-2 flex items-center justify-between">
             <span className="text-xs font-semibold text-foreground">
               Research Browser Preferences
@@ -740,17 +748,31 @@ export function ResearchBrowserPane({
               ) : null}
             </div>
           </div>
-        </div>
-      )}
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
 
-      {/* Clip to Sources Popover (hides docked webview via occludesWebview: true) */}
-      {clipOpen && (
-        <div
-          role="dialog"
-          aria-modal="true"
-          aria-label="Clip to Sources Basket"
-          className="absolute inset-x-2 top-11 z-30 rounded-lg border border-border bg-card p-3 shadow-xl"
-        >
+      {/* Clip to Sources Modal (portaled to document.body, hides docked webview via occludesWebview: true) */}
+      {clipOpen && typeof document !== "undefined"
+        ? createPortal(
+            <div
+              className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4"
+              onClick={(e) => {
+                if (e.target === e.currentTarget) {
+                  clipFetchSeqRef.current += 1;
+                  setClipOpen(false);
+                  setClipFetching(false);
+                }
+              }}
+            >
+              <div
+                role="dialog"
+                aria-modal="true"
+                aria-label="Clip to Sources Basket"
+                className="max-h-[85vh] w-full max-w-md overflow-y-auto rounded-lg border border-border bg-card p-3 shadow-xl"
+              >
           <div className="mb-2 flex items-center justify-between">
             <span className="text-xs font-semibold text-foreground">
               Clip to Sources Basket
@@ -845,8 +867,11 @@ export function ResearchBrowserPane({
               </button>
             </div>
           </div>
-        </div>
-      )}
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
 
       {/* Docked WebView Error Fallback Banner */}
       <DockedWebviewErrorBanner

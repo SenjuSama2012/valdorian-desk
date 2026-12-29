@@ -764,6 +764,7 @@ export function Writer() {
     const okfVaults = vaults.filter((v) => v.kind === "okf_first_principles");
     void Promise.all([
       desk.listBooks().catch(() => []),
+      desk.libraryAdlerLoad().catch(() => null),
       activeDocTarget
         ? desk.listLyceumResearchItems(activeDocTarget.docKind, activeDocTarget.docRef).catch(() => [])
         : Promise.resolve([]),
@@ -775,7 +776,7 @@ export function Writer() {
             .catch(() => []),
         ),
       ),
-    ]).then(([books, sources, okfGroups]) => {
+    ]).then(([books, adlerSnap, sources, okfGroups]) => {
       if (cancelled) return;
       const items: CiteCandidate[] = [];
       for (const s of sources) {
@@ -795,15 +796,41 @@ export function Writer() {
           `${b.author.split(/\s+/)[0] || b.title.split(/\s+/)[0] || "book"}-${b.id}`,
           `book-${b.id}`,
         );
+        const refLine = b.author ? `${b.author}. ${b.title}.` : `${b.title}.`;
         items.push({
           id: `book:${b.id}`,
           key,
           label: b.author ? `${b.title} — ${b.author}` : b.title,
           kind: "book",
-          referenceLine: b.author ? `${b.author}. ${b.title}.` : `${b.title}.`,
+          referenceLine: refLine,
           quoteText: b.title,
           wikilink: `[[book:${b.id}]]`,
         });
+        const adler = adlerSnap?.books[String(b.id)];
+        if (adler) {
+          for (const term of adler.terms.slice(0, 25)) {
+            items.push({
+              id: `book-term:${b.id}:${term.id}`,
+              key: sanitizeCitationKey(`${key}-term-${term.term}`, `book-${b.id}`),
+              label: `${b.title} — Term: ${term.term}`,
+              kind: "book",
+              referenceLine: `${refLine}${term.location ? ` (${term.location})` : ""}`,
+              quoteText: `${term.term}: ${term.meaning}`,
+              wikilink: `[[book:${b.id}]]`,
+            });
+          }
+          for (const arg of adler.arguments.slice(0, 25)) {
+            items.push({
+              id: `book-arg:${b.id}:${arg.id}`,
+              key: sanitizeCitationKey(`${key}-arg-${arg.id}`, `book-${b.id}`),
+              label: `${b.title} — Arg: ${arg.conclusion.slice(0, 48)}`,
+              kind: "book",
+              referenceLine: `${refLine}${arg.location ? ` (${arg.location})` : ""}`,
+              quoteText: `${arg.premise} => ${arg.conclusion}`,
+              wikilink: `[[book:${b.id}]]`,
+            });
+          }
+        }
       }
       for (const group of okfGroups) {
         for (const { vaultId, entry } of group) {

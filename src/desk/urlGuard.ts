@@ -295,6 +295,10 @@ function isBlockedPublicIpv6(rawHost: string): boolean {
     inner.startsWith("fe9") ||
     inner.startsWith("fea") ||
     inner.startsWith("feb") ||
+    inner.startsWith("fec") ||
+    inner.startsWith("fed") ||
+    inner.startsWith("fee") ||
+    inner.startsWith("fef") ||
     inner.startsWith("fc") ||
     inner.startsWith("fd") ||
     inner.startsWith("ff") ||
@@ -303,11 +307,13 @@ function isBlockedPublicIpv6(rawHost: string): boolean {
     inner.startsWith("2002:") ||
     inner.startsWith("2001:0:") ||
     inner.startsWith("2001:0000:") ||
+    inner.startsWith("2001:db8:") ||
+    inner.startsWith("2001:0db8:") ||
     inner.startsWith("100:")
   ) {
     return true;
   }
-  return /^::\d/.test(inner); // deprecated IPv4-compatible IPv6
+  return /^::(?:[0-9]{1,3}\.|[0-9a-f]{1,4}(?::[0-9a-f]{1,4})?$)/.test(inner); // deprecated IPv4-compatible IPv6 (dotted or hex)
 }
 
 /**

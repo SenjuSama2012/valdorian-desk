@@ -135,6 +135,9 @@ describe("urlGuard", () => {
     expect(validatePublicResearchUrl("http://[fd00::1]/")).toBeNull();
     expect(validatePublicResearchUrl("http://[64:ff9b::1]/")).toBeNull();
     expect(validatePublicResearchUrl("http://[2002:c000:0201::]/")).toBeNull();
+    expect(validatePublicResearchUrl("http://[::7f00:1]/")).toBeNull();
+    expect(validatePublicResearchUrl("http://[2001:db8::1]/")).toBeNull();
+    expect(validatePublicResearchUrl("http://[fec0::1]/")).toBeNull();
     expect(validatePublicResearchUrl("http://printer.local/")).toBeNull();
   });
 });

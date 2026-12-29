@@ -581,7 +581,7 @@ export function LyceumSidebar({
           <div className="space-y-1">
             {isOkfVault ? (
               <div className="flex items-center justify-between gap-1 rounded border border-primary/30 bg-primary/10 px-1.5 py-0.5 text-[10px] font-medium text-foreground">
-                <span>OKF v0.3 · Read-Only</span>
+                <span>OKF v0.3 · {activeVault.read_only ? "Read-Only" : "Read-Write"}</span>
                 {okfLoading ? (
                   <span className="text-muted-foreground">Scanning…</span>
                 ) : (

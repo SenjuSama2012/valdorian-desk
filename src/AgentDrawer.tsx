@@ -381,6 +381,34 @@ export function AgentDrawer({
     [includeContext, contextScope, getDeskContextPayload, effectiveScope.scopeId],
   );
 
+  const buildLiveContextPrefix = useCallback((): string | null => {
+    if (!includeContext) {
+      return null;
+    }
+    const parts: string[] = [];
+    if (effectiveScope.scopeId !== "global") {
+      parts.push(
+        contextLine({
+          scopeType: effectiveScope.scopeType,
+          scopeId: effectiveScope.scopeId,
+          label: effectiveScope.label,
+        }),
+      );
+    }
+    const liveBuilt = buildFencedDeskContext(contextScope, getDeskContextPayload());
+    if (liveBuilt.block) {
+      parts.push(liveBuilt.block);
+    }
+    return parts.length > 0 ? parts.join("\n\n") : null;
+  }, [
+    includeContext,
+    effectiveScope.scopeType,
+    effectiveScope.scopeId,
+    effectiveScope.label,
+    contextScope,
+    getDeskContextPayload,
+  ]);
+
   const contextPrefix = useMemo(() => {
     if (!includeContext) {
       return null;
@@ -417,20 +445,20 @@ export function AgentDrawer({
       setPlaybooksOpen(false);
       const payload = getDeskContextPayload();
       const contextText =
-        contextScope === "selection"
-          ? payload.selection
-          : contextScope === "note_body"
-            ? payload.noteBody
-            : contextScope === "book_study"
-              ? [payload.bookTitle, payload.bookAdlerSummary, payload.bookHighlights]
+        !includeContext || contextScope === "metadata"
+          ? ""
+          : contextScope === "selection"
+            ? (payload.selection ?? "")
+            : contextScope === "note_body"
+              ? (payload.noteBody ?? "")
+              : [payload.bookTitle, payload.bookAdlerSummary, payload.bookHighlights]
                   .filter(Boolean)
-                  .join("\n\n")
-              : payload.selection || payload.noteBody || "";
+                  .join("\n\n");
       const prompt = renderPlaybookPrompt(pb, contextText);
       draftNonceRef.current += 1;
       setDraftRequest({ text: prompt, nonce: draftNonceRef.current });
     },
-    [getDeskContextPayload, contextScope],
+    [getDeskContextPayload, includeContext, contextScope],
   );
 
   const handleConfirmPinTakeaway = useCallback(async () => {
@@ -532,13 +560,13 @@ export function AgentDrawer({
       const outcome = await dispatchTurn({
         kind: "drawer",
         text,
-        contextPrefix,
+        contextPrefix: buildLiveContextPrefix(),
         label: `${agent?.name ?? "Agent"} · ${effectiveScope.label}`,
         speaker: agent?.name ?? "Agent",
       });
       return { ok: outcome.ok, persisted: false };
     },
-    [thread, clearTurnError, dispatchTurn, contextPrefix, agent?.name, effectiveScope.label],
+    [thread, clearTurnError, dispatchTurn, buildLiveContextPrefix, agent?.name, effectiveScope.label],
   );
 
   const transcriptItems = useMemo<TranscriptItem[]>(
@@ -569,6 +597,7 @@ export function AgentDrawer({
   const composerPlugin = useMemo(
     () => ({
       contextPrefix,
+      getContextPrefix: buildLiveContextPrefix,
       disabled: thread === null,
       placeholder: agent
         ? `Message ${agent.name}… (/ for commands, Enter to send)`
@@ -734,6 +763,7 @@ export function AgentDrawer({
     }),
     [
       contextPrefix,
+      buildLiveContextPrefix,
       thread,
       agent,
       busy,

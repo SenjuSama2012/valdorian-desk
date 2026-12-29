@@ -72,6 +72,7 @@ export type SendOutcome = {
 
 export type ComposerPlugin = {
   contextPrefix?: string | null;
+  getContextPrefix?: () => string | null;
   onDraftChange?: (draft: string, cursor: number) => void;
   /** Runs before slash/history/Enter handling. Return `true` if the event was handled. */
   onKeyDown?: (event: ReactKeyboardEvent<HTMLTextAreaElement>, draft: string) => boolean;
@@ -854,7 +855,10 @@ export function ConversationThread({
       clearAllErrors();
 
       if (busy) {
-        const queued = enqueuePrompt(trimmed, composerPlugin?.contextPrefix ?? null);
+        const freshContextPrefix = composerPlugin?.getContextPrefix
+          ? composerPlugin.getContextPrefix()
+          : (composerPlugin?.contextPrefix ?? null);
+        const queued = enqueuePrompt(trimmed, freshContextPrefix);
         if (!queued) {
           const msg = "Follow-up queue is full (maximum 10 queued prompts).";
           setInternalError(msg);
