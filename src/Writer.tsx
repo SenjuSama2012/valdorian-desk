@@ -37,6 +37,13 @@ import {
 } from "./lyceum/lyceumActions";
 import { LyceumEditorPanes } from "./lyceum/LyceumEditorPanes";
 import { LyceumInspectorRail, type RightTab } from "./lyceum/LyceumInspectorRail";
+import type { CiteCandidate } from "./lyceum/CodeMirrorEditor";
+import {
+  deriveCitationKey,
+  formatReferenceLine,
+  sanitizeCitationKey,
+  upsertMarkdownReference,
+} from "./lyceum/citations";
 import { defaultSplitRatios, loadSplitRatios, saveSplitRatios } from "./lyceum/lyceumLayout";
 import {
   LyceumModals,
@@ -206,6 +213,8 @@ export function Writer() {
   const [treeFilterQuery, setTreeFilterQuery] = useState("");
   const [previewSnapshot, setPreviewSnapshot] = useState<DocSnapshot | null>(null);
   const [teachBackVeiled, setTeachBackVeiled] = useState(false);
+  const [sourcesRefreshNonce, setSourcesRefreshNonce] = useState(0);
+  const [citeCandidates, setCiteCandidates] = useState<CiteCandidate[]>([]);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const studioBodyRef = useRef<HTMLDivElement>(null);
@@ -711,6 +720,97 @@ export function Writer() {
     (activeBuffer ? conflicts[activeBuffer.key] : undefined) ?? Object.values(conflicts)[0];
   const conflictBuf = activeConflict ? buffers[activeConflict.key] : undefined;
 
+  const activeDocTarget = useMemo<{ docKind: "draft" | "vault"; docRef: string } | null>(() => {
+    if (!activeBuffer) return null;
+    if (activeBuffer.ref.kind === "draft") {
+      return { docKind: "draft", docRef: String(activeBuffer.ref.draftId) };
+    }
+    return {
+      docKind: "vault",
+      docRef: `${activeBuffer.ref.vaultId}:${activeBuffer.ref.relPath}`,
+    };
+  }, [activeBuffer]);
+
+  useEffect(() => {
+    let cancelled = false;
+    const okfVaults = vaults.filter((v) => v.kind === "okf_first_principles");
+    void Promise.all([
+      desk.listBooks().catch(() => []),
+      activeDocTarget
+        ? desk.listLyceumResearchItems(activeDocTarget.docKind, activeDocTarget.docRef).catch(() => [])
+        : Promise.resolve([]),
+      Promise.all(
+        okfVaults.map((v) =>
+          desk
+            .vaultScanOkfIndex(v.id)
+            .then((entries) => entries.map((e) => ({ vaultId: v.id, entry: e })))
+            .catch(() => []),
+        ),
+      ),
+    ]).then(([books, sources, okfGroups]) => {
+      if (cancelled) return;
+      const items: CiteCandidate[] = [];
+      for (const s of sources) {
+        const key = deriveCitationKey(s);
+        items.push({
+          id: `src:${s.id}`,
+          key,
+          label: s.title,
+          kind: "source",
+          referenceLine: formatReferenceLine(s, "apa"),
+          quoteText: s.excerpt || s.note || s.title,
+          wikilink: s.url ? `[${s.title}](${s.url})` : `[^${key}]`,
+        });
+      }
+      for (const b of books) {
+        const key = sanitizeCitationKey(
+          `${b.author.split(/\s+/)[0] || b.title.split(/\s+/)[0] || "book"}-${b.id}`,
+          `book-${b.id}`,
+        );
+        items.push({
+          id: `book:${b.id}`,
+          key,
+          label: b.author ? `${b.title} — ${b.author}` : b.title,
+          kind: "book",
+          referenceLine: b.author ? `${b.author}. ${b.title}.` : `${b.title}.`,
+          quoteText: b.title,
+          wikilink: `[[book:${b.id}]]`,
+        });
+      }
+      for (const group of okfGroups) {
+        for (const { vaultId, entry } of group) {
+          const slug = entry.rel_path.replace(/\.md$/i, "").split("/").pop() ?? "holding";
+          const key = sanitizeCitationKey(`fp-${slug}`, "fp-holding");
+          items.push({
+            id: `fp:${vaultId}:${entry.rel_path}`,
+            key,
+            label: entry.title,
+            kind: "fp",
+            referenceLine: `${entry.title} (First Principles Holding${entry.standing ? `, ${entry.standing}` : ""}).`,
+            quoteText: entry.title,
+            wikilink: `[[fp:${vaultId}:${entry.rel_path}]]`,
+          });
+        }
+      }
+      setCiteCandidates(items);
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [desk, vaults, activeDocTarget, sourcesRefreshNonce]);
+
+  const handleInsertCitationFootnote = useCallback(
+    (docKey: string, key: string, referenceLine: string) => {
+      const buf = buffers[docKey];
+      if (!buf || buf.readOnly) return;
+      const result = upsertMarkdownReference(buf.body, key, referenceLine);
+      if (result.markdown !== buf.body) {
+        workspace.editBuffer(docKey, { body: result.markdown });
+      }
+    },
+    [buffers, workspace],
+  );
+
   return (
     <main className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       <LyceumToolbar
@@ -913,7 +1013,22 @@ export function Writer() {
             buffers={buffers}
             splitRatios={splitRatios}
             boards={boards}
+            vaults={vaults}
             wikiCandidates={wikiCandidates}
+            citeCandidates={citeCandidates}
+            onInsertCitationFootnote={handleInsertCitationFootnote}
+            onOkfDraftCreated={(target) => {
+              if (target.kind === "draft") {
+                void workspace.openDocument({ kind: "draft", draftId: target.draftId });
+              } else {
+                void workspace.openDocument({
+                  kind: "vault",
+                  vaultId: target.vaultId,
+                  relPath: target.relPath,
+                });
+              }
+            }}
+            onPipelineNotify={(msg, tone) => pushToast(msg, tone)}
             isWikiLinkResolved={checkWikiLinkResolved}
             wikiVersion={wikiVersion}
             wordGoals={wordGoals}
@@ -1015,6 +1130,12 @@ export function Writer() {
                 prefs={research.prefs}
                 canClipToNote={canClipToNote}
                 clipDisabledReason={clipDisabledReason}
+                activeDocTarget={activeDocTarget}
+                onSourceAdded={() => {
+                  setSourcesRefreshNonce((n) => n + 1);
+                  setRightTab("sources");
+                  setRightOpen(true);
+                }}
                 dockRef={research.dockRef}
                 onInputChange={research.setInputUrl}
                 onNavigate={(nextUrl, forceWindow) =>
@@ -1093,6 +1214,26 @@ export function Writer() {
             onPreviewSnapshot={setPreviewSnapshot}
             onCreateTemplateNote={handleCreateTemplateNote}
             onAppendToActiveNote={handleAppendToActiveNote}
+            sourcesRefreshNonce={sourcesRefreshNonce}
+            onInsertCitationQuote={(quoteMd) => {
+              if (!activePane || !activeBuffer || activeBuffer.readOnly) return;
+              const editor = editorRefs.current.get(activePane.id);
+              if (editor) {
+                editor.insertAtCursor(`\n${quoteMd}\n`);
+              } else {
+                workspace.editBuffer(activeBuffer.key, {
+                  body: `${activeBuffer.body}\n${quoteMd}\n`,
+                });
+              }
+            }}
+            onInsertCitationFootnote={(key, refLine) => {
+              if (!activePane || !activeBuffer || activeBuffer.readOnly) return;
+              const editor = editorRefs.current.get(activePane.id);
+              if (editor) {
+                editor.insertAtCursor(`[^${key}]`);
+              }
+              handleInsertCitationFootnote(activeBuffer.key, key, refLine);
+            }}
           />
         ) : null}
       </div>

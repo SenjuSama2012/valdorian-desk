@@ -461,15 +461,17 @@ export function FocusRoom() {
     () => filterFocusLines(lines, filter, celebratingIds),
     [lines, filter, celebratingIds],
   );
-  const activeTaskId = timer.activeTaskRef?.id ?? null;
+  const activeTaskId =
+    timer.activeTaskRef?.kind === "focus_line" ? timer.activeTaskRef.id : null;
   const activeTaskLine = useMemo(() => {
-    if (!timer.activeTaskRef) {
+    const taskRef = timer.activeTaskRef;
+    if (!taskRef || taskRef.kind !== "focus_line") {
       return null;
     }
     return (
-      lines.find((l) => l.id === timer.activeTaskRef?.id) ?? {
-        id: timer.activeTaskRef.id,
-        text: timer.activeTaskRef.title,
+      lines.find((l) => l.id === taskRef.id) ?? {
+        id: taskRef.id,
+        text: taskRef.title,
       }
     );
   }, [timer.activeTaskRef, lines]);

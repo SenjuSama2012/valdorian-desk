@@ -42,7 +42,7 @@ export interface LyceumStorageSession {
 export type BrowserSlotKey = "research" | "calibre";
 export type BrowserPreferredMode = "embedded" | "window";
 
-export type ResearchSearchEngineId =
+export type BuiltinResearchSearchEngineId =
   | "duckduckgo"
   | "brave"
   | "google"
@@ -50,10 +50,16 @@ export type ResearchSearchEngineId =
   | "kagi"
   | "grokipedia";
 
-export const DEFAULT_RESEARCH_SEARCH_ENGINE: ResearchSearchEngineId = "duckduckgo";
+export type ResearchSearchEngineId =
+  | BuiltinResearchSearchEngineId
+  | `custom:${string}`;
+
+export const CUSTOM_SEARCH_ENGINE_ID_RE = /^custom:[a-z0-9-]{1,32}$/;
+
+export const DEFAULT_RESEARCH_SEARCH_ENGINE: BuiltinResearchSearchEngineId = "duckduckgo";
 
 export const RESEARCH_SEARCH_ENGINES: readonly {
-  id: ResearchSearchEngineId;
+  id: BuiltinResearchSearchEngineId;
   label: string;
 }[] = [
   { id: "duckduckgo", label: "DuckDuckGo" },
@@ -65,7 +71,7 @@ export const RESEARCH_SEARCH_ENGINES: readonly {
 ];
 
 const ALLOWED_BROWSER_SLOTS: readonly BrowserSlotKey[] = ["research", "calibre"];
-const RESEARCH_SEARCH_ENGINE_SET: ReadonlySet<string> = new Set<ResearchSearchEngineId>(
+const RESEARCH_SEARCH_ENGINE_SET: ReadonlySet<string> = new Set<BuiltinResearchSearchEngineId>(
   RESEARCH_SEARCH_ENGINES.map((entry) => entry.id),
 );
 
@@ -357,7 +363,10 @@ function isAgentSortMode(value: unknown): value is AgentSortMode {
 }
 
 export function isResearchSearchEngineId(value: unknown): value is ResearchSearchEngineId {
-  return typeof value === "string" && RESEARCH_SEARCH_ENGINE_SET.has(value);
+  return (
+    typeof value === "string" &&
+    (RESEARCH_SEARCH_ENGINE_SET.has(value) || CUSTOM_SEARCH_ENGINE_ID_RE.test(value))
+  );
 }
 
 function isPositiveSafeInt(value: unknown): value is number {

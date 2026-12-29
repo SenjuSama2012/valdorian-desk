@@ -167,6 +167,7 @@ import {
   type InspectorState,
 } from "./boardController";
 import { AssigneePicker } from "./AssigneePicker";
+import { LinkedDocChip } from "./LinkedDocChip";
 import { CardDate, CardTime, PriorityEntry } from "./CardPickers";
 import { useBoardsWorkspace } from "./useBoardsWorkspace";
 
@@ -3560,6 +3561,15 @@ export function BoardsRoom() {
                         />
                       ) : null;
                     })()}
+                    <LinkedDocChip
+                      card={openCard}
+                      onCardUpdated={(updated) => {
+                        setCards((prev) =>
+                          prev ? prev.map((c) => (c.id === updated.id ? updated : c)) : prev,
+                        );
+                      }}
+                      onNotify={(msg, tone) => pushToast(msg, tone)}
+                    />
                   </div>
 
                   {openCard.pulse_note ? (

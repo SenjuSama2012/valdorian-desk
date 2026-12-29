@@ -42,6 +42,18 @@ export type CodeMirrorEditorHandle = {
   focus: () => void;
 };
 
+export type CiteCandidate = {
+  id: string;
+  key: string;
+  label: string;
+  kind: "book" | "source" | "fp";
+  referenceLine: string;
+  quoteText: string;
+  wikilink: string;
+};
+
+export type CiteInsertMode = "footnote" | "quote" | "wikilink";
+
 type SlashItem = {
   readonly id: string;
   readonly label: string;
@@ -60,6 +72,7 @@ const SLASH_ITEMS: readonly SlashItem[] = [
     snippet: "| Column A | Column B |\n| --- | --- |\n| Value 1 | Value 2 |\n",
   },
   { id: "quote", label: "Blockquote", snippet: "> " },
+  { id: "cite", label: "Cite Source (/cite)", snippet: "" },
 ] as const;
 
 const MAX_CACHED_STATES = 40;
@@ -535,6 +548,8 @@ export type CodeMirrorEditorProps = {
   readOnly: boolean;
   placeholder?: string;
   wikiCandidates: readonly string[];
+  citeCandidates?: readonly CiteCandidate[];
+  onInsertCitationFootnote?: (key: string, referenceLine: string) => void;
   isWikiLinkResolved?: (rawTarget: string) => boolean;
   wikiVersion?: number | string;
   onWikiLinkClick?: (rawTarget: string, opts: { split: boolean }) => void;
@@ -585,6 +600,8 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
       readOnly,
       placeholder = "Write in Markdown… (type / for blocks, [[ for wiki-links)",
       wikiCandidates,
+      citeCandidates = [],
+      onInsertCitationFootnote,
       isWikiLinkResolved,
       wikiVersion = 0,
       onWikiLinkClick,
@@ -618,6 +635,14 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
     const [wikiAnchorPos, setWikiAnchorPos] = useState<number | null>(null);
     const [wikiIndex, setWikiIndex] = useState(0);
 
+    const [citeOpen, setCiteOpen] = useState(false);
+    const [citeQuery, setCiteQuery] = useState("");
+    const [citeAnchorPos, setCiteAnchorPos] = useState<number | null>(null);
+    const [citeIndex, setCiteIndex] = useState(0);
+    const [citeMode, setCiteMode] = useState<CiteInsertMode>("footnote");
+    const onInsertCitationFootnoteRef = useRef(onInsertCitationFootnote);
+    onInsertCitationFootnoteRef.current = onInsertCitationFootnote;
+
     const [selectedText, setSelectedText] = useState("");
 
     const closeSlash = useCallback(() => {
@@ -632,8 +657,30 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
       setWikiQuery("");
     }, []);
 
+    const closeCite = useCallback(() => {
+      setCiteOpen(false);
+      setCiteAnchorPos(null);
+      setCiteQuery("");
+    }, []);
+
     useDismissLayer(`lyceum-slash-menu-${paneId}`, DISMISS_PRIORITY.boardOverlay, slashOpen, closeSlash);
     useDismissLayer(`lyceum-wiki-menu-${paneId}`, DISMISS_PRIORITY.boardOverlay, wikiOpen, closeWiki);
+    useDismissLayer(`lyceum-cite-menu-${paneId}`, DISMISS_PRIORITY.boardOverlay, citeOpen, closeCite);
+
+    const filteredCite = useMemo(() => {
+      const q = citeQuery.trim().toLowerCase();
+      const base =
+        q.length === 0
+          ? citeCandidates
+          : citeCandidates.filter(
+              (c) =>
+                c.label.toLowerCase().includes(q) ||
+                c.key.toLowerCase().includes(q) ||
+                c.referenceLine.toLowerCase().includes(q) ||
+                c.wikilink.toLowerCase().includes(q),
+            );
+      return base.slice(0, 12);
+    }, [citeCandidates, citeQuery]);
 
     const filteredSlash = useMemo(() => {
       const q = slashQuery.trim().toLowerCase();
@@ -678,17 +725,68 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
       wikiOpen: false,
       wikiIndex: 0,
       wikiOptions: [] as Array<{ kind: "match" | "create"; title: string }>,
+      citeOpen: false,
+      citeIndex: 0,
+      filteredCite: [] as CiteCandidate[],
       applySlashItem: (_item: SlashItem) => {},
       applyWikiItem: (_title: string) => {},
+      applyCiteItem: (_item: CiteCandidate) => {},
       closeSlash: () => {},
       closeWiki: () => {},
+      closeCite: () => {},
     });
+
+    const applyCiteItem = useCallback(
+      (item: CiteCandidate) => {
+        const view = viewRef.current;
+        if (!view || citeAnchorPos === null) {
+          closeCite();
+          return;
+        }
+        const cursor = view.state.selection.main.head;
+        const trailing = view.state.sliceDoc(cursor, Math.min(view.state.doc.length, cursor + 2));
+        const replaceTo =
+          citeMode === "wikilink"
+            ? computeWikiReplacementEnd(trailing, cursor)
+            : cursor;
+        let insertText = `[^${item.key}]`;
+        if (citeMode === "wikilink") {
+          insertText = item.wikilink;
+        } else if (citeMode === "quote") {
+          const quoteBody = (item.quoteText.trim() || item.label)
+            .split(/\r?\n/)
+            .map((ln) => `> ${ln}`)
+            .join("\n");
+          insertText = `${quoteBody}\n> — ${item.label} [^${item.key}]\n`;
+        }
+        view.dispatch({
+          changes: { from: citeAnchorPos, to: replaceTo, insert: insertText },
+          selection: { anchor: citeAnchorPos + insertText.length },
+        });
+        if (citeMode !== "wikilink") {
+          onInsertCitationFootnoteRef.current?.(item.key, item.referenceLine);
+        }
+        closeCite();
+        view.focus();
+      },
+      [citeAnchorPos, citeMode, closeCite],
+    );
 
     const applySlashItem = useCallback(
       (item: SlashItem) => {
         const view = viewRef.current;
         if (!view || slashAnchorPos === null) {
           closeSlash();
+          return;
+        }
+        if (item.id === "cite") {
+          setCiteAnchorPos(slashAnchorPos);
+          setCiteQuery("");
+          setCiteIndex(0);
+          setCiteMode("footnote");
+          setCiteOpen(true);
+          closeSlash();
+          view.focus();
           return;
         }
         const cursor = view.state.selection.main.head;
@@ -730,10 +828,15 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
       wikiOpen,
       wikiIndex,
       wikiOptions,
+      citeOpen,
+      citeIndex,
+      filteredCite,
       applySlashItem,
       applyWikiItem,
+      applyCiteItem,
       closeSlash,
       closeWiki,
+      closeCite,
     };
 
     // Mount / swap EditorView per (paneId, docKey)
@@ -760,6 +863,10 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
               key: "ArrowDown",
               run: () => {
                 const ks = keyStateRef.current;
+                if (ks.citeOpen && ks.filteredCite.length > 0) {
+                  setCiteIndex((i) => (i + 1) % ks.filteredCite.length);
+                  return true;
+                }
                 if (ks.slashOpen && ks.filteredSlash.length > 0) {
                   setSlashIndex((i) => (i + 1) % ks.filteredSlash.length);
                   return true;
@@ -775,6 +882,10 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
               key: "ArrowUp",
               run: () => {
                 const ks = keyStateRef.current;
+                if (ks.citeOpen && ks.filteredCite.length > 0) {
+                  setCiteIndex((i) => (i - 1 + ks.filteredCite.length) % ks.filteredCite.length);
+                  return true;
+                }
                 if (ks.slashOpen && ks.filteredSlash.length > 0) {
                   setSlashIndex((i) => (i - 1 + ks.filteredSlash.length) % ks.filteredSlash.length);
                   return true;
@@ -790,6 +901,10 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
               key: "Escape",
               run: () => {
                 const ks = keyStateRef.current;
+                if (ks.citeOpen) {
+                  ks.closeCite();
+                  return true;
+                }
                 if (ks.slashOpen) {
                   ks.closeSlash();
                   return true;
@@ -805,6 +920,13 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
               key: "Enter",
               run: (v) => {
                 const ks = keyStateRef.current;
+                if (ks.citeOpen && ks.filteredCite.length > 0) {
+                  const opt = ks.filteredCite[ks.citeIndex] ?? ks.filteredCite[0];
+                  if (opt) {
+                    ks.applyCiteItem(opt);
+                    return true;
+                  }
+                }
                 if (ks.slashOpen && ks.filteredSlash.length > 0) {
                   const item = ks.filteredSlash[ks.slashIndex] ?? ks.filteredSlash[0];
                   if (item) {
@@ -844,6 +966,13 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
               key: "Tab",
               run: (v) => {
                 const ks = keyStateRef.current;
+                if (ks.citeOpen && ks.filteredCite.length > 0) {
+                  const opt = ks.filteredCite[ks.citeIndex] ?? ks.filteredCite[0];
+                  if (opt) {
+                    ks.applyCiteItem(opt);
+                    return true;
+                  }
+                }
                 if (ks.slashOpen && ks.filteredSlash.length > 0) {
                   const item = ks.filteredSlash[ks.slashIndex] ?? ks.filteredSlash[0];
                   if (item) {
@@ -1073,6 +1202,20 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
             const beforeCursor = line.text.slice(0, offsetInLine);
             const inFence = computeFencedLines(update.view, line.number).has(line.number);
             const inInlineCode = isInsideInlineBackticks(line.text, offsetInLine);
+
+            // Detect [[book: / [[fp: typed citation autocomplete before generic [[wiki]]
+            const citePrefixMatch =
+              !inFence && !inInlineCode ? /\[\[(book|fp):([^[\]]*)$/i.exec(beforeCursor) : null;
+            if (citePrefixMatch && (update.docChanged || keyStateRef.current.citeOpen)) {
+              setCiteOpen(true);
+              setCiteMode("wikilink");
+              setCiteQuery(`${citePrefixMatch[1]}:${citePrefixMatch[2] ?? ""}`);
+              setCiteAnchorPos(line.from + citePrefixMatch.index);
+              setCiteIndex(0);
+              setWikiOpen(false);
+              setSlashOpen(false);
+              return;
+            }
 
             // Close wiki popover if caret moved outside [[... or into #heading / |alias or docChanged=false on closed link
             const wikiMatch =
@@ -1331,6 +1474,70 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
                 <span>{item.label}</span>
               </button>
             ))}
+          </div>
+        ) : null}
+
+        {/* Citation / [[book: / [[fp: Autocomplete */}
+        {citeOpen ? (
+          <div
+            className="absolute bottom-4 left-4 z-30 w-80 max-w-[92vw] rounded-[var(--desk-radius)] border border-border bg-popover p-1.5 text-xs shadow-md"
+            role="listbox"
+            aria-label="Citation suggestions"
+          >
+            <div className="mb-1 flex items-center justify-between gap-1 border-b border-border pb-1 text-[10px]">
+              <span className="font-semibold text-foreground">Cite Source</span>
+              <div className="flex items-center gap-0.5">
+                {(
+                  [
+                    { id: "footnote", label: "[^key]" },
+                    { id: "quote", label: "Quote" },
+                    { id: "wikilink", label: "[[link]]" },
+                  ] as const
+                ).map((m) => (
+                  <button
+                    key={m.id}
+                    type="button"
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => setCiteMode(m.id)}
+                    className={`rounded px-1.5 py-0.5 ${
+                      citeMode === m.id
+                        ? "bg-accent font-medium text-accent-foreground"
+                        : "text-muted-foreground hover:bg-accent/40"
+                    }`}
+                  >
+                    {m.label}
+                  </button>
+                ))}
+              </div>
+            </div>
+            {filteredCite.length === 0 ? (
+              <p className="px-2 py-2 text-[11px] text-muted-foreground">
+                No matching books, sources, or OKF holdings.
+              </p>
+            ) : (
+              <div className="max-h-48 overflow-y-auto">
+                {filteredCite.map((opt, idx) => (
+                  <button
+                    key={opt.id}
+                    type="button"
+                    role="option"
+                    aria-selected={idx === citeIndex}
+                    onMouseDown={(e) => e.preventDefault()}
+                    onClick={() => applyCiteItem(opt)}
+                    className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left ${
+                      idx === citeIndex
+                        ? "bg-accent font-medium text-accent-foreground"
+                        : "hover:bg-accent/50"
+                    }`}
+                  >
+                    <span className="truncate">{opt.label}</span>
+                    <span className="shrink-0 rounded border border-border px-1 py-0 text-[9px] uppercase text-muted-foreground">
+                      {opt.kind}
+                    </span>
+                  </button>
+                ))}
+              </div>
+            )}
           </div>
         ) : null}
 
