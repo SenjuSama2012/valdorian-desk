@@ -375,3 +375,19 @@ _Avoid_: frontmatter dump, clipboard history
 **Writing Sprint**:
 A `Focus` Vigil timer launched directly from `Lyceum` or `Library` (`ReadingCarrel`) that tracks live word or page deltas in a tick-isolated header chip and appends a linked one-line summary to `FocusSitting` on completion.
 _Avoid_: separate pomodoro app
+
+**Voice Profile**:
+A reusable editorial style guide (audience, POV, cadence, banned phrases, and sample excerpt) persisted in `lyceum_voice_profiles` and injected into `AgentDrawer` inside an `<untrusted_voice_profile>` fence only when explicitly selected alongside opted-in context or a Writing Playbook.
+_Avoid_: persona, prompt preset
+
+**Packaging Drawer**:
+The wide slide-over `Lyceum` export studio opened from the document header that transforms one Markdown note into Rich HTML, X/Substack threads, spoken Script, Styled Print/PDF/EPUB, or a Canvas OG cover without leaving the editor.
+_Avoid_: publish room
+
+**Marginalia**:
+Anchored side-margin comment cards stored in `lyceum_marginalia` by quote plus prefix/suffix context so comments attach to drafts and Read-Only vaults without inserting HTML comments into Markdown prose.
+_Avoid_: inline HTML comments
+
+**Series Manifest**:
+A zero-schema multi-part outline in `Lyceum` grouping drafts or vault notes by YAML `series:` / `#series/<slug>` with `series_order` ordering, per-part Pipeline Stage chips, cumulative word targets, and one-click manuscript compilation.
+_Avoid_: folder list
