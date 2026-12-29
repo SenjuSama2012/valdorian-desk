@@ -9,15 +9,17 @@ pub(crate) async fn list_books(
 }
 
 #[tauri::command]
-pub(crate) fn add_book(
+pub(crate) async fn add_book(
     state: tauri::State<'_, HostState>,
     title: String,
     author: String,
 ) -> Result<Vec<focus_core::BookSummary>, String> {
-    state.with_store(|store| {
-        store.add_book(&title, &author)?;
-        store.list_books()
-    })
+    state
+        .with_store_async(move |store| {
+            store.add_book(&title, &author)?;
+            store.list_books()
+        })
+        .await
 }
 
 #[tauri::command]
@@ -31,16 +33,18 @@ pub(crate) async fn list_book_notes(
 }
 
 #[tauri::command]
-pub(crate) fn add_book_note(
+pub(crate) async fn add_book_note(
     state: tauri::State<'_, HostState>,
     book_id: i64,
     content: String,
     location: String,
 ) -> Result<Vec<focus_core::BookNote>, String> {
-    state.with_store(|store| {
-        store.add_book_note(book_id, &content, &location)?;
-        store.list_book_notes(book_id)
-    })
+    state
+        .with_store_async(move |store| {
+            store.add_book_note(book_id, &content, &location)?;
+            store.list_book_notes(book_id)
+        })
+        .await
 }
 
 #[tauri::command]
@@ -54,21 +58,23 @@ pub(crate) async fn list_book_highlights(
 }
 
 #[tauri::command]
-pub(crate) fn add_book_highlight(
+pub(crate) async fn add_book_highlight(
     state: tauri::State<'_, HostState>,
     book_id: i64,
     text: String,
     location: String,
 ) -> Result<Vec<focus_core::BookHighlight>, String> {
-    state.with_store(|store| {
-        store.add_book_highlight(book_id, &text, &location)?;
-        store.list_book_highlights(book_id)
-    })
+    state
+        .with_store_async(move |store| {
+            store.add_book_highlight(book_id, &text, &location)?;
+            store.list_book_highlights(book_id)
+        })
+        .await
 }
 
 
 #[tauri::command]
-pub(crate) fn add_book_with_source(
+pub(crate) async fn add_book_with_source(
     state: tauri::State<'_, HostState>,
     title: String,
     author: String,
@@ -83,13 +89,15 @@ pub(crate) fn add_book_with_source(
     } else {
         (source_kind, source_path)
     };
-    state.with_store(|store| {
-        store.add_book_with_source(&title, &author, &final_kind, &final_path, &validated_url)
-    })
+    state
+        .with_store_async(move |store| {
+            store.add_book_with_source(&title, &author, &final_kind, &final_path, &validated_url)
+        })
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn update_book(
+pub(crate) async fn update_book(
     state: tauri::State<'_, HostState>,
     id: i64,
     title: String,
@@ -109,24 +117,30 @@ pub(crate) fn update_book(
         }
         other => other,
     };
-    state.with_store(|store| {
-        store.update_book(
-            id,
-            &title,
-            &author,
-            &status,
-            validated_path.as_deref(),
-            validated_url.as_deref(),
-        )
-    })
+    state
+        .with_store_async(move |store| {
+            store.update_book(
+                id,
+                &title,
+                &author,
+                &status,
+                validated_path.as_deref(),
+                validated_url.as_deref(),
+            )
+        })
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn delete_book(
+pub(crate) async fn delete_book(
     state: tauri::State<'_, HostState>,
     id: i64,
 ) -> Result<(), String> {
-    state.delete_book(id)
+    state.require_unlocked()?;
+    let cloned = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || cloned.delete_book(id))
+        .await
+        .map_err(|_| "Background workspace task failed.".to_string())?
 }
 
 #[tauri::command]
@@ -140,39 +154,51 @@ pub(crate) async fn search_library(
 }
 
 #[tauri::command]
-pub(crate) fn update_book_note(
+pub(crate) async fn update_book_note(
     state: tauri::State<'_, HostState>,
     id: i64,
     content: String,
     location: String,
 ) -> Result<focus_core::BookNote, String> {
-    state.with_store(|store| store.update_book_note(id, &content, &location))
+    state
+        .with_store_async(move |store| store.update_book_note(id, &content, &location))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn delete_book_note(
+pub(crate) async fn delete_book_note(
     state: tauri::State<'_, HostState>,
     id: i64,
 ) -> Result<(), String> {
-    state.delete_book_note(id)
+    state.require_unlocked()?;
+    let cloned = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || cloned.delete_book_note(id))
+        .await
+        .map_err(|_| "Background workspace task failed.".to_string())?
 }
 
 #[tauri::command]
-pub(crate) fn update_book_highlight(
+pub(crate) async fn update_book_highlight(
     state: tauri::State<'_, HostState>,
     id: i64,
     text: String,
     location: String,
 ) -> Result<focus_core::BookHighlight, String> {
-    state.with_store(|store| store.update_book_highlight(id, &text, &location))
+    state
+        .with_store_async(move |store| store.update_book_highlight(id, &text, &location))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn delete_book_highlight(
+pub(crate) async fn delete_book_highlight(
     state: tauri::State<'_, HostState>,
     id: i64,
 ) -> Result<(), String> {
-    state.delete_book_highlight(id)
+    state.require_unlocked()?;
+    let cloned = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || cloned.delete_book_highlight(id))
+        .await
+        .map_err(|_| "Background workspace task failed.".to_string())?
 }
 
 #[tauri::command]

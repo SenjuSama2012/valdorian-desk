@@ -989,12 +989,16 @@ pub(crate) async fn desk_settings(
 }
 
 #[tauri::command]
-pub(crate) fn set_desk_settings(
+pub(crate) async fn set_desk_settings(
     state: tauri::State<'_, HostState>,
     mcp_port: i64,
     netbird_bind_ip: Option<String>,
 ) -> Result<focus_core::DeskSettings, String> {
-    state.with_store(|store| store.set_desk_settings(mcp_port, netbird_bind_ip.as_deref()))
+    state
+        .with_store_local_write_async(move |store| {
+            store.set_desk_settings(mcp_port, netbird_bind_ip.as_deref())
+        })
+        .await
 }
 
 #[tauri::command]
@@ -1292,12 +1296,14 @@ pub(crate) async fn list_mcp_audit_log(
 }
 
 #[tauri::command]
-pub(crate) fn list_mcp_audit_actors(
+pub(crate) async fn list_mcp_audit_actors(
     state: tauri::State<'_, HostState>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<Vec<String>, String> {
     app_lock.require_unlocked()?;
-    state.with_store_read(|store| store.list_mcp_audit_actors())
+    state
+        .with_store_read_async(|store| store.list_mcp_audit_actors())
+        .await
 }
 
 #[tauri::command]
@@ -1341,21 +1347,22 @@ pub(crate) async fn fetch_forgejo_ref_status(
 }
 
 #[tauri::command]
-pub(crate) fn set_board_card_forgejo_ref(
+pub(crate) async fn set_board_card_forgejo_ref(
     state: tauri::State<'_, HostState>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
     card_id: i64,
     forgejo_ref: Option<String>,
 ) -> Result<focus_core::BoardCard, String> {
     app_lock.require_unlocked()?;
-    let card = state.with_store(|store| {
-        store.set_board_card_forgejo_ref(card_id, forgejo_ref.as_deref())
-    })?;
-    Ok(card)
+    state
+        .with_store_async(move |store| {
+            store.set_board_card_forgejo_ref(card_id, forgejo_ref.as_deref())
+        })
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn enqueue_offline_turn(
+pub(crate) async fn enqueue_offline_turn(
     state: tauri::State<'_, HostState>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
     agent_id: i64,
@@ -1364,9 +1371,11 @@ pub(crate) fn enqueue_offline_turn(
     prompt: String,
 ) -> Result<focus_core::OfflineOutboxItem, String> {
     app_lock.require_unlocked()?;
-    state.with_store(|store| {
-        store.enqueue_offline_turn(agent_id, &scope_kind, scope_id.as_deref(), &prompt)
-    })
+    state
+        .with_store_local_write_async(move |store| {
+            store.enqueue_offline_turn(agent_id, &scope_kind, scope_id.as_deref(), &prompt)
+        })
+        .await
 }
 
 #[tauri::command]
@@ -1381,28 +1390,34 @@ pub(crate) async fn list_offline_outbox(
 }
 
 #[tauri::command]
-pub(crate) fn update_offline_outbox_prompt(
+pub(crate) async fn update_offline_outbox_prompt(
     state: tauri::State<'_, HostState>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
     id: i64,
     prompt: String,
 ) -> Result<focus_core::OfflineOutboxItem, String> {
     app_lock.require_unlocked()?;
-    state.with_store(|store| store.update_offline_outbox_prompt(id, &prompt))
+    state
+        .with_store_local_write_async(move |store| store.update_offline_outbox_prompt(id, &prompt))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn claim_next_offline_outbox_item(
+pub(crate) async fn claim_next_offline_outbox_item(
     state: tauri::State<'_, HostState>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
     gateway_origin: String,
 ) -> Result<Option<focus_core::OfflineOutboxItem>, String> {
     app_lock.require_unlocked()?;
-    state.with_store(|store| store.claim_next_offline_outbox_item(&gateway_origin))
+    state
+        .with_store_local_write_async(move |store| {
+            store.claim_next_offline_outbox_item(&gateway_origin)
+        })
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn update_offline_outbox_status(
+pub(crate) async fn update_offline_outbox_status(
     state: tauri::State<'_, HostState>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
     id: i64,
@@ -1410,17 +1425,23 @@ pub(crate) fn update_offline_outbox_status(
     last_error: Option<String>,
 ) -> Result<focus_core::OfflineOutboxItem, String> {
     app_lock.require_unlocked()?;
-    state.with_store(|store| store.update_offline_outbox_status(id, &status, last_error.as_deref()))
+    state
+        .with_store_local_write_async(move |store| {
+            store.update_offline_outbox_status(id, &status, last_error.as_deref())
+        })
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn delete_offline_outbox_item(
+pub(crate) async fn delete_offline_outbox_item(
     state: tauri::State<'_, HostState>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
     id: i64,
 ) -> Result<bool, String> {
     app_lock.require_unlocked()?;
-    state.with_store(|store| store.delete_offline_outbox_item(id))
+    state
+        .with_store_local_write_async(move |store| store.delete_offline_outbox_item(id))
+        .await
 }
 
 #[tauri::command]

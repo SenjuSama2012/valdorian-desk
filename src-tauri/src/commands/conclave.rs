@@ -3,43 +3,53 @@ use tauri::Emitter;
 use crate::{HermesState, HostState, coordinator, hermes, turn_engine};
 
 #[tauri::command]
-pub(crate) fn list_chat_threads(
+pub(crate) async fn list_chat_threads(
     state: tauri::State<'_, HostState>,
 ) -> Result<Vec<focus_core::ChatThread>, String> {
-    state.with_store_read(|store| store.list_chat_threads())
+    state
+        .with_store_read_async(|store| store.list_chat_threads())
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn create_chat_thread(
+pub(crate) async fn create_chat_thread(
     state: tauri::State<'_, HostState>,
 ) -> Result<focus_core::ChatThread, String> {
-    state.with_store(|store| store.create_chat_thread())
+    state
+        .with_store_async(|store| store.create_chat_thread())
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn chat_lines(
+pub(crate) async fn chat_lines(
     state: tauri::State<'_, HostState>,
     thread_id: i64,
 ) -> Result<Vec<focus_core::ChatLine>, String> {
-    state.with_store_read(|store| store.chat_lines(thread_id))
+    state
+        .with_store_read_async(move |store| store.chat_lines(thread_id))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn send_chat(
+pub(crate) async fn send_chat(
     state: tauri::State<'_, HostState>,
     thread_id: i64,
     content: String,
 ) -> Result<Vec<focus_core::ChatLine>, String> {
-    state.with_store(|store| store.send_chat(thread_id, &content))
+    state
+        .with_store_async(move |store| store.send_chat(thread_id, &content))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn reorder_room_agents(
+pub(crate) async fn reorder_room_agents(
     state: tauri::State<'_, HostState>,
     room_id: i64,
     agent_ids: Vec<i64>,
 ) -> Result<(), String> {
-    state.with_store(|store| store.reorder_room_agents(room_id, &agent_ids))
+    state
+        .with_store_async(move |store| store.reorder_room_agents(room_id, &agent_ids))
+        .await
 }
 
 
@@ -51,39 +61,47 @@ pub(crate) async fn list_rooms(
 }
 
 #[tauri::command]
-pub(crate) fn create_room(
+pub(crate) async fn create_room(
     state: tauri::State<'_, HostState>,
     name: String,
     description: String,
 ) -> Result<focus_core::RoomSummary, String> {
-    state.with_store(|store| store.create_room(&name, &description))
+    state
+        .with_store_async(move |store| store.create_room(&name, &description))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn room_agent_ids(
+pub(crate) async fn room_agent_ids(
     state: tauri::State<'_, HostState>,
     room_id: i64,
 ) -> Result<Vec<i64>, String> {
-    state.with_store_read(|store| store.room_agent_ids(room_id))
+    state
+        .with_store_read_async(move |store| store.room_agent_ids(room_id))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn add_room_agent(
+pub(crate) async fn add_room_agent(
     state: tauri::State<'_, HostState>,
     room_id: i64,
     agent_id: i64,
 ) -> Result<(), String> {
-    state.with_store(|store| store.add_room_agent(room_id, agent_id))
+    state
+        .with_store_async(move |store| store.add_room_agent(room_id, agent_id))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn remove_room_agent(
+pub(crate) async fn remove_room_agent(
     state: tauri::State<'_, HostState>,
     hermes: tauri::State<'_, HermesState>,
     room_id: i64,
     agent_id: i64,
 ) -> Result<(), String> {
-    let result = state.with_store(|store| store.remove_room_agent(room_id, agent_id));
+    let result = state
+        .with_store_async(move |store| store.remove_room_agent(room_id, agent_id))
+        .await;
     if result.is_ok() {
         let targets = state
             .active_runs()
@@ -94,11 +112,13 @@ pub(crate) fn remove_room_agent(
 }
 
 #[tauri::command]
-pub(crate) fn room_thread(
+pub(crate) async fn room_thread(
     state: tauri::State<'_, HostState>,
     room_id: i64,
 ) -> Result<Vec<focus_core::RoomMessage>, String> {
-    state.with_store_read(|store| store.room_thread(room_id))
+    state
+        .with_store_read_async(move |store| store.room_thread(room_id))
+        .await
 }
 
 #[tauri::command]
@@ -146,12 +166,14 @@ pub(crate) async fn list_agents(
 }
 
 #[tauri::command]
-pub(crate) fn agent_telemetry_summary(
+pub(crate) async fn agent_telemetry_summary(
     state: tauri::State<'_, HostState>,
     app_lock: tauri::State<'_, Arc<crate::auth::AppLockState>>,
 ) -> Result<Vec<focus_core::AgentTelemetryRow>, String> {
     app_lock.require_unlocked()?;
-    state.with_store_read(|store| store.agent_telemetry_summary())
+    state
+        .with_store_read_async(|store| store.agent_telemetry_summary())
+        .await
 }
 
 #[tauri::command]
@@ -239,7 +261,7 @@ fn validate_gateway_env_path_in(home: &std::path::Path, env_path: &str) -> Resul
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn update_agent(
+pub(crate) async fn update_agent(
     state: tauri::State<'_, HostState>,
     id: i64,
     name: String,
@@ -263,8 +285,13 @@ pub(crate) fn update_agent(
         .is_some_and(|key| !key.is_empty());
     if has_api_key {
         if let Some((ref origin, ref norm_profile)) = identity {
+            let origin_c = origin.clone();
+            let profile_c = norm_profile.clone();
             if let Some(existing) = state
-                .with_store_read(|store| store.find_duplicate_agent(origin, norm_profile, Some(id)))?
+                .with_store_read_async(move |store| {
+                    store.find_duplicate_agent(&origin_c, &profile_c, Some(id))
+                })
+                .await?
             {
                 return Err(duplicate_agent_error(&existing));
             }
@@ -274,33 +301,39 @@ pub(crate) fn update_agent(
         Some(key) => Some(save_peer_env_file(&name, key, validated_endpoint.as_deref())?),
         None => env_path,
     };
-    state.with_store(|store| {
-        if let Some((ref origin, ref norm_profile)) = identity {
-            if let Some(existing) = store.find_duplicate_agent(origin, norm_profile, Some(id))? {
-                return Err(duplicate_agent_error(&existing));
+    state
+        .with_store_async(move |store| {
+            if let Some((ref origin, ref norm_profile)) = identity {
+                if let Some(existing) = store.find_duplicate_agent(origin, norm_profile, Some(id))? {
+                    return Err(duplicate_agent_error(&existing));
+                }
             }
-        }
-        store.update_agent(
-            id,
-            &name,
-            &role,
-            validated_endpoint.as_deref(),
-            port,
-            model.as_deref(),
-            profile.as_deref(),
-            stored_path.as_deref(),
-        )
-    })
+            store.update_agent(
+                id,
+                &name,
+                &role,
+                validated_endpoint.as_deref(),
+                port,
+                model.as_deref(),
+                profile.as_deref(),
+                stored_path.as_deref(),
+            )
+        })
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn delete_agent(
+pub(crate) async fn delete_agent(
     state: tauri::State<'_, HostState>,
     hermes: tauri::State<'_, HermesState>,
     id: i64,
 ) -> Result<(), String> {
+    state.require_unlocked()?;
     let gateway = hermes.maybe_port()?;
-    state.delete_agent(id, gateway)
+    let cloned = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || cloned.delete_agent(id, gateway))
+        .await
+        .map_err(|_| "Background workspace task failed.".to_string())?
 }
 
 #[tauri::command]
@@ -326,7 +359,7 @@ pub(crate) async fn probe_hermes_profile(
 
 #[tauri::command]
 #[allow(clippy::too_many_arguments)]
-pub(crate) fn add_agent(
+pub(crate) async fn add_agent(
     state: tauri::State<'_, HostState>,
     name: String,
     role: String,
@@ -344,8 +377,13 @@ pub(crate) fn add_agent(
     };
     let identity = resolve_checked_agent_identity(validated_endpoint.as_deref(), profile.as_deref())?;
     if let Some((ref origin, ref norm_profile)) = identity {
-        if let Some(existing) =
-            state.with_store_read(|store| store.find_duplicate_agent(origin, norm_profile, None))?
+        let origin_c = origin.clone();
+        let profile_c = norm_profile.clone();
+        if let Some(existing) = state
+            .with_store_read_async(move |store| {
+                store.find_duplicate_agent(&origin_c, &profile_c, None)
+            })
+            .await?
         {
             return Err(duplicate_agent_error(&existing));
         }
@@ -354,48 +392,54 @@ pub(crate) fn add_agent(
         Some(key) => Some(save_peer_env_file(&name, key, validated_endpoint.as_deref())?),
         None => env_path,
     };
-    state.with_store(|store| {
-        if let Some((ref origin, ref norm_profile)) = identity {
-            if let Some(existing) = store.find_duplicate_agent(origin, norm_profile, None)? {
-                return Err(duplicate_agent_error(&existing));
+    state
+        .with_store_async(move |store| {
+            if let Some((ref origin, ref norm_profile)) = identity {
+                if let Some(existing) = store.find_duplicate_agent(origin, norm_profile, None)? {
+                    return Err(duplicate_agent_error(&existing));
+                }
             }
-        }
-        store.insert_agent(
-            &name,
-            &role,
-            validated_endpoint.as_deref(),
-            port,
-            model.as_deref(),
-            profile.as_deref(),
-            stored_path.as_deref(),
-        )
-    })
+            store.insert_agent(
+                &name,
+                &role,
+                validated_endpoint.as_deref(),
+                port,
+                model.as_deref(),
+                profile.as_deref(),
+                stored_path.as_deref(),
+            )
+        })
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn set_agent_model_and_effort(
+pub(crate) async fn set_agent_model_and_effort(
     state: tauri::State<'_, HostState>,
     id: i64,
     model: Option<String>,
     reasoning_effort: Option<String>,
 ) -> Result<focus_core::AgentSummary, String> {
     state.require_unlocked()?;
-    state.with_store(|store| {
-        store.set_agent_model_and_effort(id, model.as_deref(), reasoning_effort.as_deref())
-    })
+    state
+        .with_store_async(move |store| {
+            store.set_agent_model_and_effort(id, model.as_deref(), reasoning_effort.as_deref())
+        })
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn reorder_agents(
+pub(crate) async fn reorder_agents(
     state: tauri::State<'_, HostState>,
     ordered_ids: Vec<i64>,
 ) -> Result<Vec<focus_core::AgentSummary>, String> {
     state.require_unlocked()?;
-    state.with_store(|store| store.reorder_agents(&ordered_ids))
+    state
+        .with_store_async(move |store| store.reorder_agents(&ordered_ids))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn update_gateway_agents_env_path(
+pub(crate) async fn update_gateway_agents_env_path(
     state: tauri::State<'_, HostState>,
     origin: String,
     env_path: String,
@@ -407,7 +451,11 @@ pub(crate) fn update_gateway_agents_env_path(
     let normalized_origin = hermes::auth::probe_origin(&parsed)?;
     let home = hermes::hermes_home()?;
     let clean_env_path = validate_gateway_env_path_in(&home, &env_path)?;
-    state.with_store(|store| store.set_agents_env_path_by_origin(&normalized_origin, &clean_env_path))
+    state
+        .with_store_async(move |store| {
+            store.set_agents_env_path_by_origin(&normalized_origin, &clean_env_path)
+        })
+        .await
 }
 
 #[tauri::command]
@@ -592,11 +640,13 @@ pub(crate) async fn hermes_list_agents(
 }
 
 #[tauri::command]
-pub(crate) fn agent_thread(
+pub(crate) async fn agent_thread(
     state: tauri::State<'_, HostState>,
     agent_id: i64,
 ) -> Result<Vec<focus_core::AgentMessage>, String> {
-    state.with_store_read(|store| store.agent_thread(agent_id))
+    state
+        .with_store_read_async(move |store| store.agent_thread(agent_id))
+        .await
 }
 
 #[tauri::command]
@@ -662,39 +712,47 @@ fn spawn_best_effort_stops(
 }
 
 #[tauri::command]
-pub(crate) fn open_scoped_thread(
+pub(crate) async fn open_scoped_thread(
     state: tauri::State<'_, HostState>,
     scope_type: String,
     scope_id: String,
     agent_id: i64,
 ) -> Result<focus_core::ScopedThread, String> {
-    state.with_store(|store| store.open_scoped_thread(&scope_type, &scope_id, agent_id))
+    state
+        .with_store_async(move |store| store.open_scoped_thread(&scope_type, &scope_id, agent_id))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn scoped_thread(
+pub(crate) async fn scoped_thread(
     state: tauri::State<'_, HostState>,
     thread_id: i64,
 ) -> Result<focus_core::ScopedThread, String> {
-    state.with_store_read(|store| store.scoped_thread(thread_id))
+    state
+        .with_store_read_async(move |store| store.scoped_thread(thread_id))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn scoped_messages(
+pub(crate) async fn scoped_messages(
     state: tauri::State<'_, HostState>,
     thread_id: i64,
 ) -> Result<Vec<focus_core::ScopedMessage>, String> {
-    state.with_store_read(|store| store.scoped_messages(thread_id))
+    state
+        .with_store_read_async(move |store| store.scoped_messages(thread_id))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn set_scoped_session(
+pub(crate) async fn set_scoped_session(
     state: tauri::State<'_, HostState>,
     hermes: tauri::State<'_, HermesState>,
     thread_id: i64,
     session_id: String,
 ) -> Result<focus_core::ScopedThread, String> {
-    let result = state.with_store(|store| store.set_scoped_session(thread_id, &session_id));
+    let result = state
+        .with_store_async(move |store| store.set_scoped_session(thread_id, &session_id))
+        .await;
     if result.is_ok() {
         let targets = state
             .active_runs()
@@ -821,7 +879,7 @@ pub(crate) fn list_active_turns(
 }
 
 #[tauri::command]
-pub(crate) fn clear_scoped_messages(
+pub(crate) async fn clear_scoped_messages(
     state: tauri::State<'_, HostState>,
     thread_id: i64,
 ) -> Result<(), String> {
@@ -832,11 +890,13 @@ pub(crate) fn clear_scoped_messages(
     {
         return Err("Stop the active turn before clearing.".to_string());
     }
-    state.with_store(|store| store.clear_scoped_thread_messages(thread_id))
+    state
+        .with_store_async(move |store| store.clear_scoped_thread_messages(thread_id))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn clear_agent_messages(
+pub(crate) async fn clear_agent_messages(
     state: tauri::State<'_, HostState>,
     agent_id: i64,
 ) -> Result<(), String> {
@@ -847,11 +907,13 @@ pub(crate) fn clear_agent_messages(
     {
         return Err("Stop the active turn before clearing.".to_string());
     }
-    state.with_store(|store| store.clear_agent_messages(agent_id))
+    state
+        .with_store_async(move |store| store.clear_agent_messages(agent_id))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn clear_room_messages(
+pub(crate) async fn clear_room_messages(
     state: tauri::State<'_, HostState>,
     room_id: i64,
 ) -> Result<(), String> {
@@ -862,38 +924,47 @@ pub(crate) fn clear_room_messages(
     {
         return Err("Stop the active turn before clearing.".to_string());
     }
-    state.with_store(|store| store.clear_room_messages(room_id))
+    state
+        .with_store_async(move |store| store.clear_room_messages(room_id))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn rename_room(
+pub(crate) async fn rename_room(
     state: tauri::State<'_, HostState>,
     room_id: i64,
     name: String,
 ) -> Result<focus_core::RoomSummary, String> {
-    state.with_store(|store| store.rename_room(room_id, &name))
+    state
+        .with_store_async(move |store| store.rename_room(room_id, &name))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn delete_room(
+pub(crate) async fn delete_room(
     state: tauri::State<'_, HostState>,
     hermes: tauri::State<'_, HermesState>,
     room_id: i64,
 ) -> Result<(), String> {
+    state.require_unlocked()?;
     let gateway = hermes.maybe_port()?;
-    state.delete_room(room_id, gateway)
+    let cloned = state.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || cloned.delete_room(room_id, gateway))
+        .await
+        .map_err(|_| "Background workspace task failed.".to_string())?
 }
 
 #[tauri::command]
-pub(crate) fn set_room_agent_session(
+pub(crate) async fn set_room_agent_session(
     state: tauri::State<'_, HostState>,
     hermes: tauri::State<'_, HermesState>,
     room_id: i64,
     agent_id: i64,
     session_id: String,
 ) -> Result<(), String> {
-    let result =
-        state.with_store(|store| store.set_room_agent_session(room_id, agent_id, &session_id));
+    let result = state
+        .with_store_async(move |store| store.set_room_agent_session(room_id, agent_id, &session_id))
+        .await;
     if result.is_ok() {
         let targets = state
             .active_runs()
@@ -904,21 +975,25 @@ pub(crate) fn set_room_agent_session(
 }
 
 #[tauri::command]
-pub(crate) fn list_room_seats(
+pub(crate) async fn list_room_seats(
     state: tauri::State<'_, HostState>,
     room_id: i64,
 ) -> Result<Vec<focus_core::RoomSeat>, String> {
-    state.with_store_read(|store| store.room_seats(room_id))
+    state
+        .with_store_read_async(move |store| store.room_seats(room_id))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn set_agent_session(
+pub(crate) async fn set_agent_session(
     state: tauri::State<'_, HostState>,
     hermes: tauri::State<'_, HermesState>,
     agent_id: i64,
     session_id: String,
 ) -> Result<focus_core::AgentSummary, String> {
-    let result = state.with_store(|store| store.set_agent_session(agent_id, &session_id));
+    let result = state
+        .with_store_async(move |store| store.set_agent_session(agent_id, &session_id))
+        .await;
     if result.is_ok() {
         let targets = state
             .active_runs()

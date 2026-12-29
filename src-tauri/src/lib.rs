@@ -245,7 +245,6 @@ impl HostState {
     }
 
     /// Off-main-thread `with_store_local_write` with double-checked `AppLock`.
-    #[allow(dead_code)]
     pub async fn with_store_local_write_async<T, F>(&self, f: F) -> Result<T, String>
     where
         T: Send + 'static,
