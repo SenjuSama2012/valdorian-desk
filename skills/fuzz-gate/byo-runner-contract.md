@@ -10,10 +10,11 @@ Vendor-neutral, fail-closed specification for plugging an optional, user-owned m
 
 1. Check explicit environment variable: `SENJU_FUZZ_RUNNER` (treated as configured when `env.trim() !== ""`).
 2. If `SENJU_FUZZ_RUNNER` is unset or whitespace-only, check the untracked user config file `~/.config/grill-with-senju/fuzz-runner`:
-   - Walk **every intermediate path segment** from `os.homedir()` (`.config`, `grill-with-senju`) plus the leaf `fuzz-runner` with `lstat`, rejecting any symlink (`isSymbolicLink()`).
+   - Require `Boolean(HOME) && path.isAbsolute(HOME)` before joining any user-config path or expanding `~/`.
+   - Walk **every intermediate path segment** from `os.homedir()` (`.config`, `grill-with-senju`) plus the leaf `fuzz-runner` with `lstat`, rejecting any symlink (`isSymbolicLink()` — retaining leaf `lstatSync` keeps Windows symlink/junction checks safe when `O_NOFOLLOW` is undefined).
    - Intermediate directories inside `os.homedir()` must not be group- or world-writable unless sticky (`(mode & 0o022) === 0 || (mode & 0o1000) !== 0`).
-   - Leaf must be a regular file (`isFile()`), **not** group- or world-writable (`(mode & 0o022) === 0`; mode `0600` recommended), owned by the current user (`uid === process.getuid()` when `process.getuid` is available), and capped at **4 KiB** (`4096` bytes).
-   - Read the first non-empty trimmed line after ignoring `#` comment lines.
+   - Open the leaf descriptor with `O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0)` (narrows POSIX leaf symlink-swap TOCTOU and avoids blocking on FIFOs/named pipes; Node `fs` lacks `openat` for intermediate directory swaps), verify `fstatSync(fd)` shows a regular file (`isFile()`, catching `EISDIR`/FIFOs/devices), **not** group- or world-writable (`(mode & 0o022) === 0`; mode `0600` recommended), owned by the current user (`uid === process.getuid()` when `process.getuid` is available), and `<= 4096` bytes.
+   - Read in a loop into a `Buffer.alloc(4097)` (`MAX_CONFIG_BYTES + 1`) buffer until EOF or `> 4096` bytes (rejecting post-`fstat` growth past 4 KiB), decode `buf.subarray(0, total).toString("utf8")`, close `fd` in `finally`, and take the first non-empty trimmed line after ignoring `#` comment lines.
 3. **NEVER** read a runner path or command from tracked repository files (`docs/agents/deep-fuzz-rubric.md`, `package.json`, `AGENTS.md`, `.env`, or git remotes).
 
 ### 1.2 `~/` Expansion & Path Hygiene
@@ -29,8 +30,8 @@ Vendor-neutral, fail-closed specification for plugging an optional, user-owned m
   - If `SENJU_FUZZ_RUNNER` is non-empty (`trim() !== ""`) and fails validation, **fail closed immediately** — never fall back to `~/.config/grill-with-senju/fuzz-runner`.
   - If an explicitly configured `runnerPath` does not exist (`ENOENT`), return `{ "status": "invalid", "reason": "..." }` (never `"unconfigured"`).
   - Validate `runnerPath` (checked with `lstat` **and** re-verified right before `spawn` to narrow TOCTOU):
-    - Walk intermediate segments from `os.homedir()` when inside `os.homedir()`, or from the filesystem root (`path.parse(resolved).root`) when outside `os.homedir()` — allowing only exact OS-managed root symlinks (`/var` → `/private/var`, `/tmp` → `/private/tmp`, `/home` → `/var/home`, and `/bin` → `/usr/bin`) when encountered — rejecting any other symlinked directory or leaf (`isSymbolicLink()`).
-    - Leaf must be a regular file (`isFile()`), **not** group- or world-writable (`(mode & 0o022) === 0`), and owned by the current user (`uid === process.getuid()`) when `process.getuid` is available; intermediate directories inside `os.homedir()` must also reject group/world-writability unless sticky (`(mode & 0o022) === 0 || (mode & 0o1000) !== 0`).
+    - Walk intermediate segments from `os.homedir()` when inside `os.homedir()`, or from the filesystem root (`path.parse(resolved).root`) when outside `os.homedir()` — allowing only exact OS-managed root symlinks (`/var` → `/private/var`, `/tmp` → `/private/tmp`, `/home` → `/var/home`, and `/bin` → `/usr/bin`) when encountered (verifying the resolved target via `lstat` is a real directory passing the outside-home mode/owner check) — rejecting any other symlinked directory or leaf (`isSymbolicLink()`).
+    - Leaf must be a regular file (`isFile()`), **not** group- or world-writable (`(mode & 0o022) === 0`), and owned by the current user (`uid === process.getuid()`) when `process.getuid` is available. Intermediate directories **inside** `os.homedir()` reject group/world-writability unless sticky (`(mode & 0o022) === 0 || (mode & 0o1000) !== 0`); intermediate directories **outside** `os.homedir()` reject non-sticky world-writability (`(mode & 0o002) === 0 || (mode & 0o1000) !== 0`) or untrusted owner (`uid !== 0 && uid !== process.getuid()` when `process.getuid` is available), allowing legitimate `0o775` root/self-owned Homebrew or UPG directories.
     - Reject forbidden system/secret prefixes on the **resolved runner path** (checked on both raw normalized path and `realpath` using segment-boundary matching `p === prefix || p.startsWith(prefix + path.sep)`): `/etc`, `/private/etc`, `/proc`, `/sys`, `/dev`, `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config` *(applies only to the resolved runner path, **not** to the pointer config file `~/.config/grill-with-senju/fuzz-runner` itself)*, or any path segment equal to `.git` or `node_modules`.
   - **Invocation precedence:** `.mjs` / `.js` / `.cjs` extension → `invokeWith: "node"` (executed via `process.execPath`, `shell: false`); otherwise require owner execute bit `(mode & 0o100) !== 0` → `invokeWith: "direct"` (executed via `execFile`/`spawn`, `shell: false`).
   - On validation failure, print **only** JSON to `stdout` (`{ "status": "invalid", "reason": "<redacted>" }`), emit any concise human-readable warning to `stderr` (scrubbing `os.homedir()` and `/home/<user>/`, `/Users/<user>/`, `C:\Users\<user>\`), exit `1`, and never execute the path.
@@ -88,6 +89,12 @@ function isBadIntermediateDirMode(mode) {
   return (mode & 0o022) !== 0 && (mode & 0o1000) === 0;
 }
 
+function isBadOutsideHomeDirMode(st) {
+  const worldWritableNonSticky = (st.mode & 0o002) !== 0 && (st.mode & 0o1000) === 0;
+  const untrustedOwner = HAS_GETUID && st.uid !== 0 && st.uid !== CURRENT_UID;
+  return worldWritableNonSticky || untrustedOwner;
+}
+
 function hasForbiddenSegment(p) {
   return p.split(/[\\/]+/).some((seg) => seg === ".git" || seg === "node_modules");
 }
@@ -102,7 +109,7 @@ function isUnderPrefix(p, prefix) {
 
 function buildForbiddenPrefixes() {
   const list = ["/etc", "/private/etc", "/proc", "/sys", "/dev"];
-  if (HOME) {
+  if (HOME && path.isAbsolute(HOME)) {
     for (const sub of [".ssh", ".aws", ".gnupg", ".config"]) {
       list.push(path.join(HOME, sub));
     }
@@ -135,21 +142,44 @@ function checkPointerConfig(homeDir) {
     if (!isLeaf) {
       if (!st.isDirectory()) return { status: "error", reason: "pointer config parent is not a directory" };
       if (isBadIntermediateDirMode(st.mode)) return { status: "error", reason: "pointer config parent is group/world-writable" };
-    } else {
-      if (!st.isFile()) return { status: "error", reason: "pointer config is not a regular file" };
-      if (isWritableByGroupOrOther(st.mode)) return { status: "error", reason: "pointer config is group/world-writable" };
-      if (HAS_GETUID && st.uid !== CURRENT_UID) return { status: "error", reason: "pointer config owner mismatch" };
-      if (st.size > MAX_CONFIG_BYTES) return { status: "error", reason: "pointer config exceeds 4096 byte cap" };
+    } else if (!st.isFile()) {
+      return { status: "error", reason: "pointer config is not a regular file" };
     }
+  }
+  const openFlags = fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0);
+  let fd;
+  try {
+    fd = fs.openSync(cur, openFlags);
+  } catch (err) {
+    const code = err && err.code ? err.code : "IO";
+    if (code === "ENOENT") return { status: "missing" };
+    if (code === "ELOOP" || code === "EMLINK") {
+      return { status: "error", reason: "pointer config path contains a symlink" };
+    }
+    return { status: "error", reason: "cannot read pointer config: " + code };
   }
   let raw;
   try {
-    raw = fs.readFileSync(cur, "utf8");
+    const fst = fs.fstatSync(fd);
+    if (!fst.isFile()) return { status: "error", reason: "pointer config is not a regular file" };
+    if (isWritableByGroupOrOther(fst.mode)) return { status: "error", reason: "pointer config is group/world-writable" };
+    if (HAS_GETUID && fst.uid !== CURRENT_UID) return { status: "error", reason: "pointer config owner mismatch" };
+    if (fst.size > MAX_CONFIG_BYTES) return { status: "error", reason: "pointer config exceeds 4096 byte cap" };
+    const buf = Buffer.alloc(MAX_CONFIG_BYTES + 1);
+    let total = 0;
+    while (total < buf.length) {
+      const n = fs.readSync(fd, buf, total, buf.length - total, null);
+      if (n === 0) break;
+      total += n;
+      if (total > MAX_CONFIG_BYTES) {
+        return { status: "error", reason: "pointer config exceeds 4096 byte cap" };
+      }
+    }
+    raw = buf.subarray(0, total).toString("utf8");
   } catch (err) {
     return { status: "error", reason: "cannot read pointer config: " + (err && err.code ? err.code : "IO") };
-  }
-  if (Buffer.byteLength(raw, "utf8") > MAX_CONFIG_BYTES) {
-    return { status: "error", reason: "pointer config exceeds 4096 byte cap" };
+  } finally {
+    try { fs.closeSync(fd); } catch {}
   }
   const line = raw
     .split(/\r?\n/)
@@ -194,7 +224,7 @@ function walkAndValidateRunner(rawPointer) {
   }
 
   let insideHome = false;
-  if (HOME) {
+  if (HOME && path.isAbsolute(HOME)) {
     const homeNorm = path.resolve(HOME);
     insideHome = normalized.startsWith(homeNorm.endsWith(path.sep) ? homeNorm : homeNorm + path.sep);
   }
@@ -233,6 +263,18 @@ function walkAndValidateRunner(rawPointer) {
             fail("cannot read OS root symlink target");
           }
           if (linkTarget === expected) {
+            let targetSt;
+            try {
+              targetSt = fs.lstatSync(expected);
+            } catch (err) {
+              fail("OS root symlink target stat failed: " + (err && err.code ? err.code : "IO"));
+            }
+            if (targetSt.isSymbolicLink() || !targetSt.isDirectory()) {
+              fail("OS root symlink target is not a real directory");
+            }
+            if (isBadOutsideHomeDirMode(targetSt)) {
+              fail("runner parent directory outside home is world-writable or untrusted owner");
+            }
             cur = expected;
             continue;
           }
@@ -243,7 +285,10 @@ function walkAndValidateRunner(rawPointer) {
     if (!isLeaf) {
       if (!st.isDirectory()) fail("runner parent segment is not a directory");
       if (insideHome && isBadIntermediateDirMode(st.mode)) {
-        fail("runner parent directory inside home is group/world-writable");
+        fail("runner parent directory is group/world-writable");
+      }
+      if (!insideHome && isBadOutsideHomeDirMode(st)) {
+        fail("runner parent directory outside home is world-writable or untrusted owner");
       }
     } else {
       leafStat = st;

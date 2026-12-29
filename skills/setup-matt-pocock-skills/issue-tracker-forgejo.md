@@ -48,4 +48,4 @@ Used by `/wayfinder`. The **map** is a single issue with **child** issues as tic
 - **Blocking:** Forgejo supports **native issue dependencies** via `POST /api/v1/repos/<owner>/<repo>/issues/<child>/dependencies` with `{"index": <blocker>}` (and `GET .../dependencies` to inspect). Also mirror `Blocked by: #<n>, #<n>` at the top of the description for fast human scanning. A ticket is unblocked when every blocker is closed.
 - **Frontier query:** Fetch open issues with `Part of #<map>` and a `wayfinder:<type>` label sorted ascending by issue number (`?state=open&sort=oldest`); drop any with an open dependency or assignee; lowest issue number wins.
 - **Claim:** Assign the issue to your Forgejo login (`PATCH /api/v1/repos/<owner>/<repo>/issues/<n>` with `{"assignees":["<login>"]}`).
-- **Resolve:** Post the decision comment, close the issue, and append a one-line gist + `#<n>` link to the map's Decisions-so-far section.
+- **Resolve:** Post the decision comment, close the issue, and add a one-line gist + `#<n>` link under the map's `## Decisions so far` heading.

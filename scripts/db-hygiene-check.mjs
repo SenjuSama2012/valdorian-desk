@@ -964,7 +964,7 @@ function checkSqliteRules(rel, text, hardViolations) {
 
   const fkOffRe = /\bPRAGMA\s+(?:[\w"`]+\.)?foreign_keys\s*(?:=|\()\s*['"]?(?:OFF|0|FALSE|NO)['"]?/gi;
   const fkOnRe = /\bPRAGMA\s+(?:[\w"`]+\.)?foreign_keys\s*(?:=|\()\s*['"]?(?:ON|1|TRUE|YES)['"]?/gi;
-  const hasFkCheck = /\bPRAGMA\s+(?:[\w"`]+\.)?foreign_key_check\b/i.test(text);
+  const hasFkCheck = /\bPRAGMA\s+(?:[\w"`]+\.)?foreign_key_check\b|\bFROM\s+(?:[\w"`]+\.)?pragma_foreign_key_check\b|\bpragma_foreign_key_check\s*\(/i.test(text);
   let lastOnOffset = -1;
   while ((m = fkOnRe.exec(text)) !== null) {
     lastOnOffset = m.index;
@@ -975,7 +975,7 @@ function checkSqliteRules(rel, text, hardViolations) {
       push(
         "sqlite-fk-off-unrestored",
         lineNumberAt(text, m.index),
-        "PRAGMA foreign_keys=OFF requires both a subsequent PRAGMA foreign_keys=ON restore and PRAGMA foreign_key_check in the same file"
+        "PRAGMA foreign_keys=OFF requires both a subsequent PRAGMA foreign_keys=ON restore and PRAGMA foreign_key_check (or pragma_foreign_key_check) in the same file"
       );
     }
   }
@@ -1209,14 +1209,37 @@ function scanCodeFile(rel, rawContent, configDialect, hardViolations, warnings) 
   }
 
   // Redis blocking O(N) commands
-  const redisPatterns = [
+  const fileHasRedisContext =
+    /\b(?:ioredis|upstash|valkey|deadpool_redis|go-redis|redis)\b|rediss?:\/\/|\bredis(?:client|conn|pool|db|cache|store|url)\b/i.test(
+      masked
+    ) || /[a-z]Redis|Redis[A-Z_]/.test(masked);
+  const redisMethodPatterns = [
     /\.keys\s*\(\s*['"]\*['"]/gi,
-    /['"]KEYS\s+\*['"]/gi,
     /\.(?:flushall|flushdb)\s*\(/gi,
-    /['"](?:FLUSHALL|FLUSHDB)['"]/gi,
     /\.lrange\s*\([^,]+,\s*0\s*,\s*-1\s*\)/gi,
   ];
-  for (const re of redisPatterns) {
+  const redisLiteralPatterns = [
+    /['"]KEYS\s+\*['"]/gi,
+    /['"](?:FLUSHALL|FLUSHDB)['"]/gi,
+  ];
+  const hasRedisReceiver = (offset) => {
+    const before = masked.slice(Math.max(0, offset - 64), offset);
+    const recv = /([A-Za-z_$][\w$]*)\s*$/.exec(before);
+    return Boolean(recv && /(?:redis|valkey|cache)/i.test(recv[1]));
+  };
+  for (const re of redisMethodPatterns) {
+    let m;
+    while ((m = re.exec(masked)) !== null) {
+      if (!fileHasRedisContext && !hasRedisReceiver(m.index)) continue;
+      hardViolations.push({
+        rule: "redis-blocking-cmd",
+        file: rel,
+        line: lineNumberAt(masked, m.index),
+        message: "Blocking O(N) Redis command (KEYS */FLUSHALL/FLUSHDB/unbounded LRANGE) stalls the event loop",
+      });
+    }
+  }
+  for (const re of redisLiteralPatterns) {
     let m;
     while ((m = re.exec(masked)) !== null) {
       hardViolations.push({

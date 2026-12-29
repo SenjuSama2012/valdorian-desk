@@ -20,13 +20,15 @@ Prints JSON: `{ "session": "<dir>", "id": "...", "topic": "..." }`.
 ## 2. Serve & Listen (Two Modes)
 
 ### Mode A — Wait Mode (Recommended Default · Works in Every Harness)
-Start `serve` in the **background** (it prints `{"type":"ready","url":"http://127.0.0.1:<port>/",...}`), give the user the URL **and immediately print the `--copy` unlock-key command right below it in chat** (never paste the raw secret into chat or append it to the URL), publish Round 1 with `patch`, then block on `wait`:
+Start `serve --detach` (it prints `{"type":"ready","url":"http://127.0.0.1:<port>/",...}` and exits cleanly; add `--open` to best-effort launch the browser), give the user the URL **and immediately print the `--copy` unlock-key command right below it in chat** (never paste the raw secret into chat or append it to the URL), publish Round 1 with `patch`, then block on `wait`:
 
 ```sh
-node skills/grill-with-ui/server.mjs serve --session <dir> &
+node skills/grill-with-ui/server.mjs serve --session <dir> --detach
 node skills/grill-with-ui/server.mjs patch --session <dir> < round1.json
 node skills/grill-with-ui/server.mjs wait --session <dir> --timeout 600
 ```
+
+**Non-Negotiable Harness Wait Rule:** After **every** `patch`, you **must** immediately launch `wait` (or already have `monitor.mjs` running) before ending your turn so the live **Listener Heartbeat** pill (`GET /listener`) stays green (`Agent listening`). Never tell the user to come back to chat to poke you after clicking **Send to agent**.
 
 **Mandatory Unlock Key Handoff (Non-Negotiable):** Whenever **any** `grill-with-ui` browser session is opened or resumed, print this copy-pasteable code block in chat right below `http://127.0.0.1:<port>/` and direct the user to run it in their terminal (or open the harness terminal pane where supported):
 
@@ -86,7 +88,11 @@ JSON
 * **UI-rendered fields:**
   * `level`: `skim`, `check`, `careful`, `yours`.
   * `status`: `open`, `answered`, `deferred`, `reopened`.
-  * `ratings` (on axes `ux`, `correct`, `risk`, `cost`): `good`, `mixed`, `poor`, `na`.
+  * `multiSelect`: optional boolean (`true` displays `"Pick one or more"`, toggles options in `q.options` order, and sends `kind: "options"` with `options: [...]`).
+  * `rec`: `{ "option": "A", "why": "..." }` or multi-option `{ "options": ["A", "C"], "why": "..." }`.
+  * **Inline Markdown (`markdown.mjs`):** question `body`, option `text`, recommendation `why`, `thread` messages, and `Terms` `def` support `` `code` ``, `**bold**`, `*italic*` (`_` stays literal for `snake_case`), and `http(s)://` links only via a linear `O(n)` escape-first tokenizer.
+  * **4 Curated OKLCH Palettes:** `Senju Editorial` (default light/dark), `Imperial Slate`, `Archival Ivory`, and `Phosphor Foundry` — persisted under `localStorage` (`grill-senju-palette` + `grill-senju-theme`) with zero external CDN requests.
+  * `ratings` (on axes `ux`, `correct`, `risk`, `cost`): `good`, `mixed`, `poor`, `na` (fixed 4-column grid in canonical `state.axes` order; `"na"` renders an invisible spacer).
   * `preview` (optional interactive OpenUI Preview):
     ```json
     "preview": {
@@ -119,7 +125,9 @@ Each line printed by `wait` / `pending` / `monitor.mjs` has the shape:
   "actions": [
     { "type": "answer", "q": "q1", "kind": "accept", "option": "A" },
     { "type": "answer", "q": "q2", "kind": "option", "option": "B" },
+    { "type": "answer", "q": "q2m", "kind": "options", "options": ["A", "C"] },
     { "type": "answer", "q": "q3", "kind": "text", "text": "Custom answer" },
+    { "type": "deeper", "q": "q1", "text": "Optional context" },
     { "type": "thread", "q": "q1", "text": "Follow-up question" },
     { "type": "defer", "q": "q4" },
     { "type": "reopen", "q": "q1" }
@@ -127,7 +135,7 @@ Each line printed by `wait` / `pending` / `monitor.mjs` has the shape:
 }
 ```
 
-After processing Send `seq: N`, include `"agent": { "handled": N, "status": "waiting" }`, update answered questions (`"status": "answered"`, `"answer": { "option": "..." }` or `"answer": { "text": "..." }`), handle `defer` (`"status": "deferred"`) and `reopen` (`"status": "reopened"`, `"answer": null`), and append any thread replies in your next `patch`.
+After processing Send `seq: N`, include `"agent": { "handled": N, "status": "waiting" }`, update answered questions (`"status": "answered"`, `"answer": { "option": "..." }`, `{ "options": ["..."] }`, or `{ "text": "..." }`), handle `defer` (`"status": "deferred"`), `reopen` (`"status": "reopened"`, `"answer": null`), and `deeper` (append a pros/cons/trade-offs breakdown into `q.thread` and keep the question open), and append any thread replies in your next `patch`. Then **immediately restart `wait`** (unless `monitor.mjs` is running) before ending your turn.
 
 ## 5. Lifecycle, Resume & Inspection Commands
 
