@@ -420,6 +420,56 @@ pub(crate) async fn vault_reveal_in_os(
 }
 
 #[tauri::command]
+pub(crate) async fn vault_scan_okf_index(
+    registry: tauri::State<'_, std::sync::Arc<vaults::VaultRegistry>>,
+    vault_id: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<Vec<vaults::OkfEntrySummary>, String> {
+    app_lock.require_unlocked()?;
+    let vault = registry.get(&vault_id)?;
+    let lock_inner = std::sync::Arc::clone(app_lock.inner());
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        lock_inner.require_unlocked()?;
+        vaults::scan_okf_index_for_vault(&vault)
+    })
+    .await
+    .map_err(|_| "Background OKF vault scan failed.".to_string())??;
+    app_lock.require_unlocked()?;
+    Ok(res)
+}
+
+#[tauri::command]
+pub(crate) async fn vault_read_okf_holding_packet(
+    registry: tauri::State<'_, std::sync::Arc<vaults::VaultRegistry>>,
+    vault_id: String,
+    rel_path: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<vaults::OkfHoldingPacket, String> {
+    app_lock.require_unlocked()?;
+    let vault = registry.get(&vault_id)?;
+    let lock_inner = std::sync::Arc::clone(app_lock.inner());
+    let res = tauri::async_runtime::spawn_blocking(move || {
+        lock_inner.require_unlocked()?;
+        vaults::read_okf_holding_packet_for_vault(&vault, &rel_path)
+    })
+    .await
+    .map_err(|_| "Background OKF holding read failed.".to_string())??;
+    app_lock.require_unlocked()?;
+    Ok(res)
+}
+
+#[tauri::command]
+pub(crate) async fn research_fetch_url_metadata(
+    url: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<research_browser::UrlMetadataPreview, String> {
+    app_lock.require_unlocked()?;
+    let res = research_browser::fetch_url_metadata(&url).await?;
+    app_lock.require_unlocked()?;
+    Ok(res)
+}
+
+#[tauri::command]
 pub(crate) fn research_browser_open(
     app: tauri::AppHandle,
     url: String,

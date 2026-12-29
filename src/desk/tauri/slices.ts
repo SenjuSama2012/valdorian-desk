@@ -547,8 +547,11 @@ export function createTauriLyceumHost(): LyceumHost {
     vaultSearchFiles: (vaultId, query, limit) =>
       invoke("vault_search_files", { vaultId, query, limit: limit ?? 50 }),
     vaultScanReviewDates: tauriCmd("vault_scan_review_dates"),
+    vaultScanOkfIndex: tauriCmd1("vault_scan_okf_index", "vaultId"),
+    vaultReadOkfHoldingPacket: tauriCmd2("vault_read_okf_holding_packet", "vaultId", "relPath"),
     vaultWatchStart: tauriCmd1("vault_watch_start", "vaultId"),
     vaultWatchStop: tauriCmd("vault_watch_stop"),
+    researchFetchUrlMetadata: tauriCmd1("research_fetch_url_metadata", "url"),
 
     researchBrowserOpen: (
       url,

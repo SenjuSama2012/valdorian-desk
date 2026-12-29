@@ -22,6 +22,7 @@ import {
   X,
 } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router";
+import { EntityLinkText } from "@/components/EntityLinkText";
 import { DeskContextMenuWrapper, type DeskContextAction } from "@/components/ui/context-menu";
 import { useDeskToast } from "@/components/ui/toast";
 import { formatEntityLink } from "@/desk/entityLinks";
@@ -1983,7 +1984,7 @@ export function Calendar() {
                                 ) : null}
                               </div>
                               <p className="break-words text-xs leading-snug text-foreground">
-                                {entry.text}
+                                <EntityLinkText text={entry.text} />
                               </p>
                             </div>
                             <div className="flex shrink-0 items-center gap-0.5">

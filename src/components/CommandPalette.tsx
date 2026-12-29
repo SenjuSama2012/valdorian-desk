@@ -778,9 +778,67 @@ export function CommandPalette({
       ? Math.min(selectedIndex, visibleItems.length - 1)
       : 0;
 
+  const submitNoteCapture = useCallback(async () => {
+    if (!parsedCapture || !parsedCapture.title || submitting) {
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const result = await executeQuickCapture(desk, { ...parsedCapture, kind: "note" });
+      onClose();
+      if (result.kind === "note") {
+        registerUndo({
+          label: `Created draft "${result.title}"`,
+          undo: async () => {
+            await desk.deleteDraft(result.draftId);
+          },
+        });
+        pushToast(`Created draft "${result.title}"`, "success", {
+          actionLabel: "Open",
+          onAction: () => {
+            void navigate(result.jumpRoute);
+          },
+        });
+      }
+    } catch (err: unknown) {
+      pushToast(sanitizeDiagnosticsText(errorMessage(err)), "error");
+    } finally {
+      setSubmitting(false);
+    }
+  }, [desk, navigate, onClose, parsedCapture, pushToast, registerUndo, submitting]);
+
+  const submitFocusCapture = useCallback(async () => {
+    if (!parsedCapture || !parsedCapture.title || submitting) {
+      return;
+    }
+    setSubmitting(true);
+    try {
+      const result = await executeQuickCapture(desk, { ...parsedCapture, kind: "focus" });
+      onClose();
+      if (result.kind === "focus") {
+        registerUndo({
+          label: `Added Focus line "${result.text}"`,
+          undo: async () => {
+            await desk.deleteFocusLine(result.lineId);
+          },
+        });
+        pushToast(`Added Focus line "${result.text}"`, "success", {
+          actionLabel: "Focus",
+          onAction: () => {
+            void navigate(result.jumpRoute);
+          },
+        });
+      }
+    } catch (err: unknown) {
+      pushToast(sanitizeDiagnosticsText(errorMessage(err)), "error");
+    } finally {
+      setSubmitting(false);
+    }
+  }, [desk, navigate, onClose, parsedCapture, pushToast, registerUndo, submitting]);
+
   const captureTargets = useMemo<
     ReadonlyArray<{
-      id: "card" | "calendar";
+      id: "card" | "calendar" | "note" | "focus";
       title: string;
       subtitle: string;
       run: () => Promise<void>;
@@ -804,10 +862,38 @@ export function CommandPalette({
       subtitle: `Schedule on ${resolvedDay}${parsedCapture.time ? ` at ${parsedCapture.time}` : ""}`,
       run: () => submitCalendarEventCapture(parsedCapture),
     };
+    const noteTarget = {
+      id: "note" as const,
+      title: "Create Lyceum Draft",
+      subtitle: parsedCapture.title
+        ? `Start "${parsedCapture.title}" in Desk Drafts`
+        : "Start a new Desk Draft",
+      run: submitNoteCapture,
+    };
+    const focusTarget = {
+      id: "focus" as const,
+      title: "Add Focus Line",
+      subtitle: parsedCapture.title
+        ? `Pin "${parsedCapture.title}" on today's Focus sheet`
+        : "Add to today's Focus sheet",
+      run: submitFocusCapture,
+    };
+    if (parsedCapture.kind === "note") {
+      return [noteTarget, cardTarget, focusTarget, calendarTarget];
+    }
+    if (parsedCapture.kind === "focus") {
+      return [focusTarget, cardTarget, noteTarget, calendarTarget];
+    }
     return parsedCapture.kind === "calendar"
-      ? [calendarTarget, cardTarget]
-      : [cardTarget, calendarTarget];
-  }, [parsedCapture, submitBoardCardCapture, submitCalendarEventCapture]);
+      ? [calendarTarget, cardTarget, noteTarget, focusTarget]
+      : [cardTarget, calendarTarget, noteTarget, focusTarget];
+  }, [
+    parsedCapture,
+    submitBoardCardCapture,
+    submitCalendarEventCapture,
+    submitFocusCapture,
+    submitNoteCapture,
+  ]);
 
   if (!open) {
     return null;

@@ -70,6 +70,9 @@ import type {
   OfflineOutboxItem,
   OfflineOutboxScopeKind,
   OfflineOutboxStatus,
+  OkfEntrySummary,
+  OkfHoldingPacket,
+  UrlMetadataPreview,
   OnboardingStateDto,
   PriorityPatch,
   PriorityShift,
@@ -605,10 +608,13 @@ export interface LyceumHost {
   vaultCreateNote(vaultId: string, relPath: string, body: string): Promise<VaultNoteContent>;
   vaultSearchFiles(vaultId: string, query: string, limit?: number): Promise<VaultSearchHit[]>;
   vaultScanReviewDates(): Promise<VaultReviewDateEntry[]>;
+  vaultScanOkfIndex(vaultId: string): Promise<OkfEntrySummary[]>;
+  vaultReadOkfHoldingPacket(vaultId: string, relPath: string): Promise<OkfHoldingPacket>;
   vaultWatchStart(vaultId: string): Promise<void>;
   vaultWatchStop(): Promise<void>;
 
   // Embedded Research Browser
+  researchFetchUrlMetadata(url: string): Promise<UrlMetadataPreview>;
   researchBrowserOpen(
     url: string,
     x: number,

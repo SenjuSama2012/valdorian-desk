@@ -1,16 +1,19 @@
 export type EntityLinkTarget =
   | { kind: "card"; id: number }
   | { kind: "book"; id: number }
-  | { kind: "note"; relPath: string; vaultId?: string };
+  | { kind: "draft"; id: number }
+  | { kind: "note"; relPath: string; vaultId?: string }
+  | { kind: "fp"; vaultId: string; relPath: string };
 
 const CARD_TARGET_RE = /^card:#([1-9][0-9]*)$/;
 const BOOK_TARGET_RE = /^book:([1-9][0-9]*)$/;
-const VAULT_ID_RE = /^[a-zA-Z0-9_-]{1,64}$/;
+const DRAFT_TARGET_RE = /^draft:([1-9][0-9]*)$/;
+const VAULT_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
 const CONTROL_CHAR_RE = /[\x00-\x1f\x7f]/;
 const ENCODED_TRAVERSAL_RE = /%2e%2e|%2f|%5c/i;
 
 export function isSafeNoteRelPath(relPath: string): boolean {
-  if (relPath.length === 0 || relPath.length > 480) {
+  if (relPath.length === 0 || relPath.length > 512) {
     return false;
   }
   if (relPath.startsWith("/") || relPath.includes("\\")) {
@@ -21,7 +24,7 @@ export function isSafeNoteRelPath(relPath: string): boolean {
   }
   const segments = relPath.split("/");
   for (const segment of segments) {
-    if (segment.length === 0 || segment === "." || segment === "..") {
+    if (segment.length === 0 || segment === "." || segment === ".." || segment.startsWith(".")) {
       return false;
     }
   }
@@ -50,6 +53,29 @@ export function parseEntityLinkTarget(rawTarget: string): EntityLinkTarget | nul
       return { kind: "book", id };
     }
     return null;
+  }
+
+  const draftMatch = DRAFT_TARGET_RE.exec(trimmed);
+  if (draftMatch?.[1]) {
+    const id = Number(draftMatch[1]);
+    if (Number.isSafeInteger(id) && id > 0) {
+      return { kind: "draft", id };
+    }
+    return null;
+  }
+
+  if (trimmed.startsWith("fp:")) {
+    const rest = trimmed.slice(3);
+    const colonIdx = rest.indexOf(":");
+    if (colonIdx <= 0) {
+      return null;
+    }
+    const vaultId = rest.slice(0, colonIdx);
+    const relPath = rest.slice(colonIdx + 1);
+    if (!VAULT_ID_RE.test(vaultId) || !isSafeNoteRelPath(relPath)) {
+      return null;
+    }
+    return { kind: "fp", vaultId, relPath };
   }
 
   if (trimmed.startsWith("note:")) {
@@ -81,6 +107,8 @@ export function buildEntityLinkRoute(target: EntityLinkTarget): string {
       return `/boards?card=${target.id}`;
     case "book":
       return `/library?book=${target.id}`;
+    case "draft":
+      return `/lyceum?draft=${target.id}`;
     case "note": {
       const noteParam = encodeURIComponent(target.relPath);
       if (target.vaultId) {
@@ -88,6 +116,8 @@ export function buildEntityLinkRoute(target: EntityLinkTarget): string {
       }
       return `/lyceum?note=${noteParam}`;
     }
+    case "fp":
+      return `/lyceum?note=${encodeURIComponent(target.relPath)}&vault=${encodeURIComponent(target.vaultId)}`;
   }
 }
 
@@ -102,9 +132,13 @@ export function formatEntityLink(target: EntityLinkTarget): string {
       return `[[card:#${target.id}]]`;
     case "book":
       return `[[book:${target.id}]]`;
+    case "draft":
+      return `[[draft:${target.id}]]`;
     case "note":
       return target.vaultId
         ? `[[note:${target.vaultId}:${target.relPath}]]`
         : `[[note:${target.relPath}]]`;
+    case "fp":
+      return `[[fp:${target.vaultId}:${target.relPath}]]`;
   }
 }

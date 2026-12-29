@@ -39,6 +39,7 @@ import { Skeleton } from "@/components/ui/skeleton";
 import { BoardTargetPicker } from "@/boards/BoardTargetPicker";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useDeskToast } from "@/components/ui/toast";
+import { EntityLinkText } from "@/components/EntityLinkText";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import { useOpenAgentDrawer, useStoreRefresh } from "./conclave/deskScope";
 import { sanitizeDiagnosticsText } from "./diagnosticsFormat";
@@ -1346,7 +1347,7 @@ export function FocusRoom() {
                                   line.done ? "text-muted-foreground line-through" : ""
                                 }`}
                               >
-                                {line.text}
+                                <EntityLinkText text={line.text} />
                               </span>
                               <div className="flex shrink-0 items-center gap-0.5">
                                 {visibleLines.length > 1 ? (

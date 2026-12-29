@@ -613,6 +613,43 @@ export function createPreviewLyceumHost(state: PreviewState): LyceumHost {
     async vaultWatchStart() {},
     async vaultWatchStop() {},
 
+    async vaultScanOkfIndex() {
+      return [];
+    },
+    async vaultReadOkfHoldingPacket(_vaultId, relPath) {
+      return {
+        rel_path: relPath,
+        title: vaultFileTitle(relPath),
+        standing: null,
+        is_principle: false,
+        status: null,
+        holding_body_excerpt: "",
+        breaker: null,
+        foundation: null,
+        end_vs_instrument: null,
+        cost_who_pays: null,
+        impartial_spectator_note: null,
+        scope_qualifier: null,
+        primary_locator: null,
+        revisit_trigger: null,
+        tensions: [],
+        raw_excerpts: [],
+        truncated: false,
+      };
+    },
+    async researchFetchUrlMetadata(url) {
+      const canonical = normalizeSafeHttpUrl(url);
+      if (!canonical) {
+        throw new Error("Invalid URL.");
+      }
+      return {
+        final_url: canonical,
+        title: new URL(canonical).hostname,
+        description: "",
+        author: "",
+      };
+    },
+
     async researchBrowserOpen(url) {
       const canonical = normalizeSafeHttpUrl(url);
       if (!canonical) {

@@ -540,11 +540,60 @@ export type AmbientLoopEntry = {
   sizeBytes: number;
 };
 
+export type VaultKind = "standard" | "okf_first_principles";
+
 export type MountedVault = {
   id: string;
   name: string;
   root_path: string;
   read_only: boolean;
+  kind?: VaultKind;
+};
+
+export type OkfEntrySummary = {
+  rel_path: string;
+  doc_type: string;
+  title: string;
+  standing: string | null;
+  is_principle: boolean;
+  foundation_changed_lantern: boolean;
+  status: string | null;
+  tags: string[];
+  updated_at: string;
+};
+
+export type OkfRawExcerpt = {
+  rel_path: string;
+  title: string;
+  origin_uri: string | null;
+  excerpt: string;
+};
+
+export type OkfHoldingPacket = {
+  rel_path: string;
+  title: string;
+  standing: string | null;
+  is_principle: boolean;
+  status: string | null;
+  holding_body_excerpt: string;
+  breaker: string | null;
+  foundation: string | null;
+  end_vs_instrument: string | null;
+  cost_who_pays: string | null;
+  impartial_spectator_note: string | null;
+  scope_qualifier: string | null;
+  primary_locator: string | null;
+  revisit_trigger: string | null;
+  tensions: string[];
+  raw_excerpts: OkfRawExcerpt[];
+  truncated: boolean;
+};
+
+export type UrlMetadataPreview = {
+  final_url: string;
+  title: string;
+  description: string;
+  author: string;
 };
 
 export type VaultFileEntry = {
