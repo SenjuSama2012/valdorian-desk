@@ -1,5 +1,5 @@
 use tauri::Manager;
-use crate::{library_files, research_browser, vault_watcher, vaults, HostState};
+use crate::{epub_export, library_files, lyceum_assets, research_browser, vault_watcher, vaults, HostState};
 
 #[tauri::command]
 pub(crate) async fn latest_draft(
@@ -67,11 +67,15 @@ pub(crate) async fn save_draft_meta(
 
 #[tauri::command]
 pub(crate) async fn delete_draft(
+    app: tauri::AppHandle,
     state: tauri::State<'_, HostState>,
     id: i64,
 ) -> Result<(), String> {
+    let app_data_dir = app.path().app_data_dir().ok();
     state
-        .with_store_async(move |store| store.delete_draft(id))
+        .with_store_async(move |store| {
+            lyceum_assets::delete_draft_with_assets(store, app_data_dir.as_deref(), id)
+        })
         .await
 }
 
@@ -159,10 +163,245 @@ pub(crate) async fn delete_lyceum_research_item(
 }
 
 #[tauri::command]
+pub(crate) async fn list_lyceum_voice_profiles(
+    state: tauri::State<'_, HostState>,
+) -> Result<Vec<focus_core::LyceumVoiceProfile>, String> {
+    state
+        .with_store_read_async(|store| store.list_lyceum_voice_profiles())
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn upsert_lyceum_voice_profile(
+    state: tauri::State<'_, HostState>,
+    input: focus_core::LyceumVoiceProfileInput,
+) -> Result<focus_core::LyceumVoiceProfile, String> {
+    state
+        .with_store_async(move |store| store.upsert_lyceum_voice_profile(&input))
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn delete_lyceum_voice_profile(
+    state: tauri::State<'_, HostState>,
+    id: i64,
+) -> Result<(), String> {
+    state
+        .with_store_async(move |store| store.delete_lyceum_voice_profile(id))
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn list_lyceum_snippets(
+    state: tauri::State<'_, HostState>,
+) -> Result<Vec<focus_core::LyceumSnippet>, String> {
+    state
+        .with_store_read_async(|store| store.list_lyceum_snippets())
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn upsert_lyceum_snippet(
+    state: tauri::State<'_, HostState>,
+    input: focus_core::LyceumSnippetInput,
+) -> Result<focus_core::LyceumSnippet, String> {
+    state
+        .with_store_async(move |store| store.upsert_lyceum_snippet(&input))
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn delete_lyceum_snippet(
+    state: tauri::State<'_, HostState>,
+    id: i64,
+) -> Result<(), String> {
+    state
+        .with_store_async(move |store| store.delete_lyceum_snippet(id))
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn list_lyceum_marginalia(
+    state: tauri::State<'_, HostState>,
+    doc_kind: String,
+    doc_ref: String,
+) -> Result<Vec<focus_core::LyceumMarginalia>, String> {
+    state
+        .with_store_read_async(move |store| store.list_lyceum_marginalia(&doc_kind, &doc_ref))
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn add_lyceum_marginalia(
+    state: tauri::State<'_, HostState>,
+    input: focus_core::LyceumMarginaliaInput,
+) -> Result<focus_core::LyceumMarginalia, String> {
+    state
+        .with_store_async(move |store| store.add_lyceum_marginalia(&input))
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn update_lyceum_marginalia(
+    state: tauri::State<'_, HostState>,
+    input: focus_core::LyceumMarginaliaUpdate,
+) -> Result<focus_core::LyceumMarginalia, String> {
+    state
+        .with_store_async(move |store| store.update_lyceum_marginalia(&input))
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn delete_lyceum_marginalia(
+    state: tauri::State<'_, HostState>,
+    id: i64,
+) -> Result<(), String> {
+    state
+        .with_store_async(move |store| store.delete_lyceum_marginalia(id))
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn lyceum_save_image_asset(
+    app: tauri::AppHandle,
+    state: tauri::State<'_, HostState>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<lyceum_assets::SavedAssetRef, String> {
+    state.app_lock().require_unlocked()?;
+    let target_kind = request
+        .headers()
+        .get("x-desk-target-kind")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| "Missing asset target kind header.".to_string())?
+        .to_string();
+    let target_id = request
+        .headers()
+        .get("x-desk-target-id")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| "Missing asset target id header.".to_string())?
+        .to_string();
+    let bytes = lyceum_assets::extract_raw_image_body(
+        request.body(),
+        lyceum_assets::MAX_IMAGE_ASSET_BYTES,
+    )?;
+    let app_data_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|_| "App data directory unavailable.".to_string())?;
+    let vaults = state.vaults();
+    let is_windows = cfg!(target_os = "windows");
+    let saved = state
+        .with_store_async(move |store| {
+            lyceum_assets::save_image_asset_bytes(
+                store,
+                vaults.as_deref(),
+                &app_data_dir,
+                &target_kind,
+                &target_id,
+                &bytes,
+                is_windows,
+            )
+        })
+        .await?;
+    state.app_lock().require_unlocked()?;
+    Ok(saved)
+}
+
+#[tauri::command]
 pub(crate) fn export_draft_markdown(app: tauri::AppHandle, path: String, content: String, app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>) -> Result<(), String> {
     app_lock.require_unlocked()?;
     let app_data_dir = app.path().app_data_dir().ok();
     library_files::write_markdown_file(&path, &content, app_data_dir.as_deref())
+}
+
+#[tauri::command]
+pub(crate) async fn export_draft_html(
+    app: tauri::AppHandle,
+    path: String,
+    content: String,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<(), String> {
+    app_lock.require_unlocked()?;
+    let app_data_dir = app.path().app_data_dir().ok();
+    let lock = std::sync::Arc::clone(app_lock.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        lock.require_unlocked()?;
+        library_files::write_user_export_file(
+            &path,
+            content.as_bytes(),
+            &["html"],
+            library_files::MAX_HTML_EXPORT_BYTES,
+            app_data_dir.as_deref(),
+        )
+    })
+    .await
+    .map_err(|_| "Export task failed.".to_string())??;
+    app_lock.require_unlocked()?;
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn export_draft_png(
+    app: tauri::AppHandle,
+    request: tauri::ipc::Request<'_>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<(), String> {
+    app_lock.require_unlocked()?;
+    let path = request
+        .headers()
+        .get("x-desk-export-path")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| "Missing export path header.".to_string())?
+        .to_string();
+    let bytes = lyceum_assets::extract_raw_image_body(
+        request.body(),
+        library_files::MAX_PNG_EXPORT_BYTES,
+    )?;
+    if lyceum_assets::sniff_raster_image(&bytes).map(|s| s.mime) != Some("image/png") {
+        return Err("Export payload is not a valid PNG image.".to_string());
+    }
+    let app_data_dir = app.path().app_data_dir().ok();
+    let lock = std::sync::Arc::clone(app_lock.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        lock.require_unlocked()?;
+        library_files::write_user_export_file(
+            &path,
+            &bytes,
+            &["png"],
+            library_files::MAX_PNG_EXPORT_BYTES,
+            app_data_dir.as_deref(),
+        )
+    })
+    .await
+    .map_err(|_| "Export task failed.".to_string())??;
+    app_lock.require_unlocked()?;
+    Ok(())
+}
+
+#[tauri::command]
+pub(crate) async fn export_draft_epub(
+    app: tauri::AppHandle,
+    payload: epub_export::EpubExportRequest,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<(), String> {
+    app_lock.require_unlocked()?;
+    let app_data_dir = app.path().app_data_dir().ok();
+    let lock = std::sync::Arc::clone(app_lock.inner());
+    tauri::async_runtime::spawn_blocking(move || {
+        lock.require_unlocked()?;
+        let zip_bytes = epub_export::build_epub_bytes(&payload)?;
+        library_files::write_user_export_file(
+            &payload.path,
+            &zip_bytes,
+            &["epub"],
+            epub_export::MAX_EPUB_BYTES,
+            app_data_dir.as_deref(),
+        )
+    })
+    .await
+    .map_err(|_| "EPUB export task failed.".to_string())??;
+    app_lock.require_unlocked()?;
+    Ok(())
 }
 
 

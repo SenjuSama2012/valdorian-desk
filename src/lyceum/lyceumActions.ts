@@ -74,7 +74,8 @@ export async function runSelectionAction(params: {
   action: "explain" | "tighten" | "expand" | "quote" | "focus";
   selectionText: string;
   surrounding: string;
-  openAgentDrawer: (seed?: string) => void;
+  playbookMode?: boolean;
+  openAgentDrawer: (seed?: string, options?: { playbookMode?: boolean }) => void;
   onToast: ToastFn;
 }): Promise<void> {
   const {
@@ -88,6 +89,7 @@ export async function runSelectionAction(params: {
     action,
     selectionText,
     surrounding,
+    playbookMode,
     openAgentDrawer,
     onToast,
   } = params;
@@ -127,6 +129,7 @@ export async function runSelectionAction(params: {
         : "Expand this passage with deeper reasoning and examples:";
   openAgentDrawer(
     `From "${buf.title}":\n\n> ${selectionText}\n\nSurrounding context:\n${surrounding}\n\n${verb}`,
+    playbookMode ? { playbookMode: true } : undefined,
   );
 }
 

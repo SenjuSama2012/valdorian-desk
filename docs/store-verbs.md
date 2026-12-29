@@ -292,3 +292,16 @@ Each line is the method name, what it does in plain words, and the day it appear
 - `update_lyceum_research_item` — Updates an existing active Sources Basket item and queues a sync upsert. Landed 2026-12-28.
 - `delete_lyceum_research_item` — Soft-deletes a Sources Basket item with a sync tombstone (or hard-deletes locally). Landed 2026-12-28.
 - `append_focus_sitting_line` — Atomically appends one sanitized summary line (<= 500 chars; total body <= 64 KiB) to the singleton `focus_sittings` row inside `BEGIN IMMEDIATE` and queues a sync upsert. Landed 2026-12-28.
+
+## Wave 5B — Writing Craft (Voice Profiles, Snippets & Marginalia)
+
+- `list_lyceum_voice_profiles` — Lists active Lyceum Voice Profiles ordered by name (read limit 500). Landed 2026-12-28.
+- `upsert_lyceum_voice_profile` — Creates (cap 50) or updates a synced Voice Profile inside `BEGIN IMMEDIATE` and queues a sync upsert. Landed 2026-12-28.
+- `delete_lyceum_voice_profile` — Soft-deletes a Voice Profile with a sync tombstone (or hard-deletes locally). Landed 2026-12-28.
+- `list_lyceum_snippets` — Lists active custom `/` Snippets ordered by trigger (read limit 500). Landed 2026-12-28.
+- `upsert_lyceum_snippet` — Validates and creates (cap 100, rejecting reserved built-in triggers on insert) or updates a custom `/` Snippet and queues a sync upsert. Landed 2026-12-28.
+- `delete_lyceum_snippet` — Soft-deletes a custom `/` Snippet with a sync tombstone (or hard-deletes locally). Landed 2026-12-28.
+- `list_lyceum_marginalia` — Lists active quote-anchored Marginalia notes attached to a Draft or Vault note ordered oldest first (read limit 500). Landed 2026-12-28.
+- `add_lyceum_marginalia` — Validates and inserts a Marginalia note (backfilling draft `sync_id` when needed, cap 200 per document) and queues a sync upsert. Landed 2026-12-28.
+- `update_lyceum_marginalia` — Partially updates `body` and/or `resolved` on an active Marginalia note and queues a sync upsert. Landed 2026-12-28.
+- `delete_lyceum_marginalia` — Soft-deletes a Marginalia note with a sync tombstone (or hard-deletes locally). Landed 2026-12-28.

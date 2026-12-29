@@ -65,6 +65,14 @@ import {
 } from "./desk/roomUiState";
 import { FactionCorners, FactionCrest, hasFactionSkin } from "./faction/FactionSeam";
 import { emitLyceumEditorAction, LYCEUM_DEFAULT_AGENT_KEY } from "./lyceum/lyceumModel";
+import { VoiceProfileModal } from "./lyceum/VoiceProfileModal";
+import {
+  readVoiceAssignments,
+  resolveAssignedVoiceProfileId,
+  setVoiceAssignment,
+  writeVoiceAssignments,
+} from "./lyceum/voiceAssignments";
+import type { LyceumVoiceProfile, LyceumVoiceProfileInput } from "./desk";
 import { useLook } from "./look";
 
 const LIBRARY_DEFAULT_AGENT_KEY = "desk-library-default-agent";
@@ -80,16 +88,20 @@ export function AgentDrawer({
   roomTitle,
   pathname,
   initialPrompt,
+  initialPlaybookMode = false,
   preferredAgentName,
   onConsumePrompt,
+  onConsumePlaybookMode,
   onConsumePreferredAgent,
   onClose,
 }: {
   roomTitle: string;
   pathname: string;
   initialPrompt?: string | null;
+  initialPlaybookMode?: boolean;
   preferredAgentName?: string | null;
   onConsumePrompt?: () => void;
+  onConsumePlaybookMode?: () => void;
   onConsumePreferredAgent?: () => void;
   onClose: () => void;
 }) {
@@ -162,6 +174,14 @@ export function AgentDrawer({
   const [includeContext, setIncludeContext] = useState(true);
   const [contextScope, setContextScope] = useState<DeskContextScope>("metadata");
   const [playbooksOpen, setPlaybooksOpen] = useState(false);
+  const [playbookMode, setPlaybookMode] = useState(initialPlaybookMode);
+  const [voiceModalOpen, setVoiceModalOpen] = useState(false);
+  const [voiceProfiles, setVoiceProfiles] = useState<LyceumVoiceProfile[]>([]);
+  const [voiceLoading, setVoiceLoading] = useState(false);
+  const [voiceError, setVoiceError] = useState<string | null>(null);
+  const [voiceAssignments, setVoiceAssignments] = useState<Record<string, number>>(() =>
+    readVoiceAssignments(),
+  );
   const [pinningDraft, setPinningDraft] = useState<{
     content: string;
     title: string;
@@ -236,9 +256,99 @@ export function AgentDrawer({
       draftNonceRef.current += 1;
       setDraftRequest({ text: initialPrompt, nonce: draftNonceRef.current });
       setHandoffNonce((n) => n + 1);
+      if (initialPlaybookMode) {
+        setPlaybookMode(true);
+        onConsumePlaybookMode?.();
+      }
       onConsumePrompt?.();
+    } else if (initialPlaybookMode) {
+      setPlaybookMode(true);
+      onConsumePlaybookMode?.();
     }
-  }, [initialPrompt, onConsumePrompt]);
+  }, [initialPrompt, initialPlaybookMode, onConsumePrompt, onConsumePlaybookMode]);
+
+  // Reset playbookMode on active doc switch or drawer unmount so it never persists silently.
+  const activeDocKeyForVoice = activeLyceumDoc
+    ? `${activeLyceumDoc.docKind}:${activeLyceumDoc.docRef}`
+    : null;
+  const prevDocKeyRef = useRef<string | null>(activeDocKeyForVoice);
+  useEffect(() => {
+    if (prevDocKeyRef.current !== activeDocKeyForVoice) {
+      prevDocKeyRef.current = activeDocKeyForVoice;
+      setPlaybookMode(false);
+    }
+  }, [activeDocKeyForVoice]);
+
+  useEffect(() => {
+    if (!inLyceum && !voiceModalOpen) return;
+    let cancelled = false;
+    setVoiceLoading(true);
+    setVoiceError(null);
+    desk
+      .listLyceumVoiceProfiles()
+      .then((rows) => {
+        if (!cancelled) setVoiceProfiles(rows);
+      })
+      .catch((err) => {
+        if (!cancelled) setVoiceError(errorMessage(err));
+      })
+      .finally(() => {
+        if (!cancelled) setVoiceLoading(false);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [desk, inLyceum, voiceModalOpen]);
+
+  const activeVoiceProfileId = useMemo(
+    () => resolveAssignedVoiceProfileId(voiceAssignments, activeDocKeyForVoice, null),
+    [voiceAssignments, activeDocKeyForVoice],
+  );
+  const activeVoiceProfile = useMemo(
+    () => voiceProfiles.find((p) => p.id === activeVoiceProfileId) ?? null,
+    [voiceProfiles, activeVoiceProfileId],
+  );
+  const formattedVoiceProfileText = useMemo(() => {
+    if (!activeVoiceProfile) return "";
+    const parts: string[] = [`Profile: ${activeVoiceProfile.name}`];
+    if (activeVoiceProfile.audience.trim()) parts.push(`Audience: ${activeVoiceProfile.audience.trim()}`);
+    if (activeVoiceProfile.pov.trim()) parts.push(`POV: ${activeVoiceProfile.pov.trim()}`);
+    if (activeVoiceProfile.cadence.trim()) parts.push(`Cadence: ${activeVoiceProfile.cadence.trim()}`);
+    if (activeVoiceProfile.banned_phrases.trim()) {
+      parts.push(`Avoid: ${activeVoiceProfile.banned_phrases.trim()}`);
+    }
+    if (activeVoiceProfile.sample_excerpt.trim()) {
+      parts.push(`Sample:\n${activeVoiceProfile.sample_excerpt.trim()}`);
+    }
+    return parts.join("\n");
+  }, [activeVoiceProfile]);
+
+  const handleUpsertVoiceProfile = useCallback(
+    async (input: LyceumVoiceProfileInput) => {
+      const saved = await desk.upsertLyceumVoiceProfile(input);
+      setVoiceProfiles((prev) => {
+        const exists = prev.some((p) => p.id === saved.id);
+        return exists ? prev.map((p) => (p.id === saved.id ? saved : p)) : [...prev, saved];
+      });
+      pushToast(`Saved voice profile "${saved.name}".`, "success");
+    },
+    [desk, pushToast],
+  );
+
+  const handleDeleteVoiceProfile = useCallback(
+    async (id: number) => {
+      await desk.deleteLyceumVoiceProfile(id);
+      setVoiceProfiles((prev) => prev.filter((p) => p.id !== id));
+      if (activeDocKeyForVoice && activeVoiceProfileId === id) {
+        const updated = writeVoiceAssignments(
+          setVoiceAssignment(voiceAssignments, activeDocKeyForVoice, null),
+        );
+        setVoiceAssignments(updated);
+      }
+      pushToast("Deleted voice profile.", "info");
+    },
+    [desk, activeDocKeyForVoice, activeVoiceProfileId, voiceAssignments, pushToast],
+  );
 
   const selectAgent = useCallback(
     (nextId: number) => {
@@ -376,9 +486,23 @@ export function AgentDrawer({
   const builtDeskContext = useMemo(
     () =>
       includeContext
-        ? buildFencedDeskContext(contextScope, getDeskContextPayload())
+        ? buildFencedDeskContext(
+            contextScope,
+            {
+              ...getDeskContextPayload(),
+              voiceProfileText: formattedVoiceProfileText,
+            },
+            { playbookMode },
+          )
         : { block: "", truncated: false, capBytes: 0 },
-    [includeContext, contextScope, getDeskContextPayload, effectiveScope.scopeId],
+    [
+      includeContext,
+      contextScope,
+      getDeskContextPayload,
+      effectiveScope.scopeId,
+      formattedVoiceProfileText,
+      playbookMode,
+    ],
   );
 
   const buildLiveContextPrefix = useCallback((): string | null => {
@@ -395,7 +519,14 @@ export function AgentDrawer({
         }),
       );
     }
-    const liveBuilt = buildFencedDeskContext(contextScope, getDeskContextPayload());
+    const liveBuilt = buildFencedDeskContext(
+      contextScope,
+      {
+        ...getDeskContextPayload(),
+        voiceProfileText: formattedVoiceProfileText,
+      },
+      { playbookMode },
+    );
     if (liveBuilt.block) {
       parts.push(liveBuilt.block);
     }
@@ -407,6 +538,8 @@ export function AgentDrawer({
     effectiveScope.label,
     contextScope,
     getDeskContextPayload,
+    formattedVoiceProfileText,
+    playbookMode,
   ]);
 
   const contextPrefix = useMemo(() => {
@@ -455,6 +588,9 @@ export function AgentDrawer({
                   .filter(Boolean)
                   .join("\n\n");
       const prompt = renderPlaybookPrompt(pb, contextText);
+      if (pb.isWritingPlaybook) {
+        setPlaybookMode(true);
+      }
       draftNonceRef.current += 1;
       setDraftRequest({ text: prompt, nonce: draftNonceRef.current });
     },
@@ -564,6 +700,7 @@ export function AgentDrawer({
         label: `${agent?.name ?? "Agent"} · ${effectiveScope.label}`,
         speaker: agent?.name ?? "Agent",
       });
+      setPlaybookMode(false);
       return { ok: outcome.ok, persisted: false };
     },
     [thread, clearTurnError, dispatchTurn, buildLiveContextPrefix, agent?.name, effectiveScope.label],
@@ -683,6 +820,16 @@ export function AgentDrawer({
                   </div>
                 ) : null}
               </div>
+
+              {inLyceum ? (
+                <button
+                  type="button"
+                  onClick={() => setVoiceModalOpen(true)}
+                  className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  <span>{activeVoiceProfile ? `Voice: ${activeVoiceProfile.name}` : "Voice"}</span>
+                </button>
+              ) : null}
             </div>
           ) : null}
 
@@ -781,6 +928,8 @@ export function AgentDrawer({
       activeLyceumDoc,
       pinSaving,
       handleConfirmPinTakeaway,
+      inLyceum,
+      activeVoiceProfile,
     ],
   );
 
@@ -1216,6 +1365,27 @@ export function AgentDrawer({
             : undefined
         }
       />
+      {voiceModalOpen ? (
+        <VoiceProfileModal
+          profiles={voiceProfiles}
+          activeProfileId={activeVoiceProfileId}
+          loading={voiceLoading}
+          error={voiceError}
+          onSelectForActiveNote={
+            activeDocKeyForVoice
+              ? (profileId) => {
+                  const updated = writeVoiceAssignments(
+                    setVoiceAssignment(voiceAssignments, activeDocKeyForVoice, profileId),
+                  );
+                  setVoiceAssignments(updated);
+                }
+              : undefined
+          }
+          onUpsert={handleUpsertVoiceProfile}
+          onDelete={handleDeleteVoiceProfile}
+          onClose={() => setVoiceModalOpen(false)}
+        />
+      ) : null}
     </aside>
   );
 }

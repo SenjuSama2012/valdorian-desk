@@ -1,11 +1,21 @@
-import { useState, type MouseEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from "react";
+import { createPortal } from "react-dom";
+import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import { useDesk } from "./desk";
 import { resolveEntityLinkRoute } from "./desk/entityLinks";
+import { MathNode } from "./markdown/MathNode";
 import {
   parseMarkdownBlocks,
   tokenizeInline,
+  type AssetContext,
   type CalloutKind,
+  type FootnoteDefinition,
 } from "./markdown/parser";
+import {
+  MAX_TRANSCLUSIONS_PER_DOC,
+  resolveTransclusion,
+  type TransclusionLookup,
+} from "./markdown/transclusion";
 
 const CHOICES = [
   "bash",
@@ -56,7 +66,88 @@ type InlineHandlers = {
   onWikiLinkClick?: (target: string, event: MouseEvent<HTMLButtonElement>) => void;
   onLinkClick?: (href: string, event: MouseEvent<HTMLAnchorElement>) => void;
   isWikiLinkResolved?: (rawTarget: string) => boolean;
+  assetContext?: AssetContext;
+  footnoteMap?: ReadonlyMap<string, FootnoteDefinition>;
 };
+
+function FootnoteRefButton({
+  fnKey,
+  definition,
+}: {
+  fnKey: string;
+  definition?: FootnoteDefinition;
+}) {
+  const [open, setOpen] = useState(false);
+  const [pos, setPos] = useState<{ top: number; left: number }>({ top: 0, left: 0 });
+  const popId = useId();
+  const rootRef = useRef<HTMLSpanElement>(null);
+  const btnRef = useRef<HTMLButtonElement>(null);
+
+  useDismissLayer(`footnote-pop-${popId}`, DISMISS_PRIORITY.boardOverlay, open, () => setOpen(false), {
+    occludesWebview: true,
+  });
+
+  function updateAnchorAndOpen(nextOpen: boolean) {
+    if (nextOpen && btnRef.current) {
+      const rect = btnRef.current.getBoundingClientRect();
+      setPos({
+        top: Math.max(8, rect.top - 8),
+        left: Math.max(136, Math.min(window.innerWidth - 136, rect.left + rect.width / 2)),
+      });
+    }
+    setOpen(nextOpen);
+  }
+
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (event: globalThis.MouseEvent) => {
+      if (rootRef.current && event.target instanceof Node && !rootRef.current.contains(event.target)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener("mousedown", onDown);
+    return () => {
+      document.removeEventListener("mousedown", onDown);
+    };
+  }, [open]);
+
+  return (
+    <span
+      ref={rootRef}
+      className="relative inline-block align-super"
+      onMouseEnter={() => updateAnchorAndOpen(true)}
+      onMouseLeave={() => setOpen(false)}
+    >
+      <button
+        ref={btnRef}
+        type="button"
+        aria-expanded={open}
+        aria-describedby={open ? popId : undefined}
+        onFocus={() => updateAnchorAndOpen(true)}
+        onClick={() => updateAnchorAndOpen(!open)}
+        className="rounded px-0.5 text-[10px] font-semibold text-primary hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+      >
+        [{fnKey}]
+      </button>
+      {open && typeof document !== "undefined"
+        ? createPortal(
+            <span
+              id={popId}
+              role="tooltip"
+              style={{ top: pos.top, left: pos.left }}
+              className="fixed z-50 w-64 max-w-[80vw] -translate-x-1/2 -translate-y-full rounded-[var(--desk-radius)] border border-border bg-popover px-2.5 py-2 text-left text-[11px] font-normal leading-snug text-popover-foreground shadow-lg"
+            >
+              <span className="mb-0.5 block font-mono text-[10px] font-semibold text-primary">
+                [^{fnKey}]
+              </span>
+              {definition ? definition.text : "Footnote definition not found."}
+            </span>,
+            document.body,
+          )
+        : null}
+    </span>
+  );
+}
 
 function inline(
   source: string,
@@ -64,13 +155,36 @@ function inline(
   handlers: InlineHandlers | undefined,
   openExternal: (href: string) => void,
 ): ReactNode[] {
-  const tokens = tokenizeInline(source, { wikilinks: true });
+  const tokens = tokenizeInline(source, {
+    wikilinks: true,
+    assetContext: handlers?.assetContext,
+  });
   return tokens.map((token, index) => {
     switch (token.kind) {
       case "text":
         return token.text;
       case "code":
         return <code key={`${key}-c${index}`}>{token.text}</code>;
+      case "math":
+        return <MathNode key={`${key}-m${index}`} expr={token.expr} displayMode={false} />;
+      case "image":
+        return (
+          <img
+            key={`${key}-img${index}`}
+            src={token.src}
+            alt={token.alt}
+            loading="lazy"
+            className="my-2 max-h-[60vh] max-w-full rounded-[var(--desk-radius)] border border-border object-contain"
+          />
+        );
+      case "footnoteRef":
+        return (
+          <FootnoteRefButton
+            key={`${key}-fn${index}`}
+            fnKey={token.key}
+            definition={handlers?.footnoteMap?.get(token.key)}
+          />
+        );
       case "bold":
         return <strong key={`${key}-b${index}`}>{token.text}</strong>;
       case "italic":
@@ -149,6 +263,16 @@ function highlightMarkdown(code: string): ReactNode[] {
           break;
         case "code":
           push("string", `\`${token.text}\``);
+          break;
+        case "math":
+          push("string", `$${token.expr}$`);
+          break;
+        case "image":
+          push("keyword", `![${token.alt}]`);
+          push("string", `(${token.src})`);
+          break;
+        case "footnoteRef":
+          push("keyword", `[^${token.key}]`);
           break;
         case "bold":
           push("keyword", "**");
@@ -411,6 +535,11 @@ export function Markdown({
   isWikiLinkResolved,
   headingIds = false,
   focusDim = false,
+  assetContext,
+  transclusionLookup,
+  transclusionDepth = 0,
+  transclusionVisited,
+  transclusionRemainingRef,
 }: {
   source: string;
   onLanguage?: (line: number, language: string) => void;
@@ -420,6 +549,11 @@ export function Markdown({
   isWikiLinkResolved?: (rawTarget: string) => boolean;
   headingIds?: boolean;
   focusDim?: boolean;
+  assetContext?: AssetContext;
+  transclusionLookup?: TransclusionLookup;
+  transclusionDepth?: number;
+  transclusionVisited?: ReadonlySet<string>;
+  transclusionRemainingRef?: { count: number };
 }) {
   const desk = useDesk();
   const openExternal = (href: string) => {
@@ -436,12 +570,24 @@ export function Markdown({
       window.dispatchEvent(new CustomEvent("valdorian:navigate", { detail: { route } }));
     }
   };
+  const parsed = parseMarkdownBlocks(source);
+  const footnoteMap = new Map<string, FootnoteDefinition>();
+  for (const b of parsed) {
+    if (b.kind === "footnotes") {
+      for (const def of b.definitions) {
+        footnoteMap.set(def.key, def);
+      }
+    }
+  }
   const handlers: InlineHandlers = {
     onWikiLinkClick: effectiveWikiLinkClick,
     onLinkClick,
     isWikiLinkResolved,
+    assetContext,
+    footnoteMap,
   };
-  const parsed = parseMarkdownBlocks(source);
+  const remainingRef = transclusionRemainingRef ?? { count: MAX_TRANSCLUSIONS_PER_DOC };
+  const visitedBase = transclusionVisited ?? new Set<string>();
   const blocks: ReactNode[] = parsed.map((block) => {
     switch (block.kind) {
       case "code":
@@ -452,6 +598,80 @@ export function Markdown({
             language={block.language}
             onLanguage={(next) => onLanguage?.(block.fenceAt, next)}
           />
+        );
+      case "math":
+        return <MathNode key={`math-${block.lineIndex}`} expr={block.expr} displayMode />;
+      case "transclusion": {
+        const res = resolveTransclusion(block.rawTarget, transclusionLookup, {
+          depth: transclusionDepth + 1,
+          visitedKeys: visitedBase,
+          remainingRef,
+        });
+        if (res.status !== "ok") {
+          return (
+            <div
+              key={`emb-${block.lineIndex}`}
+              className="my-2 rounded-[var(--desk-radius)] border border-dashed border-border bg-muted/30 px-3 py-2 text-xs text-muted-foreground"
+            >
+              <span className="font-mono text-[11px]">{`![[${block.rawTarget}]]`}</span> —{" "}
+              {res.message}
+            </div>
+          );
+        }
+        const nextVisited = new Set(visitedBase);
+        nextVisited.add(res.key);
+        return (
+          <div
+            key={`emb-${block.lineIndex}`}
+            className="my-3 rounded-[var(--desk-radius)] border border-border/80 border-l-2 border-l-primary/70 bg-card/50 px-3 py-2"
+          >
+            <div className="mb-1 flex items-center justify-between gap-2 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
+              <span className="truncate">
+                {res.title}
+                {res.heading ? ` › ${res.heading}` : ""}
+              </span>
+              <span className="shrink-0 rounded border border-border px-1">Embed</span>
+            </div>
+            <Markdown
+              source={res.body}
+              onWikiLinkClick={onWikiLinkClick}
+              onLinkClick={onLinkClick}
+              isWikiLinkResolved={isWikiLinkResolved}
+              assetContext={assetContext}
+              transclusionLookup={transclusionLookup}
+              transclusionDepth={transclusionDepth + 1}
+              transclusionVisited={nextVisited}
+              transclusionRemainingRef={remainingRef}
+            />
+            {res.truncated ? (
+              <div className="mt-1 text-[10px] text-muted-foreground">
+                Embed truncated at 4 KiB.
+              </div>
+            ) : null}
+          </div>
+        );
+      }
+      case "footnotes":
+        return (
+          <section
+            key={`fns-${block.lineIndex}`}
+            aria-label="References"
+            className="mt-6 border-t border-border pt-3 text-xs"
+          >
+            <h2 className="mb-2 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">
+              References
+            </h2>
+            <ol className="space-y-1 pl-4">
+              {block.definitions.map((def) => (
+                <li key={`fn-def-${def.key}`} id={`fn-${def.key}`} className="text-foreground/90">
+                  <span className="mr-1.5 font-mono text-[10px] font-semibold text-primary">
+                    [^{def.key}]
+                  </span>
+                  {def.text}
+                </li>
+              ))}
+            </ol>
+          </section>
         );
       case "hr":
         return <hr key={`hr-${block.lineIndex}`} className="my-3 border-border" />;

@@ -62,6 +62,9 @@ pub enum EntityType {
     CardDiabloLine = 14,
     FocusSitting = 15,
     LyceumResearchItem = 16,
+    LyceumVoiceProfile = 17,
+    LyceumSnippet = 18,
+    LyceumMarginalia = 19,
 }
 
 /// How `backfill_sync_ids` scans and assigns deterministic or UUID `sync_id`s for an entity.
@@ -164,8 +167,8 @@ macro_rules! entity_descriptor {
     };
 }
 
-/// All 17 synced entities in topological parent-first order.
-pub const ENTITY_DESCRIPTORS: [EntitySyncDescriptor; 17] = [
+/// All 20 synced entities in topological parent-first order.
+pub const ENTITY_DESCRIPTORS: [EntitySyncDescriptor; 20] = [
     entity_descriptor!(
         BoardGroup,
         "board_group",
@@ -348,6 +351,36 @@ pub const ENTITY_DESCRIPTORS: [EntitySyncDescriptor; 17] = [
         5,
         BackfillKind::Standard {
             select_sql: "SELECT id, sync_id FROM lyceum_research_items WHERE deleted_at IS NULL ORDER BY id ASC",
+        },
+        TombstoneMode::LwwSoftDelete
+    ),
+    entity_descriptor!(
+        LyceumVoiceProfile,
+        "lyceum_voice_profile",
+        "lyceum_voice_profiles",
+        5,
+        BackfillKind::Standard {
+            select_sql: "SELECT id, sync_id FROM lyceum_voice_profiles WHERE deleted_at IS NULL ORDER BY id ASC",
+        },
+        TombstoneMode::LwwSoftDelete
+    ),
+    entity_descriptor!(
+        LyceumSnippet,
+        "lyceum_snippet",
+        "lyceum_snippets",
+        5,
+        BackfillKind::Standard {
+            select_sql: "SELECT id, sync_id FROM lyceum_snippets WHERE deleted_at IS NULL ORDER BY id ASC",
+        },
+        TombstoneMode::LwwSoftDelete
+    ),
+    entity_descriptor!(
+        LyceumMarginalia,
+        "lyceum_marginalia",
+        "lyceum_marginalia",
+        5,
+        BackfillKind::Standard {
+            select_sql: "SELECT id, sync_id FROM lyceum_marginalia WHERE deleted_at IS NULL ORDER BY id ASC",
         },
         TombstoneMode::LwwSoftDelete
     ),
@@ -1186,6 +1219,166 @@ pub fn validate_lyceum_research_payload(
     })
 }
 
+pub const MAX_LYCEUM_VOICE_PROFILES: usize = 50;
+pub const MAX_LYCEUM_SNIPPETS: usize = 100;
+pub const MAX_LYCEUM_MARGINALIA_PER_DOC: usize = 200;
+pub const MAX_LYCEUM_CRAFT_READ_LIMIT: i64 = 500;
+
+pub const RESERVED_SNIPPET_TRIGGERS: &[&str] = &[
+    "h2", "h3", "callout", "checklist", "code", "table", "quote", "cite",
+];
+
+pub fn is_reserved_snippet_trigger(trigger: &str) -> bool {
+    RESERVED_SNIPPET_TRIGGERS.contains(&trigger.trim().to_ascii_lowercase().as_str())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LyceumVoiceProfilePayload {
+    pub name: String,
+    #[serde(default)]
+    pub audience: String,
+    #[serde(default)]
+    pub pov: String,
+    #[serde(default)]
+    pub cadence: String,
+    #[serde(default)]
+    pub banned_phrases: String,
+    #[serde(default)]
+    pub sample_excerpt: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+pub fn validate_lyceum_voice_profile_payload(
+    p: &LyceumVoiceProfilePayload,
+) -> Result<LyceumVoiceProfilePayload, &'static str> {
+    let name = p.name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 120 || name.chars().any(|c| c.is_control()) {
+        return Err("name");
+    }
+    if p.audience.chars().count() > 400 {
+        return Err("audience");
+    }
+    if p.pov.chars().count() > 400 {
+        return Err("pov");
+    }
+    if p.cadence.chars().count() > 400 {
+        return Err("cadence");
+    }
+    if p.banned_phrases.chars().count() > 2048 {
+        return Err("banned_phrases");
+    }
+    if p.sample_excerpt.chars().count() > 4096 {
+        return Err("sample_excerpt");
+    }
+    Ok(LyceumVoiceProfilePayload {
+        name,
+        audience: p.audience.clone(),
+        pov: p.pov.clone(),
+        cadence: p.cadence.clone(),
+        banned_phrases: p.banned_phrases.clone(),
+        sample_excerpt: p.sample_excerpt.clone(),
+        created_at: p.created_at.clone(),
+        updated_at: p.updated_at.clone(),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LyceumSnippetPayload {
+    pub trigger: String,
+    pub label: String,
+    pub body: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+pub fn validate_lyceum_snippet_payload(
+    p: &LyceumSnippetPayload,
+) -> Result<LyceumSnippetPayload, &'static str> {
+    let trigger = p.trigger.trim().to_string();
+    if trigger.is_empty()
+        || trigger.len() > 32
+        || !trigger
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-')
+    {
+        return Err("trigger");
+    }
+    let label = p.label.trim().to_string();
+    if label.is_empty() || label.chars().count() > 120 || label.chars().any(|c| c.is_control()) {
+        return Err("label");
+    }
+    if p.body.trim().is_empty() || p.body.chars().count() > 8192 {
+        return Err("body");
+    }
+    Ok(LyceumSnippetPayload {
+        trigger,
+        label,
+        body: p.body.clone(),
+        created_at: p.created_at.clone(),
+        updated_at: p.updated_at.clone(),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LyceumMarginaliaPayload {
+    pub doc_kind: String,
+    pub doc_ref: String,
+    pub quote_text: String,
+    #[serde(default)]
+    pub prefix_context: String,
+    #[serde(default)]
+    pub suffix_context: String,
+    pub body: String,
+    #[serde(default)]
+    pub resolved: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+pub fn validate_lyceum_marginalia_payload(
+    p: &LyceumMarginaliaPayload,
+) -> Result<LyceumMarginaliaPayload, &'static str> {
+    let Some((doc_kind, doc_ref)) = validate_linked_doc_pair(Some(&p.doc_kind), Some(&p.doc_ref))
+        .map_err(|f| if f == "linked_doc_kind" { "doc_kind" } else { "doc_ref" })?
+    else {
+        return Err("doc_ref");
+    };
+    if p.quote_text.trim().is_empty() || p.quote_text.chars().count() > 1024 {
+        return Err("quote_text");
+    }
+    if p.prefix_context.chars().count() > 128 {
+        return Err("prefix_context");
+    }
+    if p.suffix_context.chars().count() > 128 {
+        return Err("suffix_context");
+    }
+    let body = p.body.trim().to_string();
+    if body.is_empty() || body.chars().count() > 4096 {
+        return Err("body");
+    }
+    if !matches!(p.resolved, 0 | 1) {
+        return Err("resolved");
+    }
+    Ok(LyceumMarginaliaPayload {
+        doc_kind,
+        doc_ref,
+        quote_text: p.quote_text.clone(),
+        prefix_context: p.prefix_context.clone(),
+        suffix_context: p.suffix_context.clone(),
+        body,
+        resolved: p.resolved,
+        created_at: p.created_at.clone(),
+        updated_at: p.updated_at.clone(),
+    })
+}
+
 /// Typed payload paired with outer `EntityType` on the wire (never self-tagged).
 #[derive(Debug, Clone, PartialEq)]
 pub enum SyncPayload {
@@ -1206,6 +1399,9 @@ pub enum SyncPayload {
     Highlight(HighlightPayload),
     MasteryItem(MasteryItemPayload),
     LyceumResearchItem(LyceumResearchItemPayload),
+    LyceumVoiceProfile(LyceumVoiceProfilePayload),
+    LyceumSnippet(LyceumSnippetPayload),
+    LyceumMarginalia(LyceumMarginaliaPayload),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1390,6 +1586,34 @@ fn entity_field_schema(entity_type: EntityType) -> &'static [(&'static str, Fiel
             ("created_at", OptionalString),
             ("updated_at", OptionalString),
         ],
+        EntityType::LyceumVoiceProfile => &[
+            ("name", RequiredString),
+            ("audience", DefaultString),
+            ("pov", DefaultString),
+            ("cadence", DefaultString),
+            ("banned_phrases", DefaultString),
+            ("sample_excerpt", DefaultString),
+            ("created_at", OptionalString),
+            ("updated_at", OptionalString),
+        ],
+        EntityType::LyceumSnippet => &[
+            ("trigger", RequiredString),
+            ("label", RequiredString),
+            ("body", RequiredString),
+            ("created_at", OptionalString),
+            ("updated_at", OptionalString),
+        ],
+        EntityType::LyceumMarginalia => &[
+            ("doc_kind", RequiredString),
+            ("doc_ref", RequiredString),
+            ("quote_text", RequiredString),
+            ("prefix_context", DefaultString),
+            ("suffix_context", DefaultString),
+            ("body", RequiredString),
+            ("resolved", DefaultI64),
+            ("created_at", OptionalString),
+            ("updated_at", OptionalString),
+        ],
     }
 }
 
@@ -1464,6 +1688,9 @@ impl SyncCodec {
             SyncPayload::Highlight(p) => serde_json::to_string(p),
             SyncPayload::MasteryItem(p) => serde_json::to_string(p),
             SyncPayload::LyceumResearchItem(p) => serde_json::to_string(p),
+            SyncPayload::LyceumVoiceProfile(p) => serde_json::to_string(p),
+            SyncPayload::LyceumSnippet(p) => serde_json::to_string(p),
+            SyncPayload::LyceumMarginalia(p) => serde_json::to_string(p),
         };
         res.map_err(|_| "Failed to serialize sync payload".to_string())
     }
@@ -1559,6 +1786,33 @@ impl SyncCodec {
                     .map(SyncPayload::LyceumResearchItem)
                     .map_err(|field| DecodePayloadError::Serde {
                         field_path: format!("lyceum_research_item.{field}"),
+                    })
+            }
+            EntityType::LyceumVoiceProfile => {
+                let raw: LyceumVoiceProfilePayload =
+                    serde_json::from_value(value.clone()).map_err(map_serde)?;
+                validate_lyceum_voice_profile_payload(&raw)
+                    .map(SyncPayload::LyceumVoiceProfile)
+                    .map_err(|field| DecodePayloadError::Serde {
+                        field_path: format!("lyceum_voice_profile.{field}"),
+                    })
+            }
+            EntityType::LyceumSnippet => {
+                let raw: LyceumSnippetPayload =
+                    serde_json::from_value(value.clone()).map_err(map_serde)?;
+                validate_lyceum_snippet_payload(&raw)
+                    .map(SyncPayload::LyceumSnippet)
+                    .map_err(|field| DecodePayloadError::Serde {
+                        field_path: format!("lyceum_snippet.{field}"),
+                    })
+            }
+            EntityType::LyceumMarginalia => {
+                let raw: LyceumMarginaliaPayload =
+                    serde_json::from_value(value.clone()).map_err(map_serde)?;
+                validate_lyceum_marginalia_payload(&raw)
+                    .map(SyncPayload::LyceumMarginalia)
+                    .map_err(|field| DecodePayloadError::Serde {
+                        field_path: format!("lyceum_marginalia.{field}"),
                     })
             }
         }
@@ -2128,6 +2382,72 @@ impl SyncCodec {
                 )
                 .optional()
                 .map_err(|_| "Failed to encode lyceum_research_item row".to_string()),
+
+            EntityType::LyceumVoiceProfile => conn
+                .query_row(
+                    "SELECT name, audience, pov, cadence, banned_phrases, sample_excerpt,
+                            created_at, updated_at
+                     FROM lyceum_voice_profiles
+                     WHERE id = ?1 AND deleted_at IS NULL",
+                    params![row_id],
+                    |r| {
+                        Ok(SyncPayload::LyceumVoiceProfile(LyceumVoiceProfilePayload {
+                            name: r.get(0)?,
+                            audience: r.get(1)?,
+                            pov: r.get(2)?,
+                            cadence: r.get(3)?,
+                            banned_phrases: r.get(4)?,
+                            sample_excerpt: r.get(5)?,
+                            created_at: r.get(6)?,
+                            updated_at: r.get(7)?,
+                        }))
+                    },
+                )
+                .optional()
+                .map_err(|_| "Failed to encode lyceum_voice_profile row".to_string()),
+
+            EntityType::LyceumSnippet => conn
+                .query_row(
+                    "SELECT trigger, label, body, created_at, updated_at
+                     FROM lyceum_snippets
+                     WHERE id = ?1 AND deleted_at IS NULL",
+                    params![row_id],
+                    |r| {
+                        Ok(SyncPayload::LyceumSnippet(LyceumSnippetPayload {
+                            trigger: r.get(0)?,
+                            label: r.get(1)?,
+                            body: r.get(2)?,
+                            created_at: r.get(3)?,
+                            updated_at: r.get(4)?,
+                        }))
+                    },
+                )
+                .optional()
+                .map_err(|_| "Failed to encode lyceum_snippet row".to_string()),
+
+            EntityType::LyceumMarginalia => conn
+                .query_row(
+                    "SELECT doc_kind, doc_ref, quote_text, prefix_context, suffix_context,
+                            body, resolved, created_at, updated_at
+                     FROM lyceum_marginalia
+                     WHERE id = ?1 AND deleted_at IS NULL",
+                    params![row_id],
+                    |r| {
+                        Ok(SyncPayload::LyceumMarginalia(LyceumMarginaliaPayload {
+                            doc_kind: r.get(0)?,
+                            doc_ref: r.get(1)?,
+                            quote_text: r.get(2)?,
+                            prefix_context: r.get(3)?,
+                            suffix_context: r.get(4)?,
+                            body: r.get(5)?,
+                            resolved: r.get(6)?,
+                            created_at: r.get(7)?,
+                            updated_at: r.get(8)?,
+                        }))
+                    },
+                )
+                .optional()
+                .map_err(|_| "Failed to encode lyceum_marginalia row".to_string()),
         }
     }
 }
@@ -2268,7 +2588,7 @@ mod descriptor_tests {
 
     #[test]
     fn entity_descriptors_are_complete_unique_and_topologically_ordered() {
-        assert_eq!(ENTITY_DESCRIPTORS.len(), 17);
+        assert_eq!(ENTITY_DESCRIPTORS.len(), 20);
         assert_eq!(EntityType::ALL.len(), ENTITY_DESCRIPTORS.len());
 
         let mut seen_types = HashSet::new();

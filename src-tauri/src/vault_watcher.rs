@@ -18,7 +18,7 @@ use tauri::{AppHandle, Emitter, Manager};
 
 use crate::auth::AppLockState;
 use crate::diagnostics::DiagnosticsLog;
-use crate::vaults::{is_markdown_path, is_skipped_segment, MountedVault};
+use crate::vaults::{is_markdown_path, is_skipped_segment, is_vault_assets_dir, MountedVault};
 
 pub(crate) const MAX_WATCHED_DIRS: usize = 2_000;
 pub(crate) const MAX_PENDING_PATHS: usize = 256;
@@ -285,7 +285,7 @@ pub(crate) fn classify_event_path(canonical_root: &Path, event_path: &Path) -> C
                 let Some(name) = seg.to_str() else {
                     return ClassifiedVaultEvent::Ignore;
                 };
-                if is_skipped_segment(name) {
+                if is_skipped_segment(name) || is_vault_assets_dir(name) {
                     return ClassifiedVaultEvent::Ignore;
                 }
                 cursor.push(seg);
@@ -392,7 +392,7 @@ fn register_safe_subtree(
             let Some(name_str) = name.to_str() else {
                 continue;
             };
-            if is_skipped_segment(name_str) {
+            if is_skipped_segment(name_str) || is_vault_assets_dir(name_str) {
                 continue;
             }
             let child = entry.path();

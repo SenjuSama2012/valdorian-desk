@@ -5,6 +5,7 @@ export type AgentPlaybook = {
   label: string;
   prompt: string;
   builtin: boolean;
+  isWritingPlaybook?: boolean;
 };
 
 export const AGENT_PLAYBOOKS_KEY = "desk-agent-playbooks-v1";
@@ -47,6 +48,7 @@ export const BUILTIN_AGENT_PLAYBOOKS: readonly AgentPlaybook[] = [
     prompt:
       "Audit the structure, thesis clarity, logical progression, and pacing of the draft below. Identify weak transitions, redundant sections, and the single highest-leverage structural edit.",
     builtin: true,
+    isWritingPlaybook: true,
   },
   {
     id: "builtin-hook-ending-doctor",
@@ -54,6 +56,7 @@ export const BUILTIN_AGENT_PLAYBOOKS: readonly AgentPlaybook[] = [
     prompt:
       "Diagnose the opening hook and closing paragraph below. Propose 3 sharper openings and 2 stronger endings that land the central insight cleanly without fluff.",
     builtin: true,
+    isWritingPlaybook: true,
   },
   {
     id: "builtin-cut-20-percent",
@@ -61,6 +64,7 @@ export const BUILTIN_AGENT_PLAYBOOKS: readonly AgentPlaybook[] = [
     prompt:
       "Tighten the prose below by roughly 20% without losing meaning, evidence, or voice. Return the rewritten prose directly so it can be compared side-by-side.",
     builtin: true,
+    isWritingPlaybook: true,
   },
   {
     id: "builtin-claim-source-audit",
@@ -68,6 +72,7 @@ export const BUILTIN_AGENT_PLAYBOOKS: readonly AgentPlaybook[] = [
     prompt:
       "List every factual or causal claim in the text below that lacks support, citation, or scope qualification. Flag potential overclaims and suggest what evidence would strengthen or bound each one.",
     builtin: true,
+    isWritingPlaybook: true,
   },
   {
     id: "builtin-repurpose-atomizer",
@@ -75,6 +80,7 @@ export const BUILTIN_AGENT_PLAYBOOKS: readonly AgentPlaybook[] = [
     prompt:
       "Distill the draft below into: (1) a 2-sentence thesis summary, (2) a standalone Substack Note, and (3) a crisp 5-post X thread preserving the strongest evidence and voice.",
     builtin: true,
+    isWritingPlaybook: true,
   },
 ] as const;
 

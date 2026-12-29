@@ -128,6 +128,53 @@ export function invoke<T>(command: string, args?: Record<string, unknown>): Prom
   );
 }
 
+export function invokeBinary<T>(
+  command: string,
+  body: ArrayBuffer | Uint8Array,
+  headers?: Record<string, string>,
+): Promise<T> {
+  const payload = body instanceof Uint8Array ? body : new Uint8Array(body);
+  const unlogged = UNLOGGED_DIAGNOSTICS_COMMANDS.has(command);
+  const verbose = !unlogged && readVerboseTimingEnabled();
+  const startedAt = !unlogged ? performance.now() : 0;
+  return tauriInvoke<T>(command, payload, headers ? { headers } : undefined).then(
+    (result) => {
+      if (!unlogged) {
+        const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
+        if (verbose) {
+          void tauriInvoke<void>("log_frontend_error", {
+            level: "INFO",
+            source: "ipc:timing",
+            message: `op=${command} duration_ms=${durationMs} status=ok`,
+            stack: null,
+          }).catch(() => undefined);
+        }
+        if (shouldLogSlowIpc(command, durationMs, Date.now())) {
+          void tauriInvoke<void>("log_slow_ipc", {
+            commandName: command,
+            elapsedMs: durationMs,
+          }).catch(() => undefined);
+        }
+      }
+      return result;
+    },
+    (err: unknown) => {
+      const now = Date.now();
+      if (shouldLogIpcError(command, now)) {
+        const rawMsg = err instanceof Error ? err.message : String(err);
+        const message = sanitizeDiagnosticsText(`${command}: ${rawMsg}`);
+        void tauriInvoke<void>("log_frontend_error", {
+          level: "ERROR",
+          source: "ipc",
+          message,
+          stack: null,
+        }).catch(() => undefined);
+      }
+      throw err;
+    },
+  );
+}
+
 export function withEvents<T>(
   command: string,
   args: Record<string, unknown>,

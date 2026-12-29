@@ -9,7 +9,7 @@ import type {
   SyncHost,
   SystemHost,
 } from "../slices";
-import { invoke, tauriCmd, tauriCmd1, tauriCmd2, tauriCmd3, tauriCmd4, withEvents } from "./invoke";
+import { invoke, invokeBinary, tauriCmd, tauriCmd1, tauriCmd2, tauriCmd3, tauriCmd4, withEvents } from "./invoke";
 
 export function createTauriBoardsHost(): BoardsHost {
   return {
@@ -520,7 +520,27 @@ export function createTauriLyceumHost(): LyceumHost {
         sourceMeta,
       }),
     deleteLyceumResearchItem: tauriCmd1("delete_lyceum_research_item", "id"),
+    listLyceumVoiceProfiles: tauriCmd("list_lyceum_voice_profiles"),
+    upsertLyceumVoiceProfile: tauriCmd1("upsert_lyceum_voice_profile", "input"),
+    deleteLyceumVoiceProfile: tauriCmd1("delete_lyceum_voice_profile", "id"),
+    listLyceumSnippets: tauriCmd("list_lyceum_snippets"),
+    upsertLyceumSnippet: tauriCmd1("upsert_lyceum_snippet", "input"),
+    deleteLyceumSnippet: tauriCmd1("delete_lyceum_snippet", "id"),
+    listLyceumMarginalia: (docKind, docRef) =>
+      invoke("list_lyceum_marginalia", { docKind, docRef }),
+    addLyceumMarginalia: tauriCmd1("add_lyceum_marginalia", "input"),
+    updateLyceumMarginalia: tauriCmd1("update_lyceum_marginalia", "input"),
+    deleteLyceumMarginalia: tauriCmd1("delete_lyceum_marginalia", "id"),
+    lyceumSaveImageAsset: (targetKind, targetId, bytes) =>
+      invokeBinary("lyceum_save_image_asset", bytes, {
+        "x-desk-target-kind": targetKind,
+        "x-desk-target-id": targetId,
+      }),
     exportDraftMarkdown: tauriCmd2("export_draft_markdown", "path", "content"),
+    exportDraftHtml: tauriCmd2("export_draft_html", "path", "content"),
+    exportDraftPng: (path, bytes) =>
+      invokeBinary("export_draft_png", bytes, { "x-desk-export-path": path }),
+    exportDraftEpub: tauriCmd1("export_draft_epub", "payload"),
 
     vaultListMounted: tauriCmd("vault_list_mounted"),
     vaultMount: tauriCmd3("vault_mount", "name", "rootPath", "readOnly"),

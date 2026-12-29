@@ -14,7 +14,8 @@ use super::sync_codec::{
     BoardColumnPayload, BoardGroupPayload, BoardPayload, BoardTemplatePayload, BookPayload,
     CANONICAL_FOCUS_SITTING_SYNC_ID, CalendarEventPayload, CardDiabloLinePayload,
     DecodePayloadError, DraftPayload, ENTITY_DESCRIPTORS, EntitySyncDescriptor, EntityType,
-    FocusLinePayload, FocusSittingPayload, HighlightPayload, LyceumResearchItemPayload,
+    FocusLinePayload, FocusSittingPayload, HighlightPayload, LyceumMarginaliaPayload,
+    LyceumResearchItemPayload, LyceumSnippetPayload, LyceumVoiceProfilePayload,
     MAX_BOARD_ASSIGNEES, MasteryItemPayload, NotePayload, SyncCodec, SyncOp, SyncPayload, TombstoneMode,
     derive_conflict_sync_id, is_valid_source_url, normalize_assignee_key, normalize_assignee_kind,
     normalize_assignees, normalize_cadence, normalize_card_type, normalize_focus_sitting_sync_id,
@@ -1090,6 +1091,15 @@ impl Store {
             SyncPayload::MasteryItem(ref p) => self.apply_mastery_item(delta, p, eff_hlc),
             SyncPayload::LyceumResearchItem(ref p) => {
                 self.apply_lyceum_research_item(delta, p, eff_hlc)
+            }
+            SyncPayload::LyceumVoiceProfile(ref p) => {
+                self.apply_lyceum_voice_profile(delta, p, eff_hlc)
+            }
+            SyncPayload::LyceumSnippet(ref p) => {
+                self.apply_lyceum_snippet(delta, p, eff_hlc)
+            }
+            SyncPayload::LyceumMarginalia(ref p) => {
+                self.apply_lyceum_marginalia(delta, p, eff_hlc)
             }
         }
     }
@@ -2192,6 +2202,177 @@ impl Store {
                     ],
                 )
                 .map_err(|_| "Failed to insert lyceum_research_item".to_string())?;
+        }
+        Ok(ApplyOutcome::Applied)
+    }
+
+    /// Remote pulls intentionally bypass the local 50-profile cap.
+    fn apply_lyceum_voice_profile(
+        &self,
+        d: &DecryptedRemoteDelta,
+        p: &LyceumVoiceProfilePayload,
+        hlc: &str,
+    ) -> Result<ApplyOutcome, String> {
+        let local_id =
+            match self.lookup_local_lww(EntityType::LyceumVoiceProfile, &d.entity_sync_id, hlc)? {
+                Ok(id) => id,
+                Err(outcome) => return Ok(outcome),
+            };
+        let now = utc_now_rfc3339(&self.conn);
+        let created_at = non_empty_ts(p.created_at.as_deref(), &now);
+        let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
+        if let Some(id) = local_id {
+            self.conn
+                .execute(
+                    "UPDATE lyceum_voice_profiles
+                     SET name = ?1, audience = ?2, pov = ?3, cadence = ?4,
+                         banned_phrases = ?5, sample_excerpt = ?6,
+                         updated_at = ?7, sync_hlc = ?8, deleted_at = NULL
+                     WHERE id = ?9",
+                    params![
+                        p.name,
+                        p.audience,
+                        p.pov,
+                        p.cadence,
+                        p.banned_phrases,
+                        p.sample_excerpt,
+                        updated_at,
+                        hlc,
+                        id
+                    ],
+                )
+                .map_err(|_| "Failed to update lyceum_voice_profile".to_string())?;
+        } else {
+            self.conn
+                .execute(
+                    "INSERT INTO lyceum_voice_profiles (
+                        name, audience, pov, cadence, banned_phrases, sample_excerpt,
+                        created_at, updated_at, sync_id, sync_hlc
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                    params![
+                        p.name,
+                        p.audience,
+                        p.pov,
+                        p.cadence,
+                        p.banned_phrases,
+                        p.sample_excerpt,
+                        created_at,
+                        updated_at,
+                        d.entity_sync_id,
+                        hlc
+                    ],
+                )
+                .map_err(|_| "Failed to insert lyceum_voice_profile".to_string())?;
+        }
+        Ok(ApplyOutcome::Applied)
+    }
+
+    /// Remote pulls intentionally bypass the local 100-snippet cap and reserved trigger check.
+    fn apply_lyceum_snippet(
+        &self,
+        d: &DecryptedRemoteDelta,
+        p: &LyceumSnippetPayload,
+        hlc: &str,
+    ) -> Result<ApplyOutcome, String> {
+        let local_id =
+            match self.lookup_local_lww(EntityType::LyceumSnippet, &d.entity_sync_id, hlc)? {
+                Ok(id) => id,
+                Err(outcome) => return Ok(outcome),
+            };
+        let now = utc_now_rfc3339(&self.conn);
+        let created_at = non_empty_ts(p.created_at.as_deref(), &now);
+        let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
+        if let Some(id) = local_id {
+            self.conn
+                .execute(
+                    "UPDATE lyceum_snippets
+                     SET trigger = ?1, label = ?2, body = ?3,
+                         updated_at = ?4, sync_hlc = ?5, deleted_at = NULL
+                     WHERE id = ?6",
+                    params![p.trigger, p.label, p.body, updated_at, hlc, id],
+                )
+                .map_err(|_| "Failed to update lyceum_snippet".to_string())?;
+        } else {
+            self.conn
+                .execute(
+                    "INSERT INTO lyceum_snippets (
+                        trigger, label, body, created_at, updated_at, sync_id, sync_hlc
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                    params![
+                        p.trigger,
+                        p.label,
+                        p.body,
+                        created_at,
+                        updated_at,
+                        d.entity_sync_id,
+                        hlc
+                    ],
+                )
+                .map_err(|_| "Failed to insert lyceum_snippet".to_string())?;
+        }
+        Ok(ApplyOutcome::Applied)
+    }
+
+    /// Remote pulls intentionally bypass the local 200-marginalia per-doc cap.
+    fn apply_lyceum_marginalia(
+        &self,
+        d: &DecryptedRemoteDelta,
+        p: &LyceumMarginaliaPayload,
+        hlc: &str,
+    ) -> Result<ApplyOutcome, String> {
+        let local_id =
+            match self.lookup_local_lww(EntityType::LyceumMarginalia, &d.entity_sync_id, hlc)? {
+                Ok(id) => id,
+                Err(outcome) => return Ok(outcome),
+            };
+        let now = utc_now_rfc3339(&self.conn);
+        let created_at = non_empty_ts(p.created_at.as_deref(), &now);
+        let updated_at = non_empty_ts(p.updated_at.as_deref(), &now);
+        if let Some(id) = local_id {
+            self.conn
+                .execute(
+                    "UPDATE lyceum_marginalia
+                     SET doc_kind = ?1, doc_ref = ?2, quote_text = ?3,
+                         prefix_context = ?4, suffix_context = ?5,
+                         body = ?6, resolved = ?7,
+                         updated_at = ?8, sync_hlc = ?9, deleted_at = NULL
+                     WHERE id = ?10",
+                    params![
+                        p.doc_kind,
+                        p.doc_ref,
+                        p.quote_text,
+                        p.prefix_context,
+                        p.suffix_context,
+                        p.body,
+                        p.resolved,
+                        updated_at,
+                        hlc,
+                        id
+                    ],
+                )
+                .map_err(|_| "Failed to update lyceum_marginalia".to_string())?;
+        } else {
+            self.conn
+                .execute(
+                    "INSERT INTO lyceum_marginalia (
+                        doc_kind, doc_ref, quote_text, prefix_context, suffix_context,
+                        body, resolved, created_at, updated_at, sync_id, sync_hlc
+                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    params![
+                        p.doc_kind,
+                        p.doc_ref,
+                        p.quote_text,
+                        p.prefix_context,
+                        p.suffix_context,
+                        p.body,
+                        p.resolved,
+                        created_at,
+                        updated_at,
+                        d.entity_sync_id,
+                        hlc
+                    ],
+                )
+                .map_err(|_| "Failed to insert lyceum_marginalia".to_string())?;
         }
         Ok(ApplyOutcome::Applied)
     }

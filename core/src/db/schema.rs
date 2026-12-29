@@ -534,7 +534,83 @@ impl Store {
             self.migrate_v44()?;
         }
 
+        if version < 45 {
+            // Updates PRAGMA user_version = 45 inside the same BEGIN IMMEDIATE transaction.
+            self.migrate_v45()?;
+        }
+
         Ok(())
+    }
+
+    /// Wave 5B: Synced editorial craft tables (`lyceum_voice_profiles`, `lyceum_snippets`,
+    /// `lyceum_marginalia`). Surrogate integer PKs, nullable `sync_id`/`sync_hlc`/`deleted_at`,
+    /// partial unique indexes on `sync_id`, zero `UNIQUE` constraints on mutable natural keys.
+    pub(crate) fn migrate_v45(&self) -> Result<(), String> {
+        run_immediate_tx(&self.conn, || {
+            self.conn
+                .execute_batch(
+                    "
+                    CREATE TABLE IF NOT EXISTS lyceum_voice_profiles (
+                        id INTEGER PRIMARY KEY,
+                        name TEXT NOT NULL,
+                        audience TEXT NOT NULL DEFAULT '',
+                        pov TEXT NOT NULL DEFAULT '',
+                        cadence TEXT NOT NULL DEFAULT '',
+                        banned_phrases TEXT NOT NULL DEFAULT '',
+                        sample_excerpt TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        sync_id TEXT,
+                        sync_hlc TEXT,
+                        deleted_at TEXT
+                    );
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_lyceum_voice_profiles_sync_id
+                        ON lyceum_voice_profiles(sync_id) WHERE sync_id IS NOT NULL;
+
+                    CREATE TABLE IF NOT EXISTS lyceum_snippets (
+                        id INTEGER PRIMARY KEY,
+                        trigger TEXT NOT NULL,
+                        label TEXT NOT NULL,
+                        body TEXT NOT NULL,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        sync_id TEXT,
+                        sync_hlc TEXT,
+                        deleted_at TEXT
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_lyceum_snippets_trigger
+                        ON lyceum_snippets(trigger) WHERE deleted_at IS NULL;
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_lyceum_snippets_sync_id
+                        ON lyceum_snippets(sync_id) WHERE sync_id IS NOT NULL;
+
+                    CREATE TABLE IF NOT EXISTS lyceum_marginalia (
+                        id INTEGER PRIMARY KEY,
+                        doc_kind TEXT NOT NULL,
+                        doc_ref TEXT NOT NULL,
+                        quote_text TEXT NOT NULL,
+                        prefix_context TEXT NOT NULL DEFAULT '',
+                        suffix_context TEXT NOT NULL DEFAULT '',
+                        body TEXT NOT NULL,
+                        resolved INTEGER NOT NULL DEFAULT 0,
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        sync_id TEXT,
+                        sync_hlc TEXT,
+                        deleted_at TEXT
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_lyceum_marginalia_doc
+                        ON lyceum_marginalia(doc_kind, doc_ref, created_at ASC)
+                        WHERE deleted_at IS NULL;
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_lyceum_marginalia_sync_id
+                        ON lyceum_marginalia(sync_id) WHERE sync_id IS NOT NULL;
+                    ",
+                )
+                .map_err(|err| err.to_string())?;
+            self.conn
+                .pragma_update(None, "user_version", 45)
+                .map_err(|err| err.to_string())?;
+            Ok(())
+        })
     }
 
     /// Wave 5A: Additive Content Pipeline Binding columns on `board_cards` (nullable,

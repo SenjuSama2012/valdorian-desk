@@ -1420,7 +1420,14 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
 
   function editBuffer(
     key: string,
-    patch: { body?: string; title?: string; folder?: string; tagsText?: string },
+    patch: {
+      body?: string;
+      title?: string;
+      folder?: string;
+      tagsText?: string;
+      rawFrontmatter?: string;
+      properties?: DocBuffer["properties"];
+    },
     opts?: { immediate?: boolean },
   ) {
     const existing = state.buffers[key];
@@ -1433,6 +1440,9 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
       title: patch.title !== undefined ? patch.title : existing.title,
       folder: patch.folder !== undefined ? patch.folder : existing.folder,
       tagsText: patch.tagsText !== undefined ? patch.tagsText : existing.tagsText,
+      rawFrontmatter:
+        patch.rawFrontmatter !== undefined ? patch.rawFrontmatter : existing.rawFrontmatter,
+      properties: patch.properties !== undefined ? patch.properties : existing.properties,
       dirty: true,
     };
     updateState((prev) => ({

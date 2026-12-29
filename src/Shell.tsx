@@ -195,6 +195,7 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
   const [fieldManualSection, setFieldManualSection] = useState<FieldManualSectionId>("quick-start");
   const [appVersion, setAppVersion] = useState<string>(CURRENT_FIELD_MANUAL_VERSION);
   const [drawerPrompt, setDrawerPrompt] = useState<string | null>(null);
+  const [drawerPlaybookMode, setDrawerPlaybookMode] = useState(false);
   const [drawerPreferredAgent, setDrawerPreferredAgent] = useState<string | null>(null);
   const [pendingCrash, setPendingCrash] = useState<CrashReportDto | null>(null);
 
@@ -235,13 +236,14 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
   }, [focusTimer.zenLockEnabled, focusTimer.running, focusTimer.paused, setSidebarOpen, voxBell]);
 
   const openAgentDrawer = useCallback(
-    (initialPrompt?: string, options?: { preferredAgentName?: string }) => {
+    (initialPrompt?: string, options?: { preferredAgentName?: string; playbookMode?: boolean }) => {
       if (initialPrompt !== undefined && initialPrompt.trim().length > 0) {
         setDrawerPrompt(initialPrompt);
       }
       if (options?.preferredAgentName && options.preferredAgentName.trim().length > 0) {
         setDrawerPreferredAgent(options.preferredAgentName.trim());
       }
+      setDrawerPlaybookMode(options?.playbookMode === true);
       setAgentDrawerOpen(true);
     },
     [],
@@ -263,6 +265,7 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
     setAgentDrawerOpen(false);
     setDrawerPrompt(null);
     setDrawerPreferredAgent(null);
+    setDrawerPlaybookMode(false);
   }, []);
   const toggleAgentDrawer = useCallback(() => {
     setAgentDrawerOpen((open) => {
@@ -638,8 +641,10 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
                       roomTitle={title}
                       pathname={location.pathname}
                       initialPrompt={drawerPrompt}
+                      initialPlaybookMode={drawerPlaybookMode}
                       preferredAgentName={drawerPreferredAgent}
                       onConsumePrompt={() => setDrawerPrompt(null)}
+                      onConsumePlaybookMode={() => setDrawerPlaybookMode(false)}
                       onConsumePreferredAgent={() => setDrawerPreferredAgent(null)}
                       onClose={closeAgentDrawer}
                     />

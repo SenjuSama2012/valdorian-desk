@@ -17,23 +17,110 @@ export type MarkdownListItem = {
   lineIndex: number;
 };
 
+export type AssetContext =
+  | { kind: "draft"; draftId: number }
+  | { kind: "vault"; vaultId: string };
+
+export type FootnoteDefinition = {
+  key: string;
+  text: string;
+  lineIndex: number;
+};
+
 export type MarkdownBlock =
   | { kind: "heading"; level: 1 | 2 | 3 | 4; text: string; lineIndex: number }
   | { kind: "hr"; lineIndex: number }
   | { kind: "code"; language: string; code: string; fenceAt: number }
+  | { kind: "math"; expr: string; lineIndex: number }
+  | { kind: "transclusion"; rawTarget: string; lineIndex: number }
   | { kind: "table"; headers: string[]; rows: string[][]; lineIndex: number }
   | { kind: "callout"; callout: CalloutKind; title?: string; body: string; lineIndex: number }
   | { kind: "blockquote"; lines: string[]; lineIndex: number }
   | { kind: "list"; ordered: boolean; items: MarkdownListItem[]; lineIndex: number }
-  | { kind: "paragraph"; lines: string[]; lineIndex: number };
+  | { kind: "paragraph"; lines: string[]; lineIndex: number }
+  | { kind: "footnotes"; definitions: FootnoteDefinition[]; lineIndex: number };
 
 export type InlineToken =
   | { kind: "text"; text: string }
   | { kind: "code"; text: string }
+  | { kind: "math"; expr: string }
   | { kind: "bold"; text: string }
   | { kind: "italic"; text: string }
+  | { kind: "image"; alt: string; src: string }
+  | { kind: "footnoteRef"; key: string }
   | { kind: "link"; label: string; href: string }
   | { kind: "wikilink"; target: string; label: string };
+
+const ASSET_FILENAME_RE = /^[a-zA-Z0-9_-]{1,128}\.(?:png|jpg|jpeg|gif|webp)$/;
+const VAULT_ID_RE = /^[a-zA-Z0-9_-]{1,128}$/;
+
+export function buildDeskAssetUrl(
+  targetKind: "vault" | "draft",
+  targetId: string,
+  filename: string,
+  isWindows = typeof navigator !== "undefined" && /Windows/i.test(navigator.userAgent),
+): string {
+  return isWindows
+    ? `http://desk-asset.localhost/${targetKind}/${targetId}/${filename}`
+    : `desk-asset://localhost/${targetKind}/${targetId}/${filename}`;
+}
+
+/**
+ * Resolves a Markdown image `src` strictly to a safe local `desk-asset` URL, or returns `null`.
+ * Remote `https://`, arbitrary `http://`, `data:`, `javascript:`, and `file:` URLs fail closed.
+ */
+export function resolveAllowedMarkdownImageSrc(
+  rawSrc: string,
+  assetContext?: AssetContext,
+  isWindows?: boolean,
+): string | null {
+  const src = rawSrc.trim();
+  if (!src || src.includes("%") || src.includes("?") || src.includes("#") || /[\u0000-\u001f]/.test(src)) {
+    return null;
+  }
+
+  // Exact scheme-qualified desk-asset URLs (shared prefix validation + cross-draft ownership check)
+  for (const prefix of ["desk-asset://localhost/", "http://desk-asset.localhost/"]) {
+    if (src.startsWith(prefix)) {
+      const rest = src.slice(prefix.length);
+      const parts = rest.split("/");
+      if (parts.length !== 3) return null;
+      const [kind, id, file] = parts;
+      if (!file || !ASSET_FILENAME_RE.test(file)) return null;
+      if (kind === "vault" && id && VAULT_ID_RE.test(id)) {
+        if (assetContext?.kind === "vault" && assetContext.vaultId !== id) return null;
+        return src;
+      }
+      if (kind === "draft" && id && /^\d+$/.test(id) && Number(id) > 0) {
+        if (assetContext?.kind === "draft" && assetContext.draftId !== Number(id)) return null;
+        if (assetContext?.kind === "vault") return null;
+        return src;
+      }
+      return null;
+    }
+  }
+
+  // Relative vault asset: `_assets/<filename>`
+  if (src.startsWith("_assets/")) {
+    if (assetContext?.kind !== "vault" || !VAULT_ID_RE.test(assetContext.vaultId)) return null;
+    const file = src.slice("_assets/".length);
+    if (!ASSET_FILENAME_RE.test(file)) return null;
+    return buildDeskAssetUrl("vault", assetContext.vaultId, file, isWindows);
+  }
+
+  // Relative draft asset: `draft_assets/<draftId>/<filename>` (must match current draftId!)
+  if (src.startsWith("draft_assets/")) {
+    if (assetContext?.kind !== "draft" || assetContext.draftId <= 0) return null;
+    const parts = src.slice("draft_assets/".length).split("/");
+    if (parts.length !== 2) return null;
+    const [idStr, file] = parts;
+    if (!idStr || !/^\d+$/.test(idStr) || Number(idStr) !== assetContext.draftId) return null;
+    if (!file || !ASSET_FILENAME_RE.test(file)) return null;
+    return buildDeskAssetUrl("draft", idStr, file, isWindows);
+  }
+
+  return null;
+}
 
 export const MAX_MARKDOWN_BLOCKS = 2_000;
 export const MAX_TABLE_CELLS = 2_500;
@@ -46,6 +133,8 @@ const HR_RE = /^[-*_]{3,}\s*$/;
 const UL_ITEM_RE = /^[-*]\s+(.*)$/;
 const TASK_ITEM_RE = /^[-*]\s+\[([ xX])\]\s*(.*)$/;
 const OL_ITEM_RE = /^\d+\.\s+(.*)$/;
+const TRANSCLUSION_LINE_RE = /^!\[\[([^[\]\n]+)\]\]\s*$/;
+const FOOTNOTE_DEF_RE = /^\[\^([a-zA-Z0-9_-]{1,64})\]:\s*(.*)$/;
 
 function toCalloutKind(raw: string): CalloutKind {
   switch (raw.toUpperCase()) {
@@ -93,22 +182,28 @@ function isBlockBoundary(line: string): boolean {
   return (
     line.trim().length === 0 ||
     line.startsWith("```") ||
+    line.trim().startsWith("$$") ||
     HEADING_RE.test(line) ||
     HR_RE.test(line) ||
     line.startsWith(">") ||
     UL_ITEM_RE.test(line) ||
-    OL_ITEM_RE.test(line)
+    OL_ITEM_RE.test(line) ||
+    TRANSCLUSION_LINE_RE.test(line) ||
+    FOOTNOTE_DEF_RE.test(line)
   );
 }
 
 /**
  * Pure, linear-time Markdown block parser capped at 2,000 blocks and 2,500 table cells.
  * Preserves 0-based `lineIndex` on headings & list items and `fenceAt` on code fences.
+ * Extracts `[^key]: ...` footnote definitions into a single bottom `footnotes` block,
+ * suppressing an immediately-preceding empty `## References` heading when present.
  */
 export function parseMarkdownBlocks(source: string): MarkdownBlock[] {
   const normalized = source.replace(/\r\n/g, "\n");
   const lines = normalized.split("\n");
   const blocks: MarkdownBlock[] = [];
+  const footnotes: FootnoteDefinition[] = [];
   let index = 0;
 
   while (index < lines.length && blocks.length < MAX_MARKDOWN_BLOCKS) {
@@ -116,6 +211,69 @@ export function parseMarkdownBlocks(source: string): MarkdownBlock[] {
     const trimmed = line.trim();
 
     if (trimmed.length === 0) {
+      index += 1;
+      continue;
+    }
+
+    // Display math block: $$ ... $$ (single-line or multi-line)
+    if (trimmed.startsWith("$$")) {
+      const mathStart = index;
+      const afterOpen = trimmed.slice(2);
+      const sameLineClose = afterOpen.indexOf("$$");
+      if (sameLineClose >= 0) {
+        const expr = afterOpen.slice(0, sameLineClose).trim();
+        blocks.push({ kind: "math", expr, lineIndex: mathStart });
+        index += 1;
+        continue;
+      }
+      const mathLines: string[] = [];
+      if (afterOpen.trim().length > 0) mathLines.push(afterOpen);
+      index += 1;
+      while (index < lines.length) {
+        const ml = lines[index] ?? "";
+        const closePos = ml.indexOf("$$");
+        if (closePos >= 0) {
+          const before = ml.slice(0, closePos);
+          if (before.trim().length > 0) mathLines.push(before);
+          index += 1;
+          break;
+        }
+        mathLines.push(ml);
+        index += 1;
+      }
+      blocks.push({ kind: "math", expr: mathLines.join("\n").trim(), lineIndex: mathStart });
+      continue;
+    }
+
+    // Block-level transclusion: ![[Note#Heading]]
+    const transMatch = TRANSCLUSION_LINE_RE.exec(trimmed);
+    if (transMatch) {
+      const rawTarget = (transMatch[1] ?? "").trim();
+      if (rawTarget.length > 0) {
+        blocks.push({ kind: "transclusion", rawTarget, lineIndex: index });
+        index += 1;
+        continue;
+      }
+    }
+
+    // Footnote definition: [^key]: ... (collected once for clean bottom References block)
+    const fnMatch = FOOTNOTE_DEF_RE.exec(line);
+    if (fnMatch) {
+      const prev = blocks[blocks.length - 1];
+      if (
+        footnotes.length === 0 &&
+        prev &&
+        prev.kind === "heading" &&
+        prev.level === 2 &&
+        prev.text.trim().toLowerCase() === "references"
+      ) {
+        blocks.pop();
+      }
+      footnotes.push({
+        key: fnMatch[1] ?? "",
+        text: (fnMatch[2] ?? "").trim(),
+        lineIndex: index,
+      });
       index += 1;
       continue;
     }
@@ -286,16 +444,25 @@ export function parseMarkdownBlocks(source: string): MarkdownBlock[] {
     blocks.push({ kind: "paragraph", lines: paraLines, lineIndex: paraStart });
   }
 
+  if (footnotes.length > 0) {
+    blocks.push({
+      kind: "footnotes",
+      definitions: footnotes,
+      lineIndex: footnotes[0]?.lineIndex ?? 0,
+    });
+  }
+
   return blocks;
 }
 
 /**
  * Strictly O(N) inline tokenizer with monotonic failure bounds and a 5,000-token cap.
- * Never emits `<img>` for `![alt](url)` and validates all link URLs via `normalizeSafeHttpUrl`.
+ * Emits `<img>` only for confined local `desk-asset` / `_assets/` / `draft_assets/` sources
+ * and validates all link URLs via `normalizeSafeHttpUrl`.
  */
 export function tokenizeInline(
   text: string,
-  options?: { wikilinks?: boolean },
+  options?: { wikilinks?: boolean; assetContext?: AssetContext; isWindows?: boolean },
 ): InlineToken[] {
   const enableWikilinks = options?.wikilinks === true;
   const tokens: InlineToken[] = [];
@@ -304,6 +471,7 @@ export function tokenizeInline(
   let plainStart = 0;
 
   let noBacktick = false;
+  let noDollar = false;
   let noDoubleStar = false;
   let noSingleStar = false;
   let noWikiClose = false;
@@ -323,10 +491,100 @@ export function tokenizeInline(
 
     const ch = text[i];
 
-    // Never emit <img> for ![alt](url); treat leading `!` as plain text and skip the `[`
+    // Local image: ![alt](src) — strictly allow only confined desk-asset / _assets / draft_assets URLs
     if (ch === "!" && text[i + 1] === "[") {
+      let j = i + 2;
+      let closeBracket = -1;
+      while (j < len) {
+        const c = text[j];
+        if (c === "\n" || c === "[") break;
+        if (c === "]") {
+          closeBracket = j;
+          break;
+        }
+        j += 1;
+      }
+      if (closeBracket > i + 1 && text[closeBracket + 1] === "(") {
+        let k = closeBracket + 2;
+        let closeParen = -1;
+        while (k < len) {
+          const c = text[k];
+          if (c === "\n") break;
+          if (c === ")") {
+            closeParen = k;
+            break;
+          }
+          k += 1;
+        }
+        if (closeParen > closeBracket + 2) {
+          const alt = text.slice(i + 2, closeBracket);
+          const rawSrc = text.slice(closeBracket + 2, closeParen).trim();
+          const allowedSrc = resolveAllowedMarkdownImageSrc(
+            rawSrc,
+            options?.assetContext,
+            options?.isWindows,
+          );
+          if (allowedSrc) {
+            flushPlain(i);
+            tokens.push({ kind: "image", alt, src: allowedSrc });
+            i = closeParen + 1;
+            plainStart = i;
+            continue;
+          }
+          i = closeParen + 1;
+          continue;
+        }
+      }
       i += 2;
       continue;
+    }
+
+    // Inline math: $expr$ (skip currency like "$5 and $10", disallow leading/trailing space & newlines)
+    if (ch === "$" && !noDollar && text[i + 1] !== "$" && text[i + 1] !== " " && text[i + 1] !== undefined) {
+      const end = text.indexOf("$", i + 1);
+      if (end === -1) {
+        noDollar = true;
+      } else if (end > i + 1 && end - i - 1 <= 4096) {
+        const inner = text.slice(i + 1, end);
+        if (
+          !inner.includes("\n") &&
+          !/\s$/.test(inner) &&
+          !/^\d+(?:[.,]\d+)?$/.test(inner)
+        ) {
+          flushPlain(i);
+          tokens.push({ kind: "math", expr: inner });
+          i = end + 1;
+          plainStart = i;
+          continue;
+        }
+      }
+      i += 1;
+      continue;
+    }
+
+    // Footnote reference: [^key]
+    if (ch === "[" && text[i + 1] === "^") {
+      let j = i + 2;
+      let closeBracket = -1;
+      while (j < len && j - i <= 68) {
+        const c = text[j];
+        if (c === "\n" || c === " " || c === "[") break;
+        if (c === "]") {
+          closeBracket = j;
+          break;
+        }
+        j += 1;
+      }
+      if (closeBracket > i + 2) {
+        const fnKey = text.slice(i + 2, closeBracket);
+        if (/^[a-zA-Z0-9_-]{1,64}$/.test(fnKey) && text[closeBracket + 1] !== ":") {
+          flushPlain(i);
+          tokens.push({ kind: "footnoteRef", key: fnKey });
+          i = closeBracket + 1;
+          plainStart = i;
+          continue;
+        }
+      }
     }
 
     // Inline code: `...`

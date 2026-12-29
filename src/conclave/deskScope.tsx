@@ -22,6 +22,7 @@ export type ActiveLyceumDocTarget = {
 
 export type OpenAgentDrawerOptions = {
   preferredAgentName?: string;
+  playbookMode?: boolean;
 };
 
 type DeskScopeValue = {
