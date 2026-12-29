@@ -165,6 +165,50 @@ export type BoardCard = {
   pulse_note: string | null;
   pulse_updated_at: string | null;
   forgejo_ref?: string | null;
+  linked_doc_kind?: "draft" | "vault" | null;
+  linked_doc_ref?: string | null;
+  linked_draft_id?: number | null;
+};
+
+export type LinkedBoardCardSummary = {
+  card_id: number;
+  board_id: number;
+  board_name: string;
+  column_id: number;
+  column_name: string;
+  title: string;
+  card_date: string | null;
+  completed_at: string | null;
+  updated_at: string;
+};
+
+export type LyceumResearchItemKind = "clipping" | "takeaway" | "citation";
+
+export type LyceumResearchItem = {
+  id: number;
+  doc_kind: "draft" | "vault";
+  doc_ref: string;
+  item_kind: LyceumResearchItemKind;
+  title: string;
+  url: string | null;
+  excerpt: string;
+  note: string;
+  author: string;
+  source_meta: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type LyceumResearchItemInput = {
+  doc_kind: "draft" | "vault";
+  doc_ref: string;
+  item_kind: LyceumResearchItemKind;
+  title: string;
+  url: string | null;
+  excerpt: string;
+  note: string;
+  author: string;
+  source_meta: string;
 };
 
 export type CalendarEvent = {

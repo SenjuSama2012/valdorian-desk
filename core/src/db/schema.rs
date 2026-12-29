@@ -529,7 +529,72 @@ impl Store {
             self.migrate_v43()?;
         }
 
+        if version < 44 {
+            // Updates PRAGMA user_version = 44 inside the same BEGIN IMMEDIATE transaction.
+            self.migrate_v44()?;
+        }
+
         Ok(())
+    }
+
+    /// Wave 5A: Additive Content Pipeline Binding columns on `board_cards` (nullable,
+    /// non-UNIQUE) and synced `lyceum_research_items` table (Sources Basket).
+    pub(crate) fn migrate_v44(&self) -> Result<(), String> {
+        run_immediate_tx(&self.conn, || {
+            if self.table_exists("board_cards") {
+                if !self.column_exists("board_cards", "linked_doc_kind") {
+                    self.conn
+                        .execute("ALTER TABLE board_cards ADD COLUMN linked_doc_kind TEXT", [])
+                        .map_err(|err| err.to_string())?;
+                }
+                if !self.column_exists("board_cards", "linked_doc_ref") {
+                    self.conn
+                        .execute("ALTER TABLE board_cards ADD COLUMN linked_doc_ref TEXT", [])
+                        .map_err(|err| err.to_string())?;
+                }
+                self.conn
+                    .execute(
+                        "CREATE INDEX IF NOT EXISTS idx_board_cards_linked_doc
+                         ON board_cards(linked_doc_kind, linked_doc_ref)
+                         WHERE deleted_at IS NULL AND linked_doc_kind IS NOT NULL",
+                        [],
+                    )
+                    .map_err(|err| err.to_string())?;
+            }
+            self.conn
+                .execute_batch(
+                    "
+                    CREATE TABLE IF NOT EXISTS lyceum_research_items (
+                        id INTEGER PRIMARY KEY,
+                        doc_kind TEXT NOT NULL,
+                        doc_ref TEXT NOT NULL,
+                        item_kind TEXT NOT NULL,
+                        title TEXT NOT NULL,
+                        url TEXT,
+                        excerpt TEXT NOT NULL DEFAULT '',
+                        note TEXT NOT NULL DEFAULT '',
+                        author TEXT NOT NULL DEFAULT '',
+                        source_meta TEXT NOT NULL DEFAULT '',
+                        created_at TEXT NOT NULL,
+                        updated_at TEXT NOT NULL,
+                        sync_id TEXT,
+                        sync_hlc TEXT,
+                        deleted_at TEXT
+                    );
+                    CREATE INDEX IF NOT EXISTS idx_lyceum_research_doc
+                        ON lyceum_research_items(doc_kind, doc_ref, updated_at DESC)
+                        WHERE deleted_at IS NULL;
+                    CREATE UNIQUE INDEX IF NOT EXISTS idx_lyceum_research_sync_id
+                        ON lyceum_research_items(sync_id)
+                        WHERE sync_id IS NOT NULL;
+                    ",
+                )
+                .map_err(|err| err.to_string())?;
+            self.conn
+                .pragma_update(None, "user_version", 44)
+                .map_err(|err| err.to_string())?;
+            Ok(())
+        })
     }
 
     /// Wave 4: Strictly local external-content FTS5 search indexes + audit actor index.

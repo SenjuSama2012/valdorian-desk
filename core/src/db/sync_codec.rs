@@ -61,6 +61,7 @@ pub enum EntityType {
     BoardCardEvent = 13,
     CardDiabloLine = 14,
     FocusSitting = 15,
+    LyceumResearchItem = 16,
 }
 
 /// How `backfill_sync_ids` scans and assigns deterministic or UUID `sync_id`s for an entity.
@@ -163,8 +164,8 @@ macro_rules! entity_descriptor {
     };
 }
 
-/// All 16 synced entities in topological parent-first order.
-pub const ENTITY_DESCRIPTORS: [EntitySyncDescriptor; 16] = [
+/// All 17 synced entities in topological parent-first order.
+pub const ENTITY_DESCRIPTORS: [EntitySyncDescriptor; 17] = [
     entity_descriptor!(
         BoardGroup,
         "board_group",
@@ -340,6 +341,16 @@ pub const ENTITY_DESCRIPTORS: [EntitySyncDescriptor; 16] = [
         BackfillKind::SingletonFocusSitting,
         TombstoneMode::Ignore
     ),
+    entity_descriptor!(
+        LyceumResearchItem,
+        "lyceum_research_item",
+        "lyceum_research_items",
+        5,
+        BackfillKind::Standard {
+            select_sql: "SELECT id, sync_id FROM lyceum_research_items WHERE deleted_at IS NULL ORDER BY id ASC",
+        },
+        TombstoneMode::LwwSoftDelete
+    ),
 ];
 
 const _: () = {
@@ -361,7 +372,7 @@ const fn all_entity_types() -> [EntityType; ENTITY_DESCRIPTORS.len()] {
 }
 
 impl EntityType {
-    /// All 16 synced entities in topological parent-first order.
+    /// All 17 synced entities in topological parent-first order.
     pub const ALL: [EntityType; ENTITY_DESCRIPTORS.len()] = all_entity_types();
 
     pub const fn descriptor(self) -> &'static EntitySyncDescriptor {
@@ -776,6 +787,10 @@ pub struct BoardCardPayload {
     pub pulse_updated_at: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub forgejo_ref: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_doc_kind: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub linked_doc_ref: Option<String>,
     #[serde(default, deserialize_with = "deserialize_card_priority")]
     pub priority: Option<i64>,
     #[serde(default)]
@@ -996,6 +1011,181 @@ pub fn validate_mastery_payload(p: &MasteryItemPayload) -> Result<MasteryItemPay
     })
 }
 
+pub const MAX_DOC_REF_CHARS: usize = 641;
+pub const MAX_VAULT_ID_CHARS: usize = 128;
+pub const MAX_VAULT_REL_PATH_CHARS: usize = 512;
+pub const MAX_LYCEUM_RESEARCH_ITEMS_PER_DOC: usize = 200;
+
+fn is_valid_vault_id(raw: &str) -> bool {
+    !raw.is_empty()
+        && raw.len() <= MAX_VAULT_ID_CHARS
+        && raw
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-')
+}
+
+pub fn is_valid_vault_doc_rel_path(rel: &str) -> bool {
+    if rel.is_empty() || rel.chars().count() > MAX_VAULT_REL_PATH_CHARS {
+        return false;
+    }
+    if rel.starts_with('/') || rel.contains('\\') || rel.contains("//") {
+        return false;
+    }
+    if rel.chars().any(|c| c.is_control()) {
+        return false;
+    }
+    let lower = rel.to_ascii_lowercase();
+    if lower.contains("%2e%2e") || lower.contains("%2f") || lower.contains("%5c") {
+        return false;
+    }
+    if !lower.ends_with(".md") {
+        return false;
+    }
+    for seg in rel.split('/') {
+        if seg.is_empty() || seg == "." || seg == ".." || seg.starts_with('.') {
+            return false;
+        }
+    }
+    true
+}
+
+pub fn validate_linked_doc_pair(
+    kind: Option<&str>,
+    doc_ref: Option<&str>,
+) -> Result<Option<(String, String)>, &'static str> {
+    match (kind, doc_ref) {
+        (None, None) => Ok(None),
+        (Some(_), None) | (None, Some(_)) => Err("linked_doc_ref"),
+        (Some(k), Some(r)) => {
+            let k_trim = k.trim();
+            let r_trim = r.trim();
+            if r_trim.is_empty()
+                || r_trim.chars().count() > MAX_DOC_REF_CHARS
+                || r_trim.chars().any(|c| c.is_control())
+            {
+                return Err("linked_doc_ref");
+            }
+            match k_trim {
+                "draft" => {
+                    if r_trim.chars().any(char::is_whitespace) {
+                        return Err("linked_doc_ref");
+                    }
+                    Ok(Some(("draft".to_string(), r_trim.to_string())))
+                }
+                "vault" => {
+                    let Some((vault_id, rel_path)) = r_trim.split_once(':') else {
+                        return Err("linked_doc_ref");
+                    };
+                    if !is_valid_vault_id(vault_id) || !is_valid_vault_doc_rel_path(rel_path) {
+                        return Err("linked_doc_ref");
+                    }
+                    Ok(Some(("vault".to_string(), format!("{vault_id}:{rel_path}"))))
+                }
+                _ => Err("linked_doc_kind"),
+            }
+        }
+    }
+}
+
+pub fn validate_research_item_url(raw: Option<&str>) -> Result<Option<String>, &'static str> {
+    let Some(val) = raw else {
+        return Ok(None);
+    };
+    let trimmed = val.trim();
+    if trimmed.is_empty() {
+        return Ok(None);
+    }
+    if trimmed.chars().count() > 2048 || trimmed.chars().any(|c| c.is_control()) {
+        return Err("url");
+    }
+    let parsed = Url::parse(trimmed).map_err(|_| "url")?;
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err("url");
+    }
+    if !parsed.username().is_empty() || parsed.password().is_some() || parsed.host().is_none() {
+        return Err("url");
+    }
+    Ok(Some(trimmed.to_string()))
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LyceumResearchItemPayload {
+    pub doc_kind: String,
+    pub doc_ref: String,
+    pub item_kind: String,
+    pub title: String,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub excerpt: String,
+    #[serde(default)]
+    pub note: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub source_meta: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub created_at: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub updated_at: Option<String>,
+}
+
+pub fn validate_lyceum_research_payload(
+    p: &LyceumResearchItemPayload,
+) -> Result<LyceumResearchItemPayload, &'static str> {
+    let Some((doc_kind, doc_ref)) = validate_linked_doc_pair(Some(&p.doc_kind), Some(&p.doc_ref))
+        .map_err(|f| if f == "linked_doc_kind" { "doc_kind" } else { "doc_ref" })?
+    else {
+        return Err("doc_ref");
+    };
+    let item_kind = match p.item_kind.trim() {
+        "clipping" => "clipping".to_string(),
+        "takeaway" => "takeaway".to_string(),
+        "citation" => "citation".to_string(),
+        _ => return Err("item_kind"),
+    };
+    let title = p.title.trim().to_string();
+    if title.is_empty() || title.chars().count() > 300 || title.chars().any(|c| c.is_control()) {
+        return Err("title");
+    }
+    let url = validate_research_item_url(p.url.as_deref())?;
+    if p.excerpt.chars().count() > 8192 {
+        return Err("excerpt");
+    }
+    if p.note.chars().count() > 4096 {
+        return Err("note");
+    }
+    if p.author.chars().count() > 300 || p.author.chars().any(|c| c.is_control()) {
+        return Err("author");
+    }
+    let meta_trim = p.source_meta.trim();
+    if meta_trim.chars().count() > 2048 {
+        return Err("source_meta");
+    }
+    let source_meta = if meta_trim.is_empty() {
+        String::new()
+    } else {
+        let parsed: Value = serde_json::from_str(meta_trim).map_err(|_| "source_meta")?;
+        if !parsed.is_object() {
+            return Err("source_meta");
+        }
+        meta_trim.to_string()
+    };
+    Ok(LyceumResearchItemPayload {
+        doc_kind,
+        doc_ref,
+        item_kind,
+        title,
+        url,
+        excerpt: p.excerpt.clone(),
+        note: p.note.clone(),
+        author: p.author.trim().to_string(),
+        source_meta,
+        created_at: p.created_at.clone(),
+        updated_at: p.updated_at.clone(),
+    })
+}
+
 /// Typed payload paired with outer `EntityType` on the wire (never self-tagged).
 #[derive(Debug, Clone, PartialEq)]
 pub enum SyncPayload {
@@ -1015,6 +1205,7 @@ pub enum SyncPayload {
     Note(NotePayload),
     Highlight(HighlightPayload),
     MasteryItem(MasteryItemPayload),
+    LyceumResearchItem(LyceumResearchItemPayload),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1098,6 +1289,8 @@ fn entity_field_schema(entity_type: EntityType) -> &'static [(&'static str, Fiel
             ("pulse_note", OptionalString),
             ("pulse_updated_at", OptionalString),
             ("forgejo_ref", OptionalString),
+            ("linked_doc_kind", OptionalString),
+            ("linked_doc_ref", OptionalString),
             ("remind_minutes", OptionalI64),
             ("reminded_at", OptionalString),
             ("created_at", OptionalString),
@@ -1184,6 +1377,19 @@ fn entity_field_schema(entity_type: EntityType) -> &'static [(&'static str, Fiel
             ("created_at", RequiredString),
             ("updated_at", RequiredString),
         ],
+        EntityType::LyceumResearchItem => &[
+            ("doc_kind", RequiredString),
+            ("doc_ref", RequiredString),
+            ("item_kind", RequiredString),
+            ("title", RequiredString),
+            ("url", OptionalString),
+            ("excerpt", DefaultString),
+            ("note", DefaultString),
+            ("author", DefaultString),
+            ("source_meta", DefaultString),
+            ("created_at", OptionalString),
+            ("updated_at", OptionalString),
+        ],
     }
 }
 
@@ -1257,6 +1463,7 @@ impl SyncCodec {
             SyncPayload::Note(p) => serde_json::to_string(p),
             SyncPayload::Highlight(p) => serde_json::to_string(p),
             SyncPayload::MasteryItem(p) => serde_json::to_string(p),
+            SyncPayload::LyceumResearchItem(p) => serde_json::to_string(p),
         };
         res.map_err(|_| "Failed to serialize sync payload".to_string())
     }
@@ -1284,9 +1491,29 @@ impl SyncCodec {
             EntityType::BoardColumn => serde_json::from_value(value.clone())
                 .map(SyncPayload::BoardColumn)
                 .map_err(map_serde),
-            EntityType::BoardCard => serde_json::from_value(value.clone())
-                .map(SyncPayload::BoardCard)
-                .map_err(map_serde),
+            EntityType::BoardCard => {
+                let mut raw: BoardCardPayload =
+                    serde_json::from_value(value.clone()).map_err(map_serde)?;
+                match validate_linked_doc_pair(
+                    raw.linked_doc_kind.as_deref(),
+                    raw.linked_doc_ref.as_deref(),
+                ) {
+                    Ok(Some((k, r))) => {
+                        raw.linked_doc_kind = Some(k);
+                        raw.linked_doc_ref = Some(r);
+                    }
+                    Ok(None) => {
+                        raw.linked_doc_kind = None;
+                        raw.linked_doc_ref = None;
+                    }
+                    Err(field) => {
+                        return Err(DecodePayloadError::Serde {
+                            field_path: format!("board_card.{field}"),
+                        });
+                    }
+                }
+                Ok(SyncPayload::BoardCard(raw))
+            }
             EntityType::BoardCardEvent => serde_json::from_value(value.clone())
                 .map(SyncPayload::BoardCardEvent)
                 .map_err(map_serde),
@@ -1324,6 +1551,15 @@ impl SyncCodec {
                 validate_mastery_payload(&raw)
                     .map(SyncPayload::MasteryItem)
                     .map_err(DecodePayloadError::Validation)
+            }
+            EntityType::LyceumResearchItem => {
+                let raw: LyceumResearchItemPayload =
+                    serde_json::from_value(value.clone()).map_err(map_serde)?;
+                validate_lyceum_research_payload(&raw)
+                    .map(SyncPayload::LyceumResearchItem)
+                    .map_err(|field| DecodePayloadError::Serde {
+                        field_path: format!("lyceum_research_item.{field}"),
+                    })
             }
         }
     }
@@ -1476,7 +1712,8 @@ impl SyncCodec {
                                 k.diablo_marked_at, k.cadence, k.assignee, k.priority,
                                 k.remind_minutes, k.reminded_at, k.created_at, k.updated_at,
                                 k.assignees_json, k.external_source, k.external_key,
-                                k.agent_pulse, k.pulse_note, k.pulse_updated_at, k.forgejo_ref
+                                k.agent_pulse, k.pulse_note, k.pulse_updated_at, k.forgejo_ref,
+                                k.linked_doc_kind, k.linked_doc_ref
                          FROM board_cards k
                          JOIN boards b ON b.id = k.board_id
                          JOIN board_columns c ON c.id = k.column_id
@@ -1530,6 +1767,8 @@ impl SyncCodec {
                                     pulse_note: r.get(23)?,
                                     pulse_updated_at: r.get(24)?,
                                     forgejo_ref: r.get(25)?,
+                                    linked_doc_kind: r.get(26)?,
+                                    linked_doc_ref: r.get(27)?,
                                     priority: raw_priority.filter(|p| (1..=99).contains(p)),
                                     remind_minutes: r.get(15)?,
                                     reminded_at: r.get(16)?,
@@ -1863,6 +2102,32 @@ impl SyncCodec {
                 )
                 .optional()
                 .map_err(|_| "Failed to encode mastery_item row".to_string()),
+
+            EntityType::LyceumResearchItem => conn
+                .query_row(
+                    "SELECT doc_kind, doc_ref, item_kind, title, url, excerpt, note,
+                            author, source_meta, created_at, updated_at
+                     FROM lyceum_research_items
+                     WHERE id = ?1 AND deleted_at IS NULL",
+                    params![row_id],
+                    |r| {
+                        Ok(SyncPayload::LyceumResearchItem(LyceumResearchItemPayload {
+                            doc_kind: r.get(0)?,
+                            doc_ref: r.get(1)?,
+                            item_kind: r.get(2)?,
+                            title: r.get(3)?,
+                            url: r.get(4)?,
+                            excerpt: r.get(5)?,
+                            note: r.get(6)?,
+                            author: r.get(7)?,
+                            source_meta: r.get(8)?,
+                            created_at: r.get(9)?,
+                            updated_at: r.get(10)?,
+                        }))
+                    },
+                )
+                .optional()
+                .map_err(|_| "Failed to encode lyceum_research_item row".to_string()),
         }
     }
 }
@@ -2003,7 +2268,7 @@ mod descriptor_tests {
 
     #[test]
     fn entity_descriptors_are_complete_unique_and_topologically_ordered() {
-        assert_eq!(ENTITY_DESCRIPTORS.len(), 16);
+        assert_eq!(ENTITY_DESCRIPTORS.len(), 17);
         assert_eq!(EntityType::ALL.len(), ENTITY_DESCRIPTORS.len());
 
         let mut seen_types = HashSet::new();

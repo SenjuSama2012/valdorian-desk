@@ -91,6 +91,74 @@ pub(crate) async fn push_draft_to_board_column(
 }
 
 #[tauri::command]
+pub(crate) async fn get_draft_by_sync_id(
+    state: tauri::State<'_, HostState>,
+    sync_id: String,
+) -> Result<Option<focus_core::Draft>, String> {
+    state
+        .with_store_read_async(move |store| store.get_draft_by_sync_id(&sync_id))
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn list_lyceum_research_items(
+    state: tauri::State<'_, HostState>,
+    doc_kind: String,
+    doc_ref: String,
+) -> Result<Vec<focus_core::LyceumResearchItem>, String> {
+    state
+        .with_store_read_async(move |store| store.list_lyceum_research_items(&doc_kind, &doc_ref))
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn add_lyceum_research_item(
+    state: tauri::State<'_, HostState>,
+    input: focus_core::LyceumResearchItemInput,
+) -> Result<focus_core::LyceumResearchItem, String> {
+    state
+        .with_store_async(move |store| store.add_lyceum_research_item(&input))
+        .await
+}
+
+#[tauri::command]
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn update_lyceum_research_item(
+    state: tauri::State<'_, HostState>,
+    id: i64,
+    title: String,
+    excerpt: String,
+    note: String,
+    author: String,
+    url: Option<String>,
+    source_meta: String,
+) -> Result<focus_core::LyceumResearchItem, String> {
+    state
+        .with_store_async(move |store| {
+            store.update_lyceum_research_item(
+                id,
+                &title,
+                &excerpt,
+                &note,
+                &author,
+                url.as_deref(),
+                &source_meta,
+            )
+        })
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn delete_lyceum_research_item(
+    state: tauri::State<'_, HostState>,
+    id: i64,
+) -> Result<(), String> {
+    state
+        .with_store_async(move |store| store.delete_lyceum_research_item(id))
+        .await
+}
+
+#[tauri::command]
 pub(crate) fn export_draft_markdown(app: tauri::AppHandle, path: String, content: String, app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>) -> Result<(), String> {
     app_lock.require_unlocked()?;
     let app_data_dir = app.path().app_data_dir().ok();

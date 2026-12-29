@@ -280,3 +280,15 @@ Each line is the method name, what it does in plain words, and the day it appear
 ## Diagnostics & Retention
 
 - `prune_mcp_audit_log_older_than` — Prunes `mcp_audit_log` rows beyond the newest `max_rows` (hard floor `100`, no-op when within cap) inside `BEGIN IMMEDIATE`, unconditionally recreating the append-only delete trigger and appending one immutable `mcp_audit_prune` summary row. Landed 2026-12-28.
+
+## Wave 5A — Content Pipeline & Sources Basket
+
+- `set_board_card_linked_doc` — Sets or clears a card's two-way Content Pipeline Binding (`draft` sync_id or `vault` ref), atomically backfilling a draft's `sync_id` and queueing a `Draft` sync upsert when needed. Landed 2026-12-28.
+- `list_cards_for_linked_doc` — Lists open board cards linked to a Lyceum Draft (`id` or `sync_id`) or Vault note, newest updated first. Landed 2026-12-28.
+- `spawn_card_for_doc` — Creates a board card pre-bound to a Draft or Vault note in one `BEGIN IMMEDIATE` transaction (excerpt capped at 500 chars; legacy `push_draft_to_board_column` delegates to it). Landed 2026-12-28.
+- `get_draft_by_sync_id` — Resolves a synced draft `sync_id` to the local `Draft` strictly read-only. Landed 2026-12-28.
+- `list_lyceum_research_items` — Lists active Sources Basket items attached to a Draft or Vault note (cap 200). Landed 2026-12-28.
+- `add_lyceum_research_item` — Validates and inserts a Sources Basket item (enforcing the local 200-item per-doc cap and queueing sync upsert). Landed 2026-12-28.
+- `update_lyceum_research_item` — Updates an existing active Sources Basket item and queues a sync upsert. Landed 2026-12-28.
+- `delete_lyceum_research_item` — Soft-deletes a Sources Basket item with a sync tombstone (or hard-deletes locally). Landed 2026-12-28.
+- `append_focus_sitting_line` — Atomically appends one sanitized summary line (<= 500 chars; total body <= 64 KiB) to the singleton `focus_sittings` row inside `BEGIN IMMEDIATE` and queues a sync upsert. Landed 2026-12-28.

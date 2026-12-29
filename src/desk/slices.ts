@@ -50,6 +50,9 @@ import type {
   LibraryAdlerSnapshot,
   LibraryExportResult,
   LibrarySearchResult,
+  LinkedBoardCardSummary,
+  LyceumResearchItem,
+  LyceumResearchItemInput,
   LinuxGraphicsMode,
   LinuxGraphicsModeStatusDto,
   LoginOutcomeDto,
@@ -201,6 +204,23 @@ export interface BoardsHost {
   setBoardCardAssignee(id: number, assignee: BoardCard["assignee"]): Promise<BoardCard[]>;
   setBoardCardPriority(id: number, priority: number | null): Promise<BoardCard[]>;
   setBoardCardForgejoRef(cardId: number, forgejoRef: string | null): Promise<BoardCard>;
+  setBoardCardLinkedDoc(
+    cardId: number,
+    docKind: "draft" | "vault" | null,
+    docRef: string | null,
+  ): Promise<BoardCard>;
+  listCardsForLinkedDoc(
+    docKind: "draft" | "vault",
+    docRef: string,
+  ): Promise<LinkedBoardCardSummary[]>;
+  spawnCardForDoc(
+    docKind: "draft" | "vault",
+    docRef: string,
+    boardId: number,
+    columnId: number,
+    title: string,
+    excerpt: string,
+  ): Promise<BoardCard>;
   setBoardCardDiabloMark(id: number, marked: boolean): Promise<BoardCard[]>;
   setBoardCardReminder(id: number, minutes: number | null): Promise<BoardCard[]>;
   dismissBoardCardReminder(id: number): Promise<BoardCard[]>;
@@ -397,6 +417,7 @@ export interface FocusHost {
   reorderFocusLines(orderedIds: number[]): Promise<FocusLineRecord[]>;
   focusSitting(): Promise<FocusSitting>;
   saveFocusSitting(body: string): Promise<FocusSitting>;
+  appendFocusSittingLine(line: string): Promise<FocusSitting>;
   setFocusPinnedCard(cardId: number | null): Promise<FocusSitting>;
   graduateFocusLine(lineId: number, boardId: number, columnId: number): Promise<BoardCard>;
   importFocusLegacy(
@@ -519,6 +540,7 @@ export interface LyceumHost {
   listDrafts(query?: string): Promise<DraftRecord[]>;
   listDraftSummaries(query?: string, limit?: number): Promise<DraftSummary[]>;
   getDraft(id: number): Promise<DraftRecord>;
+  getDraftBySyncId(syncId: string): Promise<DraftRecord | null>;
   saveDraft(id: number | null, title: string, body: string): Promise<DraftRecord>;
   saveDraftMeta(
     id: number | null,
@@ -535,6 +557,21 @@ export interface LyceumHost {
     columnId: number,
     includeBody: boolean,
   ): Promise<BoardCard>;
+  listLyceumResearchItems(
+    docKind: "draft" | "vault",
+    docRef: string,
+  ): Promise<LyceumResearchItem[]>;
+  addLyceumResearchItem(input: LyceumResearchItemInput): Promise<LyceumResearchItem>;
+  updateLyceumResearchItem(
+    id: number,
+    title: string,
+    excerpt: string,
+    note: string,
+    author: string,
+    url: string | null,
+    sourceMeta: string,
+  ): Promise<LyceumResearchItem>;
+  deleteLyceumResearchItem(id: number): Promise<void>;
   exportDraftMarkdown(path: string, content: string): Promise<void>;
 
   // Mounted local Obsidian vaults

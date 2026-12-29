@@ -1458,6 +1458,100 @@ export function createPreviewBoardsHost(state: PreviewState): BoardsHost {
       previewForgejoConfig = null;
     },
 
+    async setBoardCardLinkedDoc(cardId, docKind, docRef) {
+      const existing = state.cards.find((c) => c.id === cardId);
+      if (!existing) throw new Error(`No board card with id ${cardId}`);
+      if ((docKind === null) !== (docRef === null)) {
+        throw new Error("Invalid linked document reference.");
+      }
+      const nextKind = docKind;
+      const nextRef = docRef ? docRef.trim() : null;
+      const parsedDraftId =
+        nextKind === "draft" && nextRef && /^[1-9][0-9]*$/.test(nextRef)
+          ? Number(nextRef)
+          : null;
+      const updated: BoardCard = {
+        ...existing,
+        linked_doc_kind: nextKind,
+        linked_doc_ref: nextRef,
+        linked_draft_id: parsedDraftId,
+      };
+      state.cards = state.cards.map((c) => (c.id === cardId ? updated : c));
+      state.emitStoreChanged("cards", "update", [cardId]);
+      return { ...updated };
+    },
+
+    async listCardsForLinkedDoc(docKind, docRef) {
+      const normRef = docRef.trim();
+      return state.cards
+        .filter(
+          (c) =>
+            c.archived_at === null &&
+            c.linked_doc_kind === docKind &&
+            c.linked_doc_ref === normRef,
+        )
+        .map((c) => ({
+          card_id: c.id,
+          board_id: c.board_id,
+          board_name: c.board_name,
+          column_id: c.column_id,
+          column_name:
+            state.columns.find((col) => col.id === c.column_id)?.name ?? c.lane,
+          title: c.title,
+          card_date: c.card_date,
+          completed_at: c.completed_at,
+          updated_at: state.nowStamp(),
+        }));
+    },
+
+    async spawnCardForDoc(docKind, docRef, boardId, columnId, title, excerpt) {
+      const trimmedTitle = title.trim();
+      if (trimmedTitle.length === 0) throw new Error("A card needs a title.");
+      const col = state.columns.find((c) => c.id === columnId && c.board_id === boardId);
+      if (!col) throw new Error("Target column was not found on that board.");
+      const cleanExcerpt = excerpt.trim().slice(0, 500);
+      const normRef = docRef.trim();
+      const parsedDraftId =
+        docKind === "draft" && /^[1-9][0-9]*$/.test(normRef) ? Number(normRef) : null;
+      const maxPos = state.cards
+        .filter((c) => c.column_id === columnId && c.archived_at === null)
+        .reduce((m, c) => Math.max(m, c.position), -1);
+      const created: BoardCard = {
+        id: state.nextCardId,
+        column_id: columnId,
+        title: trimmedTitle,
+        position: maxPos + 1,
+        card_date: null,
+        at_time: null,
+        description: cleanExcerpt.length > 0 ? cleanExcerpt : null,
+        card_type: "simple",
+        board_id: boardId,
+        board_name: state.boards.find((b) => b.id === boardId)?.name ?? "Board",
+        completed_at: null,
+        archived_at: null,
+        lane: col.name,
+        diablo_marked_at: null,
+        remind_minutes: null,
+        reminded_at: null,
+        cadence: null,
+        assignee: null,
+        assignees: [],
+        priority: null,
+        external_source: null,
+        external_key: null,
+        agent_pulse: null,
+        pulse_note: null,
+        pulse_updated_at: null,
+        linked_doc_kind: docKind,
+        linked_doc_ref: normRef,
+        linked_draft_id: parsedDraftId,
+      };
+      state.nextCardId += 1;
+      state.cards = [...state.cards, created];
+      state.emitStoreChanged("cards", "add", [created.id]);
+      return { ...created };
+    },
+
     async fetchForgejoRefStatus(forgejoRef): Promise<ForgejoRefStatus> {
       const canonical = validatePreviewForgejoRef(forgejoRef);
       if (!previewForgejoConfig) {
