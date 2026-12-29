@@ -571,14 +571,26 @@ impl ProposalEngine {
             | "delete_focus_line"
             | "delete_mastery_item" => match self
                 .host
-                .with_store(|store| Ok(apply_delete_direct(store, &proposal)))
+                .with_store(|store| {
+                    Ok(apply_delete_direct(
+                        store,
+                        &proposal,
+                        self.host.app_data_dir(),
+                    ))
+                })
             {
                 Ok(res) => res,
                 Err(err) => Err(ConfirmFail::Message(err)),
             },
             _ => match self
                 .host
-                .with_store(|store| Ok(apply_delete_direct(store, &proposal)))
+                .with_store(|store| {
+                    Ok(apply_delete_direct(
+                        store,
+                        &proposal,
+                        self.host.app_data_dir(),
+                    ))
+                })
             {
                 Ok(res) => res,
                 Err(err) => Err(ConfirmFail::Message(err)),

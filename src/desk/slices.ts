@@ -51,8 +51,16 @@ import type {
   LibraryExportResult,
   LibrarySearchResult,
   LinkedBoardCardSummary,
+  LyceumMarginalia,
+  LyceumMarginaliaInput,
+  LyceumMarginaliaUpdate,
   LyceumResearchItem,
   LyceumResearchItemInput,
+  LyceumSnippet,
+  LyceumSnippetInput,
+  LyceumVoiceProfile,
+  LyceumVoiceProfileInput,
+  SavedAssetRef,
   LinuxGraphicsMode,
   LinuxGraphicsModeStatusDto,
   LoginOutcomeDto,
@@ -575,6 +583,21 @@ export interface LyceumHost {
     sourceMeta: string,
   ): Promise<LyceumResearchItem>;
   deleteLyceumResearchItem(id: number): Promise<void>;
+  listLyceumVoiceProfiles(): Promise<LyceumVoiceProfile[]>;
+  upsertLyceumVoiceProfile(input: LyceumVoiceProfileInput): Promise<LyceumVoiceProfile>;
+  deleteLyceumVoiceProfile(id: number): Promise<void>;
+  listLyceumSnippets(): Promise<LyceumSnippet[]>;
+  upsertLyceumSnippet(input: LyceumSnippetInput): Promise<LyceumSnippet>;
+  deleteLyceumSnippet(id: number): Promise<void>;
+  listLyceumMarginalia(docKind: "draft" | "vault", docRef: string): Promise<LyceumMarginalia[]>;
+  addLyceumMarginalia(input: LyceumMarginaliaInput): Promise<LyceumMarginalia>;
+  updateLyceumMarginalia(input: LyceumMarginaliaUpdate): Promise<LyceumMarginalia>;
+  deleteLyceumMarginalia(id: number): Promise<void>;
+  lyceumSaveImageAsset(
+    targetKind: "vault" | "draft",
+    targetId: string,
+    bytes: ArrayBuffer | Uint8Array,
+  ): Promise<SavedAssetRef>;
   exportDraftMarkdown(path: string, content: string): Promise<void>;
 
   // Mounted local Obsidian vaults

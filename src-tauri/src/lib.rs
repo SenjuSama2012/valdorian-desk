@@ -11,6 +11,7 @@ mod host_ops;
 mod library_adler;
 mod library_files;
 pub mod linux_graphics;
+mod lyceum_assets;
 mod mcp;
 mod media;
 mod net_guard;
@@ -31,6 +32,7 @@ use valdorian_desk::Desk;
 struct HostStateInner {
     store: Mutex<focus_core::Store>,
     read_store: Option<Mutex<focus_core::Store>>,
+    app_data_dir: Option<std::path::PathBuf>,
     active_runs: Arc<turn_engine::ActiveRunRegistry>,
     app_lock: Arc<auth::AppLockState>,
     sync_write_notify: Option<Arc<tokio::sync::Notify>>,
@@ -53,6 +55,7 @@ impl HostState {
         Ok(Self(Arc::new(HostStateInner {
             store: Mutex::new(store),
             read_store: Some(Mutex::new(read_store)),
+            app_data_dir: Some(dir.to_path_buf()),
             active_runs: turn_engine::ActiveRunRegistry::new(),
             app_lock: Arc::new(auth::AppLockState::new(false)),
             sync_write_notify: None,
@@ -67,6 +70,7 @@ impl HostState {
         Self(Arc::new(HostStateInner {
             store: Mutex::new(store),
             read_store: None,
+            app_data_dir: None,
             active_runs: turn_engine::ActiveRunRegistry::new(),
             app_lock: Arc::new(auth::AppLockState::new(false)),
             sync_write_notify: None,
@@ -135,6 +139,10 @@ impl HostState {
 
     pub(crate) fn vaults(&self) -> Option<Arc<vaults::VaultRegistry>> {
         self.0.vaults.as_ref().map(Arc::clone)
+    }
+
+    pub(crate) fn app_data_dir(&self) -> Option<&Path> {
+        self.0.app_data_dir.as_deref()
     }
 
     pub(crate) fn notify_sync_write(&self) {
@@ -310,6 +318,7 @@ impl HermesState {
 pub fn run() -> Result<(), tauri::Error> {
     let builder = tauri::Builder::default()
         .register_uri_scheme_protocol("desk-audio", audiobook::handle_desk_audio_protocol)
+        .register_uri_scheme_protocol("desk-asset", lyceum_assets::handle_desk_asset_protocol)
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_updater::Builder::new().build())
@@ -712,6 +721,17 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::lyceum::add_lyceum_research_item,
             commands::lyceum::update_lyceum_research_item,
             commands::lyceum::delete_lyceum_research_item,
+            commands::lyceum::list_lyceum_voice_profiles,
+            commands::lyceum::upsert_lyceum_voice_profile,
+            commands::lyceum::delete_lyceum_voice_profile,
+            commands::lyceum::list_lyceum_snippets,
+            commands::lyceum::upsert_lyceum_snippet,
+            commands::lyceum::delete_lyceum_snippet,
+            commands::lyceum::list_lyceum_marginalia,
+            commands::lyceum::add_lyceum_marginalia,
+            commands::lyceum::update_lyceum_marginalia,
+            commands::lyceum::delete_lyceum_marginalia,
+            commands::lyceum::lyceum_save_image_asset,
             commands::lyceum::export_draft_markdown,
             commands::boards::set_board_card_linked_doc,
             commands::boards::list_cards_for_linked_doc,

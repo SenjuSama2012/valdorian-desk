@@ -33,10 +33,13 @@ pub use sync::{
     clamp_remote_hlc, next_hlc,
 };
 pub use sync_codec::{
-    BoardAssigneePayload, BoardTemplatePayload, EntityType, LyceumResearchItemPayload,
+    BoardAssigneePayload, BoardTemplatePayload, EntityType, LyceumMarginaliaPayload,
+    LyceumResearchItemPayload, LyceumSnippetPayload, LyceumVoiceProfilePayload,
     MasteryItemPayload, SyncCodec, SyncOp, SyncPayload, derive_conflict_sync_id,
-    is_valid_source_url, is_valid_vault_doc_rel_path, validate_linked_doc_pair,
-    validate_lyceum_research_payload, validate_research_item_url,
+    is_reserved_snippet_trigger, is_valid_source_url, is_valid_vault_doc_rel_path,
+    validate_linked_doc_pair, validate_lyceum_marginalia_payload, validate_lyceum_research_payload,
+    validate_lyceum_snippet_payload, validate_lyceum_voice_profile_payload,
+    validate_research_item_url,
 };
 
 use std::path::Path;
@@ -556,6 +559,90 @@ pub struct LyceumResearchItemInput {
     pub author: String,
     #[serde(default)]
     pub source_meta: String,
+}
+
+/// Reusable editorial style guide attached to Lyceum AI turns.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LyceumVoiceProfile {
+    pub id: i64,
+    pub name: String,
+    pub audience: String,
+    pub pov: String,
+    pub cadence: String,
+    pub banned_phrases: String,
+    pub sample_excerpt: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct LyceumVoiceProfileInput {
+    pub id: Option<i64>,
+    pub name: String,
+    #[serde(default)]
+    pub audience: String,
+    #[serde(default)]
+    pub pov: String,
+    #[serde(default)]
+    pub cadence: String,
+    #[serde(default)]
+    pub banned_phrases: String,
+    #[serde(default)]
+    pub sample_excerpt: String,
+}
+
+/// User-defined `/` slash snippet or reusable Markdown macro.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LyceumSnippet {
+    pub id: i64,
+    pub trigger: String,
+    pub label: String,
+    pub body: String,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct LyceumSnippetInput {
+    pub id: Option<i64>,
+    pub trigger: String,
+    pub label: String,
+    pub body: String,
+}
+
+/// Quote-anchored editorial margin note attached to a Draft or Vault note.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct LyceumMarginalia {
+    pub id: i64,
+    pub doc_kind: String,
+    pub doc_ref: String,
+    pub quote_text: String,
+    pub prefix_context: String,
+    pub suffix_context: String,
+    pub body: String,
+    pub resolved: bool,
+    pub created_at: String,
+    pub updated_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct LyceumMarginaliaInput {
+    pub doc_kind: String,
+    pub doc_ref: String,
+    pub quote_text: String,
+    #[serde(default)]
+    pub prefix_context: String,
+    #[serde(default)]
+    pub suffix_context: String,
+    pub body: String,
+}
+
+/// Partial update for an existing Marginalia row; `None` fields leave stored values unchanged.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Deserialize)]
+pub struct LyceumMarginaliaUpdate {
+    pub id: i64,
+    pub body: Option<String>,
+    pub resolved: Option<bool>,
 }
 
 struct CardSnapshot {

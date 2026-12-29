@@ -211,6 +211,79 @@ export type LyceumResearchItemInput = {
   source_meta: string;
 };
 
+export type LyceumVoiceProfile = {
+  id: number;
+  name: string;
+  audience: string;
+  pov: string;
+  cadence: string;
+  banned_phrases: string;
+  sample_excerpt: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type LyceumVoiceProfileInput = {
+  id: number | null;
+  name: string;
+  audience: string;
+  pov: string;
+  cadence: string;
+  banned_phrases: string;
+  sample_excerpt: string;
+};
+
+export type LyceumSnippet = {
+  id: number;
+  trigger: string;
+  label: string;
+  body: string;
+  created_at: string;
+  updated_at: string;
+};
+
+export type LyceumSnippetInput = {
+  id: number | null;
+  trigger: string;
+  label: string;
+  body: string;
+};
+
+export type LyceumMarginalia = {
+  id: number;
+  doc_kind: "draft" | "vault";
+  doc_ref: string;
+  quote_text: string;
+  prefix_context: string;
+  suffix_context: string;
+  body: string;
+  resolved: boolean;
+  created_at: string;
+  updated_at: string;
+};
+
+export type LyceumMarginaliaInput = {
+  doc_kind: "draft" | "vault";
+  doc_ref: string;
+  quote_text: string;
+  prefix_context: string;
+  suffix_context: string;
+  body: string;
+};
+
+export type LyceumMarginaliaUpdate = {
+  id: number;
+  body?: string | null;
+  resolved?: boolean | null;
+};
+
+export type SavedAssetRef = {
+  rel_path: string;
+  desk_url: string;
+  mime: string;
+  byte_len: number;
+};
+
 export type CalendarEvent = {
   id: number;
   day: string;

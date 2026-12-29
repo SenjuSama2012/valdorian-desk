@@ -988,7 +988,11 @@ fn guarded(
     })
 }
 
-pub(crate) fn apply_delete_direct(store: &Store, proposal: &Proposal) -> Result<StoreChange, ConfirmFail> {
+pub(crate) fn apply_delete_direct(
+    store: &Store,
+    proposal: &Proposal,
+    app_data_dir: Option<&std::path::Path>,
+) -> Result<StoreChange, ConfirmFail> {
     recheck(store, proposal)?;
     let deleted = match proposal.tool.as_str() {
         "delete_board" => store.delete_board(proposal.target_id).map(|_| ()),
@@ -1001,7 +1005,9 @@ pub(crate) fn apply_delete_direct(store: &Store, proposal: &Proposal) -> Result<
         "delete_room" => store.delete_room(proposal.target_id),
         "delete_agent" => store.delete_agent(proposal.target_id),
         "delete_focus_line" => store.delete_focus_line(proposal.target_id),
-        "delete_draft" => store.delete_draft(proposal.target_id),
+        "delete_draft" => {
+            crate::lyceum_assets::delete_draft_with_assets(store, app_data_dir, proposal.target_id)
+        }
         "delete_book" => store.delete_book(proposal.target_id),
         "delete_book_note" => store.delete_book_note(proposal.target_id),
         "delete_book_highlight" => store.delete_book_highlight(proposal.target_id),

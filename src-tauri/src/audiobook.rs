@@ -577,7 +577,7 @@ fn resolve_audiobook_track(
     Ok((canonical_file, mime, file_len))
 }
 
-fn is_allowed_origin(origin: &str) -> bool {
+pub(crate) fn is_allowed_origin(origin: &str) -> bool {
     match origin {
         "tauri://localhost" | "http://tauri.localhost" => true,
         "http://127.0.0.1:1420" | "http://localhost:1420" => cfg!(debug_assertions),
@@ -601,7 +601,7 @@ fn attach_cors_headers(
     builder
 }
 
-fn empty_response(status: u16, origin: Option<&str>) -> Response<Vec<u8>> {
+pub(crate) fn empty_response(status: u16, origin: Option<&str>) -> Response<Vec<u8>> {
     let status_code = StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
     let builder = attach_cors_headers(
         Response::builder()
@@ -610,6 +610,38 @@ fn empty_response(status: u16, origin: Option<&str>) -> Response<Vec<u8>> {
         origin,
     );
     builder.body(Vec::new()).unwrap_or_else(|_| Response::new(Vec::new()))
+}
+
+/// Shared custom-protocol security gate for `desk-audio://` and `desk-asset://`.
+pub(crate) fn validate_protocol_request(
+    webview_label: &str,
+    request: &Request<Vec<u8>>,
+    allowed_alt_host: &str,
+    app_lock: &AppLockState,
+) -> Result<Option<String>, Response<Vec<u8>>> {
+    if webview_label != "main" {
+        return Err(empty_response(403, None));
+    }
+    let host = request.uri().host();
+    if host != Some("localhost") && host != Some(allowed_alt_host) {
+        return Err(empty_response(403, None));
+    }
+    let origin: Option<String> = match request.headers().get(header::ORIGIN) {
+        Some(val) => match val.to_str() {
+            Ok(s) if is_allowed_origin(s) => Some(s.to_string()),
+            _ => return Err(empty_response(403, None)),
+        },
+        None => None,
+    };
+    let origin_ref = origin.as_deref();
+    if app_lock.is_locked() {
+        return Err(empty_response(403, origin_ref));
+    }
+    let method = request.method();
+    if method != Method::GET && method != Method::HEAD {
+        return Err(empty_response(405, origin_ref));
+    }
+    Ok(origin)
 }
 
 fn range_not_satisfiable_response(total_len: u64, origin: Option<&str>) -> Response<Vec<u8>> {
@@ -629,34 +661,19 @@ pub fn handle_desk_audio_protocol(
     ctx: tauri::UriSchemeContext<'_, tauri::Wry>,
     request: Request<Vec<u8>>,
 ) -> Response<Vec<u8>> {
-    if ctx.webview_label() != "main" {
-        return empty_response(403, None);
-    }
-    if !matches!(
-        request.uri().host(),
-        Some("localhost") | Some("desk-audio.localhost")
+    let app = ctx.app_handle();
+    let app_lock = app.state::<Arc<AppLockState>>();
+    let origin = match validate_protocol_request(
+        ctx.webview_label(),
+        &request,
+        "desk-audio.localhost",
+        app_lock.inner(),
     ) {
-        return empty_response(403, None);
-    }
-
-    let origin: Option<String> = match request.headers().get(header::ORIGIN) {
-        Some(val) => match val.to_str() {
-            Ok(s) if is_allowed_origin(s) => Some(s.to_string()),
-            _ => return empty_response(403, None),
-        },
-        None => None,
+        Ok(orig) => orig,
+        Err(resp) => return resp,
     };
     let origin_ref = origin.as_deref();
-
-    let app = ctx.app_handle();
-    if app.state::<Arc<AppLockState>>().is_locked() {
-        return empty_response(403, origin_ref);
-    }
-
     let method = request.method();
-    if method != Method::GET && method != Method::HEAD {
-        return empty_response(405, origin_ref);
-    }
 
     let Ok(app_data_dir) = app.path().app_data_dir() else {
         return empty_response(500, origin_ref);

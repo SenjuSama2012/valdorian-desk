@@ -385,7 +385,7 @@ fn validate_rel_segments(
     Ok(clean)
 }
 
-fn validate_rel_path(rel_path: &str) -> Result<PathBuf, String> {
+pub(crate) fn validate_rel_path(rel_path: &str) -> Result<PathBuf, String> {
     validate_rel_segments(rel_path, true, false)
 }
 
@@ -447,7 +447,11 @@ fn verify_no_symlink_ancestors(canonical_root: &Path, clean_rel: &Path) -> Resul
     Ok(current)
 }
 
-fn ensure_vault_dir_chain(canonical_root: &Path, parent_rel: &Path) -> Result<PathBuf, String> {
+pub(crate) fn is_vault_assets_dir(name: &str) -> bool {
+    name == "_assets"
+}
+
+pub(crate) fn ensure_vault_dir_chain(canonical_root: &Path, parent_rel: &Path) -> Result<PathBuf, String> {
     let mut current = canonical_root.to_path_buf();
     for component in parent_rel.components() {
         let Component::Normal(seg) = component else {
@@ -478,6 +482,11 @@ fn ensure_vault_dir_chain(canonical_root: &Path, parent_rel: &Path) -> Result<Pa
             Err(_) => {
                 fs::create_dir(&next)
                     .map_err(|_| "Could not create vault folder.".to_string())?;
+                #[cfg(unix)]
+                if is_vault_assets_dir(seg_str) {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = fs::set_permissions(&next, fs::Permissions::from_mode(0o700));
+                }
                 let canon_next = fs::canonicalize(&next)
                     .map_err(|_| "Could not resolve created vault folder.".to_string())?;
                 if !canon_next.starts_with(canonical_root) {
@@ -628,14 +637,14 @@ fn atomic_write_file(target: &Path, bytes: &[u8]) -> Result<(), String> {
     Ok(())
 }
 
-/// Opens a regular markdown file confined to `canonical_root` with dirfd-anchored
+/// Opens a regular file confined to `canonical_root` with dirfd-anchored
 /// `O_DIRECTORY | O_NOFOLLOW` traversal on Unix and `O_NOFOLLOW | O_NONBLOCK` on the leaf,
-/// reading at most `max_bytes` bytes and failing closed on overflow (never silently truncating).
-pub(crate) fn open_confined_regular_file_capped(
+/// returning raw bytes capped at `max_bytes` (failing closed on overflow).
+pub(crate) fn open_confined_regular_bytes_capped(
     canonical_root: &Path,
     clean_rel: &Path,
     max_bytes: u64,
-) -> Result<(String, fs::Metadata), String> {
+) -> Result<(Vec<u8>, fs::Metadata), String> {
     let components: Vec<_> = clean_rel.components().collect();
     if components.is_empty() {
         return Err("Vault path cannot be empty.".to_string());
@@ -717,6 +726,16 @@ pub(crate) fn open_confined_regular_file_capped(
     if (buf.len() as u64) > max_bytes {
         return Err(sanitize_vault_error("Vault note exceeds the allowed size limit."));
     }
+    Ok((buf, meta))
+}
+
+/// Opens a regular UTF-8 markdown file confined to `canonical_root`, capped at `max_bytes`.
+pub(crate) fn open_confined_regular_file_capped(
+    canonical_root: &Path,
+    clean_rel: &Path,
+    max_bytes: u64,
+) -> Result<(String, fs::Metadata), String> {
+    let (buf, meta) = open_confined_regular_bytes_capped(canonical_root, clean_rel, max_bytes)?;
     let body = String::from_utf8(buf)
         .map_err(|_| sanitize_vault_error("Vault note is not valid UTF-8."))?;
     Ok((body, meta))
@@ -859,7 +878,7 @@ pub fn scan_review_dates_for_vaults(vaults: &[MountedVault]) -> Vec<VaultReviewD
                 let Some(name) = name_os.to_str() else {
                     continue;
                 };
-                if is_skipped_segment(name) {
+                if is_skipped_segment(name) || (ft.is_dir() && is_vault_assets_dir(name)) {
                     continue;
                 }
                 entries.push((name.to_string(), entry.path(), ft));
@@ -956,7 +975,7 @@ fn walk_vault_md(
             let Some(name) = name_os.to_str() else {
                 continue;
             };
-            if is_skipped_segment(name) {
+            if is_skipped_segment(name) || (ft.is_dir() && is_vault_assets_dir(name)) {
                 continue;
             }
             let path = entry.path();
@@ -1002,7 +1021,7 @@ pub fn list_folders_for_vault(vault: &MountedVault) -> Result<Vec<String>, Strin
             let Some(name) = name_os.to_str() else {
                 continue;
             };
-            if is_skipped_segment(name) {
+            if is_skipped_segment(name) || is_vault_assets_dir(name) {
                 continue;
             }
             let path = entry.path();

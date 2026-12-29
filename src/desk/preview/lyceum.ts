@@ -4,7 +4,10 @@ import type {
   DraftRecord,
   DraftSummary,
   LaneId,
+  LyceumMarginalia,
   LyceumResearchItem,
+  LyceumSnippet,
+  LyceumVoiceProfile,
   MountedVault,
   VaultReviewDateEntry,
   VaultSearchHit,
@@ -44,6 +47,12 @@ export function createPreviewLyceumHost(state: PreviewState): LyceumHost {
   let nextDraftId = 1;
   let researchItems: LyceumResearchItem[] = [];
   let nextResearchItemId = 1;
+  let voiceProfiles: LyceumVoiceProfile[] = [];
+  let nextVoiceProfileId = 1;
+  let snippets: LyceumSnippet[] = [];
+  let nextSnippetId = 1;
+  let marginalia: LyceumMarginalia[] = [];
+  let nextMarginaliaId = 1;
   let nextVaultId = 1;
   let vaultClockMs = 1_700_000_000_000;
   const vaults = new Map<
@@ -200,6 +209,10 @@ export function createPreviewLyceumHost(state: PreviewState): LyceumHost {
       if (drafts.length === before) {
         throw new Error(`No draft with id ${id}`);
       }
+      const idStr = String(id);
+      marginalia = marginalia.filter(
+        (m) => !(m.doc_kind === "draft" && m.doc_ref === idStr),
+      );
     },
 
     async pushDraftToBoard(id, lane) {
@@ -723,6 +736,152 @@ export function createPreviewLyceumHost(state: PreviewState): LyceumHost {
     async deleteLyceumResearchItem(id) {
       researchItems = researchItems.filter((i) => i.id !== id);
       state.emitStoreChanged("lyceum", "research_delete", [id]);
+    },
+
+    async listLyceumVoiceProfiles() {
+      return [...voiceProfiles]
+        .sort((a, b) => a.name.localeCompare(b.name) || a.id - b.id)
+        .map((p) => ({ ...p }));
+    },
+
+    async upsertLyceumVoiceProfile(input) {
+      const name = input.name.trim();
+      if (!name) throw new Error("Voice profile name is required.");
+      const stamp = state.nowStamp();
+      if (input.id !== null) {
+        const idx = voiceProfiles.findIndex((p) => p.id === input.id);
+        if (idx < 0) throw new Error(`No voice profile with id ${input.id}`);
+        const updated: LyceumVoiceProfile = {
+          ...voiceProfiles[idx],
+          name,
+          audience: input.audience,
+          pov: input.pov,
+          cadence: input.cadence,
+          banned_phrases: input.banned_phrases,
+          sample_excerpt: input.sample_excerpt,
+          updated_at: stamp,
+        };
+        voiceProfiles = voiceProfiles.map((p) => (p.id === updated.id ? updated : p));
+        return { ...updated };
+      }
+      if (voiceProfiles.length >= 50) throw new Error("Voice profile limit reached (50).");
+      const created: LyceumVoiceProfile = {
+        id: nextVoiceProfileId++,
+        name,
+        audience: input.audience,
+        pov: input.pov,
+        cadence: input.cadence,
+        banned_phrases: input.banned_phrases,
+        sample_excerpt: input.sample_excerpt,
+        created_at: stamp,
+        updated_at: stamp,
+      };
+      voiceProfiles = [...voiceProfiles, created];
+      return { ...created };
+    },
+
+    async deleteLyceumVoiceProfile(id) {
+      voiceProfiles = voiceProfiles.filter((p) => p.id !== id);
+    },
+
+    async listLyceumSnippets() {
+      return [...snippets]
+        .sort((a, b) => a.trigger.localeCompare(b.trigger) || a.id - b.id)
+        .map((s) => ({ ...s }));
+    },
+
+    async upsertLyceumSnippet(input) {
+      const trigger = input.trigger.trim();
+      const label = input.label.trim();
+      if (!/^[a-z0-9-]{1,32}$/.test(trigger)) throw new Error("Invalid snippet trigger.");
+      if (!label) throw new Error("Snippet label is required.");
+      if (!input.body.trim()) throw new Error("Snippet body is required.");
+      const reserved = new Set(["h2", "h3", "callout", "checklist", "code", "table", "quote", "cite"]);
+      if (reserved.has(trigger)) throw new Error(`Trigger '/${trigger}' is reserved.`);
+      const stamp = state.nowStamp();
+      const existing =
+        input.id !== null
+          ? snippets.find((s) => s.id === input.id)
+          : snippets.find((s) => s.trigger === trigger);
+      if (existing) {
+        const updated: LyceumSnippet = {
+          ...existing,
+          trigger,
+          label,
+          body: input.body,
+          updated_at: stamp,
+        };
+        snippets = snippets.map((s) => (s.id === updated.id ? updated : s));
+        return { ...updated };
+      }
+      if (snippets.length >= 100) throw new Error("Snippet limit reached (100).");
+      const created: LyceumSnippet = {
+        id: nextSnippetId++,
+        trigger,
+        label,
+        body: input.body,
+        created_at: stamp,
+        updated_at: stamp,
+      };
+      snippets = [...snippets, created];
+      return { ...created };
+    },
+
+    async deleteLyceumSnippet(id) {
+      snippets = snippets.filter((s) => s.id !== id);
+    },
+
+    async listLyceumMarginalia(docKind, docRef) {
+      return marginalia
+        .filter((m) => m.doc_kind === docKind && m.doc_ref === docRef)
+        .map((m) => ({ ...m }));
+    },
+
+    async addLyceumMarginalia(input) {
+      const body = input.body.trim();
+      if (!input.quote_text.trim() || !body) throw new Error("Quote and comment body are required.");
+      const stamp = state.nowStamp();
+      const created: LyceumMarginalia = {
+        id: nextMarginaliaId++,
+        doc_kind: input.doc_kind,
+        doc_ref: input.doc_ref,
+        quote_text: input.quote_text,
+        prefix_context: input.prefix_context,
+        suffix_context: input.suffix_context,
+        body,
+        resolved: false,
+        created_at: stamp,
+        updated_at: stamp,
+      };
+      marginalia = [...marginalia, created];
+      return { ...created };
+    },
+
+    async updateLyceumMarginalia(input) {
+      const existing = marginalia.find((m) => m.id === input.id);
+      if (!existing) throw new Error(`No marginalia with id ${input.id}`);
+      const nextBody =
+        input.body !== undefined && input.body !== null ? input.body.trim() : existing.body;
+      if (!nextBody) throw new Error("Comment body cannot be empty.");
+      const updated: LyceumMarginalia = {
+        ...existing,
+        body: nextBody,
+        resolved:
+          input.resolved !== undefined && input.resolved !== null
+            ? input.resolved
+            : existing.resolved,
+        updated_at: state.nowStamp(),
+      };
+      marginalia = marginalia.map((m) => (m.id === updated.id ? updated : m));
+      return { ...updated };
+    },
+
+    async deleteLyceumMarginalia(id) {
+      marginalia = marginalia.filter((m) => m.id !== id);
+    },
+
+    async lyceumSaveImageAsset() {
+      throw new Error("Local image drops require the desktop app.");
     },
   };
 }
