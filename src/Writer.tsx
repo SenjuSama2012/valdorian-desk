@@ -23,6 +23,8 @@ import { useHasBlockingModal } from "@/hooks/use-global-shortcuts";
 import {
   useDraftConflictHandler,
   useOpenAgentDrawer,
+  usePublishActiveLyceumDoc,
+  usePublishDeskContext,
   usePublishScope,
   useStoreRefresh,
 } from "./conclave/deskScope";
@@ -82,6 +84,7 @@ import {
 import { LyceumSidebar, type LeftTab } from "./lyceum/LyceumSidebar";
 import { LyceumToolbar } from "./lyceum/LyceumToolbar";
 import { createLyceumWorkspace, type LyceumWorkspace } from "./lyceum/lyceumWorkspace";
+import { ProseCompareModal } from "./lyceum/ProseCompareModal";
 import { ResearchBrowserPane } from "./lyceum/ResearchBrowserPane";
 import { useLyceumVaultSync } from "./lyceum/useLyceumVaultSync";
 import { useResearchBrowser } from "./lyceum/useResearchBrowser";
@@ -215,6 +218,15 @@ export function Writer() {
   const [teachBackVeiled, setTeachBackVeiled] = useState(false);
   const [sourcesRefreshNonce, setSourcesRefreshNonce] = useState(0);
   const [citeCandidates, setCiteCandidates] = useState<CiteCandidate[]>([]);
+  const [pendingReplaceDiff, setPendingReplaceDiff] = useState<{
+    docKey: string;
+    title: string;
+    currentBody: string;
+    incomingBody: string;
+    vaultId: string | null;
+    relPath: string | null;
+    expectedMtimeMs: number | null;
+  } | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const studioBodyRef = useRef<HTMLDivElement>(null);
@@ -324,11 +336,27 @@ export function Writer() {
         void research.openUrl(action.url, { external: action.external });
         return;
       }
+      if (action.kind === "replace" && activeBuffer) {
+        if (activeBuffer.readOnly) {
+          pushToast("Cannot replace prose in a Read-Only vault note.", "error");
+          return;
+        }
+        setPendingReplaceDiff({
+          docKey: activeBuffer.key,
+          title: activeBuffer.title || "Untitled",
+          currentBody: activeBuffer.body,
+          incomingBody: action.text,
+          vaultId: activeBuffer.ref.kind === "vault" ? activeBuffer.ref.vaultId : null,
+          relPath: activeBuffer.ref.kind === "vault" ? activeBuffer.ref.relPath : null,
+          expectedMtimeMs: activeBuffer.ref.kind === "vault" ? (activeBuffer.mtimeMs ?? null) : null,
+        });
+        return;
+      }
       void workspace.queueAgentAction(action);
     };
     window.addEventListener(LYCEUM_EDITOR_ACTION_EVENT, onAction);
     return () => window.removeEventListener(LYCEUM_EDITOR_ACTION_EVENT, onAction);
-  }, [workspace, research.openUrl]);
+  }, [workspace, research.openUrl, activeBuffer, pushToast]);
 
   const requestedAction = searchParams.get("action");
   useEffect(() => {
@@ -811,6 +839,53 @@ export function Writer() {
     [buffers, workspace],
   );
 
+  usePublishActiveLyceumDoc(
+    activeDocTarget
+      ? {
+          docKind: activeDocTarget.docKind,
+          docRef: activeDocTarget.docRef,
+          title: activeBuffer?.title || "Untitled",
+        }
+      : null,
+  );
+
+  usePublishDeskContext(() => {
+    const activeEditor = activePane ? editorRefs.current.get(activePane.id) : null;
+    const selection = activeEditor?.getSelection().text ?? "";
+    return {
+      noteTitle: activeBuffer?.title || "Untitled",
+      noteBody: activeBuffer?.body ?? "",
+      selection,
+    };
+  });
+
+  const handleApplyReplaceDiff = useCallback(async () => {
+    if (!pendingReplaceDiff) return;
+    const diff = pendingReplaceDiff;
+    if (diff.vaultId && diff.relPath && diff.expectedMtimeMs !== null) {
+      try {
+        const latest = await desk.vaultReadNote(diff.vaultId, diff.relPath);
+        if (latest.mtime_ms !== diff.expectedMtimeMs) {
+          pushToast(
+            "This vault file changed on disk since you opened it. Resolve the conflict before applying.",
+            "error",
+          );
+          setPendingReplaceDiff(null);
+          return;
+        }
+      } catch (err: unknown) {
+        pushToast(errorMessage(err), "error");
+        setPendingReplaceDiff(null);
+        return;
+      }
+    }
+    saveDocSnapshot(diff.docKey, "Before Hermes rewrite", diff.title, diff.currentBody);
+    setSnapshotTick((t) => t + 1);
+    workspace.editBuffer(diff.docKey, { body: diff.incomingBody });
+    setPendingReplaceDiff(null);
+    pushToast("Applied rewrite (checkpoint saved).", "success");
+  }, [pendingReplaceDiff, desk, workspace, pushToast]);
+
   return (
     <main className="flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       <LyceumToolbar
@@ -1073,7 +1148,7 @@ export function Writer() {
             onPushBoardError={(msg) => pushToast(msg, "error")}
             onAskHermes={(buf) =>
               openAgentDrawer(
-                `Lyceum note "${buf.title || "Untitled"}":\n\n${buf.body.slice(0, 900)}${buf.body.length > 900 ? "…" : ""}\n\nPlease review or help me work on this.`,
+                `Help me review or edit "${buf.title || "Untitled"}". Use the Context Scope selector to choose how much note text to include.`,
               )
             }
             onWikiLinkClick={handleWikiLinkClick}
@@ -1299,6 +1374,23 @@ export function Writer() {
         }}
         onToast={pushToast}
       />
+
+      {pendingReplaceDiff ? (
+        <ProseCompareModal
+          heading="Apply Hermes Rewrite"
+          subtitle="Review the proposed replacement before updating your note. A version checkpoint is saved automatically."
+          currentLabel="Current Note"
+          currentTitle={pendingReplaceDiff.title}
+          currentBody={pendingReplaceDiff.currentBody}
+          incomingLabel="Proposed Rewrite"
+          incomingTitle={pendingReplaceDiff.title}
+          incomingBody={pendingReplaceDiff.incomingBody}
+          applyLabel="Apply (Saves Checkpoint)"
+          keepLabel="Cancel"
+          onApply={() => void handleApplyReplaceDiff()}
+          onKeep={() => setPendingReplaceDiff(null)}
+        />
+      ) : null}
     </main>
   );
 }

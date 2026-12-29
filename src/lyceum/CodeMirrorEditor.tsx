@@ -20,6 +20,7 @@ import {
   type DecorationSet,
   type ViewUpdate,
 } from "@codemirror/view";
+import { BUILTIN_AGENT_PLAYBOOKS, renderPlaybookPrompt } from "@/conclave/agentPlaybooks";
 import { Bot, CheckSquare, Quote, Sparkles } from "lucide-react";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import {
@@ -636,6 +637,7 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
     const [wikiIndex, setWikiIndex] = useState(0);
 
     const [citeOpen, setCiteOpen] = useState(false);
+    const [selectionPlaybooksOpen, setSelectionPlaybooksOpen] = useState(false);
     const [citeQuery, setCiteQuery] = useState("");
     const [citeAnchorPos, setCiteAnchorPos] = useState<number | null>(null);
     const [citeIndex, setCiteIndex] = useState(0);
@@ -1449,6 +1451,49 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
               <CheckSquare size={11} aria-hidden="true" />
               To Focus
             </button>
+            <div className="relative">
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setSelectionPlaybooksOpen((v) => !v)}
+                className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 hover:bg-accent"
+              >
+                <Sparkles size={11} aria-hidden="true" />
+                Playbooks
+              </button>
+              {selectionPlaybooksOpen ? (
+                <div
+                  role="menu"
+                  aria-label="Writing Playbooks for selection"
+                  className="absolute right-0 top-6 z-40 w-48 rounded-[var(--desk-radius)] border border-border bg-popover p-1 text-[11px] shadow-lg"
+                >
+                  {BUILTIN_AGENT_PLAYBOOKS.filter((p) =>
+                    [
+                      "builtin-developmental-audit",
+                      "builtin-hook-ending-doctor",
+                      "builtin-cut-20-percent",
+                      "builtin-claim-source-audit",
+                      "builtin-repurpose-atomizer",
+                    ].includes(p.id),
+                  ).map((pb) => (
+                    <button
+                      key={pb.id}
+                      type="button"
+                      role="menuitem"
+                      onMouseDown={(e) => e.preventDefault()}
+                      onClick={() => {
+                        setSelectionPlaybooksOpen(false);
+                        const { text, surrounding } = getSelectionDetails();
+                        onSelectionAction("explain", renderPlaybookPrompt(pb, text), surrounding);
+                      }}
+                      className="flex w-full rounded px-2 py-1 text-left hover:bg-accent"
+                    >
+                      {pb.label}
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+            </div>
           </div>
         ) : null}
 

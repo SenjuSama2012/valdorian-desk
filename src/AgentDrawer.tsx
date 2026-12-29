@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
+  AlertTriangle,
+  BookMarked,
   Bot,
   Compass,
   ExternalLink,
@@ -9,14 +11,27 @@ import {
   Search,
   Server,
   ShieldAlert,
+  Sparkles,
   X,
 } from "lucide-react";
 import { useNavigate } from "react-router";
 import { useDeskToast } from "@/components/ui/toast";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
+import { listAllPlaybooks, renderPlaybookPrompt, type AgentPlaybook } from "./conclave/agentPlaybooks";
 import { ConversationThread, type DraftRequest } from "./conclave/ConversationThread";
 import type { TranscriptItem } from "./conclave/conversationModel";
-import { contextLine, useDeskScope, useStoreRefresh } from "./conclave/deskScope";
+import {
+  buildFencedDeskContext,
+  isRemoteGatewayEndpoint,
+  type DeskContextScope,
+} from "./conclave/deskContext";
+import {
+  contextLine,
+  useActiveLyceumDoc,
+  useDeskContextGetter,
+  useDeskScope,
+  useStoreRefresh,
+} from "./conclave/deskScope";
 import { useHomelabHealth } from "./conclave/homelabHealth";
 import {
   defaultCardTitleFromReply,
@@ -145,6 +160,14 @@ export function AgentDrawer({
   const [messages, setMessages] = useState<ScopedMessage[]>([]);
   const [localError, setLocalError] = useState<string | null>(null);
   const [includeContext, setIncludeContext] = useState(true);
+  const [contextScope, setContextScope] = useState<DeskContextScope>("metadata");
+  const [playbooksOpen, setPlaybooksOpen] = useState(false);
+  const [pinningDraft, setPinningDraft] = useState<{
+    content: string;
+    title: string;
+    note: string;
+  } | null>(null);
+  const [pinSaving, setPinSaving] = useState(false);
   const [searchOpen, setSearchOpen] = useState(false);
   const [handoffNonce, setHandoffNonce] = useState(0);
   const [draftRequest, setDraftRequest] = useState<DraftRequest | null>(() =>
@@ -161,6 +184,9 @@ export function AgentDrawer({
   }
 
   const published = useDeskScope();
+  const getDeskContextPayload = useDeskContextGetter();
+  const activeLyceumDoc = useActiveLyceumDoc();
+  const allPlaybooks = useMemo(() => listAllPlaybooks(), []);
   const liveRoomScope = published ?? { ...scopeForPath(pathname), dirty: false };
 
   // When followRoom is false (default sticky), keep pinned drawerTarget's scope across room changes.
@@ -347,17 +373,91 @@ export function AgentDrawer({
     };
   }, [desk, thread?.id, revision]);
 
-  const contextPrefix = useMemo(
+  const builtDeskContext = useMemo(
     () =>
-      includeContext && effectiveScope.scopeId !== "global"
-        ? contextLine({
-            scopeType: effectiveScope.scopeType,
-            scopeId: effectiveScope.scopeId,
-            label: effectiveScope.label,
-          })
-        : null,
-    [includeContext, effectiveScope.scopeType, effectiveScope.scopeId, effectiveScope.label],
+      includeContext
+        ? buildFencedDeskContext(contextScope, getDeskContextPayload())
+        : { block: "", truncated: false, capBytes: 0 },
+    [includeContext, contextScope, getDeskContextPayload, effectiveScope.scopeId],
   );
+
+  const contextPrefix = useMemo(() => {
+    if (!includeContext) {
+      return null;
+    }
+    const parts: string[] = [];
+    if (effectiveScope.scopeId !== "global") {
+      parts.push(
+        contextLine({
+          scopeType: effectiveScope.scopeType,
+          scopeId: effectiveScope.scopeId,
+          label: effectiveScope.label,
+        }),
+      );
+    }
+    if (builtDeskContext.block) {
+      parts.push(builtDeskContext.block);
+    }
+    return parts.length > 0 ? parts.join("\n\n") : null;
+  }, [
+    includeContext,
+    effectiveScope.scopeType,
+    effectiveScope.scopeId,
+    effectiveScope.label,
+    builtDeskContext.block,
+  ]);
+
+  const isRemoteGateway = useMemo(
+    () => isRemoteGatewayEndpoint(agent?.endpoint),
+    [agent?.endpoint],
+  );
+
+  const handleApplyPlaybook = useCallback(
+    (pb: AgentPlaybook) => {
+      setPlaybooksOpen(false);
+      const payload = getDeskContextPayload();
+      const contextText =
+        contextScope === "selection"
+          ? payload.selection
+          : contextScope === "note_body"
+            ? payload.noteBody
+            : contextScope === "book_study"
+              ? [payload.bookTitle, payload.bookAdlerSummary, payload.bookHighlights]
+                  .filter(Boolean)
+                  .join("\n\n")
+              : payload.selection || payload.noteBody || "";
+      const prompt = renderPlaybookPrompt(pb, contextText);
+      draftNonceRef.current += 1;
+      setDraftRequest({ text: prompt, nonce: draftNonceRef.current });
+    },
+    [getDeskContextPayload, contextScope],
+  );
+
+  const handleConfirmPinTakeaway = useCallback(async () => {
+    if (!pinningDraft || !activeLyceumDoc) {
+      return;
+    }
+    setPinSaving(true);
+    try {
+      await desk.addLyceumResearchItem({
+        doc_kind: activeLyceumDoc.docKind,
+        doc_ref: activeLyceumDoc.docRef,
+        item_kind: "takeaway",
+        title: (pinningDraft.title.trim() || "Hermes takeaway").slice(0, 300),
+        url: null,
+        excerpt: pinningDraft.content.slice(0, 8192),
+        note: pinningDraft.note.slice(0, 4096),
+        author: agent?.name ?? "Hermes",
+        source_meta: "",
+      });
+      setPinningDraft(null);
+      pushToast(`Pinned takeaway to "${activeLyceumDoc.title}".`, "success");
+    } catch (err: unknown) {
+      pushToast(sanitizeDiagnosticsText(errorMessage(err)), "error");
+    } finally {
+      setPinSaving(false);
+    }
+  }, [pinningDraft, activeLyceumDoc, desk, agent?.name, pushToast]);
 
   const runClearMessages = useCallback(async () => {
     if (!thread || busy) {
@@ -474,34 +574,149 @@ export function AgentDrawer({
         ? `Message ${agent.name}… (/ for commands, Enter to send)`
         : "Message…",
       busyPlaceholder: `Queue follow-up for ${agent?.name ?? "Agent"}… (Enter to queue)`,
-      headerSlot:
-        effectiveScope.scopeId !== "global" ? (
-          <div className="mb-1.5 flex items-center gap-1.5">
-            {includeContext ? (
-              <span className="inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
-                <Paperclip size={10} aria-hidden="true" />
-                <span className="max-w-[230px] truncate">Context: {contextBadge}</span>
+      headerSlot: (
+        <div className="mb-1.5 space-y-1.5">
+          {effectiveScope.scopeId !== "global" ? (
+            <div className="flex flex-wrap items-center gap-1.5">
+              {includeContext ? (
+                <span className="inline-flex items-center gap-1 rounded-full border border-primary/30 bg-primary/10 px-2 py-0.5 text-[10px] font-medium text-primary">
+                  <Paperclip size={10} aria-hidden="true" />
+                  <span className="max-w-[200px] truncate">Context: {contextBadge}</span>
+                  <button
+                    type="button"
+                    aria-label="Detach room context"
+                    onClick={() => setIncludeContext(false)}
+                    className="rounded-full p-0.5 hover:bg-primary/20"
+                  >
+                    <X size={10} aria-hidden="true" />
+                  </button>
+                </span>
+              ) : (
                 <button
                   type="button"
-                  aria-label="Detach room context"
-                  onClick={() => setIncludeContext(false)}
-                  className="rounded-full p-0.5 hover:bg-primary/20"
+                  onClick={() => setIncludeContext(true)}
+                  className="inline-flex items-center gap-1 rounded-full border border-dashed border-border px-2 py-0.5 text-[10px] text-muted-foreground hover:border-primary/40 hover:text-foreground"
                 >
-                  <X size={10} aria-hidden="true" />
+                  <Paperclip size={10} aria-hidden="true" />
+                  <span>Attach {contextBadge} context</span>
                 </button>
-              </span>
-            ) : (
+              )}
+
+              <select
+                aria-label="Context Scope"
+                value={contextScope}
+                disabled={!includeContext}
+                onChange={(e) => {
+                  const val = e.target.value;
+                  if (
+                    val === "metadata" ||
+                    val === "selection" ||
+                    val === "note_body" ||
+                    val === "book_study"
+                  ) {
+                    setContextScope(val);
+                  }
+                }}
+                className="rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-foreground disabled:opacity-40"
+              >
+                <option value="metadata">Metadata only</option>
+                <option value="selection">Selection (16 KiB)</option>
+                <option value="note_body">Active Note Body (32 KiB)</option>
+                <option value="book_study">Book Highlights &amp; Adler (24 KiB)</option>
+              </select>
+
+              <div className="relative">
+                <button
+                  type="button"
+                  onClick={() => setPlaybooksOpen((v) => !v)}
+                  className="inline-flex items-center gap-1 rounded border border-border bg-background px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  <Sparkles size={10} aria-hidden="true" />
+                  Playbooks
+                </button>
+                {playbooksOpen ? (
+                  <div
+                    role="menu"
+                    aria-label="Writing Playbooks"
+                    className="absolute bottom-6 right-0 z-40 max-h-60 w-56 overflow-y-auto rounded-[var(--desk-radius)] border border-border bg-popover p-1 text-[11px] shadow-lg"
+                  >
+                    {allPlaybooks.map((pb) => (
+                      <button
+                        key={pb.id}
+                        type="button"
+                        role="menuitem"
+                        onClick={() => handleApplyPlaybook(pb)}
+                        className="flex w-full rounded px-2 py-1 text-left hover:bg-accent"
+                      >
+                        <span className="truncate">{pb.label}</span>
+                      </button>
+                    ))}
+                  </div>
+                ) : null}
+              </div>
+            </div>
+          ) : null}
+
+          {includeContext && contextScope !== "metadata" && isRemoteGateway ? (
+            <div className="inline-flex items-center gap-1 rounded border border-amber-500/40 bg-amber-500/10 px-2 py-0.5 text-[10px] text-foreground">
+              <AlertTriangle size={10} className="shrink-0 text-amber-600 dark:text-amber-400" aria-hidden="true" />
+              <span>Sending note prose to remote gateway</span>
+            </div>
+          ) : null}
+
+          {includeContext && builtDeskContext.truncated ? (
+            <span className="inline-flex items-center gap-1 rounded border border-border bg-muted px-2 py-0.5 text-[10px] text-muted-foreground">
+              Context truncated to {Math.round(builtDeskContext.capBytes / 1024)} KiB
+            </span>
+          ) : null}
+
+          {pinningDraft && activeLyceumDoc ? (
+            <form
+              className="flex flex-wrap items-center gap-1 rounded border border-primary/40 bg-primary/5 p-1.5 text-[10px]"
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleConfirmPinTakeaway();
+              }}
+            >
+              <BookMarked size={10} className="shrink-0 text-primary" aria-hidden="true" />
+              <input
+                type="text"
+                value={pinningDraft.title}
+                onChange={(e) =>
+                  setPinningDraft((cur) => (cur ? { ...cur, title: e.target.value } : null))
+                }
+                placeholder="Takeaway title"
+                maxLength={300}
+                className="min-w-[110px] flex-1 rounded border border-border bg-background px-1.5 py-0.5 text-[10px]"
+              />
+              <input
+                type="text"
+                value={pinningDraft.note}
+                onChange={(e) =>
+                  setPinningDraft((cur) => (cur ? { ...cur, note: e.target.value } : null))
+                }
+                placeholder="Note (optional)"
+                maxLength={500}
+                className="min-w-[90px] flex-1 rounded border border-border bg-background px-1.5 py-0.5 text-[10px]"
+              />
+              <button
+                type="submit"
+                disabled={pinSaving}
+                className="rounded bg-primary px-1.5 py-0.5 font-medium text-primary-foreground disabled:opacity-40"
+              >
+                {pinSaving ? "Pinning…" : "Pin"}
+              </button>
               <button
                 type="button"
-                onClick={() => setIncludeContext(true)}
-                className="inline-flex items-center gap-1 rounded-full border border-dashed border-border px-2 py-0.5 text-[10px] text-muted-foreground hover:border-primary/40 hover:text-foreground"
+                onClick={() => setPinningDraft(null)}
+                className="rounded border border-border px-1 py-0.5 hover:bg-accent"
               >
-                <Paperclip size={10} aria-hidden="true" />
-                <span>Attach {contextBadge} context</span>
+                Cancel
               </button>
-            )}
-          </div>
-        ) : null,
+            </form>
+          ) : null}
+        </div>
+      ),
       footerSlot: agent ? (
         <ModelSwitcher
           key={`${agent.id}:${agent.endpoint ?? ""}`}
@@ -517,7 +732,26 @@ export function AgentDrawer({
         />
       ) : null,
     }),
-    [contextPrefix, thread, agent, busy, effectiveScope.scopeId, includeContext, contextBadge],
+    [
+      contextPrefix,
+      thread,
+      agent,
+      busy,
+      effectiveScope.scopeId,
+      includeContext,
+      contextBadge,
+      contextScope,
+      playbooksOpen,
+      allPlaybooks,
+      handleApplyPlaybook,
+      isRemoteGateway,
+      builtDeskContext.truncated,
+      builtDeskContext.capBytes,
+      pinningDraft,
+      activeLyceumDoc,
+      pinSaving,
+      handleConfirmPinTakeaway,
+    ],
   );
 
   return (
@@ -920,6 +1154,22 @@ export function AgentDrawer({
               >
                 Open Tab
               </button>
+              {activeLyceumDoc ? (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setPinningDraft({
+                      content: item.content,
+                      title: defaultCardTitleFromReply(item.content),
+                      note: "",
+                    })
+                  }
+                  className="inline-flex items-center gap-0.5 rounded px-1.5 py-0.5 text-[10px] text-muted-foreground hover:bg-accent hover:text-foreground"
+                >
+                  <BookMarked size={10} aria-hidden="true" />
+                  Pin to Sources
+                </button>
+              ) : null}
             </>
           ) : null
         }

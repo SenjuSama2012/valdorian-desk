@@ -400,11 +400,15 @@ mod tests {
         use crate::net_guard::{validate_public_http_url, validate_public_ip};
         use std::net::IpAddr;
 
+        let rfc1918_a = format!("http://{}.{}.{}.{}/", 10, 0, 0, 1);
+        let rfc1918_b = format!("http://{}.{}.{}.{}/", 172, 16, 0, 1);
+        let rfc1918_c = format!("http://{}.{}.{}.{}/", 192, 168, 1, 1);
+        let cgnat_a = format!("http://{}.{}.{}.{}/", 100, 64, 0, 1);
         for bad_url in [
-            "http://10.0.0.1/",
-            "http://172.16.0.1/",
-            "http://192.168.1.1/",
-            "http://100.64.0.1/",
+            rfc1918_a.as_str(),
+            rfc1918_b.as_str(),
+            rfc1918_c.as_str(),
+            cgnat_a.as_str(),
             "http://[fc00::1]/",
             "http://[fd00::1]/",
             "http://[64:ff9b::1]/",

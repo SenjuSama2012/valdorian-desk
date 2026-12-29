@@ -1,5 +1,6 @@
 import { createContext, useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { useDesk } from "../desk";
+import type { DeskContextPayload } from "./deskContext";
 import { scopeForPath, type DeskScope } from "./scope";
 import {
   coalesceNotesByDomain,
@@ -12,6 +13,12 @@ import {
 export { shouldRefreshForDomains };
 
 export type PublishedScope = DeskScope & { dirty: boolean };
+
+export type ActiveLyceumDocTarget = {
+  docKind: "draft" | "vault";
+  docRef: string;
+  title: string;
+};
 
 export type OpenAgentDrawerOptions = {
   preferredAgentName?: string;
@@ -28,6 +35,10 @@ type DeskScopeValue = {
   reloadConflict: () => void;
   openAgentDrawer: (initialPrompt?: string, options?: OpenAgentDrawerOptions) => void;
   setDraftConflictHandler: (handler: ((draftIds: number[]) => void) | null) => void;
+  setContextProvider: (provider: (() => DeskContextPayload) | null) => void;
+  getContextPayload: () => DeskContextPayload;
+  activeLyceumDoc: ActiveLyceumDocTarget | null;
+  setActiveLyceumDoc: (doc: ActiveLyceumDocTarget | null) => void;
 };
 
 const EMPTY_DOMAIN_VERSIONS: Readonly<Record<string, number>> = {};
@@ -55,7 +66,9 @@ export function DeskScopeProvider({
     EMPTY_DOMAIN_VERSIONS,
   );
   const [conflict, setConflict] = useState<string | null>(null);
+  const [activeLyceumDoc, setActiveLyceumDoc] = useState<ActiveLyceumDocTarget | null>(null);
   const draftConflictHandlerRef = useRef<((draftIds: number[]) => void) | null>(null);
+  const contextProviderRef = useRef<(() => DeskContextPayload) | null>(null);
   const fallback = scopeForPath(pathname);
   const active: PublishedScope = published ?? { ...fallback, dirty: false };
   const activeRef = useRef<PublishedScope>(active);
@@ -163,8 +176,16 @@ export function DeskScopeProvider({
       setDraftConflictHandler: (handler: ((draftIds: number[]) => void) | null) => {
         draftConflictHandlerRef.current = handler;
       },
+      setContextProvider: (provider: (() => DeskContextPayload) | null) => {
+        contextProviderRef.current = provider;
+      },
+      getContextPayload: (): DeskContextPayload => {
+        return contextProviderRef.current ? contextProviderRef.current() : {};
+      },
+      activeLyceumDoc,
+      setActiveLyceumDoc,
     }),
-    [published, refreshKey, globalReloadVersion, domainVersions, conflict, onOpenAgentDrawer],
+    [published, refreshKey, globalReloadVersion, domainVersions, conflict, onOpenAgentDrawer, activeLyceumDoc],
   );
 
   return (
@@ -288,4 +309,46 @@ export function useDraftConflictHandler(onDraftChanged: (draftIds: number[]) => 
     setter(forward);
     return () => setter(null);
   }, [setter]);
+}
+
+export function usePublishDeskContext(provider: () => DeskContextPayload) {
+  const context = useContext(DeskScopeContext);
+  const setter = context?.setContextProvider;
+  const latest = useRef(provider);
+  latest.current = provider;
+  useEffect(() => {
+    if (!setter) {
+      return;
+    }
+    setter(() => latest.current());
+    return () => setter(null);
+  }, [setter]);
+}
+
+export function useDeskContextGetter(): () => DeskContextPayload {
+  const context = useContext(DeskScopeContext);
+  return context?.getContextPayload ?? (() => ({}));
+}
+
+export function usePublishActiveLyceumDoc(doc: ActiveLyceumDocTarget | null) {
+  const context = useContext(DeskScopeContext);
+  const setter = context?.setActiveLyceumDoc;
+  const docKind = doc?.docKind;
+  const docRef = doc?.docRef;
+  const title = doc?.title;
+  useEffect(() => {
+    if (!setter) {
+      return;
+    }
+    if (!docKind || !docRef) {
+      setter(null);
+    } else {
+      setter({ docKind, docRef, title: title ?? "Untitled" });
+    }
+    return () => setter(null);
+  }, [setter, docKind, docRef, title]);
+}
+
+export function useActiveLyceumDoc(): ActiveLyceumDocTarget | null {
+  return useContext(DeskScopeContext)?.activeLyceumDoc ?? null;
 }

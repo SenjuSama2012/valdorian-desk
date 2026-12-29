@@ -41,6 +41,41 @@ export const BUILTIN_AGENT_PLAYBOOKS: readonly AgentPlaybook[] = [
       "Draft a concise, high-signal test plan covering happy paths, boundary conditions, failure modes, and security/permission edge cases for the specification or feature below.",
     builtin: true,
   },
+  {
+    id: "builtin-developmental-audit",
+    label: "Developmental Audit",
+    prompt:
+      "Audit the structure, thesis clarity, logical progression, and pacing of the draft below. Identify weak transitions, redundant sections, and the single highest-leverage structural edit.",
+    builtin: true,
+  },
+  {
+    id: "builtin-hook-ending-doctor",
+    label: "Hook & Ending Doctor",
+    prompt:
+      "Diagnose the opening hook and closing paragraph below. Propose 3 sharper openings and 2 stronger endings that land the central insight cleanly without fluff.",
+    builtin: true,
+  },
+  {
+    id: "builtin-cut-20-percent",
+    label: "Cut 20%",
+    prompt:
+      "Tighten the prose below by roughly 20% without losing meaning, evidence, or voice. Return the rewritten prose directly so it can be compared side-by-side.",
+    builtin: true,
+  },
+  {
+    id: "builtin-claim-source-audit",
+    label: "Claim & Source Audit",
+    prompt:
+      "List every factual or causal claim in the text below that lacks support, citation, or scope qualification. Flag potential overclaims and suggest what evidence would strengthen or bound each one.",
+    builtin: true,
+  },
+  {
+    id: "builtin-repurpose-atomizer",
+    label: "Repurpose Atomizer",
+    prompt:
+      "Distill the draft below into: (1) a 2-sentence thesis summary, (2) a standalone Substack Note, and (3) a crisp 5-post X thread preserving the strongest evidence and voice.",
+    builtin: true,
+  },
 ] as const;
 
 const BUILTIN_IDS = new Set<string>(BUILTIN_AGENT_PLAYBOOKS.map((item) => item.id));

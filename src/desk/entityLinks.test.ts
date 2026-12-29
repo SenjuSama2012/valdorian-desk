@@ -48,4 +48,21 @@ describe("entityLinks classifier & route builder", () => {
     expect(parseEntityLinkTarget("book:abc")).toBeNull();
     expect(parseEntityLinkTarget("Plain Wiki Note")).toBeNull();
   });
+
+  test("parses draft: and fp: entity links including 128-char vault IDs", () => {
+    const maxVaultId = "v".repeat(128);
+    expect(parseEntityLinkTarget("draft:12")).toEqual({ kind: "draft", id: 12 });
+    expect(resolveEntityLinkRoute("draft:12")).toBe("/lyceum?draft=12");
+    expect(formatEntityLink({ kind: "draft", id: 12 })).toBe("[[draft:12]]");
+
+    expect(parseEntityLinkTarget(`fp:${maxVaultId}:holdings/test.md`)).toEqual({
+      kind: "fp",
+      vaultId: maxVaultId,
+      relPath: "holdings/test.md",
+    });
+    expect(parseEntityLinkTarget(`fp:${"v".repeat(129)}:holdings/test.md`)).toBeNull();
+    expect(
+      resolveEntityLinkRoute(`fp:${maxVaultId}:holdings/test.md`),
+    ).toBe(`/lyceum?note=holdings%2Ftest.md&vault=${maxVaultId}`);
+  });
 });

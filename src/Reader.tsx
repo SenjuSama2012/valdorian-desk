@@ -7,7 +7,12 @@ import { useRoomUiSelector } from "@/desk/roomUiState";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { useAudiobookControls } from "./focus/audiobookPlayer";
 import { ConfirmDialog } from "./ConfirmDialog";
-import { useOpenAgentDrawer, usePublishScope, useStoreRefresh } from "./conclave/deskScope";
+import {
+  useOpenAgentDrawer,
+  usePublishDeskContext,
+  usePublishScope,
+  useStoreRefresh,
+} from "./conclave/deskScope";
 import {
   useDesk,
   errorMessage,
@@ -245,6 +250,32 @@ export function Reader() {
         }
       : null,
   );
+
+  usePublishDeskContext(() => {
+    if (!activeBook) return {};
+    const hlText = marks
+      .map((h) => (h.location ? `[${h.location}] ${h.text}` : h.text))
+      .join("\n");
+    const adlerParts: string[] = [];
+    if (activeAdler?.xray?.wholeSummary) {
+      adlerParts.push(`Summary: ${activeAdler.xray.wholeSummary}`);
+    }
+    if (activeAdler?.terms?.length) {
+      adlerParts.push(
+        `Terms: ${activeAdler.terms.map((t) => `${t.term} (${t.meaning})`).join("; ")}`,
+      );
+    }
+    if (activeAdler?.arguments?.length) {
+      adlerParts.push(
+        `Arguments: ${activeAdler.arguments.map((a) => `${a.premise} => ${a.conclusion}`).join("; ")}`,
+      );
+    }
+    return {
+      bookTitle: activeBook.author ? `${activeBook.title} — ${activeBook.author}` : activeBook.title,
+      bookHighlights: hlText,
+      bookAdlerSummary: adlerParts.join("\n"),
+    };
+  });
 
   // Serialized debounced sidecar persistence so position saves never clobber Study Rail edits
   const updateBookAdler = useCallback(
