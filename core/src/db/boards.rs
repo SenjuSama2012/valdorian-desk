@@ -13,6 +13,70 @@ fn db_board_err(_err: rusqlite::Error) -> String {
 }
 
 impl Store {
+    /// Load a board's metadata, group, columns, open cards, and optionally archived cards in one call.
+    /// `max_open_cards` / `max_archived_cards` apply optional caps (`Some(500)`/`Some(200)` for MCP, `None` for UI).
+    pub fn get_board_snapshot(
+        &self,
+        board_id: i64,
+        include_archived: bool,
+        max_open_cards: Option<usize>,
+        max_archived_cards: Option<usize>,
+    ) -> Result<BoardSnapshot, String> {
+        let board = self.board(board_id)?;
+        let group = self
+            .conn
+            .query_row(
+                "SELECT id, name, position FROM board_groups WHERE id = ?1 AND deleted_at IS NULL",
+                [board.group_id],
+                |row| {
+                    Ok(BoardGroup {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        position: row.get(2)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(db_board_err)?;
+        let columns = self.list_columns(board_id)?;
+        let mut cards = self.list_board_cards(board_id)?;
+        let cards_truncated = if let Some(cap) = max_open_cards {
+            if cards.len() > cap {
+                cards.truncate(cap);
+                true
+            } else {
+                false
+            }
+        } else {
+            false
+        };
+        let (archived_cards, archived_truncated) = if include_archived {
+            let mut archived = self.list_archived_board_cards(board_id)?;
+            let truncated = if let Some(cap) = max_archived_cards {
+                if archived.len() > cap {
+                    archived.truncate(cap);
+                    true
+                } else {
+                    false
+                }
+            } else {
+                false
+            };
+            (Some(archived), truncated)
+        } else {
+            (None, false)
+        };
+        Ok(BoardSnapshot {
+            board,
+            group,
+            columns,
+            cards,
+            archived_cards,
+            cards_truncated,
+            archived_truncated,
+        })
+    }
+
     pub fn list_board_groups(&self) -> Result<Vec<BoardGroup>, String> {
         let mut statement = self
             .conn

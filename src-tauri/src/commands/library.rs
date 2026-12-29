@@ -2,8 +2,10 @@ use tauri::Manager;
 use crate::{audiobook, calibre_browser, library_adler, library_files, vaults, HostState};
 
 #[tauri::command]
-pub(crate) fn list_books(state: tauri::State<'_, HostState>) -> Result<Vec<focus_core::BookSummary>, String> {
-    state.with_store_read(|store| store.list_books())
+pub(crate) async fn list_books(
+    state: tauri::State<'_, HostState>,
+) -> Result<Vec<focus_core::BookSummary>, String> {
+    state.with_store_read_async(|store| store.list_books()).await
 }
 
 #[tauri::command]
@@ -19,11 +21,13 @@ pub(crate) fn add_book(
 }
 
 #[tauri::command]
-pub(crate) fn list_book_notes(
+pub(crate) async fn list_book_notes(
     state: tauri::State<'_, HostState>,
     book_id: i64,
 ) -> Result<Vec<focus_core::BookNote>, String> {
-    state.with_store_read(|store| store.list_book_notes(book_id))
+    state
+        .with_store_read_async(move |store| store.list_book_notes(book_id))
+        .await
 }
 
 #[tauri::command]
@@ -40,11 +44,13 @@ pub(crate) fn add_book_note(
 }
 
 #[tauri::command]
-pub(crate) fn list_book_highlights(
+pub(crate) async fn list_book_highlights(
     state: tauri::State<'_, HostState>,
     book_id: i64,
 ) -> Result<Vec<focus_core::BookHighlight>, String> {
-    state.with_store_read(|store| store.list_book_highlights(book_id))
+    state
+        .with_store_read_async(move |store| store.list_book_highlights(book_id))
+        .await
 }
 
 #[tauri::command]
@@ -124,11 +130,13 @@ pub(crate) fn delete_book(
 }
 
 #[tauri::command]
-pub(crate) fn search_library(
+pub(crate) async fn search_library(
     state: tauri::State<'_, HostState>,
     query: String,
 ) -> Result<focus_core::LibrarySearchResult, String> {
-    state.with_store_read(|store| store.search_library(&query))
+    state
+        .with_store_read_async(move |store| store.search_library(&query))
+        .await
 }
 
 #[tauri::command]

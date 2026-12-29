@@ -55,6 +55,20 @@ pub struct VaultSearchHit {
     pub line: usize,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct VaultReviewDateEntry {
+    pub vault_id: String,
+    pub vault_name: String,
+    pub rel_path: String,
+    pub title: String,
+    pub review_date: String,
+}
+
+const MAX_REVIEW_SCAN_VAULTS: usize = 32;
+const MAX_REVIEW_SCAN_FILES_PER_VAULT: usize = 500;
+const MAX_REVIEW_PREFIX_BYTES: usize = 4_096;
+const MAX_REVIEW_RESULTS: usize = 100;
+
 pub struct VaultRegistry {
     store_path: PathBuf,
     vaults: Mutex<Vec<MountedVault>>,
@@ -636,6 +650,210 @@ pub(crate) fn open_confined_regular_file_capped(
     let body = String::from_utf8(buf)
         .map_err(|_| sanitize_vault_error("Vault note is not valid UTF-8."))?;
     Ok((body, meta))
+}
+
+/// Rejects symlinked vault root leaves and canonicalizes OS-level directory symlinks.
+pub(crate) fn canonicalize_regular_vault_root(root_path: &str) -> Result<PathBuf, String> {
+    let trimmed = root_path.trim();
+    if trimmed.is_empty() {
+        return Err(sanitize_vault_error("Vault root path is empty."));
+    }
+    let meta = fs::symlink_metadata(trimmed)
+        .map_err(|_| sanitize_vault_error("Vault root unavailable."))?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
+        return Err(sanitize_vault_error("Vault root must be a regular directory."));
+    }
+    let canonical = fs::canonicalize(trimmed)
+        .map_err(|_| sanitize_vault_error("Vault root unavailable."))?;
+    if !canonical.is_dir() {
+        return Err(sanitize_vault_error("Vault root must be a regular directory."));
+    }
+    Ok(canonical)
+}
+
+/// Opens a confined regular file with `O_NOFOLLOW | O_NONBLOCK` and reads up to `max_bytes`
+/// without rejecting larger regular files. Truncates cleanly to the last valid UTF-8 boundary.
+pub(crate) fn read_confined_file_prefix(
+    canonical_root: &Path,
+    clean_rel: &str,
+    max_bytes: usize,
+) -> Result<String, String> {
+    let rel_path = Path::new(clean_rel);
+    let components: Vec<Component<'_>> = rel_path.components().collect();
+    if components.is_empty() {
+        return Err(sanitize_vault_error("Invalid relative vault note path."));
+    }
+
+    #[cfg(unix)]
+    let file: fs::File = {
+        use rustix::fs::{Mode, OFlags, open, openat};
+        let mut dir_fd = open(
+            canonical_root,
+            OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| sanitize_vault_error("Vault root unavailable."))?;
+
+        let last_idx = components.len() - 1;
+        for component in &components[..last_idx] {
+            let Component::Normal(seg) = component else {
+                return Err("Path traversal is not permitted.".to_string());
+            };
+            dir_fd = openat(
+                &dir_fd,
+                *seg,
+                OFlags::RDONLY | OFlags::DIRECTORY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )
+            .map_err(|_| sanitize_vault_error("Vault parent folder unavailable or symlinked."))?;
+        }
+        let Component::Normal(leaf) = components[last_idx] else {
+            return Err("Path traversal is not permitted.".to_string());
+        };
+        let leaf_fd = openat(
+            &dir_fd,
+            leaf,
+            OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC,
+            Mode::empty(),
+        )
+        .map_err(|_| sanitize_vault_error("Vault note unavailable or symlinked."))?;
+        fs::File::from(leaf_fd)
+    };
+
+    #[cfg(not(unix))]
+    let file: fs::File = {
+        let target = verify_no_symlink_ancestors(canonical_root, clean_rel)?;
+        let sym_meta = fs::symlink_metadata(&target)
+            .map_err(|_| sanitize_vault_error("Vault note not found on disk."))?;
+        if sym_meta.file_type().is_symlink() || !sym_meta.is_file() {
+            return Err(sanitize_vault_error("Target path is not a regular file."));
+        }
+        fs::File::open(&target).map_err(|_| sanitize_vault_error("Could not open vault note."))?
+    };
+
+    let meta = file
+        .metadata()
+        .map_err(|_| sanitize_vault_error("Could not inspect vault note."))?;
+    if !meta.is_file() {
+        return Err(sanitize_vault_error("Target path is not a regular file."));
+    }
+    let mut buf = Vec::with_capacity(max_bytes.min(meta.len() as usize));
+    file.take(max_bytes as u64)
+        .read_to_end(&mut buf)
+        .map_err(|_| sanitize_vault_error("Could not read vault note prefix."))?;
+    match String::from_utf8(buf) {
+        Ok(text) => Ok(text),
+        Err(err) => {
+            let valid_up_to = err.utf8_error().valid_up_to();
+            let raw = err.into_bytes();
+            // Only tolerate trailing partial multi-byte UTF-8 sequence at the cap boundary.
+            if raw.len() == max_bytes && raw.len().saturating_sub(valid_up_to) < 4 {
+                String::from_utf8(raw[..valid_up_to].to_vec())
+                    .map_err(|_| sanitize_vault_error("Vault note is not valid UTF-8."))
+            } else {
+                Err(sanitize_vault_error("Vault note is not valid UTF-8."))
+            }
+        }
+    }
+}
+
+/// Deterministically scans up to 32 mounted vaults (<= 500 sorted `.md` files/vault, <= 4 KiB
+/// frontmatter prefix per file) for valid `reviewDate: YYYY-MM-DD` entries.
+pub fn scan_review_dates_for_vaults(vaults: &[MountedVault]) -> Vec<VaultReviewDateEntry> {
+    let mut matches: Vec<VaultReviewDateEntry> = Vec::new();
+    for vault in vaults.iter().take(MAX_REVIEW_SCAN_VAULTS) {
+        let Ok(canonical_root) = canonicalize_regular_vault_root(&vault.root_path) else {
+            continue;
+        };
+        let mut stack = vec![canonical_root.clone()];
+        let mut visited_dirs = 0usize;
+        let mut scanned_files = 0usize;
+
+        while let Some(dir) = stack.pop() {
+            if visited_dirs >= MAX_SCAN_DIRS || scanned_files >= MAX_REVIEW_SCAN_FILES_PER_VAULT {
+                break;
+            }
+            visited_dirs += 1;
+            let Ok(read_dir) = fs::read_dir(&dir) else {
+                continue;
+            };
+            let mut entries: Vec<(String, PathBuf, fs::FileType)> = Vec::new();
+            for entry in read_dir.flatten() {
+                let Ok(ft) = entry.file_type() else {
+                    continue;
+                };
+                if ft.is_symlink() {
+                    continue;
+                }
+                let name_os = entry.file_name();
+                let Some(name) = name_os.to_str() else {
+                    continue;
+                };
+                if is_skipped_segment(name) {
+                    continue;
+                }
+                entries.push((name.to_string(), entry.path(), ft));
+            }
+            // Deterministic lexicographical ordering before applying per-vault file cap.
+            entries.sort_by(|a, b| a.0.cmp(&b.0));
+
+            let mut subdirs: Vec<PathBuf> = Vec::new();
+            for (_name, path, ft) in entries {
+                if scanned_files >= MAX_REVIEW_SCAN_FILES_PER_VAULT {
+                    break;
+                }
+                if ft.is_dir() {
+                    subdirs.push(path);
+                } else if ft.is_file() && is_markdown_path(&path) {
+                    scanned_files += 1;
+                    let Ok(rel) = path.strip_prefix(&canonical_root) else {
+                        continue;
+                    };
+                    let rel_str = rel
+                        .components()
+                        .filter_map(|c| c.as_os_str().to_str())
+                        .collect::<Vec<_>>()
+                        .join("/");
+                    let Ok(clean_path) = validate_rel_path(&rel_str) else {
+                        continue;
+                    };
+                    let clean_rel = clean_path.to_string_lossy().replace('\\', "/");
+                    let Ok(prefix) =
+                        read_confined_file_prefix(&canonical_root, &clean_rel, MAX_REVIEW_PREFIX_BYTES)
+                    else {
+                        continue;
+                    };
+                    let Some(review_date) = focus_core::extract_frontmatter_review_date(&prefix)
+                    else {
+                        continue;
+                    };
+                    let title = path
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or(&clean_rel)
+                        .to_string();
+                    matches.push(VaultReviewDateEntry {
+                        vault_id: vault.id.clone(),
+                        vault_name: vault.name.clone(),
+                        rel_path: clean_rel,
+                        title,
+                        review_date,
+                    });
+                }
+            }
+            for subdir in subdirs.into_iter().rev() {
+                stack.push(subdir);
+            }
+        }
+    }
+    matches.sort_by(|a, b| {
+        a.review_date
+            .cmp(&b.review_date)
+            .then_with(|| a.title.cmp(&b.title))
+            .then_with(|| a.rel_path.cmp(&b.rel_path))
+    });
+    matches.truncate(MAX_REVIEW_RESULTS);
+    matches
 }
 
 fn walk_vault_md(
@@ -1338,5 +1556,41 @@ mod tests {
 
         let _ = fs::remove_dir_all(&vault_dir);
         let _ = fs::remove_dir_all(&outside);
+    }
+
+    #[test]
+    fn scan_review_dates_reads_large_file_prefix_and_sorts_deterministically() {
+        let vault_dir = temp_dir("review-scan");
+        let large_body = format!(
+            "---\nreviewDate: 2027-01-15\n---\n{}\n",
+            "x".repeat(8 * 1024)
+        );
+        fs::write(vault_dir.join("beta.md"), large_body).expect("write beta");
+        fs::write(
+            vault_dir.join("alpha.md"),
+            "---\nreviewDate: 2026-12-29\n---\nSoon.\n",
+        )
+        .expect("write alpha");
+        fs::write(
+            vault_dir.join("invalid.md"),
+            "---\nreviewDate: 2026-02-31\n---\nBad date.\n",
+        )
+        .expect("write invalid");
+        fs::write(vault_dir.join("no-fm.md"), "reviewDate: 2026-01-01\n").expect("write no-fm");
+
+        let vault = MountedVault {
+            id: "v-rev".to_string(),
+            name: "Reviews".to_string(),
+            root_path: vault_dir.to_string_lossy().into_owned(),
+            read_only: true,
+        };
+        let hits = scan_review_dates_for_vaults(&[vault]);
+        assert_eq!(hits.len(), 2);
+        assert_eq!(hits[0].rel_path, "alpha.md");
+        assert_eq!(hits[0].review_date, "2026-12-29");
+        assert_eq!(hits[1].rel_path, "beta.md");
+        assert_eq!(hits[1].review_date, "2027-01-15");
+
+        let _ = fs::remove_dir_all(&vault_dir);
     }
 }

@@ -45,6 +45,11 @@ export function createTauriBoardsHost(): BoardsHost {
     moveColumn: tauriCmd2("move_column", "id", "index"),
 
     listBoardCards: tauriCmd1("list_board_cards", "boardId"),
+    getBoardSnapshot: (boardId, includeArchived) =>
+      invoke("get_board_snapshot", {
+        boardId,
+        includeArchived: includeArchived ?? false,
+      }),
     listArchivedBoardCards: tauriCmd1("list_archived_board_cards", "boardId"),
     addBoardCard: tauriCmd3("add_board_card", "boardId", "columnId", "title"),
     addBoardCardWithDetails: (boardId, columnId, title, description, priority, assignees) =>
@@ -114,6 +119,12 @@ export function createTauriBoardsHost(): BoardsHost {
     listQueuedDiabloCards: tauriCmd("list_queued_diablo_cards"),
 
     listCalendarEvents: tauriCmd("list_calendar_events"),
+    listCalendarEventsRange: (fromDay, toDay, limit) =>
+      invoke("list_calendar_events_range", {
+        fromDay,
+        toDay,
+        limit: limit ?? null,
+      }),
     listDatedBoardCards: tauriCmd("list_dated_board_cards"),
     addCalendarEvent: (day, kind, text, at, durationMinutes) =>
       invoke("add_calendar_event", {
@@ -462,6 +473,11 @@ export function createTauriLyceumHost(): LyceumHost {
   return {
     latestDraft: tauriCmd("latest_draft"),
     listDrafts: (query) => invoke("list_drafts", { query: query ?? null }),
+    listDraftSummaries: (query, limit) =>
+      invoke("list_draft_summaries", {
+        query: query ?? null,
+        limit: limit ?? null,
+      }),
     getDraft: tauriCmd1("get_draft", "id"),
     saveDraft: tauriCmd3("save_draft", "id", "title", "body"),
     saveDraftMeta: (id, title, body, folder, tags) =>
@@ -501,6 +517,7 @@ export function createTauriLyceumHost(): LyceumHost {
     vaultCreateNote: tauriCmd3("vault_create_note", "vaultId", "relPath", "body"),
     vaultSearchFiles: (vaultId, query, limit) =>
       invoke("vault_search_files", { vaultId, query, limit: limit ?? 50 }),
+    vaultScanReviewDates: tauriCmd("vault_scan_review_dates"),
     vaultWatchStart: tauriCmd1("vault_watch_start", "vaultId"),
     vaultWatchStop: tauriCmd("vault_watch_stop"),
 

@@ -859,9 +859,9 @@ async fn post_mcp(State(state): State<Arc<McpState>>, headers: HeaderMap, body: 
         .await
     {
         Ok(response) => response,
-        Err(err) => json_response(
+        Err(_) => json_response(
             StatusCode::INTERNAL_SERVER_ERROR,
-            &rpc_error(None, -32603, err.to_string()),
+            &rpc_error(None, -32603, "Internal MCP request failure.".to_string()),
             None,
         ),
     }

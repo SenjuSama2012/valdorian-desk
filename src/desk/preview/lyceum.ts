@@ -1,5 +1,13 @@
 import type { LyceumHost } from "../slices";
-import type { BoardCard, DraftRecord, LaneId, MountedVault, VaultSearchHit } from "../types";
+import type {
+  BoardCard,
+  DraftRecord,
+  DraftSummary,
+  LaneId,
+  MountedVault,
+  VaultReviewDateEntry,
+  VaultSearchHit,
+} from "../types";
 import { normalizeSafeHttpUrl } from "../urlGuard";
 import type { PreviewState } from "./state";
 
@@ -94,6 +102,41 @@ export function createPreviewLyceumHost(state: PreviewState): LyceumHost {
     return { ...created, tags: [...created.tags] };
   }
 
+  function extractReviewDate(text: string): { reviewDate: string | null; bodyWithoutFm: string } {
+    const fmMatch = /^---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text);
+    if (!fmMatch) {
+      return { reviewDate: null, bodyWithoutFm: text };
+    }
+    const fm = fmMatch[1] ?? "";
+    const bodyWithoutFm = text.slice(fmMatch[0].length);
+    const dateMatch = /^reviewDate:\s*["']?(\d{4}-\d{2}-\d{2})["']?(?:[ \tT]|$)/m.exec(fm);
+    const candidate = dateMatch?.[1] ?? null;
+    if (!candidate) {
+      return { reviewDate: null, bodyWithoutFm };
+    }
+    const parsed = new Date(`${candidate}T00:00:00Z`);
+    if (Number.isNaN(parsed.getTime()) || parsed.toISOString().slice(0, 10) !== candidate) {
+      return { reviewDate: null, bodyWithoutFm };
+    }
+    return { reviewDate: candidate, bodyWithoutFm };
+  }
+
+  function toDraftSummary(item: DraftRecord): DraftSummary {
+    const { reviewDate, bodyWithoutFm } = extractReviewDate(item.body);
+    const words = bodyWithoutFm.trim().length === 0 ? [] : bodyWithoutFm.trim().split(/\s+/);
+    const collapsed = words.join(" ");
+    return {
+      id: item.id,
+      title: item.title,
+      folder: item.folder,
+      tags: [...item.tags],
+      updated_at: item.updated_at,
+      word_count: words.length,
+      excerpt: collapsed.length <= 240 ? collapsed : collapsed.slice(0, 240),
+      review_date: reviewDate,
+    };
+  }
+
   return {
     async latestDraft() {
       const latest = drafts[0];
@@ -113,6 +156,22 @@ export function createPreviewLyceumHost(state: PreviewState): LyceumHost {
                 item.tags.some((tag) => tag.toLowerCase().includes(needle)),
             );
       return filtered.map((item) => ({ ...item, tags: [...item.tags] }));
+    },
+
+    async listDraftSummaries(query, limit = 200) {
+      const cap = limit > 0 ? Math.min(limit, 500) : 200;
+      const needle = query?.trim().toLowerCase() ?? "";
+      const filtered =
+        needle.length === 0
+          ? drafts
+          : drafts.filter(
+              (item) =>
+                item.title.toLowerCase().includes(needle) ||
+                item.body.toLowerCase().includes(needle) ||
+                item.folder.toLowerCase().includes(needle) ||
+                item.tags.some((tag) => tag.toLowerCase().includes(needle)),
+            );
+      return filtered.slice(0, cap).map(toDraftSummary);
     },
 
     async getDraft(id) {
@@ -492,6 +551,30 @@ export function createPreviewLyceumHost(state: PreviewState): LyceumHost {
         body,
         mtime_ms: nextMtime,
       };
+    },
+
+    async vaultScanReviewDates(): Promise<VaultReviewDateEntry[]> {
+      const matches: VaultReviewDateEntry[] = [];
+      for (const entry of vaults.values()) {
+        for (const [relPath, file] of entry.files.entries()) {
+          const { reviewDate } = extractReviewDate(file.body);
+          if (!reviewDate) continue;
+          matches.push({
+            vault_id: entry.meta.id,
+            vault_name: entry.meta.name,
+            rel_path: relPath,
+            title: vaultFileTitle(relPath),
+            review_date: reviewDate,
+          });
+        }
+      }
+      matches.sort(
+        (a, b) =>
+          a.review_date.localeCompare(b.review_date) ||
+          a.title.localeCompare(b.title) ||
+          a.rel_path.localeCompare(b.rel_path),
+      );
+      return matches.slice(0, 100);
     },
 
     async vaultSearchFiles(vaultId, query, limit = 50) {

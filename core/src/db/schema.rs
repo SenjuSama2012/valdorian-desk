@@ -524,7 +524,176 @@ impl Store {
                 .map_err(|err| err.to_string())?;
         }
 
+        if version < 43 {
+            // Updates PRAGMA user_version = 43 inside the same BEGIN IMMEDIATE transaction.
+            self.migrate_v43()?;
+        }
+
         Ok(())
+    }
+
+    /// Wave 4: Strictly local external-content FTS5 search indexes + audit actor index.
+    /// Never registered in `ENTITY_DESCRIPTORS` or E2EE-synced.
+    pub(crate) fn migrate_v43(&self) -> Result<(), String> {
+        run_immediate_tx(&self.conn, || {
+            if self.table_exists("drafts") {
+                self.conn
+                    .execute_batch(
+                        "
+                        CREATE VIRTUAL TABLE IF NOT EXISTS drafts_fts USING fts5(
+                            title, body, folder, tags_json,
+                            content='drafts',
+                            content_rowid='id',
+                            tokenize='unicode61 remove_diacritics 2'
+                        );
+                        CREATE TRIGGER IF NOT EXISTS drafts_fts_ai AFTER INSERT ON drafts BEGIN
+                            INSERT INTO drafts_fts(rowid, title, body, folder, tags_json)
+                            VALUES (new.id, new.title, new.body, new.folder, new.tags_json);
+                        END;
+                        CREATE TRIGGER IF NOT EXISTS drafts_fts_ad AFTER DELETE ON drafts BEGIN
+                            INSERT INTO drafts_fts(drafts_fts, rowid, title, body, folder, tags_json)
+                            VALUES ('delete', old.id, old.title, old.body, old.folder, old.tags_json);
+                        END;
+                        CREATE TRIGGER IF NOT EXISTS drafts_fts_au AFTER UPDATE ON drafts BEGIN
+                            INSERT INTO drafts_fts(drafts_fts, rowid, title, body, folder, tags_json)
+                            VALUES ('delete', old.id, old.title, old.body, old.folder, old.tags_json);
+                            INSERT INTO drafts_fts(rowid, title, body, folder, tags_json)
+                            VALUES (new.id, new.title, new.body, new.folder, new.tags_json);
+                        END;
+                        INSERT INTO drafts_fts(drafts_fts) VALUES('rebuild');
+                        ",
+                    )
+                    .map_err(|err| err.to_string())?;
+            }
+            if self.table_exists("board_cards") {
+                self.conn
+                    .execute_batch(
+                        "
+                        CREATE VIRTUAL TABLE IF NOT EXISTS board_cards_fts USING fts5(
+                            title, description,
+                            content='board_cards',
+                            content_rowid='id',
+                            tokenize='unicode61 remove_diacritics 2'
+                        );
+                        CREATE TRIGGER IF NOT EXISTS board_cards_fts_ai AFTER INSERT ON board_cards BEGIN
+                            INSERT INTO board_cards_fts(rowid, title, description)
+                            VALUES (new.id, new.title, COALESCE(new.description, ''));
+                        END;
+                        CREATE TRIGGER IF NOT EXISTS board_cards_fts_ad AFTER DELETE ON board_cards BEGIN
+                            INSERT INTO board_cards_fts(board_cards_fts, rowid, title, description)
+                            VALUES ('delete', old.id, old.title, COALESCE(old.description, ''));
+                        END;
+                        CREATE TRIGGER IF NOT EXISTS board_cards_fts_au AFTER UPDATE ON board_cards BEGIN
+                            INSERT INTO board_cards_fts(board_cards_fts, rowid, title, description)
+                            VALUES ('delete', old.id, old.title, COALESCE(old.description, ''));
+                            INSERT INTO board_cards_fts(rowid, title, description)
+                            VALUES (new.id, new.title, COALESCE(new.description, ''));
+                        END;
+                        INSERT INTO board_cards_fts(board_cards_fts) VALUES('rebuild');
+                        ",
+                    )
+                    .map_err(|err| err.to_string())?;
+            }
+            if self.table_exists("books") {
+                self.conn
+                    .execute_batch(
+                        "
+                        CREATE VIRTUAL TABLE IF NOT EXISTS books_fts USING fts5(
+                            title, author, source_url,
+                            content='books',
+                            content_rowid='id',
+                            tokenize='unicode61 remove_diacritics 2'
+                        );
+                        CREATE TRIGGER IF NOT EXISTS books_fts_ai AFTER INSERT ON books BEGIN
+                            INSERT INTO books_fts(rowid, title, author, source_url)
+                            VALUES (new.id, new.title, new.author, new.source_url);
+                        END;
+                        CREATE TRIGGER IF NOT EXISTS books_fts_ad AFTER DELETE ON books BEGIN
+                            INSERT INTO books_fts(books_fts, rowid, title, author, source_url)
+                            VALUES ('delete', old.id, old.title, old.author, old.source_url);
+                        END;
+                        CREATE TRIGGER IF NOT EXISTS books_fts_au AFTER UPDATE ON books BEGIN
+                            INSERT INTO books_fts(books_fts, rowid, title, author, source_url)
+                            VALUES ('delete', old.id, old.title, old.author, old.source_url);
+                            INSERT INTO books_fts(rowid, title, author, source_url)
+                            VALUES (new.id, new.title, new.author, new.source_url);
+                        END;
+                        INSERT INTO books_fts(books_fts) VALUES('rebuild');
+                        ",
+                    )
+                    .map_err(|err| err.to_string())?;
+            }
+            if self.table_exists("notes") {
+                self.conn
+                    .execute_batch(
+                        "
+                        CREATE VIRTUAL TABLE IF NOT EXISTS notes_fts USING fts5(
+                            content, location,
+                            content='notes',
+                            content_rowid='id',
+                            tokenize='unicode61 remove_diacritics 2'
+                        );
+                        CREATE TRIGGER IF NOT EXISTS notes_fts_ai AFTER INSERT ON notes BEGIN
+                            INSERT INTO notes_fts(rowid, content, location)
+                            VALUES (new.id, new.content, new.location);
+                        END;
+                        CREATE TRIGGER IF NOT EXISTS notes_fts_ad AFTER DELETE ON notes BEGIN
+                            INSERT INTO notes_fts(notes_fts, rowid, content, location)
+                            VALUES ('delete', old.id, old.content, old.location);
+                        END;
+                        CREATE TRIGGER IF NOT EXISTS notes_fts_au AFTER UPDATE ON notes BEGIN
+                            INSERT INTO notes_fts(notes_fts, rowid, content, location)
+                            VALUES ('delete', old.id, old.content, old.location);
+                            INSERT INTO notes_fts(rowid, content, location)
+                            VALUES (new.id, new.content, new.location);
+                        END;
+                        INSERT INTO notes_fts(notes_fts) VALUES('rebuild');
+                        ",
+                    )
+                    .map_err(|err| err.to_string())?;
+            }
+            if self.table_exists("highlights") {
+                self.conn
+                    .execute_batch(
+                        "
+                        CREATE VIRTUAL TABLE IF NOT EXISTS highlights_fts USING fts5(
+                            text, location,
+                            content='highlights',
+                            content_rowid='id',
+                            tokenize='unicode61 remove_diacritics 2'
+                        );
+                        CREATE TRIGGER IF NOT EXISTS highlights_fts_ai AFTER INSERT ON highlights BEGIN
+                            INSERT INTO highlights_fts(rowid, text, location)
+                            VALUES (new.id, new.text, new.location);
+                        END;
+                        CREATE TRIGGER IF NOT EXISTS highlights_fts_ad AFTER DELETE ON highlights BEGIN
+                            INSERT INTO highlights_fts(highlights_fts, rowid, text, location)
+                            VALUES ('delete', old.id, old.text, old.location);
+                        END;
+                        CREATE TRIGGER IF NOT EXISTS highlights_fts_au AFTER UPDATE ON highlights BEGIN
+                            INSERT INTO highlights_fts(highlights_fts, rowid, text, location)
+                            VALUES ('delete', old.id, old.text, old.location);
+                            INSERT INTO highlights_fts(rowid, text, location)
+                            VALUES (new.id, new.text, new.location);
+                        END;
+                        INSERT INTO highlights_fts(highlights_fts) VALUES('rebuild');
+                        ",
+                    )
+                    .map_err(|err| err.to_string())?;
+            }
+            if self.table_exists("mcp_audit_log") && self.column_exists("mcp_audit_log", "actor") {
+                self.conn
+                    .execute(
+                        "CREATE INDEX IF NOT EXISTS idx_mcp_audit_log_actor ON mcp_audit_log(actor) WHERE actor IS NOT NULL",
+                        [],
+                    )
+                    .map_err(|err| err.to_string())?;
+            }
+            self.conn
+                .pragma_update(None, "user_version", 43)
+                .map_err(|err| err.to_string())?;
+            Ok(())
+        })
     }
 
     /// Wave 3: Additive query performance indexes (zero table rebuilds, zero UNIQUE on synced keys).

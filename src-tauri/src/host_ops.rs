@@ -29,6 +29,7 @@ impl HostState {
         self.require_unlocked().map_err(E::from)?;
         let out = self
             .lock_store(|store| {
+                self.require_unlocked().map_err(E::from)?;
                 before_delete(store)?;
                 store.delete_book(id).map_err(E::from)?;
                 after_delete(store)
@@ -65,6 +66,7 @@ impl HostState {
         self.require_unlocked().map_err(E::from)?;
         let out = self
             .lock_store(|store| {
+                self.require_unlocked().map_err(E::from)?;
                 before_delete(store)?;
                 store.delete_book_note(id).map_err(E::from)?;
                 after_delete(store)
@@ -101,6 +103,7 @@ impl HostState {
         self.require_unlocked().map_err(E::from)?;
         let out = self
             .lock_store(|store| {
+                self.require_unlocked().map_err(E::from)?;
                 before_delete(store)?;
                 store.delete_book_highlight(id).map_err(E::from)?;
                 after_delete(store)
@@ -140,6 +143,7 @@ impl HostState {
         self.require_unlocked().map_err(E::from)?;
         let out = self
             .lock_store(|store| {
+                self.require_unlocked().map_err(E::from)?;
                 before_delete(store)?;
                 store.delete_agent(id).map_err(E::from)?;
                 after_delete(store)
@@ -185,6 +189,7 @@ impl HostState {
         self.require_unlocked().map_err(E::from)?;
         let out = self
             .lock_store(|store| {
+                self.require_unlocked().map_err(E::from)?;
                 before_delete(store)?;
                 store.delete_room(id).map_err(E::from)?;
                 after_delete(store)

@@ -907,8 +907,12 @@ pub(crate) fn mcp_deny(
 }
 
 #[tauri::command]
-pub(crate) fn desk_settings(state: tauri::State<'_, HostState>) -> Result<focus_core::DeskSettings, String> {
-    state.with_store_read(|store| store.desk_settings())
+pub(crate) async fn desk_settings(
+    state: tauri::State<'_, HostState>,
+) -> Result<focus_core::DeskSettings, String> {
+    state
+        .with_store_read_async(|store| store.desk_settings())
+        .await
 }
 
 #[tauri::command]
@@ -1105,7 +1109,7 @@ pub(crate) fn scrub_audit_args_preview(raw: &str) -> String {
 }
 
 #[tauri::command]
-pub(crate) fn list_mcp_audit_log(
+pub(crate) async fn list_mcp_audit_log(
     state: tauri::State<'_, HostState>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
     limit: Option<i64>,
@@ -1114,14 +1118,16 @@ pub(crate) fn list_mcp_audit_log(
     actor: Option<String>,
 ) -> Result<Vec<focus_core::McpAuditEntry>, String> {
     app_lock.require_unlocked()?;
-    let mut rows = state.with_store_read(|store| {
-        store.list_mcp_audit_log(
-            limit.unwrap_or(25),
-            before_id,
-            outcome.as_deref(),
-            actor.as_deref(),
-        )
-    })?;
+    let mut rows = state
+        .with_store_read_async(move |store| {
+            store.list_mcp_audit_log(
+                limit.unwrap_or(25),
+                before_id,
+                outcome.as_deref(),
+                actor.as_deref(),
+            )
+        })
+        .await?;
     for entry in &mut rows {
         entry.args_json = scrub_audit_args_preview(&entry.args_json);
     }
@@ -1207,12 +1213,14 @@ pub(crate) fn enqueue_offline_turn(
 }
 
 #[tauri::command]
-pub(crate) fn list_offline_outbox(
+pub(crate) async fn list_offline_outbox(
     state: tauri::State<'_, HostState>,
     app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
 ) -> Result<Vec<focus_core::OfflineOutboxItem>, String> {
     app_lock.require_unlocked()?;
-    state.with_store_read(|store| store.list_offline_outbox())
+    state
+        .with_store_read_async(|store| store.list_offline_outbox())
+        .await
 }
 
 #[tauri::command]

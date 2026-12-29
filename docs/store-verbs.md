@@ -7,6 +7,7 @@ Each line is the method name, what it does in plain words, and the day it appear
 ## Store
 
 - `open` — Opens the desk database at a path. Landed 2026-12-01.
+- `open_readonly` — Opens an existing WAL desk database strictly read-only (`PRAGMA query_only = ON`) with zero migrations or writes. Landed 2026-12-28.
 
 ## Desk settings
 
@@ -102,6 +103,7 @@ Each line is the method name, what it does in plain words, and the day it appear
 ## Cards
 
 - `list_board_cards` — Lists the cards on a board. Landed 2026-12-01.
+- `get_board_snapshot` — Returns a board's metadata, group, columns, open cards, and optional archived cards with configurable truncation caps. Landed 2026-12-28.
 - `add_board_card` — Adds a Simple card with a title and no date. Landed 2026-12-01.
 - `add_board_card_with_details` — Adds a Simple card with optional description, priority, and assignees at position 0, shifting existing open cards in that column down by 1. Landed 2026-12-10.
 - `update_board_card` — Renames a card. Landed 2026-12-01.
@@ -176,6 +178,7 @@ Each line is the method name, what it does in plain words, and the day it appear
 - `save_draft` — Saves a draft title and body. Landed 2026-12-01.
 - `push_draft_to_board` — Copies a draft title onto a column of the first board. Landed 2026-12-01.
 - `list_drafts` — Lists Lyceum drafts newest first with optional search across title, body, folder, and tags. Landed 2026-12-08.
+- `list_draft_summaries` — Lists lightweight Lyceum draft summaries (frontmatter-stripped word count, excerpt, and `reviewDate`) without loading full bodies. Landed 2026-12-28.
 - `get_draft` — Loads one Lyceum draft by id. Landed 2026-12-08.
 - `save_draft_meta` — Creates or updates a Lyceum draft with folder and tags. Landed 2026-12-08.
 - `patch_draft` — Creates or updates a Lyceum draft inside `BEGIN IMMEDIATE` with tri-state `folder` and `tags` patches, failing closed if an explicit `id` is missing or deleted. Landed 2026-12-26.
@@ -190,7 +193,7 @@ Each line is the method name, what it does in plain words, and the day it appear
 - `update_focus_line` — Edits the text of one Focus line. Landed 2026-12-08.
 - `delete_focus_line` — Deletes one Focus line. Landed 2026-12-08.
 - `reorder_focus_lines` — Transactionally reorders Focus sheet lines to match a validated unique ID list (up to 512) and enqueues sync updates for changed rows. Landed 2026-12-12.
-- `focus_sitting` — Returns the Focus sitting note and pinned board card, clearing archived pins. Landed 2026-12-08.
+- `focus_sitting` — Returns the Focus sitting note and pinned board card strictly read-only (hiding archived pins in memory). Landed 2026-12-08 (readonly 2026-12-28).
 - `save_focus_sitting` — Saves the Focus sitting note body. Landed 2026-12-08.
 - `set_focus_pinned_card` — Pins or unpins one live board card on the Focus sitting. Landed 2026-12-08.
 - `graduate_focus_line` — Creates a board card from a Focus line and marks the Focus line done. Landed 2026-12-08.

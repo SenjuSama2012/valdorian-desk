@@ -6,6 +6,7 @@ import type {
   BoardColumn,
   BoardGroup,
   BoardRecord,
+  BoardSnapshot,
   BoardTemplate,
   CalendarEvent,
   ForgejoBadgeConfigView,
@@ -914,6 +915,33 @@ export function createPreviewBoardsHost(state: PreviewState): BoardsHost {
       return listBoardCardsSync(boardId);
     },
 
+    async getBoardSnapshot(boardId, includeArchived = false): Promise<BoardSnapshot> {
+      const board = state.boards.find((b) => b.id === boardId);
+      if (!board) {
+        throw new Error(`No board with id ${boardId}`);
+      }
+      const group = groups.find((g) => g.id === board.group_id) ?? null;
+      const columns = state.columns
+        .filter((c) => c.board_id === boardId)
+        .sort((a, b) => a.position - b.position || a.id - b.id)
+        .map((c) => ({ ...c }));
+      const cards = listBoardCardsSync(boardId);
+      const archivedCards = includeArchived
+        ? state.cards
+            .filter((c) => c.board_id === boardId && c.archived_at !== null)
+            .map((c) => ({ ...c, assignees: [...c.assignees] }))
+        : undefined;
+      return {
+        board: { ...board },
+        group: group ? { ...group } : null,
+        columns,
+        cards,
+        ...(archivedCards ? { archived_cards: archivedCards } : {}),
+        cards_truncated: false,
+        archived_truncated: false,
+      };
+    },
+
     async listArchivedBoardCards(boardId) {
       return listArchivedSync(boardId);
     },
@@ -1324,6 +1352,13 @@ export function createPreviewBoardsHost(state: PreviewState): BoardsHost {
 
     async listCalendarEvents() {
       return listEventsSync();
+    },
+
+    async listCalendarEventsRange(fromDay, toDay, limit = 500) {
+      const cap = limit > 0 ? Math.min(limit, 500) : 500;
+      return listEventsSync()
+        .filter((ev) => ev.day >= fromDay && ev.day <= toDay)
+        .slice(0, cap);
     },
 
     async listDatedBoardCards() {

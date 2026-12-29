@@ -37,6 +37,28 @@ fn draft_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<Draft> {
     })
 }
 
+fn build_draft_summary(draft: Draft) -> DraftSummary {
+    let review_date = extract_frontmatter_review_date(&draft.body);
+    let (_, prose_body) = split_yaml_frontmatter(&draft.body);
+    let word_count = prose_body.split_whitespace().count();
+    let collapsed = prose_body.split_whitespace().collect::<Vec<_>>().join(" ");
+    let excerpt = if collapsed.chars().count() <= 240 {
+        collapsed
+    } else {
+        collapsed.chars().take(240).collect()
+    };
+    DraftSummary {
+        id: draft.id,
+        title: draft.title,
+        folder: draft.folder,
+        tags: draft.tags,
+        updated_at: draft.updated_at,
+        word_count,
+        excerpt,
+        review_date,
+    }
+}
+
 impl Store {
     pub fn latest_draft(&self) -> Result<Option<Draft>, String> {
         let mut statement = self
@@ -57,40 +79,122 @@ impl Store {
         }
     }
 
-    /// List drafts newest first, optionally filtered by title, body, folder, or tags.
-    pub fn list_drafts(&self, query: Option<&str>) -> Result<Vec<Draft>, String> {
+    fn query_drafts_inner(
+        &self,
+        query: Option<&str>,
+        limit: Option<usize>,
+    ) -> Result<Vec<Draft>, String> {
         let needle = query.map(str::trim).filter(|q| !q.is_empty());
+        let Some(needle) = needle else {
+            let Some(cap) = limit else {
+                let mut statement = self
+                    .conn
+                    .prepare(
+                        "SELECT id, title, body, folder, tags_json, updated_at
+                         FROM drafts
+                         WHERE deleted_at IS NULL
+                         ORDER BY updated_at DESC, id DESC",
+                    )
+                    .map_err(|err| err.to_string())?;
+                let rows = statement
+                    .query_map([], draft_from_row)
+                    .map_err(|err| err.to_string())?;
+                return rows
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|err| err.to_string());
+            };
+            let mut statement = self
+                .conn
+                .prepare(
+                    "SELECT id, title, body, folder, tags_json, updated_at
+                     FROM drafts
+                     WHERE deleted_at IS NULL
+                     ORDER BY updated_at DESC, id DESC
+                     LIMIT ?1",
+                )
+                .map_err(|err| err.to_string())?;
+            let rows = statement
+                .query_map([cap as i64], draft_from_row)
+                .map_err(|err| err.to_string())?;
+            return rows
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|err| err.to_string());
+        };
+
+        let effective_limit = limit.unwrap_or(500).clamp(1, 500) as i64;
+        let like_pattern = escape_like_pattern(needle);
+        let needs_punct_filter = has_search_punctuation(needle);
+
+        if let Some(fts_query) = build_fts5_prefix_query(needle) {
+            let sql = if needs_punct_filter {
+                "SELECT d.id, d.title, d.body, d.folder, d.tags_json, d.updated_at
+                 FROM drafts_fts f
+                 JOIN drafts d ON d.id = f.rowid
+                 WHERE drafts_fts MATCH ?1 AND d.deleted_at IS NULL
+                   AND (LOWER(d.title) LIKE ?2 ESCAPE '\\'
+                     OR LOWER(d.body) LIKE ?2 ESCAPE '\\'
+                     OR LOWER(d.folder) LIKE ?2 ESCAPE '\\'
+                     OR LOWER(d.tags_json) LIKE ?2 ESCAPE '\\')
+                 ORDER BY d.updated_at DESC, d.id DESC
+                 LIMIT ?3"
+            } else {
+                "SELECT d.id, d.title, d.body, d.folder, d.tags_json, d.updated_at
+                 FROM drafts_fts f
+                 JOIN drafts d ON d.id = f.rowid
+                 WHERE drafts_fts MATCH ?1 AND d.deleted_at IS NULL
+                 ORDER BY d.updated_at DESC, d.id DESC
+                 LIMIT ?3"
+            };
+            let mut statement = self.conn.prepare(sql).map_err(|err| err.to_string())?;
+            let rows = statement
+                .query_map(params![fts_query, like_pattern, effective_limit], draft_from_row)
+                .map_err(|err| err.to_string())?;
+            let fts_hits = rows
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|err| err.to_string())?;
+            if !fts_hits.is_empty() {
+                return Ok(fts_hits);
+            }
+        }
+
+        // Bounded LIKE fallback for pure-punctuation queries or 0-hit infix substrings.
         let mut statement = self
             .conn
             .prepare(
                 "SELECT id, title, body, folder, tags_json, updated_at
                  FROM drafts
                  WHERE deleted_at IS NULL
-                 ORDER BY updated_at DESC, id DESC",
+                   AND (LOWER(title) LIKE ?1 ESCAPE '\\'
+                     OR LOWER(body) LIKE ?1 ESCAPE '\\'
+                     OR LOWER(folder) LIKE ?1 ESCAPE '\\'
+                     OR LOWER(tags_json) LIKE ?1 ESCAPE '\\')
+                 ORDER BY updated_at DESC, id DESC
+                 LIMIT ?2",
             )
             .map_err(|err| err.to_string())?;
         let rows = statement
-            .query_map([], draft_from_row)
+            .query_map(params![like_pattern, effective_limit], draft_from_row)
             .map_err(|err| err.to_string())?;
-        let all = rows
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|err| err.to_string())?;
-        let Some(needle) = needle else {
-            return Ok(all);
-        };
-        let lower = needle.to_lowercase();
-        Ok(all
-            .into_iter()
-            .filter(|draft| {
-                draft.title.to_lowercase().contains(&lower)
-                    || draft.body.to_lowercase().contains(&lower)
-                    || draft.folder.to_lowercase().contains(&lower)
-                    || draft
-                        .tags
-                        .iter()
-                        .any(|tag| tag.to_lowercase().contains(&lower))
-            })
-            .collect())
+        rows.collect::<Result<Vec<_>, _>>()
+            .map_err(|err| err.to_string())
+    }
+
+    /// List drafts newest first, optionally filtered via FTS5 + safe LIKE fallback.
+    /// `None`/empty returns all drafts uncapped for legacy callers; non-empty queries cap at 500.
+    pub fn list_drafts(&self, query: Option<&str>) -> Result<Vec<Draft>, String> {
+        self.query_drafts_inner(query, None)
+    }
+
+    /// List lightweight draft summaries (omitting full prose body) newest first.
+    /// `limit == 0` defaults to `200`, clamped to `1..=500`.
+    pub fn list_draft_summaries(
+        &self,
+        query: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<DraftSummary>, String> {
+        let effective = if limit == 0 { 200 } else { limit.clamp(1, 500) };
+        let drafts = self.query_drafts_inner(query, Some(effective))?;
+        Ok(drafts.into_iter().map(build_draft_summary).collect())
     }
 
     /// Read one draft by id.

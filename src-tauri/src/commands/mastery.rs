@@ -4,24 +4,28 @@ use crate::HostState;
 use crate::auth::AppLockState;
 
 #[tauri::command]
-pub(crate) fn mastery_list_items(
+pub(crate) async fn mastery_list_items(
     state: tauri::State<'_, HostState>,
     app_lock: tauri::State<'_, Arc<AppLockState>>,
     limit: Option<i64>,
 ) -> Result<Vec<focus_core::MasteryItem>, String> {
     app_lock.require_unlocked()?;
-    state.with_store_read(|store| store.list_mastery_items(limit))
+    state
+        .with_store_read_async(move |store| store.list_mastery_items(limit))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn mastery_list_due_items(
+pub(crate) async fn mastery_list_due_items(
     state: tauri::State<'_, HostState>,
     app_lock: tauri::State<'_, Arc<AppLockState>>,
     now_iso: String,
     limit: Option<i64>,
 ) -> Result<Vec<focus_core::MasteryItem>, String> {
     app_lock.require_unlocked()?;
-    state.with_store_read(|store| store.list_due_mastery_items(&now_iso, limit))
+    state
+        .with_store_read_async(move |store| store.list_due_mastery_items(&now_iso, limit))
+        .await
 }
 
 #[tauri::command]

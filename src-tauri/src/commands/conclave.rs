@@ -44,8 +44,10 @@ pub(crate) fn reorder_room_agents(
 
 
 #[tauri::command]
-pub(crate) fn list_rooms(state: tauri::State<'_, HostState>) -> Result<Vec<focus_core::RoomSummary>, String> {
-    state.with_store_read(|store| store.list_rooms())
+pub(crate) async fn list_rooms(
+    state: tauri::State<'_, HostState>,
+) -> Result<Vec<focus_core::RoomSummary>, String> {
+    state.with_store_read_async(|store| store.list_rooms()).await
 }
 
 #[tauri::command]
@@ -135,10 +137,12 @@ pub(crate) async fn room_say(
 }
 
 #[tauri::command]
-pub(crate) fn list_agents(
+pub(crate) async fn list_agents(
     state: tauri::State<'_, HostState>,
 ) -> Result<Vec<focus_core::AgentSummary>, String> {
-    state.with_store_read(|store| store.list_agents())
+    state
+        .with_store_read_async(|store| store.list_agents())
+        .await
 }
 
 #[tauri::command]

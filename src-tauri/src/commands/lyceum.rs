@@ -2,8 +2,10 @@ use tauri::Manager;
 use crate::{library_files, research_browser, vault_watcher, vaults, HostState};
 
 #[tauri::command]
-pub(crate) fn latest_draft(state: tauri::State<'_, HostState>) -> Result<Option<focus_core::Draft>, String> {
-    state.with_store_read(|store| store.latest_draft())
+pub(crate) async fn latest_draft(
+    state: tauri::State<'_, HostState>,
+) -> Result<Option<focus_core::Draft>, String> {
+    state.with_store_read_async(|store| store.latest_draft()).await
 }
 
 #[tauri::command]
@@ -18,16 +20,33 @@ pub(crate) fn save_draft(
 
 
 #[tauri::command]
-pub(crate) fn list_drafts(
+pub(crate) async fn list_drafts(
     state: tauri::State<'_, HostState>,
     query: Option<String>,
 ) -> Result<Vec<focus_core::Draft>, String> {
-    state.with_store_read(|store| store.list_drafts(query.as_deref()))
+    state
+        .with_store_read_async(move |store| store.list_drafts(query.as_deref()))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn get_draft(state: tauri::State<'_, HostState>, id: i64) -> Result<focus_core::Draft, String> {
-    state.with_store_read(|store| store.get_draft(id))
+pub(crate) async fn list_draft_summaries(
+    state: tauri::State<'_, HostState>,
+    query: Option<String>,
+    limit: Option<usize>,
+) -> Result<Vec<focus_core::DraftSummary>, String> {
+    let effective = limit.unwrap_or(200);
+    state
+        .with_store_read_async(move |store| store.list_draft_summaries(query.as_deref(), effective))
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn get_draft(
+    state: tauri::State<'_, HostState>,
+    id: i64,
+) -> Result<focus_core::Draft, String> {
+    state.with_store_read_async(move |store| store.get_draft(id)).await
 }
 
 #[tauri::command]
@@ -375,6 +394,24 @@ pub(crate) fn research_browser_bounds(
         height,
         viewport_width.zip(viewport_height),
     )
+}
+
+#[tauri::command]
+pub(crate) async fn vault_scan_review_dates(
+    registry: tauri::State<'_, std::sync::Arc<vaults::VaultRegistry>>,
+    app_lock: tauri::State<'_, std::sync::Arc<crate::auth::AppLockState>>,
+) -> Result<Vec<vaults::VaultReviewDateEntry>, String> {
+    app_lock.require_unlocked()?;
+    let mounted = registry.list()?;
+    let lock_clone = std::sync::Arc::clone(app_lock.inner());
+    let results = tauri::async_runtime::spawn_blocking(move || {
+        lock_clone.require_unlocked()?;
+        Ok::<Vec<vaults::VaultReviewDateEntry>, String>(vaults::scan_review_dates_for_vaults(&mounted))
+    })
+    .await
+    .map_err(|_| "Background vault scan task failed.".to_string())??;
+    app_lock.require_unlocked()?;
+    Ok(results)
 }
 
 #[tauri::command]

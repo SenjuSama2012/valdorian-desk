@@ -185,6 +185,27 @@ export type DraftRecord = {
   updated_at: string;
 };
 
+export type DraftSummary = {
+  id: number;
+  title: string;
+  folder: string;
+  tags: string[];
+  updated_at: string;
+  word_count: number;
+  excerpt: string;
+  review_date: string | null;
+};
+
+export type BoardSnapshot = {
+  board: BoardRecord;
+  group: BoardGroup | null;
+  columns: BoardColumn[];
+  cards: BoardCard[];
+  archived_cards?: BoardCard[];
+  cards_truncated: boolean;
+  archived_truncated: boolean;
+};
+
 export type FocusLineRecord = {
   id: number;
   text: string;
@@ -502,6 +523,14 @@ export type VaultSearchHit = {
   title: string;
   snippet: string;
   line: number;
+};
+
+export type VaultReviewDateEntry = {
+  vault_id: string;
+  vault_name: string;
+  rel_path: string;
+  title: string;
+  review_date: string;
 };
 
 export type ResearchBrowserMode = "embedded" | "window" | "external";

@@ -1,4 +1,4 @@
-use rusqlite::params;
+use rusqlite::{OptionalExtension, params};
 
 use super::*;
 
@@ -172,17 +172,27 @@ impl Store {
         self.list_focus_lines()
     }
 
-    /// Return the current Focus sitting note and pinned board card (clearing gracefully if archived).
+    /// Return the current Focus sitting note and pinned board card strictly read-only.
+    /// Returns a default empty sitting if row 1 does not yet exist, and clears archived/deleted
+    /// pins in memory only without mutating SQLite.
     pub fn focus_sitting(&self) -> Result<FocusSitting, String> {
-        self.ensure_focus_sitting_row()?;
-        let (body, pinned_card_id, updated_at): (String, Option<i64>, String) = self
+        let row: Option<(String, Option<i64>, String)> = self
             .conn
             .query_row(
                 "SELECT body, pinned_card_id, updated_at FROM focus_sittings WHERE id = 1",
                 [],
                 |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
+            .optional()
             .map_err(|err| err.to_string())?;
+        let Some((body, pinned_card_id, updated_at)) = row else {
+            return Ok(FocusSitting {
+                id: 1,
+                body: String::new(),
+                pinned_card_id: None,
+                updated_at: String::new(),
+            });
+        };
         let pinned_card_id = match pinned_card_id {
             Some(card_id) => {
                 let active: i64 = self
@@ -193,17 +203,7 @@ impl Store {
                         |row| row.get(0),
                     )
                     .map_err(|err| err.to_string())?;
-                if active > 0 {
-                    Some(card_id)
-                } else {
-                    self.conn
-                        .execute(
-                            "UPDATE focus_sittings SET pinned_card_id = NULL WHERE id = 1",
-                            [],
-                        )
-                        .map_err(|err| err.to_string())?;
-                    None
-                }
+                if active > 0 { Some(card_id) } else { None }
             }
             None => None,
         };

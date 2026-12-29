@@ -30,6 +30,7 @@ use valdorian_desk::Desk;
 
 struct HostStateInner {
     store: Mutex<focus_core::Store>,
+    read_store: Option<Mutex<focus_core::Store>>,
     active_runs: Arc<turn_engine::ActiveRunRegistry>,
     app_lock: Arc<auth::AppLockState>,
     sync_write_notify: Option<Arc<tokio::sync::Notify>>,
@@ -43,13 +44,25 @@ pub struct HostState(Arc<HostStateInner>);
 
 impl HostState {
     pub fn open(dir: &Path) -> Result<Self, String> {
-        let store = focus_core::Store::open(&dir.join("focus.db"))?;
-        Ok(Self::new(store))
+        let db_path = dir.join("focus.db");
+        let store = focus_core::Store::open(&db_path)?;
+        let read_store = focus_core::Store::open_readonly(&db_path)?;
+        Ok(Self(Arc::new(HostStateInner {
+            store: Mutex::new(store),
+            read_store: Some(Mutex::new(read_store)),
+            active_runs: turn_engine::ActiveRunRegistry::new(),
+            app_lock: Arc::new(auth::AppLockState::new(false)),
+            sync_write_notify: None,
+            adler: None,
+            mcp_trust: None,
+            vaults: None,
+        })))
     }
 
     pub(crate) fn new(store: focus_core::Store) -> Self {
         Self(Arc::new(HostStateInner {
             store: Mutex::new(store),
+            read_store: None,
             active_runs: turn_engine::ActiveRunRegistry::new(),
             app_lock: Arc::new(auth::AppLockState::new(false)),
             sync_write_notify: None,
@@ -166,18 +179,27 @@ impl HostState {
         f: impl FnOnce(&focus_core::Store) -> Result<T, String>,
     ) -> Result<T, String> {
         self.0.app_lock.require_unlocked()?;
-        let res = self.lock_store(f)??;
-        self.notify_sync_write();
+        let res = self.lock_store(|store| {
+            self.0.app_lock.require_unlocked()?;
+            f(store)
+        })??;
+        if !self.is_locked() {
+            self.notify_sync_write();
+        }
         Ok(res)
     }
 
-    /// Run a strictly read-only SQLite operation without waking the background sync loop.
+    /// Run a strictly read-only SQLite operation against the dedicated WAL read connection
+    /// (falling back to the writer connection for in-memory test stores) without waking sync.
     pub fn with_store_read<T>(
         &self,
         f: impl FnOnce(&focus_core::Store) -> Result<T, String>,
     ) -> Result<T, String> {
         self.0.app_lock.require_unlocked()?;
-        self.lock_store(f)?
+        self.lock_read_store(|store| {
+            self.0.app_lock.require_unlocked()?;
+            f(store)
+        })?
     }
 
     /// Run a local-only unsynced SQLite write (e.g. `mcp_audit_log`) without waking the sync loop.
@@ -186,7 +208,50 @@ impl HostState {
         f: impl FnOnce(&focus_core::Store) -> Result<T, String>,
     ) -> Result<T, String> {
         self.0.app_lock.require_unlocked()?;
-        self.lock_store(f)?
+        self.lock_store(|store| {
+            self.0.app_lock.require_unlocked()?;
+            f(store)
+        })?
+    }
+
+    /// Off-main-thread `with_store` with double-checked `AppLock` (pre-spawn + post-lock).
+    pub async fn with_store_async<T, F>(&self, f: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce(&focus_core::Store) -> Result<T, String> + Send + 'static,
+    {
+        self.0.app_lock.require_unlocked()?;
+        let cloned = self.clone();
+        tauri::async_runtime::spawn_blocking(move || cloned.with_store(f))
+            .await
+            .map_err(|_| "Background workspace task failed.".to_string())?
+    }
+
+    /// Off-main-thread `with_store_read` with double-checked `AppLock` (pre-spawn + post-lock).
+    pub async fn with_store_read_async<T, F>(&self, f: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce(&focus_core::Store) -> Result<T, String> + Send + 'static,
+    {
+        self.0.app_lock.require_unlocked()?;
+        let cloned = self.clone();
+        tauri::async_runtime::spawn_blocking(move || cloned.with_store_read(f))
+            .await
+            .map_err(|_| "Background workspace task failed.".to_string())?
+    }
+
+    /// Off-main-thread `with_store_local_write` with double-checked `AppLock`.
+    #[allow(dead_code)]
+    pub async fn with_store_local_write_async<T, F>(&self, f: F) -> Result<T, String>
+    where
+        T: Send + 'static,
+        F: FnOnce(&focus_core::Store) -> Result<T, String> + Send + 'static,
+    {
+        self.0.app_lock.require_unlocked()?;
+        let cloned = self.clone();
+        tauri::async_runtime::spawn_blocking(move || cloned.with_store_local_write(f))
+            .await
+            .map_err(|_| "Background workspace task failed.".to_string())?
     }
 
     pub(crate) fn with_store_bypass_lock<T>(
@@ -200,7 +265,22 @@ impl HostState {
         &self,
         f: impl FnOnce(&focus_core::Store) -> T,
     ) -> Result<T, String> {
-        let store = self.0.store.lock().map_err(|err| err.to_string())?;
+        let store = self
+            .0
+            .store
+            .lock()
+            .map_err(|_| "Local workspace store lock error.".to_string())?;
+        Ok(f(&store))
+    }
+
+    pub(crate) fn lock_read_store<T>(
+        &self,
+        f: impl FnOnce(&focus_core::Store) -> T,
+    ) -> Result<T, String> {
+        let target = self.0.read_store.as_ref().unwrap_or(&self.0.store);
+        let store = target
+            .lock()
+            .map_err(|_| "Local workspace store lock error.".to_string())?;
         Ok(f(&store))
     }
 }
@@ -506,6 +586,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::boards::create_column,
             commands::boards::delete_column,
             commands::boards::list_board_cards,
+            commands::boards::get_board_snapshot,
             commands::boards::add_board_card,
             commands::boards::add_board_card_with_details,
             commands::boards::move_board_card,
@@ -523,6 +604,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::lyceum::save_draft,
             commands::boards::push_draft_to_board,
             commands::calendar::list_calendar_events,
+            commands::calendar::list_calendar_events_range,
             commands::calendar::add_calendar_event,
             commands::calendar::update_calendar_event,
             commands::calendar::delete_calendar_event,
@@ -616,6 +698,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::focus::graduate_focus_line,
             commands::focus::import_focus_legacy,
             commands::lyceum::list_drafts,
+            commands::lyceum::list_draft_summaries,
             commands::lyceum::get_draft,
             commands::lyceum::save_draft_meta,
             commands::lyceum::delete_draft,
@@ -658,6 +741,7 @@ pub fn run() -> Result<(), tauri::Error> {
             commands::lyceum::vault_write_note,
             commands::lyceum::vault_create_note,
             commands::lyceum::vault_search_files,
+            commands::lyceum::vault_scan_review_dates,
             commands::lyceum::vault_watch_start,
             commands::lyceum::vault_watch_stop,
             commands::lyceum::research_browser_open,

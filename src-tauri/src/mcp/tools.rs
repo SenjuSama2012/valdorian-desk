@@ -1891,30 +1891,9 @@ fn perform_inner(
         "get_board_snapshot" => {
             let board_id = req_i64(args, "board_id")?;
             let include_archived = opt_bool(args, "include_archived")?.unwrap_or(false);
-            let board = store
-                .list_boards()?
-                .into_iter()
-                .find(|b| b.id == board_id)
-                .ok_or_else(|| format!("No board with id {board_id}"))?;
-            let group = store
-                .list_board_groups()?
-                .into_iter()
-                .find(|g| g.id == board.group_id);
-            let columns = store.list_columns(board_id)?;
-            let mut cards = store.list_board_cards(board_id)?;
-            cards.truncate(500);
-            let mut out = json!({
-                "board": board,
-                "group": group,
-                "columns": columns,
-                "cards": cards,
-            });
-            if include_archived {
-                let mut archived = store.list_archived_board_cards(board_id)?;
-                archived.truncate(200);
-                out["archived_cards"] = serde_json::to_value(archived).map_err(|e| e.to_string())?;
-            }
-            finish_read(&out)
+            let snapshot =
+                store.get_board_snapshot(board_id, include_archived, Some(500), Some(200))?;
+            finish_read(&snapshot)
         }
         "get_daily_brief" => {
             let now_raw = opt_str(args, "now_iso")?

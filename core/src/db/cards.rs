@@ -2638,7 +2638,8 @@ impl Store {
         })
     }
 
-    /// Search board cards across boards using parameterized SQL `LIKE ... ESCAPE '\'`.
+    /// Search board cards across boards using local FTS5 with punctuation refinement
+    /// and bounded parameterized SQL `LIKE ... ESCAPE '\'` fallback for 0-hit infix queries.
     /// Clamps `limit` to `1..=100` (default `50`) and rejects queries longer than 200 chars.
     pub fn search_board_cards(
         &self,
@@ -2658,16 +2659,79 @@ impl Store {
         } else {
             limit.clamp(1, 100)
         };
-        let escaped_needle = trimmed
-            .to_lowercase()
-            .replace('\\', "\\\\")
-            .replace('%', "\\%")
-            .replace('_', "\\_");
-        let like_pattern = format!("%{escaped_needle}%");
+        let like_pattern = escape_like_pattern(trimmed);
         let assignee_filter = match assignee.map(str::trim).filter(|s| !s.is_empty()) {
             Some(raw) => Some(normalize_assignee_key(raw)?),
             None => None,
         };
+        let assignee_json_pattern = assignee_filter
+            .as_deref()
+            .map(|slug| format!("%\"{}\"%", slug.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
+
+        if !trimmed.is_empty() {
+            if let Some(fts_query) = build_fts5_prefix_query(trimmed) {
+                let needs_punct_filter = has_search_punctuation(trimmed);
+                let sql = if needs_punct_filter {
+                    "SELECT c.id, c.column_id, c.title, c.position, c.card_date, c.at_time, c.description, \
+                            c.card_type, c.board_id, b.name, c.completed_at, c.archived_at, c.lane, c.diablo_marked_at, \
+                            c.remind_minutes, c.reminded_at, c.cadence, c.assignee, c.priority, \
+                            c.assignees_json, c.external_source, c.external_key, c.agent_pulse, c.pulse_note, c.pulse_updated_at, \
+                            c.forgejo_ref \
+                     FROM board_cards_fts f \
+                     JOIN board_cards c ON c.id = f.rowid \
+                     JOIN boards b ON b.id = c.board_id \
+                     WHERE board_cards_fts MATCH ?1 \
+                       AND c.deleted_at IS NULL AND b.deleted_at IS NULL \
+                       AND (LOWER(c.title) LIKE ?2 ESCAPE '\\' OR LOWER(COALESCE(c.description, '')) LIKE ?2 ESCAPE '\\') \
+                       AND (?3 IS NULL OR c.board_id = ?3) \
+                       AND (?4 IS NULL OR LOWER(COALESCE(c.assignee, '')) = ?4 OR LOWER(COALESCE(c.assignees_json, '')) LIKE ?5 ESCAPE '\\') \
+                       AND (?6 = 1 OR c.completed_at IS NULL) \
+                       AND (?7 = 1 OR c.archived_at IS NULL) \
+                     ORDER BY c.updated_at DESC, c.id DESC \
+                     LIMIT ?8"
+                } else {
+                    "SELECT c.id, c.column_id, c.title, c.position, c.card_date, c.at_time, c.description, \
+                            c.card_type, c.board_id, b.name, c.completed_at, c.archived_at, c.lane, c.diablo_marked_at, \
+                            c.remind_minutes, c.reminded_at, c.cadence, c.assignee, c.priority, \
+                            c.assignees_json, c.external_source, c.external_key, c.agent_pulse, c.pulse_note, c.pulse_updated_at, \
+                            c.forgejo_ref \
+                     FROM board_cards_fts f \
+                     JOIN board_cards c ON c.id = f.rowid \
+                     JOIN boards b ON b.id = c.board_id \
+                     WHERE board_cards_fts MATCH ?1 \
+                       AND c.deleted_at IS NULL AND b.deleted_at IS NULL \
+                       AND (?3 IS NULL OR c.board_id = ?3) \
+                       AND (?4 IS NULL OR LOWER(COALESCE(c.assignee, '')) = ?4 OR LOWER(COALESCE(c.assignees_json, '')) LIKE ?5 ESCAPE '\\') \
+                       AND (?6 = 1 OR c.completed_at IS NULL) \
+                       AND (?7 = 1 OR c.archived_at IS NULL) \
+                     ORDER BY c.updated_at DESC, c.id DESC \
+                     LIMIT ?8"
+                };
+                let mut statement = self.conn.prepare(sql).map_err(db_card_err)?;
+                let rows = statement
+                    .query_map(
+                        params![
+                            fts_query,
+                            like_pattern,
+                            board_id,
+                            assignee_filter,
+                            assignee_json_pattern,
+                            i64::from(include_completed),
+                            i64::from(include_archived),
+                            effective_limit,
+                        ],
+                        map_card,
+                    )
+                    .map_err(db_card_err)?;
+                let fts_hits = rows
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(db_card_err)?;
+                if !fts_hits.is_empty() {
+                    return Ok(fts_hits);
+                }
+            }
+        }
+
         let mut statement = self
             .conn
             .prepare(card_sql!(
@@ -2681,9 +2745,6 @@ impl Store {
                  LIMIT ?8"
             ))
             .map_err(db_card_err)?;
-        let assignee_json_pattern = assignee_filter
-            .as_deref()
-            .map(|slug| format!("%\"{}\"%", slug.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")));
         let rows = statement
             .query_map(
                 params![
