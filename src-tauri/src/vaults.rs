@@ -811,7 +811,7 @@ pub(crate) fn read_confined_file_prefix(
 
     #[cfg(not(unix))]
     let file: fs::File = {
-        let target = verify_no_symlink_ancestors(canonical_root, clean_rel)?;
+        let target = verify_no_symlink_ancestors(canonical_root, rel_path)?;
         let sym_meta = fs::symlink_metadata(&target)
             .map_err(|_| sanitize_vault_error("Vault note not found on disk."))?;
         if sym_meta.file_type().is_symlink() || !sym_meta.is_file() {
