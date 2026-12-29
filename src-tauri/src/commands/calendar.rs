@@ -29,7 +29,7 @@ pub(crate) async fn list_calendar_events_range(
 }
 
 #[tauri::command]
-pub(crate) fn add_calendar_event(
+pub(crate) async fn add_calendar_event(
     state: tauri::State<'_, HostState>,
     day: String,
     kind: String,
@@ -37,35 +37,52 @@ pub(crate) fn add_calendar_event(
     at: Option<String>,
     duration_minutes: Option<i64>,
 ) -> Result<Vec<focus_core::CalendarEvent>, String> {
-    state.with_store(|store| {
-        store.add_calendar_event_with_duration(&day, &kind, &text, at.as_deref(), duration_minutes)?;
-        store.list_calendar_events()
-    })
+    state
+        .with_store_async(move |store| {
+            store.add_calendar_event_with_duration(
+                &day,
+                &kind,
+                &text,
+                at.as_deref(),
+                duration_minutes,
+            )?;
+            store.list_calendar_events()
+        })
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn update_calendar_event(
+pub(crate) async fn update_calendar_event(
     state: tauri::State<'_, HostState>,
     id: i64,
     text: String,
     at: Option<String>,
     duration_minutes: Option<i64>,
 ) -> Result<Vec<focus_core::CalendarEvent>, String> {
-    state.with_store(|store| {
-        store.update_calendar_event_with_duration(id, &text, at.as_deref(), duration_minutes)?;
-        store.list_calendar_events()
-    })
+    state
+        .with_store_async(move |store| {
+            store.update_calendar_event_with_duration(
+                id,
+                &text,
+                at.as_deref(),
+                duration_minutes,
+            )?;
+            store.list_calendar_events()
+        })
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn delete_calendar_event(
+pub(crate) async fn delete_calendar_event(
     state: tauri::State<'_, HostState>,
     id: i64,
 ) -> Result<Vec<focus_core::CalendarEvent>, String> {
-    state.with_store(|store| {
-        store.delete_calendar_event(id)?;
-        store.list_calendar_events()
-    })
+    state
+        .with_store_async(move |store| {
+            store.delete_calendar_event(id)?;
+            store.list_calendar_events()
+        })
+        .await
 }
 
 

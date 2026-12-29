@@ -9,13 +9,15 @@ pub(crate) async fn latest_draft(
 }
 
 #[tauri::command]
-pub(crate) fn save_draft(
+pub(crate) async fn save_draft(
     state: tauri::State<'_, HostState>,
     id: Option<i64>,
     title: String,
     body: String,
 ) -> Result<focus_core::Draft, String> {
-    state.with_store(|store| store.save_draft(id, &title, &body))
+    state
+        .with_store_async(move |store| store.save_draft(id, &title, &body))
+        .await
 }
 
 
@@ -50,7 +52,7 @@ pub(crate) async fn get_draft(
 }
 
 #[tauri::command]
-pub(crate) fn save_draft_meta(
+pub(crate) async fn save_draft_meta(
     state: tauri::State<'_, HostState>,
     id: Option<i64>,
     title: String,
@@ -58,23 +60,34 @@ pub(crate) fn save_draft_meta(
     folder: String,
     tags: Vec<String>,
 ) -> Result<focus_core::Draft, String> {
-    state.with_store(|store| store.save_draft_meta(id, &title, &body, &folder, &tags))
+    state
+        .with_store_async(move |store| store.save_draft_meta(id, &title, &body, &folder, &tags))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn delete_draft(state: tauri::State<'_, HostState>, id: i64) -> Result<(), String> {
-    state.with_store(|store| store.delete_draft(id))
+pub(crate) async fn delete_draft(
+    state: tauri::State<'_, HostState>,
+    id: i64,
+) -> Result<(), String> {
+    state
+        .with_store_async(move |store| store.delete_draft(id))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn push_draft_to_board_column(
+pub(crate) async fn push_draft_to_board_column(
     state: tauri::State<'_, HostState>,
     draft_id: i64,
     board_id: i64,
     column_id: i64,
     include_body: bool,
 ) -> Result<focus_core::BoardCard, String> {
-    state.with_store(|store| store.push_draft_to_board_column(draft_id, board_id, column_id, include_body))
+    state
+        .with_store_async(move |store| {
+            store.push_draft_to_board_column(draft_id, board_id, column_id, include_body)
+        })
+        .await
 }
 
 #[tauri::command]

@@ -12,42 +12,55 @@ pub(crate) async fn list_focus_lines(
 }
 
 #[tauri::command]
-pub(crate) fn add_focus_line(
+pub(crate) async fn add_focus_line(
     state: tauri::State<'_, HostState>,
     text: String,
 ) -> Result<focus_core::FocusLine, String> {
-    state.with_store(|store| store.add_focus_line(&text))
+    state
+        .with_store_async(move |store| store.add_focus_line(&text))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn set_focus_line_done(
+pub(crate) async fn set_focus_line_done(
     state: tauri::State<'_, HostState>,
     id: i64,
     done: bool,
 ) -> Result<focus_core::FocusLine, String> {
-    state.with_store(|store| store.set_focus_line_done(id, done))
+    state
+        .with_store_async(move |store| store.set_focus_line_done(id, done))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn update_focus_line(
+pub(crate) async fn update_focus_line(
     state: tauri::State<'_, HostState>,
     id: i64,
     text: String,
 ) -> Result<focus_core::FocusLine, String> {
-    state.with_store(|store| store.update_focus_line(id, &text))
+    state
+        .with_store_async(move |store| store.update_focus_line(id, &text))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn delete_focus_line(state: tauri::State<'_, HostState>, id: i64) -> Result<(), String> {
-    state.with_store(|store| store.delete_focus_line(id))
+pub(crate) async fn delete_focus_line(
+    state: tauri::State<'_, HostState>,
+    id: i64,
+) -> Result<(), String> {
+    state
+        .with_store_async(move |store| store.delete_focus_line(id))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn reorder_focus_lines(
+pub(crate) async fn reorder_focus_lines(
     state: tauri::State<'_, HostState>,
     ordered_ids: Vec<i64>,
 ) -> Result<Vec<focus_core::FocusLine>, String> {
-    state.with_store(|store| store.reorder_focus_lines(&ordered_ids))
+    state
+        .with_store_async(move |store| store.reorder_focus_lines(&ordered_ids))
+        .await
 }
 
 #[tauri::command]
@@ -60,29 +73,35 @@ pub(crate) async fn focus_sitting(
 }
 
 #[tauri::command]
-pub(crate) fn save_focus_sitting(
+pub(crate) async fn save_focus_sitting(
     state: tauri::State<'_, HostState>,
     body: String,
 ) -> Result<focus_core::FocusSitting, String> {
-    state.with_store(|store| store.save_focus_sitting(&body))
+    state
+        .with_store_async(move |store| store.save_focus_sitting(&body))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn set_focus_pinned_card(
+pub(crate) async fn set_focus_pinned_card(
     state: tauri::State<'_, HostState>,
     card_id: Option<i64>,
 ) -> Result<focus_core::FocusSitting, String> {
-    state.with_store(|store| store.set_focus_pinned_card(card_id))
+    state
+        .with_store_async(move |store| store.set_focus_pinned_card(card_id))
+        .await
 }
 
 #[tauri::command]
-pub(crate) fn graduate_focus_line(
+pub(crate) async fn graduate_focus_line(
     state: tauri::State<'_, HostState>,
     line_id: i64,
     board_id: i64,
     column_id: i64,
 ) -> Result<focus_core::BoardCard, String> {
-    state.with_store(|store| store.graduate_focus_line(line_id, board_id, column_id))
+    state
+        .with_store_async(move |store| store.graduate_focus_line(line_id, board_id, column_id))
+        .await
 }
 
 #[derive(Deserialize)]
@@ -92,13 +111,15 @@ pub(crate) struct LegacyFocusLine {
 }
 
 #[tauri::command]
-pub(crate) fn import_focus_legacy(
+pub(crate) async fn import_focus_legacy(
     state: tauri::State<'_, HostState>,
     lines: Vec<LegacyFocusLine>,
     sitting_body: String,
 ) -> Result<Vec<focus_core::FocusLine>, String> {
     let pairs: Vec<(String, bool)> = lines.into_iter().map(|line| (line.text, line.done)).collect();
-    state.with_store(|store| store.import_focus_legacy(&pairs, &sitting_body))
+    state
+        .with_store_async(move |store| store.import_focus_legacy(&pairs, &sitting_body))
+        .await
 }
 
 
