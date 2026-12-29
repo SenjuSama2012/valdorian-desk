@@ -14,7 +14,7 @@ import {
   type AudiobookTrack,
   type BookAudiobookState,
 } from "@/desk";
-import { useMediaStatus } from "./mediaStatus";
+import { useMediaControls } from "./mediaStatus";
 
 export type SleepTimerPreset = null | 15 | 30 | 45 | "end";
 
@@ -93,18 +93,16 @@ function readPauseSystemMusicPref(): boolean {
   }
 }
 
-export type AudiobookPlayerValue = {
+export type AudiobookControlsValue = {
   activeBookId: number | null;
   activeBookTitle: string;
   tracks: readonly AudiobookTrack[];
   trackIndex: number;
   playing: boolean;
-  currentTime: number;
-  duration: number;
   playbackRate: number;
   sleepTimer: SleepTimerPreset;
-  sleepRemainingSec: number | null;
   pauseSystemMusicOnPlay: boolean;
+  getCurrentTime: () => number;
   setPauseSystemMusicOnPlay: (enabled: boolean) => void;
   loadAndPlay: (
     bookId: number,
@@ -126,12 +124,21 @@ export type AudiobookPlayerValue = {
   clearIfBookMatches: (bookId: number) => void;
 };
 
-const AudiobookPlayerContext = createContext<AudiobookPlayerValue | null>(null);
+export type AudiobookClockValue = {
+  currentTime: number;
+  duration: number;
+  sleepRemainingSec: number | null;
+};
+
+export type AudiobookPlayerValue = AudiobookControlsValue & AudiobookClockValue;
+
+const AudiobookControlsContext = createContext<AudiobookControlsValue | null>(null);
+const AudiobookClockContext = createContext<AudiobookClockValue | null>(null);
 
 export function AudiobookPlayerProvider({ children }: { children: ReactNode }) {
   const host = useDesk();
   const { pushToast } = useDeskToast();
-  const media = useMediaStatus();
+  const media = useMediaControls();
 
   const [activeBookId, setActiveBookId] = useState<number | null>(null);
   const [activeBookTitle, setActiveBookTitle] = useState("");
@@ -164,11 +171,22 @@ export function AudiobookPlayerProvider({ children }: { children: ReactNode }) {
   pauseMusicRef.current = pauseSystemMusicOnPlay;
   const mediaRef = useRef(media);
   mediaRef.current = media;
+  const currentTimeRef = useRef(0);
   const lastSavedAtRef = useRef(0);
   const saveTimerRef = useRef<number | null>(null);
 
+  const getCurrentTime = useCallback((): number => {
+    const raw = audioRef.current?.currentTime ?? currentTimeRef.current;
+    return Number.isFinite(raw) && raw >= 0 ? raw : 0;
+  }, []);
+
   const flushProgressNow = useCallback(
-    (overridePos?: number, overrideTrack?: number, overrideRate?: number) => {
+    (
+      overridePos?: number,
+      overrideTrack?: number,
+      overrideRate?: number,
+      flush = false,
+    ) => {
       const bookId = activeBookIdRef.current;
       if (bookId === null || tracksRef.current.length === 0) {
         return;
@@ -180,13 +198,19 @@ export function AudiobookPlayerProvider({ children }: { children: ReactNode }) {
       const pos =
         overridePos !== undefined
           ? overridePos
-          : (audioRef.current?.currentTime ?? 0);
+          : (audioRef.current?.currentTime ?? currentTimeRef.current);
       const safePos = Number.isFinite(pos) && pos >= 0 ? pos : 0;
       const idx = overrideTrack !== undefined ? overrideTrack : trackIndexRef.current;
       const rate = overrideRate !== undefined ? overrideRate : playbackRateRef.current;
       lastSavedAtRef.current = Date.now();
       void host
-        .libraryAudiobookSaveProgress(bookId, idx, safePos, rate)
+        .libraryAudiobookSaveProgress(
+          bookId,
+          idx,
+          safePos,
+          rate,
+          flush ? { flush: true } : undefined,
+        )
         .catch(() => undefined);
     },
     [host],
@@ -212,7 +236,7 @@ export function AudiobookPlayerProvider({ children }: { children: ReactNode }) {
     if (!pauseMusicRef.current) {
       return;
     }
-    if (mediaRef.current.activePlayer?.status === "Playing") {
+    if (mediaRef.current.isMediaPlaying()) {
       void mediaRef.current.control("pause");
     }
   }, []);
@@ -266,7 +290,7 @@ export function AudiobookPlayerProvider({ children }: { children: ReactNode }) {
         return;
       }
       if (activeBookIdRef.current !== null && activeBookIdRef.current !== bookId) {
-        flushProgressNow();
+        flushProgressNow(undefined, undefined, undefined, true);
       }
       const targetIdx = Math.max(
         0,
@@ -307,7 +331,7 @@ export function AudiobookPlayerProvider({ children }: { children: ReactNode }) {
     }
     audio.pause();
     audio.volume = 1;
-    flushProgressNow();
+    flushProgressNow(undefined, undefined, undefined, true);
   }, [flushProgressNow]);
 
   const togglePlay = useCallback(() => {
@@ -425,7 +449,7 @@ export function AudiobookPlayerProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const stopBook = useCallback(() => {
-    flushProgressNow();
+    flushProgressNow(undefined, undefined, undefined, true);
     const audio = audioRef.current;
     if (audio) {
       audio.pause();
@@ -481,7 +505,7 @@ export function AudiobookPlayerProvider({ children }: { children: ReactNode }) {
         sleepTimerRef.current = null;
         setSleepEndAt(null);
         setSleepRemainingSec(null);
-        flushProgressNow();
+        flushProgressNow(undefined, undefined, undefined, true);
         pushToast("Audiobook sleep timer finished.", "info");
       }
     }, 250);
@@ -500,7 +524,13 @@ export function AudiobookPlayerProvider({ children }: { children: ReactNode }) {
       if (bookId !== null && tracksRef.current.length > 0 && audio) {
         const pos = Number.isFinite(audio.currentTime) && audio.currentTime >= 0 ? audio.currentTime : 0;
         void host
-          .libraryAudiobookSaveProgress(bookId, trackIndexRef.current, pos, playbackRateRef.current)
+          .libraryAudiobookSaveProgress(
+            bookId,
+            trackIndexRef.current,
+            pos,
+            playbackRateRef.current,
+            { flush: true },
+          )
           .catch(() => undefined);
       }
       if (audio) {
@@ -511,19 +541,17 @@ export function AudiobookPlayerProvider({ children }: { children: ReactNode }) {
     };
   }, [host]);
 
-  const value = useMemo<AudiobookPlayerValue>(
+  const controlsValue = useMemo<AudiobookControlsValue>(
     () => ({
       activeBookId,
       activeBookTitle,
       tracks,
       trackIndex,
       playing,
-      currentTime,
-      duration,
       playbackRate,
       sleepTimer,
-      sleepRemainingSec,
       pauseSystemMusicOnPlay,
+      getCurrentTime,
       setPauseSystemMusicOnPlay,
       loadAndPlay,
       togglePlay,
@@ -545,12 +573,10 @@ export function AudiobookPlayerProvider({ children }: { children: ReactNode }) {
       tracks,
       trackIndex,
       playing,
-      currentTime,
-      duration,
       playbackRate,
       sleepTimer,
-      sleepRemainingSec,
       pauseSystemMusicOnPlay,
+      getCurrentTime,
       setPauseSystemMusicOnPlay,
       loadAndPlay,
       togglePlay,
@@ -568,8 +594,18 @@ export function AudiobookPlayerProvider({ children }: { children: ReactNode }) {
     ],
   );
 
+  const clockValue = useMemo<AudiobookClockValue>(
+    () => ({
+      currentTime,
+      duration,
+      sleepRemainingSec,
+    }),
+    [currentTime, duration, sleepRemainingSec],
+  );
+
   return (
-    <AudiobookPlayerContext.Provider value={value}>
+    <AudiobookControlsContext.Provider value={controlsValue}>
+      <AudiobookClockContext.Provider value={clockValue}>
       <audio
         ref={audioRef}
         crossOrigin="anonymous"
@@ -588,12 +624,14 @@ export function AudiobookPlayerProvider({ children }: { children: ReactNode }) {
             } else {
               el.currentTime = target;
             }
+            currentTimeRef.current = el.currentTime;
             setCurrentTime(el.currentTime);
           }
         }}
         onTimeUpdate={(e) => {
           const el = e.currentTarget;
           if (Number.isFinite(el.currentTime)) {
+            currentTimeRef.current = el.currentTime;
             setCurrentTime(el.currentTime);
           }
           if (!el.paused) {
@@ -603,14 +641,14 @@ export function AudiobookPlayerProvider({ children }: { children: ReactNode }) {
         onPlay={() => setPlaying(true)}
         onPause={() => {
           setPlaying(false);
-          flushProgressNow();
+          flushProgressNow(undefined, undefined, undefined, true);
         }}
         onEnded={() => {
           setPlaying(false);
           if (sleepTimerRef.current === "end") {
             setSleepTimerState(null);
             sleepTimerRef.current = null;
-            flushProgressNow();
+            flushProgressNow(undefined, undefined, undefined, true);
             pushToast("Audiobook paused at end of track.", "info");
             return;
           }
@@ -618,19 +656,34 @@ export function AudiobookPlayerProvider({ children }: { children: ReactNode }) {
           if (next < tracksRef.current.length) {
             selectTrack(next, true);
           } else {
-            flushProgressNow(0, trackIndexRef.current, playbackRateRef.current);
+            flushProgressNow(0, trackIndexRef.current, playbackRateRef.current, true);
           }
         }}
       />
       {children}
-    </AudiobookPlayerContext.Provider>
+      </AudiobookClockContext.Provider>
+    </AudiobookControlsContext.Provider>
   );
 }
 
-export function useAudiobookPlayer(): AudiobookPlayerValue {
-  const ctx = useContext(AudiobookPlayerContext);
+export function useAudiobookControls(): AudiobookControlsValue {
+  const ctx = useContext(AudiobookControlsContext);
   if (!ctx) {
-    throw new Error("useAudiobookPlayer must be used inside AudiobookPlayerProvider");
+    throw new Error("useAudiobookControls must be used inside AudiobookPlayerProvider");
   }
   return ctx;
+}
+
+export function useAudiobookClock(): AudiobookClockValue {
+  const ctx = useContext(AudiobookClockContext);
+  if (!ctx) {
+    throw new Error("useAudiobookClock must be used inside AudiobookPlayerProvider");
+  }
+  return ctx;
+}
+
+export function useAudiobookPlayer(): AudiobookPlayerValue {
+  const controls = useAudiobookControls();
+  const clock = useAudiobookClock();
+  return useMemo(() => ({ ...controls, ...clock }), [controls, clock]);
 }

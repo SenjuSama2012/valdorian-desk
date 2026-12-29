@@ -747,7 +747,7 @@ export function McpSection() {
                   aria-label="MCP port"
                   inputMode="numeric"
                   onChange={(event) => setPort(event.currentTarget.value)}
-                  className="w-full rounded border border-border bg-card px-2.5 py-1.5 font-mono text-xs outline-none focus:border-primary"
+                  className="w-full rounded border border-border bg-card px-2.5 py-1.5 font-mono text-xs focus-visible:outline-none focus-visible:border-primary"
                 />
               </label>
 
@@ -775,7 +775,7 @@ export function McpSection() {
                   aria-label="Mesh VPN bind address"
                   placeholder="Optional · 100.x.x.x (Tailscale / NetBird IP)"
                   onChange={(event) => setBind(event.currentTarget.value)}
-                  className="w-full rounded border border-border bg-card px-2.5 py-1.5 font-mono text-xs outline-none focus:border-primary"
+                  className="w-full rounded border border-border bg-card px-2.5 py-1.5 font-mono text-xs focus-visible:outline-none focus-visible:border-primary"
                 />
               </div>
             </div>
@@ -1379,7 +1379,7 @@ export function McpSection() {
                                       }));
                                     }
                                   }}
-                                  className="rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground outline-none focus:border-primary"
+                                  className="rounded border border-border bg-background px-2 py-1 text-[11px] text-foreground focus-visible:outline-none focus-visible:border-primary"
                                 >
                                   {TRUST_TIER_OPTIONS.map((opt) => (
                                     <option key={opt.id} value={opt.id}>
@@ -1538,7 +1538,7 @@ export function McpSection() {
                 disabled={externalBusy}
                 placeholder="Antigravity, Claude Code, or script"
                 onChange={(event) => setExternalLabel(event.currentTarget.value)}
-                className="w-full rounded border border-border bg-card px-2.5 py-1.5 text-xs text-foreground outline-none focus:border-primary disabled:opacity-50"
+                className="w-full rounded border border-border bg-card px-2.5 py-1.5 text-xs text-foreground focus-visible:outline-none focus-visible:border-primary disabled:opacity-50"
               />
             </label>
 
@@ -1558,7 +1558,7 @@ export function McpSection() {
                     setExternalTier(val);
                   }
                 }}
-                className="rounded border border-border bg-card px-2.5 py-1.5 text-xs text-foreground outline-none focus:border-primary disabled:opacity-50"
+                className="rounded border border-border bg-card px-2.5 py-1.5 text-xs text-foreground focus-visible:outline-none focus-visible:border-primary disabled:opacity-50"
               >
                 {TRUST_TIER_OPTIONS.map((opt) => (
                   <option key={opt.id} value={opt.id}>
@@ -1848,7 +1848,7 @@ export function McpSection() {
                       aria-label="Filter MCP audit log by outcome"
                       value={auditOutcome}
                       onChange={(event) => setAuditOutcome(event.currentTarget.value)}
-                      className="rounded border border-border bg-card px-2 py-1 text-[11px] text-foreground outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/40"
+                      className="rounded border border-border bg-card px-2 py-1 text-[11px] text-foreground focus-visible:outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/40"
                     >
                       {AUDIT_OUTCOME_OPTIONS.map((opt) => (
                         <option key={opt} value={opt}>
@@ -1866,7 +1866,7 @@ export function McpSection() {
                       aria-label="Filter MCP audit log by actor"
                       value={auditActor}
                       onChange={(event) => setAuditActor(event.currentTarget.value)}
-                      className="rounded border border-border bg-card px-2 py-1 text-[11px] text-foreground outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/40"
+                      className="rounded border border-border bg-card px-2 py-1 text-[11px] text-foreground focus-visible:outline-none focus-visible:border-primary focus-visible:ring-2 focus-visible:ring-primary/40"
                     >
                       <option value="All">All</option>
                       <option value="__shared__">Shared</option>

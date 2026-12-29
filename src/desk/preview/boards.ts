@@ -6,6 +6,7 @@ import type {
   BoardColumn,
   BoardGroup,
   BoardRecord,
+  BoardSnapshot,
   BoardTemplate,
   CalendarEvent,
   ForgejoBadgeConfigView,
@@ -566,6 +567,9 @@ export function createPreviewBoardsHost(state: PreviewState): BoardsHost {
       if (trimmed.length > 120) {
         throw new Error("Board name must be 120 characters or fewer.");
       }
+      if (/[\u0000-\u001f\u007f]/.test(trimmed)) {
+        throw new Error("Board name cannot contain control characters.");
+      }
       const source = state.boards.find((item) => item.id === sourceBoardId);
       if (!source) {
         throw new Error("That board could not be duplicated.");
@@ -693,8 +697,11 @@ export function createPreviewBoardsHost(state: PreviewState): BoardsHost {
             : c;
         });
       } else if (patch.kind === "set_priority") {
-        if (patch.priority !== null && (patch.priority < 1 || patch.priority > 99)) {
-          throw new Error("Priority must be between 1 and 99.");
+        if (
+          patch.priority !== null &&
+          (!Number.isInteger(patch.priority) || patch.priority < 1 || patch.priority > 99)
+        ) {
+          throw new Error("Priority must be an integer between 1 and 99.");
         }
         state.cards = state.cards.map((c) => {
           if (!targetIdSet.has(c.id)) {
@@ -912,6 +919,33 @@ export function createPreviewBoardsHost(state: PreviewState): BoardsHost {
 
     async listBoardCards(boardId) {
       return listBoardCardsSync(boardId);
+    },
+
+    async getBoardSnapshot(boardId, includeArchived = false): Promise<BoardSnapshot> {
+      const board = state.boards.find((b) => b.id === boardId);
+      if (!board) {
+        throw new Error(`No board with id ${boardId}`);
+      }
+      const group = groups.find((g) => g.id === board.group_id) ?? null;
+      const columns = state.columns
+        .filter((c) => c.board_id === boardId)
+        .sort((a, b) => a.position - b.position || a.id - b.id)
+        .map((c) => ({ ...c }));
+      const cards = listBoardCardsSync(boardId);
+      const archivedCards = includeArchived
+        ? state.cards
+            .filter((c) => c.board_id === boardId && c.archived_at !== null)
+            .map((c) => ({ ...c, assignees: [...c.assignees] }))
+        : undefined;
+      return {
+        board: { ...board },
+        group: group ? { ...group } : null,
+        columns,
+        cards,
+        ...(archivedCards ? { archived_cards: archivedCards } : {}),
+        cards_truncated: false,
+        archived_truncated: false,
+      };
     },
 
     async listArchivedBoardCards(boardId) {
@@ -1324,6 +1358,13 @@ export function createPreviewBoardsHost(state: PreviewState): BoardsHost {
 
     async listCalendarEvents() {
       return listEventsSync();
+    },
+
+    async listCalendarEventsRange(fromDay, toDay, limit = 500) {
+      const cap = limit > 0 ? Math.min(limit, 500) : 500;
+      return listEventsSync()
+        .filter((ev) => ev.day >= fromDay && ev.day <= toDay)
+        .slice(0, cap);
     },
 
     async listDatedBoardCards() {

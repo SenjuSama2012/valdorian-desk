@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import {
   Archive,
@@ -49,8 +49,28 @@ export function BulkActionDock({
   const [priorityDraft, setPriorityDraft] = useState("");
   const [assigneeMode, setAssigneeMode] = useState<BulkAssigneeMode>("add");
   const [assigneeDraft, setAssigneeDraft] = useState<string[]>([]);
+  const dockRef = useRef<HTMLDivElement | null>(null);
+  const tabRefs = useRef<Partial<Record<BulkAssigneeMode, HTMLButtonElement | null>>>({});
 
   const count = selectedCards.length;
+
+  useEffect(() => {
+    if (subOpen === null) {
+      return;
+    }
+    const handlePointerDown = (event: MouseEvent) => {
+      const target = event.target;
+      if (!(target instanceof Node)) {
+        return;
+      }
+      if (dockRef.current?.contains(target)) {
+        return;
+      }
+      setSubOpen(null);
+    };
+    document.addEventListener("mousedown", handlePointerDown);
+    return () => document.removeEventListener("mousedown", handlePointerDown);
+  }, [subOpen]);
 
   useDismissLayer(
     "bulk-action-dock-popover",
@@ -95,6 +115,7 @@ export function BulkActionDock({
 
   return createPortal(
     <div
+      ref={dockRef}
       role="region"
       aria-label="Bulk actions for selected cards"
       className="fixed bottom-4 left-1/2 z-[45] flex max-w-[calc(100vw-2rem)] -translate-x-1/2 flex-col items-center gap-2"
@@ -251,13 +272,30 @@ export function BulkActionDock({
             </button>
           </div>
           <div className="flex gap-1 rounded-[var(--desk-radius)] bg-muted/40 p-0.5" role="tablist">
-            {(["add", "replace", "clear"] as const).map((mode) => (
+            {(["add", "replace", "clear"] as const).map((mode, idx, allModes) => (
               <button
                 key={mode}
+                ref={(el) => {
+                  tabRefs.current[mode] = el;
+                }}
                 type="button"
                 role="tab"
+                tabIndex={assigneeMode === mode ? 0 : -1}
                 aria-selected={assigneeMode === mode}
                 onClick={() => setAssigneeMode(mode)}
+                onKeyDown={(e) => {
+                  if (e.key !== "ArrowRight" && e.key !== "ArrowLeft") {
+                    return;
+                  }
+                  e.preventDefault();
+                  const delta = e.key === "ArrowRight" ? 1 : -1;
+                  const nextIdx = (idx + delta + allModes.length) % allModes.length;
+                  const nextMode = allModes[nextIdx];
+                  if (nextMode) {
+                    setAssigneeMode(nextMode);
+                    tabRefs.current[nextMode]?.focus();
+                  }
+                }}
                 className={`flex-1 rounded-[calc(var(--desk-radius)-2px)] px-2 py-1 text-xs font-medium capitalize transition-colors ${
                   assigneeMode === mode
                     ? "bg-primary text-primary-foreground"

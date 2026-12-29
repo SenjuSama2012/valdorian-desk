@@ -546,6 +546,34 @@ export type CodeMirrorEditorProps = {
   ) => void;
 };
 
+function tryExitEnclosingWikiLink(
+  v: EditorView,
+  lineFrom: number,
+  lineText: string,
+  offset: number,
+  inFence: boolean,
+  closeWiki: () => void,
+): boolean {
+  if (inFence) {
+    return false;
+  }
+  const enclosing = findEnclosingWikiLink(lineText, offset);
+  if (!enclosing) {
+    return false;
+  }
+  if (enclosing.hasClosingBrackets) {
+    v.dispatch({ selection: { anchor: lineFrom + enclosing.closeTo } });
+  } else {
+    const pos = lineFrom + enclosing.closeTo;
+    v.dispatch({
+      changes: { from: pos, to: pos, insert: "]]" },
+      selection: { anchor: pos + 2 },
+    });
+  }
+  closeWiki();
+  return true;
+}
+
 export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEditorProps>(
   function CodeMirrorEditor(
     {
@@ -798,21 +826,8 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
                 const line = v.state.doc.lineAt(sel.head);
                 const offset = sel.head - line.from;
                 const inFence = computeFencedLines(v, line.number).has(line.number);
-                if (!inFence) {
-                  const enclosing = findEnclosingWikiLink(line.text, offset);
-                  if (enclosing) {
-                    if (enclosing.hasClosingBrackets) {
-                      v.dispatch({ selection: { anchor: line.from + enclosing.closeTo } });
-                    } else {
-                      const pos = line.from + enclosing.closeTo;
-                      v.dispatch({
-                        changes: { from: pos, to: pos, insert: "]]" },
-                        selection: { anchor: pos + 2 },
-                      });
-                    }
-                    ks.closeWiki();
-                    return true;
-                  }
+                if (tryExitEnclosingWikiLink(v, line.from, line.text, offset, inFence, ks.closeWiki)) {
+                  return true;
                 }
                 const smart = planSmartEnter(line.from, line.text, offset, inFence);
                 if (smart) {
@@ -850,21 +865,17 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
                 if (sel.from === sel.to) {
                   const line = v.state.doc.lineAt(sel.head);
                   const inFence = computeFencedLines(v, line.number).has(line.number);
-                  if (!inFence) {
-                    const enclosing = findEnclosingWikiLink(line.text, sel.head - line.from);
-                    if (enclosing) {
-                      if (enclosing.hasClosingBrackets) {
-                        v.dispatch({ selection: { anchor: line.from + enclosing.closeTo } });
-                      } else {
-                        const pos = line.from + enclosing.closeTo;
-                        v.dispatch({
-                          changes: { from: pos, to: pos, insert: "]]" },
-                          selection: { anchor: pos + 2 },
-                        });
-                      }
-                      ks.closeWiki();
-                      return true;
-                    }
+                  if (
+                    tryExitEnclosingWikiLink(
+                      v,
+                      line.from,
+                      line.text,
+                      sel.head - line.from,
+                      inFence,
+                      ks.closeWiki,
+                    )
+                  ) {
+                    return true;
                   }
                 }
                 const startLine = v.state.doc.lineAt(sel.from).number;

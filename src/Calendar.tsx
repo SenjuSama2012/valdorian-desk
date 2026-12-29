@@ -26,7 +26,8 @@ import { DeskContextMenuWrapper, type DeskContextAction } from "@/components/ui/
 import { useDeskToast } from "@/components/ui/toast";
 import { formatEntityLink } from "@/desk/entityLinks";
 import { parseQuickCapture } from "@/desk/quickCapture";
-import { useRoomUiState } from "@/desk/roomUiState";
+import { loadAllBoardsAndCards } from "@/desk/boardsCache";
+import { useRoomUiActions, useRoomUiSelector } from "@/desk/roomUiState";
 import {
   DISMISS_PRIORITY,
   useDismissLayer,
@@ -126,11 +127,12 @@ export function Calendar() {
   const tomorrow = isoDate(addDays(now, 1));
   const currentMinuteOfDay = now.getHours() * 60 + now.getMinutes();
 
-  const { state: roomUi, setCalendarView } = useRoomUiState();
+  const calendarView = useRoomUiSelector((s) => s.calendarView);
+  const { setCalendarView } = useRoomUiActions();
   const [cursor, setCursor] = useState(() => new Date());
   const [miniMonthCursor, setMiniMonthCursor] = useState(() => new Date());
   const [selected, setSelected] = useState(() => isoDate(new Date()));
-  const view: CalendarView = roomUi.calendarView;
+  const view: CalendarView = calendarView;
   const [layer, setLayer] = useState<CalendarLayerFilter>("all");
   const [inspectorOpen, setInspectorOpen] = useState(true);
   const [trayOpen, setTrayOpen] = useState(false);
@@ -178,29 +180,52 @@ export function Calendar() {
     return () => window.clearInterval(id);
   }, []);
 
-  const loadAll = useCallback(async () => {
-    const [nextEvents, nextCards, nextQueued, nextBoards] = await Promise.all([
-      desk.listCalendarEvents(),
+  const calendarSpan = useMemo(() => {
+    const mainDays =
+      view === "month"
+        ? monthGridDays(cursor)
+        : view === "week"
+          ? weekGridDays(cursor)
+          : [];
+    const miniDays = monthGridDays(miniMonthCursor);
+    const candidates: string[] = [];
+    for (const d of mainDays) {
+      candidates.push(isoDate(d));
+    }
+    for (const d of miniDays) {
+      candidates.push(isoDate(d));
+    }
+    if (view === "day") {
+      candidates.push(selected);
+    }
+    candidates.sort();
+    const fromDay = candidates[0] ?? today;
+    const toDay = candidates[candidates.length - 1] ?? today;
+    return { fromDay, toDay };
+  }, [cursor, miniMonthCursor, view, selected, today]);
+
+  const loadAll = useCallback(async (opts?: { forceBoards?: boolean }) => {
+    const [nextEvents, nextCards, nextQueued, boardsSnap] = await Promise.all([
+      desk.listCalendarEventsRange(calendarSpan.fromDay, calendarSpan.toDay, 500),
       desk.listDatedBoardCards(),
       desk.listQueuedDiabloCards(),
-      desk.listBoards(),
+      loadAllBoardsAndCards(desk, { force: opts?.forceBoards }),
     ]);
-    const boardCardLists = await Promise.all(
-      nextBoards.map((board) => desk.listBoardCards(board.id).catch((): BoardCard[] => [])),
-    );
+    const nextBoards = boardsSnap.boards;
+    const boardCardLists = nextBoards.map((board) => boardsSnap.cardsByBoardId.get(board.id) ?? []);
     setEvents(nextEvents);
     setCards(nextCards);
     setQueuedCards(nextQueued);
     setBoards(nextBoards);
     setAllBoardCards(boardCardLists.flat());
-  }, [desk]);
+  }, [desk, calendarSpan.fromDay, calendarSpan.toDay]);
 
   useEffect(() => {
     void loadAll().catch((err: unknown) => setError(errorMessage(err)));
   }, [loadAll]);
 
   useStoreRefresh(() => {
-    void loadAll().catch((err: unknown) => setError(errorMessage(err)));
+    void loadAll({ forceBoards: true }).catch((err: unknown) => setError(errorMessage(err)));
   });
 
   // Publish global calendar scope so storeChanged.ts live-refresh and AgentDrawer thread continuity hold

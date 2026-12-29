@@ -363,6 +363,7 @@ export function LyceumSidebar({
               <DeskContextMenuWrapper actions={folderContextActions(child)}>
                 <button
                   type="button"
+                  aria-expanded={!collapsed}
                   onClick={() => onToggleFolderCollapsed?.(folderKey)}
                   style={{ paddingLeft: `${depth * 10 + 6}px` }}
                   className={`flex w-full items-center gap-1.5 rounded px-1.5 py-1 text-left text-xs font-medium hover:bg-accent/40 hover:text-foreground ${
@@ -565,6 +566,11 @@ export function LyceumSidebar({
               <button
                 type="button"
                 disabled={activeVault?.read_only === true}
+                title={
+                  activeVault?.read_only === true
+                    ? "Vault is Read-Only — unlock write mode to create notes"
+                    : "Create a new note"
+                }
                 onClick={() => onCreateNewNote()}
                 className="inline-flex flex-1 items-center justify-center gap-1 rounded bg-primary px-2 py-1 text-[11px] font-medium text-primary-foreground hover:opacity-90 disabled:opacity-40"
               >
@@ -594,6 +600,11 @@ export function LyceumSidebar({
               <button
                 type="button"
                 disabled={activeVault?.read_only === true}
+                title={
+                  activeVault?.read_only === true
+                    ? "Vault is Read-Only — unlock write mode to insert templates"
+                    : "Create a note from a template"
+                }
                 onClick={() => setTemplateMenuOpen((v) => !v)}
                 className="rounded border border-border bg-background px-2 py-1 text-[11px] hover:bg-accent disabled:opacity-40"
               >

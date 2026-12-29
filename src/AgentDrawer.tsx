@@ -45,7 +45,8 @@ import {
   AGENT_DRAWER_WIDTH_MAX,
   AGENT_DRAWER_WIDTH_MIN,
   clampAgentDrawerWidth,
-  useRoomUiState,
+  useRoomUiActions,
+  useRoomUiSelector,
 } from "./desk/roomUiState";
 import { FactionCorners, FactionCrest, hasFactionSkin } from "./faction/FactionSeam";
 import { emitLyceumEditorAction, LYCEUM_DEFAULT_AGENT_KEY } from "./lyceum/lyceumModel";
@@ -87,7 +88,8 @@ export function AgentDrawer({
 
   const { activeTurns, focusTarget } = useTurnAlerts();
   const { drawerTarget, followRoom, setDrawerTarget, setFollowRoom } = useTurnNavigation();
-  const { state: roomUiState, setAgentDrawerWidthPx } = useRoomUiState();
+  const agentDrawerWidthPx = useRoomUiSelector((s) => s.agentDrawerWidthPx);
+  const { setAgentDrawerWidthPx } = useRoomUiActions();
   const [viewportWidth, setViewportWidth] = useState<number>(() =>
     typeof window !== "undefined" ? window.innerWidth : 1280,
   );
@@ -129,7 +131,7 @@ export function AgentDrawer({
   );
   const effectiveMinDrawerWidth = Math.min(AGENT_DRAWER_WIDTH_MIN, maxDrawerWidth);
   const renderedWidth = clampAgentDrawerWidth(
-    draftWidth ?? roomUiState.agentDrawerWidthPx,
+    draftWidth ?? agentDrawerWidthPx,
     viewportWidth,
   );
 

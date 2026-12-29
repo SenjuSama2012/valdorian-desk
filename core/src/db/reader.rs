@@ -149,75 +149,195 @@ impl Store {
     }
 
     pub fn search_library(&self, query: &str) -> Result<LibrarySearchResult, String> {
-        let needle = query.trim().to_lowercase();
-        let all_books = self.list_books()?;
-        if needle.is_empty() {
+        const MAX_LIBRARY_SEARCH_BUCKET: i64 = 100;
+        let trimmed = query.trim();
+        if trimmed.is_empty() {
             return Ok(LibrarySearchResult {
-                books: all_books,
+                books: self.list_books()?,
                 notes: Vec::new(),
                 highlights: Vec::new(),
             });
         }
-        let books = all_books
-            .into_iter()
-            .filter(|book| {
-                book.title.to_lowercase().contains(&needle)
-                    || book.author.to_lowercase().contains(&needle)
-                    || book.source_url.to_lowercase().contains(&needle)
-            })
-            .collect();
+        let like_pattern = escape_like_pattern(trimmed);
+        let fts_query = build_fts5_prefix_query(trimmed);
+        let needs_punct_filter = has_search_punctuation(trimmed);
 
-        let mut note_stmt = self
-            .conn
-            .prepare("SELECT id, book_id, content, location FROM notes WHERE deleted_at IS NULL ORDER BY id DESC")
-            .map_err(|err| err.to_string())?;
-        let note_rows = note_stmt
-            .query_map([], |row| {
-                Ok(BookNote {
-                    id: row.get(0)?,
-                    book_id: row.get(1)?,
-                    content: row.get(2)?,
-                    location: row.get(3)?,
-                })
-            })
-            .map_err(|err| err.to_string())?;
-        let notes = note_rows
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|err| err.to_string())?
-            .into_iter()
-            .filter(|note| {
-                note.content.to_lowercase().contains(&needle)
-                    || note.location.to_lowercase().contains(&needle)
-            })
-            .collect();
+        let books = {
+            let mut hits = Vec::new();
+            if let Some(ref fts) = fts_query {
+                let sql = if needs_punct_filter {
+                    "SELECT b.id, b.title, b.author, b.status,
+                            (SELECT COUNT(*) FROM notes n WHERE n.book_id = b.id AND n.deleted_at IS NULL) AS note_count,
+                            b.source_kind, b.source_path, b.source_url, b.updated_at
+                     FROM books_fts f
+                     JOIN books b ON b.id = f.rowid
+                     WHERE books_fts MATCH ?1 AND b.deleted_at IS NULL
+                       AND (LOWER(b.title) LIKE ?2 ESCAPE '\\' OR LOWER(b.author) LIKE ?2 ESCAPE '\\' OR LOWER(b.source_url) LIKE ?2 ESCAPE '\\')
+                     ORDER BY b.updated_at DESC, b.id DESC
+                     LIMIT ?3"
+                } else {
+                    "SELECT b.id, b.title, b.author, b.status,
+                            (SELECT COUNT(*) FROM notes n WHERE n.book_id = b.id AND n.deleted_at IS NULL) AS note_count,
+                            b.source_kind, b.source_path, b.source_url, b.updated_at
+                     FROM books_fts f
+                     JOIN books b ON b.id = f.rowid
+                     WHERE books_fts MATCH ?1 AND b.deleted_at IS NULL
+                     ORDER BY b.updated_at DESC, b.id DESC
+                     LIMIT ?3"
+                };
+                let mut stmt = self.conn.prepare(sql).map_err(|err| err.to_string())?;
+                hits = stmt
+                    .query_map(params![fts, like_pattern, MAX_LIBRARY_SEARCH_BUCKET], book_from_row)
+                    .map_err(|err| err.to_string())?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|err| err.to_string())?;
+            }
+            if hits.is_empty() {
+                let mut stmt = self
+                    .conn
+                    .prepare(
+                        "SELECT b.id, b.title, b.author, b.status,
+                                (SELECT COUNT(*) FROM notes n WHERE n.book_id = b.id AND n.deleted_at IS NULL) AS note_count,
+                                b.source_kind, b.source_path, b.source_url, b.updated_at
+                         FROM books b
+                         WHERE b.deleted_at IS NULL
+                           AND (LOWER(b.title) LIKE ?1 ESCAPE '\\' OR LOWER(b.author) LIKE ?1 ESCAPE '\\' OR LOWER(b.source_url) LIKE ?1 ESCAPE '\\')
+                         ORDER BY b.updated_at DESC, b.id DESC
+                         LIMIT ?2",
+                    )
+                    .map_err(|err| err.to_string())?;
+                hits = stmt
+                    .query_map(params![like_pattern, MAX_LIBRARY_SEARCH_BUCKET], book_from_row)
+                    .map_err(|err| err.to_string())?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|err| err.to_string())?;
+            }
+            hits
+        };
 
-        let mut mark_stmt = self
-            .conn
-            .prepare(
-                "SELECT id, book_id, text, location, COALESCE(updated_at, created_at)
-                 FROM highlights WHERE deleted_at IS NULL ORDER BY id DESC",
-            )
-            .map_err(|err| err.to_string())?;
-        let mark_rows = mark_stmt
-            .query_map([], |row| {
-                Ok(BookHighlight {
-                    id: row.get(0)?,
-                    book_id: row.get(1)?,
-                    text: row.get(2)?,
-                    location: row.get(3)?,
-                    updated_at: row.get(4)?,
-                })
-            })
-            .map_err(|err| err.to_string())?;
-        let highlights = mark_rows
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(|err| err.to_string())?
-            .into_iter()
-            .filter(|mark| {
-                mark.text.to_lowercase().contains(&needle)
-                    || mark.location.to_lowercase().contains(&needle)
-            })
-            .collect();
+        let notes = {
+            let mut hits = Vec::new();
+            if let Some(ref fts) = fts_query {
+                let sql = if needs_punct_filter {
+                    "SELECT n.id, n.book_id, n.content, n.location
+                     FROM notes_fts f
+                     JOIN notes n ON n.id = f.rowid
+                     WHERE notes_fts MATCH ?1 AND n.deleted_at IS NULL
+                       AND (LOWER(n.content) LIKE ?2 ESCAPE '\\' OR LOWER(n.location) LIKE ?2 ESCAPE '\\')
+                     ORDER BY n.id DESC
+                     LIMIT ?3"
+                } else {
+                    "SELECT n.id, n.book_id, n.content, n.location
+                     FROM notes_fts f
+                     JOIN notes n ON n.id = f.rowid
+                     WHERE notes_fts MATCH ?1 AND n.deleted_at IS NULL
+                     ORDER BY n.id DESC
+                     LIMIT ?3"
+                };
+                let mut stmt = self.conn.prepare(sql).map_err(|err| err.to_string())?;
+                hits = stmt
+                    .query_map(params![fts, like_pattern, MAX_LIBRARY_SEARCH_BUCKET], |row| {
+                        Ok(BookNote {
+                            id: row.get(0)?,
+                            book_id: row.get(1)?,
+                            content: row.get(2)?,
+                            location: row.get(3)?,
+                        })
+                    })
+                    .map_err(|err| err.to_string())?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|err| err.to_string())?;
+            }
+            if hits.is_empty() {
+                let mut stmt = self
+                    .conn
+                    .prepare(
+                        "SELECT id, book_id, content, location
+                         FROM notes
+                         WHERE deleted_at IS NULL
+                           AND (LOWER(content) LIKE ?1 ESCAPE '\\' OR LOWER(location) LIKE ?1 ESCAPE '\\')
+                         ORDER BY id DESC
+                         LIMIT ?2",
+                    )
+                    .map_err(|err| err.to_string())?;
+                hits = stmt
+                    .query_map(params![like_pattern, MAX_LIBRARY_SEARCH_BUCKET], |row| {
+                        Ok(BookNote {
+                            id: row.get(0)?,
+                            book_id: row.get(1)?,
+                            content: row.get(2)?,
+                            location: row.get(3)?,
+                        })
+                    })
+                    .map_err(|err| err.to_string())?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|err| err.to_string())?;
+            }
+            hits
+        };
+
+        let highlights = {
+            let mut hits = Vec::new();
+            if let Some(ref fts) = fts_query {
+                let sql = if needs_punct_filter {
+                    "SELECT h.id, h.book_id, h.text, h.location, COALESCE(h.updated_at, h.created_at)
+                     FROM highlights_fts f
+                     JOIN highlights h ON h.id = f.rowid
+                     WHERE highlights_fts MATCH ?1 AND h.deleted_at IS NULL
+                       AND (LOWER(h.text) LIKE ?2 ESCAPE '\\' OR LOWER(h.location) LIKE ?2 ESCAPE '\\')
+                     ORDER BY h.id DESC
+                     LIMIT ?3"
+                } else {
+                    "SELECT h.id, h.book_id, h.text, h.location, COALESCE(h.updated_at, h.created_at)
+                     FROM highlights_fts f
+                     JOIN highlights h ON h.id = f.rowid
+                     WHERE highlights_fts MATCH ?1 AND h.deleted_at IS NULL
+                     ORDER BY h.id DESC
+                     LIMIT ?3"
+                };
+                let mut stmt = self.conn.prepare(sql).map_err(|err| err.to_string())?;
+                hits = stmt
+                    .query_map(params![fts, like_pattern, MAX_LIBRARY_SEARCH_BUCKET], |row| {
+                        Ok(BookHighlight {
+                            id: row.get(0)?,
+                            book_id: row.get(1)?,
+                            text: row.get(2)?,
+                            location: row.get(3)?,
+                            updated_at: row.get(4)?,
+                        })
+                    })
+                    .map_err(|err| err.to_string())?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|err| err.to_string())?;
+            }
+            if hits.is_empty() {
+                let mut stmt = self
+                    .conn
+                    .prepare(
+                        "SELECT id, book_id, text, location, COALESCE(updated_at, created_at)
+                         FROM highlights
+                         WHERE deleted_at IS NULL
+                           AND (LOWER(text) LIKE ?1 ESCAPE '\\' OR LOWER(location) LIKE ?1 ESCAPE '\\')
+                         ORDER BY id DESC
+                         LIMIT ?2",
+                    )
+                    .map_err(|err| err.to_string())?;
+                hits = stmt
+                    .query_map(params![like_pattern, MAX_LIBRARY_SEARCH_BUCKET], |row| {
+                        Ok(BookHighlight {
+                            id: row.get(0)?,
+                            book_id: row.get(1)?,
+                            text: row.get(2)?,
+                            location: row.get(3)?,
+                            updated_at: row.get(4)?,
+                        })
+                    })
+                    .map_err(|err| err.to_string())?
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|err| err.to_string())?;
+            }
+            hits
+        };
 
         Ok(LibrarySearchResult {
             books,

@@ -590,6 +590,178 @@ pub struct Draft {
     pub updated_at: String,
 }
 
+/// Lightweight draft projection omitting the full prose body.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct DraftSummary {
+    pub id: i64,
+    pub title: String,
+    pub folder: String,
+    pub tags: Vec<String>,
+    pub updated_at: String,
+    pub word_count: usize,
+    pub excerpt: String,
+    pub review_date: Option<String>,
+}
+
+/// Composite board read shared by Desk MCP and the window UI.
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
+pub struct BoardSnapshot {
+    pub board: Board,
+    pub group: Option<BoardGroup>,
+    pub columns: Vec<BoardColumn>,
+    pub cards: Vec<BoardCard>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub archived_cards: Option<Vec<BoardCard>>,
+    pub cards_truncated: bool,
+    pub archived_truncated: bool,
+}
+
+const MAX_FTS5_TOKENS: usize = 16;
+const MAX_FTS5_BYTES: usize = 256;
+
+/// Strict positive-allowlist FTS5 prefix query builder.
+/// Splits on non-alphanumeric characters, keeps up to 16 tokens within 256 UTF-8 bytes,
+/// and emits `"<token>"*` terms joined by spaces so FTS5 operators cannot inject syntax.
+pub fn build_fts5_prefix_query(raw: &str) -> Option<String> {
+    let mut tokens: Vec<String> = Vec::new();
+    let mut used_bytes = 0usize;
+    let mut current = String::new();
+    for ch in raw.chars() {
+        if ch.is_alphanumeric() {
+            current.push(ch);
+        } else if !current.is_empty() {
+            if tokens.len() >= MAX_FTS5_TOKENS {
+                current.clear();
+                break;
+            }
+            let added = current.len() + 3 + usize::from(!tokens.is_empty());
+            if used_bytes + added > MAX_FTS5_BYTES {
+                current.clear();
+                break;
+            }
+            used_bytes += added;
+            tokens.push(std::mem::take(&mut current));
+        }
+    }
+    if !current.is_empty() && tokens.len() < MAX_FTS5_TOKENS {
+        let added = current.len() + 3 + usize::from(!tokens.is_empty());
+        if used_bytes + added <= MAX_FTS5_BYTES {
+            tokens.push(current);
+        }
+    }
+    if tokens.is_empty() {
+        return None;
+    }
+    Some(
+        tokens
+            .into_iter()
+            .map(|t| format!("\"{t}\"*"))
+            .collect::<Vec<_>>()
+            .join(" "),
+    )
+}
+
+pub(crate) fn has_search_punctuation(raw: &str) -> bool {
+    raw.chars()
+        .any(|ch| !ch.is_alphanumeric() && !ch.is_whitespace())
+}
+
+pub(crate) fn escape_like_pattern(raw: &str) -> String {
+    let escaped = raw
+        .to_lowercase()
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{escaped}%")
+}
+
+/// Validates a real Gregorian `YYYY-MM-DD` calendar date.
+pub fn is_valid_calendar_date(raw: &str) -> bool {
+    let bytes = raw.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return false;
+    }
+    if !bytes[..4].iter().all(u8::is_ascii_digit)
+        || !bytes[5..7].iter().all(u8::is_ascii_digit)
+        || !bytes[8..10].iter().all(u8::is_ascii_digit)
+    {
+        return false;
+    }
+    let (Ok(year), Ok(month), Ok(day)) = (
+        raw[..4].parse::<i32>(),
+        raw[5..7].parse::<u32>(),
+        raw[8..10].parse::<u32>(),
+    ) else {
+        return false;
+    };
+    if !(1..=12).contains(&month) || day == 0 {
+        return false;
+    }
+    let leap = (year % 4 == 0 && year % 100 != 0) || year % 400 == 0;
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => return false,
+    };
+    day <= max_day
+}
+
+/// Splits strict byte-0 YAML frontmatter (`---\r?\n...\r?\n---`) from a Markdown body.
+pub(crate) fn split_yaml_frontmatter(text: &str) -> (Option<&str>, &str) {
+    let rest = if let Some(stripped) = text.strip_prefix("---\r\n") {
+        stripped
+    } else if let Some(stripped) = text.strip_prefix("---\n") {
+        stripped
+    } else {
+        return (None, text);
+    };
+    let mut offset = 0usize;
+    for line in rest.split_inclusive('\n') {
+        let trimmed = line.trim_end_matches(['\r', '\n']);
+        if trimmed == "---" {
+            let fm = &rest[..offset];
+            let body = &rest[offset + line.len()..];
+            return (Some(fm), body);
+        }
+        offset += line.len();
+    }
+    // Check final line without trailing newline
+    let tail = &rest[offset..];
+    if tail.trim_end_matches('\r') == "---" {
+        return (Some(&rest[..offset]), "");
+    }
+    (None, text)
+}
+
+/// Extracts and calendar-validates `reviewDate: YYYY-MM-DD` from strict byte-0 YAML frontmatter.
+pub fn extract_frontmatter_review_date(text: &str) -> Option<String> {
+    let (Some(fm), _) = split_yaml_frontmatter(text) else {
+        return None;
+    };
+    for line in fm.lines() {
+        let trimmed = line.trim();
+        let Some(value) = trimmed.strip_prefix("reviewDate:") else {
+            continue;
+        };
+        let candidate = value.trim().trim_matches(['"', '\'']);
+        if candidate.len() >= 10 {
+            let date_part = &candidate[..10];
+            if (candidate.len() == 10
+                || candidate
+                    .as_bytes()
+                    .get(10)
+                    .is_some_and(|b| *b == b' ' || *b == b'\t' || *b == b'T'))
+                && is_valid_calendar_date(date_part)
+            {
+                return Some(date_part.to_string());
+            }
+        }
+    }
+    None
+}
+
 /// One seated agent in a room, in position order when listed.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct RoomSeat {
@@ -764,6 +936,8 @@ impl Store {
             .map_err(|err| err.to_string())?;
         conn.pragma_update(None, "journal_mode", "WAL")
             .map_err(|err| err.to_string())?;
+        conn.pragma_update(None, "synchronous", "NORMAL")
+            .map_err(|err| err.to_string())?;
         conn.pragma_update(None, "busy_timeout", 5000_i64)
             .map_err(|err| err.to_string())?;
 
@@ -771,6 +945,22 @@ impl Store {
         store.migrate()?;
         store.seed_if_empty()?;
         Ok(store)
+    }
+
+    /// Open an existing WAL SQLite database strictly read-only (`PRAGMA query_only = ON`).
+    /// Performs zero migrations or schema writes.
+    pub fn open_readonly(path: &Path) -> Result<Self, String> {
+        let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+            | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX;
+        let conn = Connection::open_with_flags(path, flags)
+            .map_err(|_| "Could not open read-only workspace database.".to_string())?;
+        conn.pragma_update(None, "query_only", "ON")
+            .map_err(|_| "Could not enable read-only database guard.".to_string())?;
+        conn.pragma_update(None, "foreign_keys", "ON")
+            .map_err(|_| "Could not configure read-only foreign key guard.".to_string())?;
+        conn.pragma_update(None, "busy_timeout", 5000_i64)
+            .map_err(|_| "Could not configure read-only busy timeout.".to_string())?;
+        Ok(Self { conn })
     }
 
 }
@@ -3886,7 +4076,7 @@ mod tests {
             .conn
             .pragma_query_value(None, "user_version", |r| r.get(0))
             .expect("user_version");
-        assert_eq!(version, 42);
+        assert!(version >= 42);
         for idx in [
             "idx_board_cards_board_id",
             "idx_boards_group_id",
@@ -4275,6 +4465,124 @@ mod tests {
             .add_book_highlight(book.id, "Fear is the mind-killer", "Ch 1")
             .expect("hl");
         assert_eq!(hl.text, "Fear is the mind-killer");
+
+        cleanup_wave3_store(&path);
+    }
+
+    #[test]
+    fn wave4_wal_readonly_focus_sitting_fts5_draft_summaries_and_board_snapshot() {
+        let (writer, path) = temp_wave3_store("wal-fts5");
+        let version: i64 = writer
+            .conn
+            .pragma_query_value(None, "user_version", |row| row.get(0))
+            .expect("user_version");
+        assert_eq!(version, 43);
+
+        // Verify FTS5 module is enabled.
+        let has_fts5: i64 = writer
+            .conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_compile_options WHERE compile_options LIKE '%FTS5%'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("fts5 pragma");
+        assert!(has_fts5 > 0, "bundled SQLite must enable FTS5");
+
+        // Verify synchronous=NORMAL on writer.
+        let sync_mode: i64 = writer
+            .conn
+            .pragma_query_value(None, "synchronous", |row| row.get(0))
+            .expect("synchronous");
+        assert_eq!(sync_mode, 1, "synchronous should be NORMAL (1)");
+
+        // Read-only focus_sitting on empty DB (row 1 absent) and archived pinned card.
+        let ro = Store::open_readonly(&path).expect("open readonly");
+        let empty_sitting = ro.focus_sitting().expect("readonly empty sitting");
+        assert_eq!(empty_sitting.id, 1);
+        assert_eq!(empty_sitting.pinned_card_id, None);
+        assert!(ro.add_focus_line("should fail").is_err(), "readonly must reject writes");
+
+        let board = writer.create_board("SnapBoard").expect("board");
+        let col = writer.list_columns(board.id).expect("cols")[0].clone();
+        let card = writer.add_board_card(board.id, col.id, "Custodes Plan").expect("card");
+        let card_id = card.id;
+        writer.set_focus_pinned_card(Some(card_id)).expect("pin");
+        assert_eq!(ro.focus_sitting().expect("ro pinned").pinned_card_id, Some(card_id));
+        writer.archive_board_card(card_id).expect("archive");
+        assert_eq!(ro.focus_sitting().expect("ro archived pin").pinned_card_id, None);
+
+        // BoardSnapshot truncation & archived toggle.
+        let snap = ro
+            .get_board_snapshot(board.id, true, Some(500), Some(200))
+            .expect("snapshot");
+        assert_eq!(snap.board.id, board.id);
+        assert_eq!(snap.cards.len(), 0);
+        assert_eq!(snap.archived_cards.as_ref().map(Vec::len), Some(1));
+        assert!(!snap.cards_truncated);
+        assert!(!snap.archived_truncated);
+        let snap_no_arch = ro
+            .get_board_snapshot(board.id, false, None, None)
+            .expect("snapshot no arch");
+        assert!(snap_no_arch.archived_cards.is_none());
+
+        // Safe positive-allowlist FTS5 query builder.
+        assert_eq!(
+            super::build_fts5_prefix_query("alpha \"OR\" NOT* (beta): +gamma^ {x}"),
+            Some("\"alpha\"* \"OR\"* \"NOT\"* \"beta\"* \"gamma\"* \"x\"*".to_string())
+        );
+        assert_eq!(super::build_fts5_prefix_query("!!!%%%"), None);
+        let many_words = (0..25).map(|i| format!("w{i}")).collect::<Vec<_>>().join(" ");
+        let built = super::build_fts5_prefix_query(&many_words).expect("many");
+        assert_eq!(built.split_whitespace().count(), 16);
+
+        // Drafts FTS5 + infix fallback + DraftSummary frontmatter parsing.
+        let d1 = writer
+            .save_draft(
+                None,
+                "Decision Note",
+                "---\nreviewDate: 2026-12-30\n---\nThis mentions Custodes and android order nearby.",
+            )
+            .expect("d1");
+        let _d2 = writer
+            .save_draft(None, "Bad Date", "---\nreviewDate: 2026-02-30\n---\nPlain prose.")
+            .expect("d2");
+        let summaries = ro.list_draft_summaries(None, 0).expect("summaries");
+        let s1 = summaries.iter().find(|s| s.id == d1.id).expect("s1");
+        assert_eq!(s1.review_date.as_deref(), Some("2026-12-30"));
+        assert!(!s1.excerpt.contains("reviewDate:"));
+        assert_eq!(s1.word_count, 7);
+        let s2 = summaries.iter().find(|s| s.title == "Bad Date").expect("s2");
+        assert_eq!(s2.review_date, None);
+        // Prefix + infix fallback.
+        assert_eq!(ro.list_draft_summaries(Some("android"), 10).expect("fts").len(), 1);
+        assert_eq!(ro.list_draft_summaries(Some("stodes"), 10).expect("infix").len(), 1);
+
+        // Library FTS5 includes source_url, notes, highlights.
+        let book = writer
+            .add_book_with_source("Meditations", "Marcus Aurelius", "url", "", "https://example.test/stoic")
+            .expect("book");
+        writer.add_book_note(book.id, "Inner citadel reflection", "Book IV").expect("note");
+        writer.add_book_highlight(book.id, "Waste no more time arguing", "Book X").expect("hl");
+        assert_eq!(ro.search_library("example.test").expect("url").books.len(), 1);
+        assert_eq!(ro.search_library("citadel").expect("note").notes.len(), 1);
+        assert_eq!(ro.search_library("arguing").expect("hl").highlights.len(), 1);
+
+        // Board cards FTS5 excludes lane ("today" must not match lane alone).
+        let c2 = writer.add_board_card(board.id, col.id, "Alpha Task").expect("c2");
+        let lane_hits = ro
+            .search_board_cards(&col.name, Some(board.id), None, false, false, 10)
+            .expect("lane search");
+        assert!(lane_hits.is_empty(), "board_cards_fts must exclude lane");
+        let title_hits = ro
+            .search_board_cards("Alpha", Some(board.id), None, false, false, 10)
+            .expect("title search");
+        assert_eq!(title_hits.len(), 1);
+        assert_eq!(title_hits[0].id, c2.id);
+
+        // Verify delete trigger removes row from FTS5.
+        writer.delete_draft(d1.id).expect("del draft");
+        assert!(ro.list_draft_summaries(Some("Custodes"), 10).expect("after del").is_empty());
 
         cleanup_wave3_store(&path);
     }

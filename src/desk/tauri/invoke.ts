@@ -5,6 +5,7 @@ import type { AgentStreamPayload } from "../types";
 
 const UNLOGGED_DIAGNOSTICS_COMMANDS: ReadonlySet<string> = new Set([
   "log_frontend_error",
+  "log_slow_ipc",
   "read_desk_logs",
   "clear_desk_logs",
   "desk_log_path",
@@ -13,7 +14,33 @@ const UNLOGGED_DIAGNOSTICS_COMMANDS: ReadonlySet<string> = new Set([
 ]);
 const IPC_ERROR_WINDOW_MS = 30_000;
 const IPC_ERROR_MAP_CAP = 64;
+const SLOW_IPC_THRESHOLD_MS = 100;
+const SLOW_IPC_THROTTLE_MS = 10_000;
+const SLOW_IPC_MAP_CAP = 64;
 const recentIpcErrors = new Map<string, number>();
+const recentSlowIpcLogs = new Map<string, number>();
+
+function shouldLogSlowIpc(command: string, elapsedMs: number, now: number): boolean {
+  if (elapsedMs <= SLOW_IPC_THRESHOLD_MS || UNLOGGED_DIAGNOSTICS_COMMANDS.has(command)) {
+    return false;
+  }
+  const prev = recentSlowIpcLogs.get(command);
+  if (prev !== undefined && now - prev < SLOW_IPC_THROTTLE_MS) {
+    return false;
+  }
+  if (recentSlowIpcLogs.size >= SLOW_IPC_MAP_CAP) {
+    for (const [key, ts] of recentSlowIpcLogs) {
+      if (now - ts >= SLOW_IPC_THROTTLE_MS) {
+        recentSlowIpcLogs.delete(key);
+      }
+    }
+    if (recentSlowIpcLogs.size >= SLOW_IPC_MAP_CAP) {
+      return false;
+    }
+  }
+  recentSlowIpcLogs.set(command, now);
+  return true;
+}
 
 function shouldLogIpcError(command: string, now: number): boolean {
   if (UNLOGGED_DIAGNOSTICS_COMMANDS.has(command)) {
@@ -42,31 +69,49 @@ function shouldLogIpcError(command: string, now: number): boolean {
 }
 
 export function invoke<T>(command: string, args?: Record<string, unknown>): Promise<T> {
-  const verbose = !UNLOGGED_DIAGNOSTICS_COMMANDS.has(command) && readVerboseTimingEnabled();
-  const startedAt = verbose ? performance.now() : 0;
+  const unlogged = UNLOGGED_DIAGNOSTICS_COMMANDS.has(command);
+  const isStreaming = Boolean(args && args.onEvent instanceof Channel);
+  const verbose = !unlogged && readVerboseTimingEnabled();
+  const startedAt = !unlogged ? performance.now() : 0;
   return tauriInvoke<T>(command, args).then(
     (result) => {
-      if (verbose) {
+      if (!unlogged) {
         const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
-        void tauriInvoke<void>("log_frontend_error", {
-          level: "INFO",
-          source: "ipc:timing",
-          message: `op=${command} duration_ms=${durationMs} status=ok`,
-          stack: null,
-        }).catch(() => undefined);
+        if (verbose) {
+          void tauriInvoke<void>("log_frontend_error", {
+            level: "INFO",
+            source: "ipc:timing",
+            message: `op=${command} duration_ms=${durationMs} status=ok`,
+            stack: null,
+          }).catch(() => undefined);
+        }
+        if (!isStreaming && shouldLogSlowIpc(command, durationMs, Date.now())) {
+          void tauriInvoke<void>("log_slow_ipc", {
+            commandName: command,
+            elapsedMs: durationMs,
+          }).catch(() => undefined);
+        }
       }
       return result;
     },
     (err: unknown) => {
       const now = Date.now();
-      if (verbose) {
+      if (!unlogged) {
         const durationMs = Math.max(0, Math.round(performance.now() - startedAt));
-        void tauriInvoke<void>("log_frontend_error", {
-          level: "INFO",
-          source: "ipc:timing",
-          message: `op=${command} duration_ms=${durationMs} status=error`,
-          stack: null,
-        }).catch(() => undefined);
+        if (verbose) {
+          void tauriInvoke<void>("log_frontend_error", {
+            level: "INFO",
+            source: "ipc:timing",
+            message: `op=${command} duration_ms=${durationMs} status=error`,
+            stack: null,
+          }).catch(() => undefined);
+        }
+        if (!isStreaming && shouldLogSlowIpc(command, durationMs, now)) {
+          void tauriInvoke<void>("log_slow_ipc", {
+            commandName: command,
+            elapsedMs: durationMs,
+          }).catch(() => undefined);
+        }
       }
       if (shouldLogIpcError(command, now)) {
         const rawMsg = err instanceof Error ? err.message : String(err);

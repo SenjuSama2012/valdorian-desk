@@ -22,6 +22,11 @@ pub fn unwrap_ip(ip: IpAddr) -> IpAddr {
     }
 }
 
+/// Returns true if `v6` is an IPv6 Unique Local Address (`fc00::/7`).
+pub fn is_ipv6_ula(v6: Ipv6Addr) -> bool {
+    (v6.segments()[0] & 0xfe00) == 0xfc00
+}
+
 /// Returns true if `ip` is ALWAYS forbidden (unspecified, link-local/metadata, multicast, broadcast).
 pub fn is_always_blocked_ip(ip: IpAddr) -> bool {
     match unwrap_ip(ip) {
@@ -62,7 +67,7 @@ pub fn validate_resolved_ip(ip: IpAddr, is_https: bool, allow_local_http: bool) 
     }
     // Reject IPv6 ULA fc00::/7
     if let IpAddr::V6(v6) = unwrapped {
-        if (v6.segments()[0] & 0xfe00) == 0xfc00 {
+        if is_ipv6_ula(v6) {
             return Err("Blocked IPv6 ULA address".to_string());
         }
     }
@@ -147,7 +152,7 @@ fn validate_public_ip(ip: IpAddr) -> Result<(), String> {
         }
         IpAddr::V6(v6) => {
             let seg = v6.segments();
-            let is_ula = (seg[0] & 0xfe00) == 0xfc00; // fc00::/7
+            let is_ula = is_ipv6_ula(v6); // fc00::/7
             let is_site_local = (seg[0] & 0xffc0) == 0xfec0; // fec0::/10
             let is_doc = seg[0] == 0x2001 && seg[1] == 0x0db8; // 2001:db8::/32
             if v6.is_loopback() || v6.is_unspecified() || is_ula || is_site_local || is_doc {
@@ -270,8 +275,7 @@ impl Resolve for HermesDnsResolver {
             let mut valid = Vec::new();
             for addr in addrs {
                 let ip = unwrap_ip(addr.ip());
-                let is_ipv6_ula = matches!(ip, IpAddr::V6(v6) if (v6.segments()[0] & 0xfe00) == 0xfc00);
-                if is_always_blocked_ip(ip) || is_ipv6_ula {
+                if is_always_blocked_ip(ip) || matches!(ip, IpAddr::V6(v6) if is_ipv6_ula(v6)) {
                     return Err(Box::new(std::io::Error::new(
                         std::io::ErrorKind::PermissionDenied,
                         "Blocked target IP address",

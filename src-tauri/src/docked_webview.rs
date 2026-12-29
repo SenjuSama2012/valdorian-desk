@@ -58,23 +58,61 @@ pub(crate) fn should_record_termination(app_exiting: bool, slot_closing: bool) -
     !app_exiting && !slot_closing
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct CachedNormalizedRect {
+    pub x: i32,
+    pub y: i32,
+    pub width: i32,
+    pub height: i32,
+}
+
+impl CachedNormalizedRect {
+    pub(crate) fn from_bounds(bounds: Bounds) -> Self {
+        Self {
+            x: bounds.x.round() as i32,
+            y: bounds.y.round() as i32,
+            width: bounds.width.round() as i32,
+            height: bounds.height.round() as i32,
+        }
+    }
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct DockedWebviewState {
     visibility: HashMap<String, bool>,
+    last_bounds: HashMap<String, CachedNormalizedRect>,
     closing_labels: HashSet<String>,
 }
 
 impl DockedWebviewState {
     pub(crate) fn set_visible(&mut self, slot: &str, visible: bool) {
         self.visibility.insert(slot.to_string(), visible);
+        if !visible {
+            self.last_bounds.remove(slot);
+        }
     }
 
     pub(crate) fn is_visible(&self, slot: &str) -> bool {
         self.visibility.get(slot).copied().unwrap_or(false)
     }
 
+    pub(crate) fn should_apply_bounds(&mut self, slot: &str, bounds: Bounds) -> bool {
+        let visible = self.is_visible(slot);
+        let next = CachedNormalizedRect::from_bounds(bounds);
+        if visible && self.last_bounds.get(slot).copied() == Some(next) {
+            return false;
+        }
+        self.last_bounds.insert(slot.to_string(), next);
+        true
+    }
+
+    pub(crate) fn clear_bounds(&mut self, slot: &str) {
+        self.last_bounds.remove(slot);
+    }
+
     pub(crate) fn remove(&mut self, slot: &str) {
         self.visibility.remove(slot);
+        self.last_bounds.remove(slot);
     }
 
     pub(crate) fn set_closing(&mut self, label: &str, closing: bool) {
@@ -128,6 +166,20 @@ fn clear_tracked_visibility(slot: &str) {
         .lock()
         .unwrap_or_else(|poisoned| poisoned.into_inner());
     state.remove(slot);
+}
+
+fn should_apply_tracked_bounds(slot: &str, bounds: Bounds) -> bool {
+    let mut state = docked_visibility_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.should_apply_bounds(slot, bounds)
+}
+
+fn clear_tracked_bounds(slot: &str) {
+    let mut state = docked_visibility_state()
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner());
+    state.clear_bounds(slot);
 }
 
 pub(crate) type NavigationValidator = Arc<dyn Fn(&AppHandle, &Url) -> bool + Send + Sync>;
@@ -818,9 +870,13 @@ pub(crate) fn set_bounds(
         return Ok(());
     };
     let Some(calibrated) = scale_bounds_to_main_container(app, bounds, viewport) else {
+        clear_tracked_bounds(child_label);
         let _ = webview.hide();
         return Ok(());
     };
+    if !should_apply_tracked_bounds(child_label, calibrated) {
+        return Ok(());
+    }
     webview
         .set_bounds(bounds_to_rect(calibrated))
         .map_err(|_| format!("Could not update {display_name} bounds."))?;
@@ -1227,5 +1283,52 @@ mod tests {
         assert!(!super::should_record_termination(true, false));
         assert!(!super::should_record_termination(false, true));
         assert!(!super::should_record_termination(true, true));
+    }
+
+    #[test]
+    fn docked_webview_state_deduplicates_normalized_bounds_and_invalidates_on_hide_clear_remove() {
+        let mut state = super::DockedWebviewState::default();
+        let rect_a = Bounds {
+            x: 240.0,
+            y: 48.0,
+            width: 800.0,
+            height: 600.0,
+        };
+        let rect_a_subpx = Bounds {
+            x: 240.2,
+            y: 47.8,
+            width: 800.1,
+            height: 599.9,
+        };
+        let rect_b = Bounds {
+            x: 240.0,
+            y: 48.0,
+            width: 820.0,
+            height: 600.0,
+        };
+
+        // Not visible yet: always applies and records normalized rect.
+        assert!(state.should_apply_bounds("lyceum-research", rect_a));
+        state.set_visible("lyceum-research", true);
+        // Same normalized integer rect while visible: skipped!
+        assert!(!state.should_apply_bounds("lyceum-research", rect_a_subpx));
+        // Changed rect while visible: applied.
+        assert!(state.should_apply_bounds("lyceum-research", rect_b));
+        assert!(!state.should_apply_bounds("lyceum-research", rect_b));
+
+        // Hiding invalidates cached bounds so re-showing reapplies even with same rect.
+        state.set_visible("lyceum-research", false);
+        assert!(state.should_apply_bounds("lyceum-research", rect_b));
+        state.set_visible("lyceum-research", true);
+        assert!(!state.should_apply_bounds("lyceum-research", rect_b));
+
+        // Explicit clear_bounds invalidates cached bounds.
+        state.clear_bounds("lyceum-research");
+        assert!(state.should_apply_bounds("lyceum-research", rect_b));
+
+        // Removing slot clears both visibility and cached bounds.
+        state.remove("lyceum-research");
+        assert!(!state.is_visible("lyceum-research"));
+        assert!(state.should_apply_bounds("lyceum-research", rect_b));
     }
 }

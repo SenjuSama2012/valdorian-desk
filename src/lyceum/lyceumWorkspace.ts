@@ -538,7 +538,7 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
     return runSave(key);
   }
 
-  async function flushAll(): Promise<{ failedKeys: string[]; conflictedKeys: string[] }> {
+  async function flushDirtyBuffers(): Promise<{ failedKeys: string[]; conflictedKeys: string[] }> {
     for (const key of Array.from(saveTimers.keys())) {
       clearSaveTimer(key);
     }
@@ -998,18 +998,18 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
     title = "Untitled",
     body = "",
     opts?: { exactFileName?: boolean; split?: boolean },
-  ): Promise<void> {
+  ): Promise<boolean> {
     const cleanFolder = folderPath.trim().replace(/^\/+|\/+$/g, "");
     try {
       if (state.activeVaultId !== "desk") {
         const vault = state.vaults.find((v) => v.id === state.activeVaultId);
         if (!vault) {
           options.onToast?.("Vault is no longer mounted.", "error");
-          return;
+          return false;
         }
         if (vault.read_only) {
           options.onToast?.("Vault is mounted Read-Only. Enable Write mode to create notes.", "info");
-          return;
+          return false;
         }
         const existingFiles = state.vaultFiles[vault.id] ?? (await host.vaultListFiles(vault.id));
         const rawFileName = opts?.exactFileName ? `${title.trim().replace(/\.md$/i, "")}.md` : slugFilename(title);
@@ -1021,7 +1021,7 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
         await host.vaultCreateNote(vault.id, relPath, body);
         await refreshVaultFiles(vault.id);
         await openDocument({ kind: "vault", vaultId: vault.id, relPath }, { split: opts?.split });
-        return;
+        return true;
       }
 
       const created = await host.saveDraftMeta(null, title, body, cleanFolder, []);
@@ -1030,10 +1030,12 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
         drafts: [created, ...prev.drafts.filter((d) => d.id !== created.id)],
       }));
       await openDocument({ kind: "draft", draftId: created.id }, { split: opts?.split });
+      return true;
     } catch (err: unknown) {
       const msg = sanitizeDiagnosticsText(errorMessage(err));
       updateState((prev) => ({ ...prev, error: msg }));
       options.onToast?.(msg, "error");
+      return false;
     }
   }
 
@@ -1991,7 +1993,7 @@ export function createLyceumWorkspace(options: LyceumWorkspaceOptions) {
     deleteDraft,
     editBuffer,
     flushBuffer,
-    flushAll,
+    flushDirtyBuffers,
     resolveConflict,
     dismissConflict,
     handleMcpDraftChanged,

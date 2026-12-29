@@ -433,25 +433,40 @@ fn write_atomic_bytes(target: &Path, bytes: &[u8]) -> Result<(), String> {
     let parent = target
         .parent()
         .ok_or_else(|| "Target path has no parent directory.".to_string())?;
-    fs::create_dir_all(parent).map_err(|err| format!("Could not create directory: {err}"))?;
+    fs::create_dir_all(parent).map_err(|_| "Could not create sidecar directory.".to_string())?;
+    if let Ok(sym_meta) = fs::symlink_metadata(target) {
+        if sym_meta.file_type().is_symlink() || !sym_meta.is_file() {
+            return Err("Refusing to overwrite symlink or non-regular sidecar file.".to_string());
+        }
+    }
     let file_name = target
         .file_name()
         .and_then(|s| s.to_str())
         .unwrap_or("file");
     let tmp_path = parent.join(format!(".{file_name}.{}.tmp", random_suffix()));
     let write_res = (|| -> Result<(), String> {
-        let mut f = OpenOptions::new()
-            .write(true)
-            .create_new(true)
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut f = opts
             .open(&tmp_path)
-            .map_err(|err| format!("Could not create temporary file: {err}"))?;
+            .map_err(|_| "Could not create temporary sidecar file.".to_string())?;
         f.write_all(bytes)
-            .map_err(|err| format!("Could not write temporary file: {err}"))?;
+            .map_err(|_| "Could not write temporary sidecar file.".to_string())?;
         f.sync_all()
-            .map_err(|err| format!("Could not sync temporary file: {err}"))?;
+            .map_err(|_| "Could not sync temporary sidecar file.".to_string())?;
         drop(f);
+        if let Ok(sym_meta) = fs::symlink_metadata(target) {
+            if sym_meta.file_type().is_symlink() || !sym_meta.is_file() {
+                return Err("Refusing to overwrite symlink or non-regular sidecar file.".to_string());
+            }
+        }
         fs::rename(&tmp_path, target)
-            .map_err(|err| format!("Could not finalize file write: {err}"))?;
+            .map_err(|_| "Could not finalize sidecar file write.".to_string())?;
         Ok(())
     })();
     if write_res.is_err() {
@@ -466,6 +481,11 @@ pub struct LibraryAdlerStore {
     calibre_live: RwLock<CalibreConfig>,
     state: Mutex<LibraryAdlerSnapshot>,
     detach_undo: Mutex<Option<DetachedAudiobookUndo>>,
+    dirty_gen: std::sync::atomic::AtomicU64,
+    /// Single unified disk-write lock holding `persisted_gen` across sync AND async writers.
+    persist_lock: Mutex<u64>,
+    shutting_down: std::sync::atomic::AtomicBool,
+    debounce_scheduled: std::sync::atomic::AtomicBool,
 }
 
 impl LibraryAdlerStore {
@@ -479,7 +499,138 @@ impl LibraryAdlerStore {
             calibre_live: RwLock::new(calibre),
             state: Mutex::new(snapshot),
             detach_undo: Mutex::new(None),
+            dirty_gen: std::sync::atomic::AtomicU64::new(0),
+            persist_lock: Mutex::new(0),
+            shutting_down: std::sync::atomic::AtomicBool::new(false),
+            debounce_scheduled: std::sync::atomic::AtomicBool::new(false),
         }
+    }
+
+    pub(crate) fn set_shutting_down(&self, value: bool) {
+        self.shutting_down
+            .store(value, std::sync::atomic::Ordering::Release);
+    }
+
+    fn mark_dirty(&self) -> u64 {
+        self.dirty_gen
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            .saturating_add(1)
+    }
+
+    /// Flushes any dirty in-memory state to disk under the single unified `persist_lock`.
+    /// Safe from both sync callers and `spawn_blocking` closures; never panics on Tokio.
+    pub(crate) fn flush_blocking(&self) -> Result<(), String> {
+        let mut persisted_gen = self
+            .persist_lock
+            .lock()
+            .map_err(|_| "Library study persistence lock poisoned.".to_string())?;
+        let current_dirty = self.dirty_gen.load(std::sync::atomic::Ordering::SeqCst);
+        if current_dirty <= *persisted_gen {
+            return Ok(());
+        }
+        let snapshot = self
+            .state
+            .lock()
+            .map_err(|_| "Library study store lock poisoned.".to_string())?
+            .clone();
+        let bytes = serde_json::to_vec(&snapshot)
+            .map_err(|_| "Could not encode library study state.".to_string())?;
+        if (bytes.len() as u64) > MAX_STORE_BYTES {
+            return Err("Library study state exceeds the 32 MiB size limit.".to_string());
+        }
+        write_atomic_bytes(&self.file_path, &bytes)?;
+        *persisted_gen = current_dirty;
+        Ok(())
+    }
+
+    /// Runs `flush_blocking()` off the async executor thread.
+    pub(crate) async fn persist_async(self: &std::sync::Arc<Self>) -> Result<(), String> {
+        let store = std::sync::Arc::clone(self);
+        tauri::async_runtime::spawn_blocking(move || store.flush_blocking())
+            .await
+            .map_err(|_| "Background library persistence task failed.".to_string())?
+    }
+
+    /// Coalesces rapid audiobook progress ticks into a single disk write after 2 seconds.
+    /// Falls back to synchronous `flush_blocking()` if no Tokio runtime is present.
+    pub(crate) fn schedule_debounced_persist(self: &std::sync::Arc<Self>) {
+        if self
+            .shutting_down
+            .load(std::sync::atomic::Ordering::Acquire)
+        {
+            return;
+        }
+        let Ok(handle) = tokio::runtime::Handle::try_current() else {
+            let _ = self.flush_blocking();
+            return;
+        };
+        if self
+            .debounce_scheduled
+            .compare_exchange(
+                false,
+                true,
+                std::sync::atomic::Ordering::AcqRel,
+                std::sync::atomic::Ordering::Acquire,
+            )
+            .is_err()
+        {
+            return;
+        }
+        let store = std::sync::Arc::clone(self);
+        handle.spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_millis(2000)).await;
+            store
+                .debounce_scheduled
+                .store(false, std::sync::atomic::Ordering::Release);
+            if store
+                .shutting_down
+                .load(std::sync::atomic::Ordering::Acquire)
+            {
+                return;
+            }
+            let _ = tauri::async_runtime::spawn_blocking(move || store.flush_blocking()).await;
+        });
+    }
+
+    /// Stages an audiobook progress update in memory immediately, returning the updated state.
+    /// Caller decides whether to flush immediately (`persist_async`) or debounce (`schedule_debounced_persist`).
+    pub(crate) fn save_audiobook_progress_staged(
+        &self,
+        book_id: i64,
+        track_index: usize,
+        position_seconds: f64,
+        playback_rate: f64,
+    ) -> Result<BookAudiobookState, String> {
+        if book_id <= 0 {
+            return Err("Invalid book ID.".to_string());
+        }
+        if !position_seconds.is_finite() || position_seconds < 0.0 {
+            return Err("Audiobook position must be a finite non-negative number.".to_string());
+        }
+        if !playback_rate.is_finite() {
+            return Err("Audiobook playback rate must be a finite number.".to_string());
+        }
+        let clamped_rate = playback_rate.clamp(0.5, 3.0);
+
+        let mut guard = self
+            .state
+            .lock()
+            .map_err(|_| "Library study store lock poisoned.".to_string())?;
+        let Some(book) = guard.books.get_mut(&book_id) else {
+            return Err("No audiobook attached to this book.".to_string());
+        };
+        let Some(ref mut ab) = book.audiobook else {
+            return Err("No audiobook attached to this book.".to_string());
+        };
+        if track_index >= ab.tracks.len() {
+            return Err("Audiobook track index is out of range.".to_string());
+        }
+        ab.track_index = track_index;
+        ab.position_seconds = position_seconds;
+        ab.playback_rate = clamped_rate;
+        let updated = ab.clone();
+        self.mark_dirty();
+        Ok(updated)
     }
 
     fn load_from_disk(file_path: &Path, diagnostics: Option<&DiagnosticsLog>) -> LibraryAdlerSnapshot {
@@ -525,16 +676,14 @@ impl LibraryAdlerStore {
 
     fn quarantine_corrupt(file_path: &Path, diagnostics: Option<&DiagnosticsLog>, reason: &str) {
         let ts = unix_timestamp_secs();
-        let backup = file_path.with_file_name(format!("library-adler.json.corrupt.{ts}"));
+        let backup_name = format!("library-adler.json.corrupt.{ts}");
+        let backup = file_path.with_file_name(&backup_name);
         let _ = fs::rename(file_path, &backup);
         if let Some(log) = diagnostics {
             log.record(
                 "WARN",
                 "library",
-                &format!(
-                    "Quarantined corrupt library-adler.json to {} ({reason})",
-                    backup.display()
-                ),
+                &format!("Quarantined corrupt library-adler.json to {backup_name} ({reason})"),
             );
         }
     }
@@ -558,22 +707,33 @@ impl LibraryAdlerStore {
             .unwrap_or_default()
     }
 
-    fn persist_snapshot(&self, staged: &LibraryAdlerSnapshot) -> Result<(), String> {
+    fn persist_snapshot_locked(
+        &self,
+        persisted_gen: &mut u64,
+        staged: &LibraryAdlerSnapshot,
+    ) -> Result<(), String> {
         if staged.books.len() > MAX_BOOKS {
             return Err(format!("Library sidecar exceeds maximum of {MAX_BOOKS} books."));
         }
         let encoded = serde_json::to_vec_pretty(staged)
-            .map_err(|err| format!("Could not encode library-adler.json: {err}"))?;
+            .map_err(|_| "Could not encode library-adler.json.".to_string())?;
         if (encoded.len() as u64) > MAX_STORE_BYTES {
             return Err("Library study store exceeds the 32 MiB size limit.".to_string());
         }
-        write_atomic_bytes(&self.file_path, &encoded)
+        write_atomic_bytes(&self.file_path, &encoded)?;
+        let next_gen = self.mark_dirty();
+        *persisted_gen = next_gen;
+        Ok(())
     }
 
     pub fn save_book(&self, book_id: i64, mut book_state: BookAdlerState) -> Result<BookAdlerState, String> {
         if book_id <= 0 {
             return Err("Invalid book ID.".to_string());
         }
+        let mut persisted_gen = self
+            .persist_lock
+            .lock()
+            .map_err(|_| "Library study persistence lock poisoned.".to_string())?;
         let mut guard = self
             .state
             .lock()
@@ -588,13 +748,13 @@ impl LibraryAdlerStore {
         let mut staged = guard.clone();
         staged.schema_version = SCHEMA_VERSION;
         staged.books.insert(book_id, book_state.clone());
-        self.persist_snapshot(&staged)?;
+        self.persist_snapshot_locked(&mut persisted_gen, &staged)?;
         *guard = staged;
         Ok(book_state)
     }
 
     /// Atomically merge a partial study patch into one book's Adler state while holding
-    /// `self.state.lock()` across merge, validation, and persistence. Leaves non-study
+    /// `self.persist_lock` -> `self.state` across merge, validation, and persistence. Leaves non-study
     /// fields (`pinned`, `description`, `cover_data_url`, `adler_level`, `genre`, `pyramid_tier`,
     /// `last_location`, `progress_percent`, `sittings`, `mark_metas`, `audiobook`) untouched.
     pub(crate) fn merge_book_study(
@@ -605,6 +765,10 @@ impl LibraryAdlerStore {
         if book_id <= 0 {
             return Err("Invalid book ID.".to_string());
         }
+        let mut persisted_gen = self
+            .persist_lock
+            .lock()
+            .map_err(|_| "Library study persistence lock poisoned.".to_string())?;
         let mut guard = self
             .state
             .lock()
@@ -701,7 +865,7 @@ impl LibraryAdlerStore {
 
         validate_book_state(entry)?;
         let updated = entry.clone();
-        self.persist_snapshot(&staged)?;
+        self.persist_snapshot_locked(&mut persisted_gen, &staged)?;
         *guard = staged;
         Ok(updated)
     }
@@ -714,6 +878,10 @@ impl LibraryAdlerStore {
         if book_id <= 0 {
             return Err("Invalid book ID.".to_string());
         }
+        let mut persisted_gen = self
+            .persist_lock
+            .lock()
+            .map_err(|_| "Library study persistence lock poisoned.".to_string())?;
         let mut guard = self
             .state
             .lock()
@@ -724,7 +892,7 @@ impl LibraryAdlerStore {
         entry.audiobook = Some(state);
         validate_book_state(entry)?;
         let updated = entry.clone();
-        self.persist_snapshot(&staged)?;
+        self.persist_snapshot_locked(&mut persisted_gen, &staged)?;
         *guard = staged;
         Ok(updated)
     }
@@ -739,6 +907,10 @@ impl LibraryAdlerStore {
         if book_id <= 0 {
             return Err("Invalid book ID.".to_string());
         }
+        let mut persisted_gen = self
+            .persist_lock
+            .lock()
+            .map_err(|_| "Library study persistence lock poisoned.".to_string())?;
         let mut guard = self
             .state
             .lock()
@@ -748,9 +920,10 @@ impl LibraryAdlerStore {
         let entry = staged.books.entry(book_id).or_default();
         let previous = entry.audiobook.take();
         let updated = entry.clone();
-        self.persist_snapshot(&staged)?;
+        self.persist_snapshot_locked(&mut persisted_gen, &staged)?;
         *guard = staged;
         drop(guard);
+        drop(persisted_gen);
 
         let undo_token = if let Some(ab) = previous {
             let mut raw = [0u8; 16];
@@ -842,6 +1015,10 @@ impl LibraryAdlerStore {
             ));
         }
 
+        let mut persisted_gen = self
+            .persist_lock
+            .lock()
+            .map_err(|_| "Library study persistence lock poisoned.".to_string())?;
         let mut guard = self
             .state
             .lock()
@@ -870,7 +1047,7 @@ impl LibraryAdlerStore {
         });
         validate_book_state(book)?;
         let updated = book.clone();
-        self.persist_snapshot(&staged)?;
+        self.persist_snapshot_locked(&mut persisted_gen, &staged)?;
         *guard = staged;
         Ok(updated)
     }
@@ -887,6 +1064,10 @@ impl LibraryAdlerStore {
         if clean_id.is_empty() {
             return Err("Invalid bookmark ID.".to_string());
         }
+        let mut persisted_gen = self
+            .persist_lock
+            .lock()
+            .map_err(|_| "Library study persistence lock poisoned.".to_string())?;
         let mut guard = self
             .state
             .lock()
@@ -904,11 +1085,12 @@ impl LibraryAdlerStore {
             return Err("Audiobook bookmark not found.".to_string());
         }
         let updated = book.clone();
-        self.persist_snapshot(&staged)?;
+        self.persist_snapshot_locked(&mut persisted_gen, &staged)?;
         *guard = staged;
         Ok(updated)
     }
 
+    #[cfg_attr(not(test), allow(dead_code))]
     pub fn save_audiobook_progress(
         &self,
         book_id: i64,
@@ -927,6 +1109,10 @@ impl LibraryAdlerStore {
         }
         let clamped_rate = playback_rate.clamp(0.5, 3.0);
 
+        let mut persisted_gen = self
+            .persist_lock
+            .lock()
+            .map_err(|_| "Library study persistence lock poisoned.".to_string())?;
         let mut guard = self
             .state
             .lock()
@@ -945,7 +1131,7 @@ impl LibraryAdlerStore {
         ab.position_seconds = position_seconds;
         ab.playback_rate = clamped_rate;
         let updated = ab.clone();
-        self.persist_snapshot(&staged)?;
+        self.persist_snapshot_locked(&mut persisted_gen, &staged)?;
         *guard = staged;
         Ok(updated)
     }
@@ -961,6 +1147,10 @@ impl LibraryAdlerStore {
                 *stash = None;
             }
         }
+        let mut persisted_gen = self
+            .persist_lock
+            .lock()
+            .map_err(|_| "Library study persistence lock poisoned.".to_string())?;
         let mut guard = self
             .state
             .lock()
@@ -970,12 +1160,16 @@ impl LibraryAdlerStore {
         }
         let mut staged = guard.clone();
         staged.books.remove(&book_id);
-        self.persist_snapshot(&staged)?;
+        self.persist_snapshot_locked(&mut persisted_gen, &staged)?;
         *guard = staged;
         Ok(())
     }
 
     pub fn prune_mark_meta(&self, key: &str) -> Result<(), String> {
+        let mut persisted_gen = self
+            .persist_lock
+            .lock()
+            .map_err(|_| "Library study persistence lock poisoned.".to_string())?;
         let mut guard = self
             .state
             .lock()
@@ -990,7 +1184,7 @@ impl LibraryAdlerStore {
         if !changed {
             return Ok(());
         }
-        self.persist_snapshot(&staged)?;
+        self.persist_snapshot_locked(&mut persisted_gen, &staged)?;
         *guard = staged;
         Ok(())
     }
@@ -1030,13 +1224,17 @@ impl LibraryAdlerStore {
             lan_url: clean_lan,
             active_endpoint,
         };
+        let mut persisted_gen = self
+            .persist_lock
+            .lock()
+            .map_err(|_| "Library study persistence lock poisoned.".to_string())?;
         let mut guard = self
             .state
             .lock()
             .map_err(|_| "Library study store lock poisoned.".to_string())?;
         let mut staged = guard.clone();
         staged.calibre = next_cfg.clone();
-        self.persist_snapshot(&staged)?;
+        self.persist_snapshot_locked(&mut persisted_gen, &staged)?;
         *guard = staged;
         if let Ok(mut live) = self.calibre_live.write() {
             *live = next_cfg.clone();
@@ -1645,6 +1843,62 @@ mod tests {
         assert!(!merged.arguments[0].id.is_empty());
         assert_eq!(merged.return_pins.len(), 1);
         assert!(!merged.return_pins[0].id.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn unified_lock_atomic_0600_symlink_refusal_and_staged_flush() {
+        let dir = temp_dir("unified-lock-flush");
+        let store = LibraryAdlerStore::open(&dir, None);
+
+        let ab = BookAudiobookState {
+            source_kind: "folder".to_string(),
+            source_path: "/books/odyssey".to_string(),
+            tracks: vec![AudiobookTrack {
+                index: 0,
+                title: "Book 1".to_string(),
+                rel_name: "01.mp3".to_string(),
+                size_bytes: 1024,
+            }],
+            track_index: 0,
+            position_seconds: 0.0,
+            playback_rate: 1.0,
+            audio_bookmarks: Vec::new(),
+        };
+        store.attach_audiobook(21, ab).expect("attach");
+
+        // Staged updates coalesce in memory and persist cleanly on flush_blocking().
+        store.save_audiobook_progress_staged(21, 0, 12.5, 1.25).expect("stage 1");
+        store.save_audiobook_progress_staged(21, 0, 48.0, 1.5).expect("stage 2");
+        store.flush_blocking().expect("flush");
+        // Second flush is a clean no-op.
+        store.flush_blocking().expect("flush noop");
+
+        let reopened = LibraryAdlerStore::open(&dir, None);
+        let loaded = reopened.get_audiobook(21).expect("reloaded audiobook");
+        assert_eq!(loaded.position_seconds, 48.0);
+        assert_eq!(loaded.playback_rate, 1.5);
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(dir.join("library-adler.json"))
+                .expect("meta")
+                .permissions()
+                .mode()
+                & 0o777;
+            assert_eq!(mode, 0o600);
+
+            // Symlink target must be refused fail-closed.
+            let target = dir.join("decoy.json");
+            fs::write(&target, b"{}").expect("decoy");
+            let file_path = dir.join("library-adler.json");
+            fs::remove_file(&file_path).expect("rm");
+            std::os::unix::fs::symlink(&target, &file_path).expect("symlink");
+            store.save_audiobook_progress_staged(21, 0, 60.0, 1.5).expect("stage 3");
+            assert!(store.flush_blocking().is_err());
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

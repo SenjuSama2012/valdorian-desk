@@ -53,7 +53,11 @@ import {
   cardTemplates,
   isUntouchedCardTemplate,
 } from "../BoardKeys";
-import { useRoomUiState, type ColumnSortMode } from "../desk/roomUiState";
+import {
+  useRoomUiActions,
+  useRoomUiSelector,
+  type ColumnSortMode,
+} from "../desk/roomUiState";
 import type { BulkCardPatch } from "../desk/types";
 import { EditColumnsModal } from "./EditColumnsModal";
 import { BulkActionDock } from "./BulkActionDock";
@@ -651,7 +655,9 @@ export function BoardsRoom() {
   const location = useLocation();
   const navigate = useNavigate();
   const openAgentDrawer = useOpenAgentDrawer();
-  const { state: roomUi, setColumnSort, touchRecentCard } = useRoomUiState();
+  const columnSortById = useRoomUiSelector((s) => s.columnSortById);
+  const recentlyTouchedCards = useRoomUiSelector((s) => s.recentlyTouchedCards);
+  const { setColumnSort, touchRecentCard } = useRoomUiActions();
 
   const [isCompactViewport, setIsCompactViewport] = useState<boolean>(() =>
     typeof window !== "undefined" ? window.innerWidth <= 640 : false,
@@ -878,7 +884,7 @@ export function BoardsRoom() {
         assigneeFilter,
         sortAxis,
         sortDirection,
-        columnSortById: roomUi.columnSortById,
+        columnSortById,
         swimlanesOpen,
         draggingCardId,
         focusedColumnId,
@@ -897,7 +903,7 @@ export function BoardsRoom() {
       assigneeFilter,
       sortAxis,
       sortDirection,
-      roomUi.columnSortById,
+      columnSortById,
       swimlanesOpen,
       draggingCardId,
       focusedColumnId,
@@ -1125,8 +1131,8 @@ export function BoardsRoom() {
   }
 
   const recentBoardIdsKey = useMemo(
-    () => collectCrossBoardIdsKey(roomUi.recentlyTouchedCards, boardId, boardList),
-    [roomUi.recentlyTouchedCards, boardId, boardList],
+    () => collectCrossBoardIdsKey(recentlyTouchedCards, boardId, boardList),
+    [recentlyTouchedCards, boardId, boardList],
   );
 
   useEffect(() => {
@@ -1166,13 +1172,13 @@ export function BoardsRoom() {
   const resolvedRecentCards = useMemo(
     () =>
       resolveRecentCards(
-        roomUi.recentlyTouchedCards,
+        recentlyTouchedCards,
         boardList,
         boardId,
         cards,
         crossBoardCards,
       ),
-    [boardList, boardId, cards, crossBoardCards, roomUi.recentlyTouchedCards],
+    [boardList, boardId, cards, crossBoardCards, recentlyTouchedCards],
   );
 
   function openPanel(card: BoardCard) {

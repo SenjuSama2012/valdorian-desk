@@ -55,15 +55,16 @@ import {
   type BoardCard,
   type BoardRecord,
   type CalendarEvent,
-  type DraftRecord,
+  type DraftSummary,
   type FocusLineRecord,
   type MasteryItem,
   type ReaderBook,
 } from "./desk";
+import { loadAllBoardsAndCards } from "./desk/boardsCache";
 import { formatCountdown, useFocusTimer } from "./focus/focusTimer";
 import { useOptionalCommandUndo } from "./desk/commandUndo";
 import { executeQuickCapture, parseQuickCapture } from "./desk/quickCapture";
-import { useRoomUiState } from "./desk/roomUiState";
+import { useRoomUiSelector } from "./desk/roomUiState";
 import { sanitizeDiagnosticsText } from "./diagnosticsFormat";
 import {
   computeNextUpItem,
@@ -121,6 +122,58 @@ export function clearHomeVaultReviewCache(): void {
   vaultReviewCache = null;
 }
 
+function HomeFocusTimerTile() {
+  const focusTimer = useFocusTimer();
+  return (
+    <div className="flex flex-col justify-between gap-2 rounded-[var(--desk-radius)] border border-border bg-card p-3.5 shadow-xs">
+      <div className="flex items-center justify-between text-xs text-muted-foreground">
+        <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
+          <Timer size={14} className="text-primary" aria-hidden="true" />
+          Focus Vigil
+        </span>
+        <Link to="/focus" className="text-[11px] text-primary hover:underline">
+          Open
+        </Link>
+      </div>
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="font-mono text-2xl font-semibold tracking-tight text-foreground">
+          {formatCountdown(
+            focusTimer.timerKind === "stopwatch"
+              ? focusTimer.elapsedSec
+              : focusTimer.remainingSec,
+          )}
+        </span>
+        <button
+          type="button"
+          onClick={focusTimer.toggleStartPause}
+          className="inline-flex items-center gap-1 rounded-[calc(var(--desk-radius)*0.7)] border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
+        >
+          {focusTimer.running ? (
+            <>
+              <Pause size={12} aria-hidden="true" />
+              Pause
+            </>
+          ) : (
+            <>
+              <Play size={12} aria-hidden="true" />
+              Start
+            </>
+          )}
+        </button>
+      </div>
+      {focusTimer.activeTaskRef ? (
+        <Link
+          to="/focus"
+          title={focusTimer.activeTaskRef.title}
+          className="truncate rounded border border-primary/25 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-primary/15"
+        >
+          {focusTimer.activeTaskRef.title}
+        </Link>
+      ) : null}
+    </div>
+  );
+}
+
 export function Home() {
   const desk = useDesk();
   const { paint, subFaction, showEpigraph } = useLook();
@@ -129,10 +182,9 @@ export function Home() {
   const openAgentDrawer = useOpenAgentDrawer();
   const { getTargetStatus } = useTurnAlerts();
   const hasBlockingModal = useHasBlockingModal();
-  const focusTimer = useFocusTimer();
   const homelabHealth = useOptionalHomelabHealth();
   const commandUndo = useOptionalCommandUndo();
-  const { state: roomUi } = useRoomUiState();
+  const ultrawideStudio = useRoomUiSelector((s) => s.ultrawideStudio);
 
   const [now, setNow] = useState(() => new Date());
   const todayIso = isoDate(now);
@@ -148,7 +200,7 @@ export function Home() {
   const [pinnedCard, setPinnedCard] = useState<BoardCard | null>(null);
   const [allActiveCards, setAllActiveCards] = useState<BoardCard[]>([]);
   const [books, setBooks] = useState<ReaderBook[]>([]);
-  const [drafts, setDrafts] = useState<DraftRecord[]>([]);
+  const [drafts, setDrafts] = useState<DraftSummary[]>([]);
   const [agents, setAgents] = useState<AgentSummary[]>([]);
   const [events, setEvents] = useState<CalendarEvent[]>([]);
   const [dueCards, setDueCards] = useState<BoardCard[]>([]);
@@ -205,51 +257,33 @@ export function Home() {
         setLoadError(null);
       }
       try {
-        const [lines, sitting, boardList, bookList, draftList, agentList, eventList, due, masteryDue] =
+        const [lines, sitting, boardsSnapshot, bookList, draftList, agentList, eventList, due, masteryDue] =
           await Promise.all([
             desk.listFocusLines(),
             desk.focusSitting(),
-            desk.listBoards(),
+            loadAllBoardsAndCards(desk, { force: silent }),
             desk.listBooks(),
-            desk.listDrafts(),
+            desk.listDraftSummaries(undefined, 200),
             desk.listAgents(),
             desk.listCalendarEvents(),
             desk.dueBoardCards(formatLocalNow(new Date())),
             desk.listDueMasteryItems(new Date().toISOString(), 50).catch((): MasteryItem[] => []),
           ]);
-        const cardBatches = await Promise.all(boardList.map((b) => desk.listBoardCards(b.id)));
+        const boardList = boardsSnapshot.boards;
+        const cardBatches = boardList.map((b) => boardsSnapshot.cardsByBoardId.get(b.id) ?? []);
         const nowMs = Date.now();
         let vaultDecisionEntries: VaultDueDecision[];
         if (vaultReviewCache && nowMs - vaultReviewCache.fetchedAt < VAULT_REVIEW_CACHE_TTL_MS) {
           vaultDecisionEntries = vaultReviewCache.entries;
         } else {
-          const mountedVaults = await desk.vaultListMounted().catch(() => []);
-          const scanned: VaultDueDecision[] = [];
-          await Promise.all(
-            mountedVaults.map(async (vault) => {
-              const hits = await desk.vaultSearchFiles(vault.id, "reviewDate:", 50).catch(() => []);
-              const seenPaths = new Set<string>();
-              for (const hit of hits) {
-                if (seenPaths.has(hit.rel_path)) continue;
-                seenPaths.add(hit.rel_path);
-                const note = await desk.vaultReadNote(vault.id, hit.rel_path).catch(() => null);
-                if (!note) continue;
-                const match = /^reviewDate:\s*(\d{4}-\d{2}-\d{2})/m.exec(note.body);
-                const reviewDate = match?.[1] ?? null;
-                if (reviewDate) {
-                  const fileTitle =
-                    hit.rel_path.split("/").pop()?.replace(/\.md$/i, "") || hit.rel_path;
-                  scanned.push({
-                    id: `vault:${vault.id}:${hit.rel_path}`,
-                    title: fileTitle,
-                    reviewDate,
-                    vaultId: vault.id,
-                    relPath: hit.rel_path,
-                  });
-                }
-              }
-            }),
-          );
+          const hits = await desk.vaultScanReviewDates().catch(() => []);
+          const scanned: VaultDueDecision[] = hits.map((hit) => ({
+            id: `vault:${hit.vault_id}:${hit.rel_path}`,
+            title: hit.title || hit.rel_path,
+            reviewDate: hit.review_date,
+            vaultId: hit.vault_id,
+            relPath: hit.rel_path,
+          }));
           if (seq !== loadSeqRef.current) {
             return;
           }
@@ -333,6 +367,60 @@ export function Home() {
   useStoreRefresh(() => {
     void loadDashboard({ silent: true });
   });
+
+  const latestBook = books[0] ?? null;
+  const latestDraft = drafts[0] ?? null;
+  const dueDecisions = useMemo(() => {
+    const draftDueDecisions = drafts
+      .filter((d): d is DraftSummary & { review_date: string } =>
+        Boolean(d.review_date && d.review_date <= todayIso),
+      )
+      .map((d) => ({
+        id: `draft:${d.id}`,
+        title: d.title || "Decision",
+        reviewDate: d.review_date,
+        href: `/lyceum?draft=${d.id}`,
+      }));
+    return [
+      ...draftDueDecisions,
+      ...vaultDueDecisions
+        .filter((d) => d.reviewDate <= todayIso)
+        .map((d) => ({
+          id: d.id,
+          title: d.title,
+          reviewDate: d.reviewDate,
+          href: `/lyceum?vault=${encodeURIComponent(d.vaultId)}&note=${encodeURIComponent(d.relPath)}`,
+        })),
+    ];
+  }, [drafts, vaultDueDecisions, todayIso]);
+  const todayEvents = useMemo(
+    () => events.filter((e) => e.day === todayIso),
+    [events, todayIso],
+  );
+  const topPriorities = useMemo(
+    () => selectPriorityCards(allActiveCards, 5),
+    [allActiveCards],
+  );
+  const handleMorningBriefing = useCallback(() => {
+    const summaryLines = [
+      `Morning Briefing for ${todayIso}:`,
+      `- Open Focus lines (${focusLines.length}): ${focusLines.slice(0, 5).map((l) => l.text).join("; ") || "none"}`,
+      `- Top Priority cards (${topPriorities.length}): ${topPriorities.map((c) => `#${c.id} ${c.title}`).join("; ") || "none"}`,
+      `- Today's Calendar (${todayEvents.length}): ${todayEvents.map((e) => `${e.at_time ? `${e.at_time} ` : ""}${e.text}`).join("; ") || "none"}`,
+      `- Due Mastery Drills: ${dueMasteryItems.length}`,
+      `- Due Decision Reviews: ${dueDecisions.length}`,
+      "Give me a concise 3-bullet action plan for today's first focus block.",
+    ];
+    openAgentDrawer(summaryLines.join("\n"));
+  }, [
+    todayIso,
+    focusLines,
+    topPriorities,
+    todayEvents,
+    dueMasteryItems.length,
+    dueDecisions.length,
+    openAgentDrawer,
+  ]);
 
   const handleCaptureSelection = useCallback(
     (
@@ -1165,109 +1253,15 @@ export function Home() {
           ) : null}
 
           {/* Phase 11 Home Cockpit Strip */}
-          {(() => {
-            const latestBook = books[0] ?? null;
-            const latestDraft = drafts[0] ?? null;
-            const draftDueDecisions = drafts
-              .map((d) => {
-                const match = /^reviewDate:\s*(\d{4}-\d{2}-\d{2})/m.exec(d.body);
-                const reviewDate = match?.[1] ?? null;
-                return reviewDate && reviewDate <= todayIso
-                  ? {
-                      id: `draft:${d.id}`,
-                      title: d.title || "Decision",
-                      reviewDate,
-                      href: `/lyceum?draft=${d.id}`,
-                    }
-                  : null;
-              })
-              .filter(
-                (
-                  entry,
-                ): entry is { id: string; title: string; reviewDate: string; href: string } =>
-                  entry !== null,
-              );
-            const dueDecisions = [
-              ...draftDueDecisions,
-              ...vaultDueDecisions
-                .filter((d) => d.reviewDate <= todayIso)
-                .map((d) => ({
-                  id: d.id,
-                  title: d.title,
-                  reviewDate: d.reviewDate,
-                  href: `/lyceum?vault=${encodeURIComponent(d.vaultId)}&note=${encodeURIComponent(d.relPath)}`,
-                })),
-            ];
-            const todayEvents = events.filter((e) => e.day === todayIso);
-            const topPriorities = selectPriorityCards(allActiveCards, 5);
-            const handleMorningBriefing = () => {
-              const summaryLines = [
-                `Morning Briefing for ${todayIso}:`,
-                `- Open Focus lines (${focusLines.length}): ${focusLines.slice(0, 5).map((l) => l.text).join("; ") || "none"}`,
-                `- Top Priority cards (${topPriorities.length}): ${topPriorities.map((c) => `#${c.id} ${c.title}`).join("; ") || "none"}`,
-                `- Today's Calendar (${todayEvents.length}): ${todayEvents.map((e) => `${e.at_time ? `${e.at_time} ` : ""}${e.text}`).join("; ") || "none"}`,
-                `- Due Mastery Drills: ${dueMasteryItems.length}`,
-                `- Due Decision Reviews: ${dueDecisions.length}`,
-                "Give me a concise 3-bullet action plan for today's first focus block.",
-              ];
-              openAgentDrawer(summaryLines.join("\n"));
-            };
+          <div className="flex flex-col gap-3">
+            <section
+              aria-label="Home Cockpit"
+              className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4"
+            >
+              {/* Live Focus Vigil Timer Tile */}
+              <HomeFocusTimerTile />
 
-            return (
-              <div className="flex flex-col gap-3">
-                <section
-                  aria-label="Home Cockpit"
-                  className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4"
-                >
-                  {/* Live Focus Vigil Timer Tile */}
-                  <div className="flex flex-col justify-between gap-2 rounded-[var(--desk-radius)] border border-border bg-card p-3.5 shadow-xs">
-                    <div className="flex items-center justify-between text-xs text-muted-foreground">
-                      <span className="inline-flex items-center gap-1.5 font-medium text-foreground">
-                        <Timer size={14} className="text-primary" aria-hidden="true" />
-                        Focus Vigil
-                      </span>
-                      <Link to="/focus" className="text-[11px] text-primary hover:underline">
-                        Open
-                      </Link>
-                    </div>
-                    <div className="flex items-baseline justify-between gap-2">
-                      <span className="font-mono text-2xl font-semibold tracking-tight text-foreground">
-                        {formatCountdown(
-                          focusTimer.timerKind === "stopwatch"
-                            ? focusTimer.elapsedSec
-                            : focusTimer.remainingSec,
-                        )}
-                      </span>
-                      <button
-                        type="button"
-                        onClick={focusTimer.toggleStartPause}
-                        className="inline-flex items-center gap-1 rounded-[calc(var(--desk-radius)*0.7)] border border-border bg-background px-2.5 py-1 text-xs font-medium text-foreground hover:bg-accent"
-                      >
-                        {focusTimer.running ? (
-                          <>
-                            <Pause size={12} aria-hidden="true" />
-                            Pause
-                          </>
-                        ) : (
-                          <>
-                            <Play size={12} aria-hidden="true" />
-                            Start
-                          </>
-                        )}
-                      </button>
-                    </div>
-                    {focusTimer.activeTaskRef ? (
-                      <Link
-                        to="/focus"
-                        title={focusTimer.activeTaskRef.title}
-                        className="truncate rounded border border-primary/25 bg-primary/10 px-2 py-0.5 text-[11px] font-medium text-foreground hover:bg-primary/15"
-                      >
-                        {focusTimer.activeTaskRef.title}
-                      </Link>
-                    ) : null}
-                  </div>
-
-                  {/* Continue Reading / Writing Quick-Resume */}
+              {/* Continue Reading / Writing Quick-Resume */}
                   <div className="flex flex-col justify-between gap-2 rounded-[var(--desk-radius)] border border-border bg-card p-3.5 shadow-xs">
                     <span className="text-xs font-medium text-foreground">Continue</span>
                     <div className="flex flex-col gap-1.5 text-xs">
@@ -1380,13 +1374,11 @@ export function Home() {
                   </section>
                 ) : null}
               </div>
-            );
-          })()}
 
           {/* Main Command Deck (2-Column Standard / 3-Column Ultrawide Studio at >= 1536px) */}
           <div
             className={
-              roomUi.ultrawideStudio
+              ultrawideStudio
                 ? "desk-studio-3col grid grid-cols-1 gap-5 lg:grid-cols-2"
                 : "grid grid-cols-1 gap-5 lg:grid-cols-12"
             }
@@ -1394,7 +1386,7 @@ export function Home() {
             {/* Left Column: Focus + Priority Orders & Due Reminders */}
             <div
               className={
-                roomUi.ultrawideStudio
+                ultrawideStudio
                   ? "flex flex-col gap-5"
                   : "flex flex-col gap-5 lg:col-span-7"
               }
@@ -1675,7 +1667,7 @@ export function Home() {
             {/* Middle / Right Column: Calendar Mini-Grid & Day Preview (plus Scratchpad & Hermes Pulse in 2-col mode) */}
             <div
               className={
-                roomUi.ultrawideStudio
+                ultrawideStudio
                   ? "flex flex-col gap-5"
                   : "flex flex-col gap-5 lg:col-span-5"
               }
@@ -1879,10 +1871,10 @@ export function Home() {
                 </div>
               </section>
 
-              {!roomUi.ultrawideStudio ? utilitySections : null}
+              {!ultrawideStudio ? utilitySections : null}
             </div>
 
-            {roomUi.ultrawideStudio ? (
+            {ultrawideStudio ? (
               <div className="flex flex-col gap-5 lg:col-span-2 2xl:col-span-1">
                 {utilitySections}
               </div>

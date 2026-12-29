@@ -10,7 +10,8 @@ import {
 import { X } from "lucide-react";
 import { useNavigate, useSearchParams } from "react-router";
 import { isSafeNoteRelPath, parseEntityLinkTarget, resolveEntityLinkRoute } from "@/desk/entityLinks";
-import { useRoomUiState } from "@/desk/roomUiState";
+import { useRoomUiActions, useRoomUiSelector } from "@/desk/roomUiState";
+import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import {
   readLyceumWordGoals,
   setLyceumWordGoalEntry,
@@ -96,15 +97,19 @@ export function Writer() {
   const pushToastRef = useRef(pushToast);
   pushToastRef.current = pushToast;
 
+  const lyceumActiveVaultId = useRoomUiSelector((s) => s.lyceumActiveVaultId);
+  const lyceumSessionByStorage = useRoomUiSelector((s) => s.lyceumSessionByStorage);
+  const lyceumTreeSort = useRoomUiSelector((s) => s.lyceumTreeSort);
+  const lyceumSidebarWidthPx = useRoomUiSelector((s) => s.lyceumSidebarWidthPx);
+  const lyceumCollapsedFolders = useRoomUiSelector((s) => s.lyceumCollapsedFolders);
   const {
-    state: roomUiState,
     setLyceumSidebarWidthPx,
     setLyceumActiveVaultId,
     toggleLyceumFolderCollapsed,
     setLyceumFoldersCollapsedBulk,
     setLyceumTreeSort,
     setLyceumSessionForStorage,
-  } = useRoomUiState();
+  } = useRoomUiActions();
 
   const setLyceumSessionRef = useRef(setLyceumSessionForStorage);
   setLyceumSessionRef.current = setLyceumSessionForStorage;
@@ -113,8 +118,8 @@ export function Writer() {
   if (workspaceRef.current === null) {
     workspaceRef.current = createLyceumWorkspace({
       host: desk,
-      initialActiveVaultId: roomUiState.lyceumActiveVaultId,
-      initialSessions: roomUiState.lyceumSessionByStorage,
+      initialActiveVaultId: lyceumActiveVaultId,
+      initialSessions: lyceumSessionByStorage,
       onSessionChange: (storageKey, session) =>
         setLyceumSessionRef.current(storageKey, session),
       onToast: (msg, tone) => pushToastRef.current(msg, tone),
@@ -299,7 +304,7 @@ export function Writer() {
 
   useDraftConflictHandler((changedIds) => void workspace.handleMcpDraftChanged(changedIds));
   useStoreRefresh(() => void workspace.handleMcpDraftChanged([]), ["drafts"]);
-  useEffect(() => () => void workspace.flushAll(), [workspace]);
+  useEffect(() => () => void workspace.flushDirtyBuffers(), [workspace]);
 
   useEffect(() => {
     const onAction = (rawEvent: Event) => {
@@ -398,10 +403,10 @@ export function Writer() {
       buildFolderTree(
         treeItems,
         activeVaultId !== "desk" ? (vaultFolders[activeVaultId] ?? []) : [],
-        roomUiState.lyceumTreeSort,
+        lyceumTreeSort,
         treeFilterQuery,
       ),
-    [treeItems, activeVaultId, vaultFolders, roomUiState.lyceumTreeSort, treeFilterQuery],
+    [treeItems, activeVaultId, vaultFolders, lyceumTreeSort, treeFilterQuery],
   );
   const wikiCandidates = useMemo(() => selectWikiCandidates(drafts, vaultFiles), [drafts, vaultFiles]);
   const wikiVersion = useMemo(() => {
@@ -476,7 +481,11 @@ export function Writer() {
         await workspace.flushBuffer(buf.key);
       }
     }
+    const wasActive = activeVaultId === vault.id;
     await workspace.unmountVault(vault.id);
+    if (wasActive) {
+      setLyceumActiveVaultId("desk");
+    }
     pushToast(`Unmounted "${vault.name}".`, "info");
   }
 
@@ -587,9 +596,26 @@ export function Writer() {
         exactFileName: true,
         split,
       })
-      .then(() => {
-        pushToast(`Created ${sanitized.relPath}`, "success");
+      .then((ok) => {
+        if (ok) {
+          pushToast(`Created ${sanitized.relPath}`, "success");
+        }
       });
+  }
+
+  function toastCopiedToVault(targetVaultId: string, relPath: string) {
+    pushToast(`Copied to "${relPath}".`, "success", {
+      actionLabel: "Open",
+      onAction: () => {
+        workspace.setActiveVault(targetVaultId);
+        setLyceumActiveVaultId(targetVaultId);
+        void workspace.openDocument({
+          kind: "vault",
+          vaultId: targetVaultId,
+          relPath,
+        });
+      },
+    });
   }
 
   async function handleSubmitVaultAction(
@@ -603,8 +629,7 @@ export function Writer() {
       return workspace.createVaultFolder(action.vaultId, relFolder);
     }
     if (action.kind === "new-note") {
-      await workspace.createNoteInFolder(action.folder, value.trim() || "Untitled", "");
-      return true;
+      return workspace.createNoteInFolder(action.folder, value.trim() || "Untitled", "");
     }
     if (action.kind === "rename-note") {
       const cleanStem = value.trim().replace(/\.md$/i, "");
@@ -626,18 +651,7 @@ export function Writer() {
     if (action.kind === "copy-to-vault") {
       const created = await workspace.copyDraftToVault(action.draftId, value);
       if (!created) return false;
-      pushToast(`Copied to "${created.rel_path}".`, "success", {
-        actionLabel: "Open",
-        onAction: () => {
-          workspace.setActiveVault(value);
-          setLyceumActiveVaultId(value);
-          void workspace.openDocument({
-            kind: "vault",
-            vaultId: value,
-            relPath: created.rel_path,
-          });
-        },
-      });
+      toastCopiedToVault(value, created.rel_path);
       return true;
     }
     return false;
@@ -780,16 +794,16 @@ export function Writer() {
             onRequestDeleteDraft={setConfirmDeleteDraft}
             onSearchQueryChange={setSearchQuery}
             onSelectTag={setSelectedTag}
-            sidebarWidthPx={roomUiState.lyceumSidebarWidthPx}
+            sidebarWidthPx={lyceumSidebarWidthPx}
             onSidebarWidthChange={setLyceumSidebarWidthPx}
             onSidebarResizeEnd={bumpLayoutEpochRaf}
             treeFilterQuery={treeFilterQuery}
             onTreeFilterChange={setTreeFilterQuery}
-            treeSortMode={roomUiState.lyceumTreeSort}
+            treeSortMode={lyceumTreeSort}
             onToggleTreeSort={() =>
-              setLyceumTreeSort(roomUiState.lyceumTreeSort === "alpha_asc" ? "mtime_desc" : "alpha_asc")
+              setLyceumTreeSort(lyceumTreeSort === "alpha_asc" ? "mtime_desc" : "alpha_asc")
             }
-            collapsedFoldersMap={roomUiState.lyceumCollapsedFolders}
+            collapsedFoldersMap={lyceumCollapsedFolders}
             onToggleFolderCollapsed={toggleLyceumFolderCollapsed}
             onSetAllFoldersCollapsed={(paths, collapsed) =>
               setLyceumFoldersCollapsedBulk(activeVaultId, paths, collapsed)
@@ -846,7 +860,7 @@ export function Writer() {
             onRevealInOs={(relPath) => {
               if (activeVaultId === "desk") return;
               void desk.vaultRevealInOs(activeVaultId, relPath).catch((err: unknown) => {
-                pushToast(errorMessage(err), "error");
+                pushToast(sanitizeDiagnosticsText(errorMessage(err)), "error");
               });
             }}
             onRequestCopyDraftToVault={(draft) => {
@@ -855,18 +869,7 @@ export function Writer() {
                 const target = rw[0];
                 void workspace.copyDraftToVault(draft.id, target.id).then((created) => {
                   if (!created) return;
-                  pushToast(`Copied to "${created.rel_path}".`, "success", {
-                    actionLabel: "Open",
-                    onAction: () => {
-                      workspace.setActiveVault(target.id);
-                      setLyceumActiveVaultId(target.id);
-                      void workspace.openDocument({
-                        kind: "vault",
-                        vaultId: target.id,
-                        relPath: created.rel_path,
-                      });
-                    },
-                  });
+                  toastCopiedToVault(target.id, created.rel_path);
                 });
               } else if (rw.length >= 2) {
                 setVaultActionDialog({

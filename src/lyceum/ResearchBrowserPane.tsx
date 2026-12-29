@@ -19,7 +19,7 @@ import {
   isResearchSearchEngineId,
   RESEARCH_SEARCH_ENGINES,
   setResearchSearchEngine,
-  useRoomUiState,
+  useRoomUiSelector,
 } from "@/desk/roomUiState";
 import { normalizeResearchInputUrl, resolveResearchInput } from "@/desk/urlGuard";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
@@ -74,8 +74,7 @@ export function ResearchBrowserPane({
   onNotifyError,
   onNotifyInfo,
 }: ResearchBrowserPaneProps) {
-  const { state: roomUiState } = useRoomUiState();
-  const searchEngine = roomUiState.researchSearchEngine;
+  const searchEngine = useRoomUiSelector((s) => s.researchSearchEngine);
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [homeDraft, setHomeDraft] = useState(prefs.homepage);
   const [bmLabelDraft, setBmLabelDraft] = useState("");

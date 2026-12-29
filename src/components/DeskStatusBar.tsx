@@ -7,7 +7,7 @@ import {
   APP_ZOOM_STEP,
   setAppZoomState,
   stepAppZoom,
-  useRoomUiState,
+  useRoomUiSelector,
 } from "@/desk/roomUiState";
 import { FactionEmblem } from "@/emblems";
 import { hasFactionSkin } from "@/faction/FactionSeam";
@@ -53,8 +53,7 @@ type DragIndicator = {
 
 export function DeskStatusBar() {
   const { paint } = useLook();
-  const { state: roomUiState } = useRoomUiState();
-  const appZoom = roomUiState.appZoom;
+  const appZoom = useRoomUiSelector((s) => s.appZoom);
   const zoomPercent = Math.round(appZoom * 100);
   const [order, setOrder] = useState<StatusWidgetId[]>(() => loadWidgetOrder());
   const [openWidget, setOpenWidget] = useState<OpenPopoverId>(null);

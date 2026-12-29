@@ -23,12 +23,13 @@ import {
   setAppZoomState,
   setTrayHintDismissed,
   stepAppZoom,
-  useRoomUiState,
+  useRoomUiSelector,
 } from "@/desk/roomUiState";
+import { invalidateBoardsCache } from "@/desk/boardsCache";
 import { isSafeVoxRoute, VoxBellProvider, useVoxBell } from "@/desk/voxBell";
 import { AmbientAudioProvider } from "@/focus/ambientAudio";
-import { AudiobookPlayerProvider, useAudiobookPlayer } from "@/focus/audiobookPlayer";
-import { MediaStatusProvider, useMediaStatus } from "@/focus/mediaStatus";
+import { AudiobookPlayerProvider, useAudiobookControls } from "@/focus/audiobookPlayer";
+import { MediaStatusProvider, useMediaControls } from "@/focus/mediaStatus";
 import { migrateLegacyFocusOnce } from "@/focus/focusMigration";
 import { FocusTimerProvider, useFocusTimerControls } from "@/focus/focusTimer";
 import {
@@ -163,18 +164,30 @@ function AgentsHeaderButton({
 function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean; onLockNow?: () => void }) {
   const host = useDesk();
   const { pushToast } = useDeskToast();
-  const { state: roomUiState } = useRoomUiState();
-  const appZoom = roomUiState.appZoom;
-  const ultrawideStudio = roomUiState.ultrawideStudio;
-  const factionMotion = roomUiState.factionMotion;
+  const appZoom = useRoomUiSelector((s) => s.appZoom);
+  const ultrawideStudio = useRoomUiSelector((s) => s.ultrawideStudio);
+  const factionMotion = useRoomUiSelector((s) => s.factionMotion);
   const location = useLocation();
   const navigate = useNavigate();
   const { paint } = useLook();
   const { open: sidebarOpen, setOpen: setSidebarOpen, toggleSidebar } = useSidebar();
   const focusTimer = useFocusTimerControls();
   const voxBell = useVoxBell();
-  const mediaCtx = useMediaStatus();
-  const audiobook = useAudiobookPlayer();
+  const mediaCtx = useMediaControls();
+  const audiobook = useAudiobookControls();
+
+  useEffect(() => {
+    const unsubStore = host.subscribe("store-changed", () => {
+      invalidateBoardsCache();
+    });
+    const unsubSync = host.subscribe("sync-updated", () => {
+      invalidateBoardsCache();
+    });
+    return () => {
+      unsubStore();
+      unsubSync();
+    };
+  }, [host]);
   const [agentDrawerOpen, setAgentDrawerOpen] = useState(false);
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
   const [shortcutSheetOpen, setShortcutSheetOpen] = useState(false);

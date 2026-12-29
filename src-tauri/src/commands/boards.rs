@@ -1,15 +1,19 @@
 use crate::{coordinator, HermesState, HostState};
 
 #[tauri::command]
-pub(crate) fn list_boards(state: tauri::State<'_, HostState>) -> Result<Vec<focus_core::Board>, String> {
-    state.with_store_read(|store| store.list_boards())
+pub(crate) async fn list_boards(
+    state: tauri::State<'_, HostState>,
+) -> Result<Vec<focus_core::Board>, String> {
+    state.with_store_read_async(|store| store.list_boards()).await
 }
 
 #[tauri::command]
-pub(crate) fn list_board_groups(
+pub(crate) async fn list_board_groups(
     state: tauri::State<'_, HostState>,
 ) -> Result<Vec<focus_core::BoardGroup>, String> {
-    state.with_store_read(|store| store.list_board_groups())
+    state
+        .with_store_read_async(|store| store.list_board_groups())
+        .await
 }
 
 #[tauri::command]
@@ -178,11 +182,13 @@ pub(crate) fn delete_board(
 }
 
 #[tauri::command]
-pub(crate) fn list_columns(
+pub(crate) async fn list_columns(
     state: tauri::State<'_, HostState>,
     board_id: i64,
 ) -> Result<Vec<focus_core::BoardColumn>, String> {
-    state.with_store_read(|store| store.list_columns(board_id))
+    state
+        .with_store_read_async(move |store| store.list_columns(board_id))
+        .await
 }
 
 #[tauri::command]
@@ -212,11 +218,25 @@ pub(crate) fn delete_column(
 }
 
 #[tauri::command]
-pub(crate) fn list_board_cards(
+pub(crate) async fn list_board_cards(
     state: tauri::State<'_, HostState>,
     board_id: i64,
 ) -> Result<Vec<focus_core::BoardCard>, String> {
-    state.with_store_read(|store| store.list_board_cards(board_id))
+    state
+        .with_store_read_async(move |store| store.list_board_cards(board_id))
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn get_board_snapshot(
+    state: tauri::State<'_, HostState>,
+    board_id: i64,
+    include_archived: Option<bool>,
+) -> Result<focus_core::BoardSnapshot, String> {
+    let inc = include_archived.unwrap_or(false);
+    state
+        .with_store_read_async(move |store| store.get_board_snapshot(board_id, inc, None, None))
+        .await
 }
 
 #[tauri::command]
@@ -573,11 +593,13 @@ pub(crate) fn list_card_events(
 }
 
 #[tauri::command]
-pub(crate) fn list_archived_board_cards(
+pub(crate) async fn list_archived_board_cards(
     state: tauri::State<'_, HostState>,
     board_id: i64,
 ) -> Result<Vec<focus_core::BoardCard>, String> {
-    state.with_store_read(|store| store.list_archived_board_cards(board_id))
+    state
+        .with_store_read_async(move |store| store.list_archived_board_cards(board_id))
+        .await
 }
 
 #[tauri::command]

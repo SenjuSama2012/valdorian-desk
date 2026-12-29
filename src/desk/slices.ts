@@ -14,6 +14,7 @@ import type {
   BoardColumn,
   BoardGroup,
   BoardRecord,
+  BoardSnapshot,
   BoardTemplate,
   BulkCardPatch,
   BulkCardUpdateResult,
@@ -37,6 +38,7 @@ import type {
   DeviceSessionDto,
   DictationStatusDto,
   DraftRecord,
+  DraftSummary,
   FocusLineRecord,
   FocusSitting,
   ForgejoBadgeConfigView,
@@ -92,6 +94,7 @@ import type {
   UpdateStatusInfo,
   VaultFileEntry,
   VaultNoteContent,
+  VaultReviewDateEntry,
   VaultSearchHit,
 } from "./types";
 
@@ -148,6 +151,7 @@ export interface BoardsHost {
 
   // Cards
   listBoardCards(boardId: number): Promise<BoardCard[]>;
+  getBoardSnapshot(boardId: number, includeArchived?: boolean): Promise<BoardSnapshot>;
   listArchivedBoardCards(boardId: number): Promise<BoardCard[]>;
   addBoardCard(boardId: number, columnId: number, title: string): Promise<BoardCard[]>;
   addBoardCardWithDetails(
@@ -211,6 +215,11 @@ export interface BoardsHost {
 
   // Calendar & Diablo
   listCalendarEvents(): Promise<CalendarEvent[]>;
+  listCalendarEventsRange(
+    fromDay: string,
+    toDay: string,
+    limit?: number,
+  ): Promise<CalendarEvent[]>;
   listDatedBoardCards(): Promise<BoardCard[]>;
   addCalendarEvent(
     day: string,
@@ -450,6 +459,7 @@ export interface LibraryHost {
     trackIndex: number,
     positionSeconds: number,
     playbackRate: number,
+    options?: { flush?: boolean },
   ): Promise<BookAudiobookState>;
   libraryCalibreSaveConfig(
     primaryUrl: string,
@@ -507,6 +517,7 @@ export interface LyceumHost {
   // Drafts
   latestDraft(): Promise<DraftRecord | null>;
   listDrafts(query?: string): Promise<DraftRecord[]>;
+  listDraftSummaries(query?: string, limit?: number): Promise<DraftSummary[]>;
   getDraft(id: number): Promise<DraftRecord>;
   saveDraft(id: number | null, title: string, body: string): Promise<DraftRecord>;
   saveDraftMeta(
@@ -556,6 +567,7 @@ export interface LyceumHost {
   ): Promise<VaultNoteContent>;
   vaultCreateNote(vaultId: string, relPath: string, body: string): Promise<VaultNoteContent>;
   vaultSearchFiles(vaultId: string, query: string, limit?: number): Promise<VaultSearchHit[]>;
+  vaultScanReviewDates(): Promise<VaultReviewDateEntry[]>;
   vaultWatchStart(vaultId: string): Promise<void>;
   vaultWatchStop(): Promise<void>;
 

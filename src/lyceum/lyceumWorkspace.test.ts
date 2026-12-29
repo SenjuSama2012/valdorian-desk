@@ -145,7 +145,7 @@ describe("LyceumWorkspace headless engine", () => {
     expect(ws.consumePendingEditorAction("pane-1", key1)).toBeNull();
   });
 
-  test("flushAll returns failedKeys and surfaces toast + frontend error log instead of swallowing", async () => {
+  test("flushDirtyBuffers returns failedKeys and surfaces toast + frontend error log instead of swallowing", async () => {
     const host = createPreviewDeskClient();
     const d1 = await host.saveDraftMeta(null, "Draft 1", "Body", "", []);
     const toasts: string[] = [];
@@ -168,7 +168,7 @@ describe("LyceumWorkspace headless engine", () => {
     const key1 = docKey({ kind: "draft", draftId: d1.id });
     ws.editBuffer(key1, { body: "Unsaved work" });
 
-    const res = await ws.flushAll();
+    const res = await ws.flushDirtyBuffers();
     expect(res.failedKeys).toEqual([key1]);
     expect(toasts.some((t) => t.includes("could not be saved"))).toBe(true);
     expect(logged.length).toBe(1);

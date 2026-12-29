@@ -46,9 +46,54 @@ pub(crate) fn validate_library_file(raw_path: &str) -> Result<(PathBuf, &'static
 }
 
 /// Read a registered Library file's bytes after re-validating extension, symlink, and size guardrails.
+/// Opens with `O_NOFOLLOW | O_NONBLOCK` (Unix) and caps reads with `.take(MAX_LIBRARY_FILE_BYTES + 1)`
+/// to prevent symlink-swap, FIFO-hang, and size-growth TOCTOU races.
 pub(crate) fn read_validated_book_bytes(raw_path: &str) -> Result<Vec<u8>, String> {
+    use std::io::Read;
     let (canonical, _) = validate_library_file(raw_path)?;
-    fs::read(&canonical).map_err(|_| "File moved or missing — Relocate.".to_string())
+
+    #[cfg(unix)]
+    let file = {
+        use std::os::unix::fs::OpenOptionsExt;
+        fs::OpenOptions::new()
+            .read(true)
+            .custom_flags(libc_o_nofollow_nonblock())
+            .open(&canonical)
+            .map_err(|_| "File moved or missing — Relocate.".to_string())?
+    };
+    #[cfg(not(unix))]
+    let file = {
+        let sym_meta = fs::symlink_metadata(&canonical)
+            .map_err(|_| "File moved or missing — Relocate.".to_string())?;
+        if sym_meta.file_type().is_symlink() || !sym_meta.is_file() {
+            return Err("Symlinks cannot be registered in Library.".to_string());
+        }
+        fs::File::open(&canonical).map_err(|_| "File moved or missing — Relocate.".to_string())?
+    };
+
+    let meta = file
+        .metadata()
+        .map_err(|_| "File moved or missing — Relocate.".to_string())?;
+    if !meta.is_file() {
+        return Err("Choose a regular file, not a folder.".to_string());
+    }
+    if meta.len() > MAX_LIBRARY_FILE_BYTES {
+        return Err("Library files must be 100 MiB or smaller.".to_string());
+    }
+    let mut buf = Vec::with_capacity((meta.len() as usize).min(MAX_LIBRARY_FILE_BYTES as usize));
+    file.take(MAX_LIBRARY_FILE_BYTES.saturating_add(1))
+        .read_to_end(&mut buf)
+        .map_err(|_| "Could not read local Library file.".to_string())?;
+    if (buf.len() as u64) > MAX_LIBRARY_FILE_BYTES {
+        return Err("Library files must be 100 MiB or smaller.".to_string());
+    }
+    Ok(buf)
+}
+
+#[cfg(unix)]
+fn libc_o_nofollow_nonblock() -> i32 {
+    use rustix::fs::OFlags;
+    (OFlags::NOFOLLOW | OFlags::NONBLOCK | OFlags::CLOEXEC).bits() as i32
 }
 
 /// Maximum writable markdown export size (5 MiB).

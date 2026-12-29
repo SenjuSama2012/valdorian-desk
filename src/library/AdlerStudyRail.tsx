@@ -24,7 +24,7 @@ import {
 } from "lucide-react";
 import { createBoardCardWithDescription } from "@/boards/BoardTargetPicker";
 import { useDeskToast } from "@/components/ui/toast";
-import { useRoomUiState } from "@/desk/roomUiState";
+import { useRoomUiActions, useRoomUiSelector } from "@/desk/roomUiState";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
 import { Markdown } from "@/markdown";
 import { isoDate } from "../calendar/calendarModel";
@@ -37,7 +37,7 @@ import {
   type BookAdlerState,
   type BookGenre,
   type CriticismCriterion,
-  type DraftRecord,
+  type DraftSummary,
   type MarkInk,
   type MarkRole,
   type MountedVault,
@@ -134,11 +134,12 @@ export function AdlerStudyRail({
   const { paint } = useLook();
   const custodes = hasFactionSkin(paint);
   const { pushToast } = useDeskToast();
+  const libraryStudyCoachAgentId = useRoomUiSelector((s) => s.libraryStudyCoachAgentId);
+  const libraryResearchAgentId = useRoomUiSelector((s) => s.libraryResearchAgentId);
   const {
-    state: roomUi,
     setLibraryStudyCoachAgentId,
     setLibraryResearchAgentId,
-  } = useRoomUiState();
+  } = useRoomUiActions();
   const labels = genreLabels(adler.genre);
 
   const [tab, setTab] = useState<RailTab>("marks");
@@ -188,7 +189,7 @@ export function AdlerStudyRail({
   const [lyceumTargetsLoading, setLyceumTargetsLoading] = useState(false);
   const [lyceumVault, setLyceumVault] = useState<MountedVault | null>(null);
   const [lyceumVaultFiles, setLyceumVaultFiles] = useState<VaultFileEntry[]>([]);
-  const [lyceumDrafts, setLyceumDrafts] = useState<DraftRecord[]>([]);
+  const [lyceumDrafts, setLyceumDrafts] = useState<DraftSummary[]>([]);
   const [lyceumDest, setLyceumDest] = useState<string>("new-draft");
   const [lyceumSending, setLyceumSending] = useState(false);
 
@@ -207,7 +208,10 @@ export function AdlerStudyRail({
 
   const levelCoachActions = actionsForAdlerLevel(adler.adlerLevel);
 
-  const resolvedAgents = resolveLibraryAgents(agents, roomUi);
+  const resolvedAgents = resolveLibraryAgents(agents, {
+    libraryStudyCoachAgentId,
+    libraryResearchAgentId,
+  });
   const studyCoachLabel = libraryAgentRoleLabel("study_coach", resolvedAgents);
   const researchLabel = libraryAgentRoleLabel("research", resolvedAgents);
 
@@ -281,7 +285,7 @@ export function AdlerStudyRail({
     try {
       const [vaults, draftList] = await Promise.all([
         desk.vaultListMounted().catch((): MountedVault[] => []),
-        desk.listDrafts().catch((): DraftRecord[] => []),
+        desk.listDraftSummaries(undefined, 200).catch((): DraftSummary[] => []),
       ]);
       const writableVault = vaults.find((v) => !v.read_only) ?? null;
       setLyceumVault(writableVault);

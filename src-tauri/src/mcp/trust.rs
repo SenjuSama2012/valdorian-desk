@@ -31,6 +31,7 @@ pub(crate) enum McpTrustTier {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct McpCaller {
+    pub(crate) principal_id: String,
     pub(crate) agent_id: Option<i64>,
     pub(crate) external_label: Option<String>,
     pub(crate) tier: McpTrustTier,
@@ -161,15 +162,22 @@ const PATCH_BOARD_CARD_BCW_ALLOWED_KEYS: &[&str] = &[
     "id",
     "title",
     "description",
+    "clear_description",
     "card_type",
     "day",
+    "clear_day",
     "at",
+    "clear_at",
     "cadence",
+    "clear_cadence",
     "priority",
+    "clear_priority",
     "remind_minutes",
+    "clear_remind_minutes",
     "completed",
     "diablo_marked",
     "forgejo_ref",
+    "clear_forgejo_ref",
     "column_id",
     "index",
 ];
@@ -654,6 +662,7 @@ impl McpTrustStore {
                 && bool::from(expected_bytes.ct_eq(presented_bytes))
             {
                 matched_agent = Some(McpCaller {
+                    principal_id: format!("agent:{}:{}", entry.agent_id, entry.token_sha256),
                     agent_id: Some(entry.agent_id),
                     external_label: None,
                     tier: entry.tier,
@@ -667,6 +676,7 @@ impl McpTrustStore {
                 && bool::from(expected_bytes.ct_eq(presented_bytes))
             {
                 matched_external = Some(McpCaller {
+                    principal_id: format!("ext:{}:{}", entry.id, entry.token_sha256),
                     agent_id: None,
                     external_label: Some(entry.label.clone()),
                     tier: entry.tier,
@@ -678,6 +688,7 @@ impl McpTrustStore {
         }
         if bearer_matches(legacy_shared_token, presented_token) {
             return Some(McpCaller {
+                principal_id: format!("shared:{}", sha256_hex(legacy_shared_token)),
                 agent_id: None,
                 external_label: None,
                 tier: guard.global_tier,
@@ -700,7 +711,7 @@ fn check_bulk_patch_allowed_for_bcw(args: &serde_json::Map<String, Value>) -> bo
             .all(|key| key == "kind" || key == "column_id"),
         "set_priority" => patch
             .keys()
-            .all(|key| key == "kind" || key == "priority"),
+            .all(|key| key == "kind" || key == "priority" || key == "clear_priority"),
         "set_completed" => patch
             .keys()
             .all(|key| key == "kind" || key == "completed"),
@@ -752,6 +763,7 @@ pub(crate) fn check_tool_allowed(
                 };
                 if obj.contains_key("assignees")
                     || obj.contains_key("assignee")
+                    || obj.contains_key("clear_assignees")
                     || !obj
                         .keys()
                         .all(|key| PATCH_BOARD_CARD_BCW_ALLOWED_KEYS.contains(&key.as_str()))
@@ -797,6 +809,7 @@ mod tests {
     #[test]
     fn trust_policy_enforces_read_only_and_boards_calendar_write_and_archive_missing() {
         let ro = McpCaller {
+            principal_id: "agent:1:test".to_string(),
             agent_id: Some(1),
             external_label: None,
             tier: McpTrustTier::ReadOnly,
@@ -823,6 +836,7 @@ mod tests {
         );
 
         let shared = McpCaller {
+            principal_id: "shared:test".to_string(),
             agent_id: None,
             external_label: None,
             tier: McpTrustTier::Standard,
@@ -830,6 +844,7 @@ mod tests {
         assert_eq!(shared.actor_label(), None);
 
         let bcw = McpCaller {
+            principal_id: "agent:2:test".to_string(),
             agent_id: Some(2),
             external_label: None,
             tier: McpTrustTier::BoardsCalendarWrite,
@@ -1012,6 +1027,7 @@ mod tests {
         assert_eq!(
             store.resolve_caller(&created.token, &legacy),
             Some(McpCaller {
+                principal_id: format!("agent:7:{}", sha256_hex(&created.token)),
                 agent_id: Some(7),
                 external_label: None,
                 tier: McpTrustTier::ReadOnly,
@@ -1025,6 +1041,7 @@ mod tests {
         assert_eq!(
             store.resolve_caller(&legacy, &legacy),
             Some(McpCaller {
+                principal_id: format!("shared:{}", sha256_hex(&legacy)),
                 agent_id: None,
                 external_label: None,
                 tier: McpTrustTier::BoardsCalendarWrite,

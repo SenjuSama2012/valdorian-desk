@@ -3,9 +3,9 @@ import { useSearchParams } from "react-router";
 import { useDeskToast } from "@/components/ui/toast";
 import { registerBeforeDeskLock } from "./App";
 import { useCommandUndo } from "@/desk/commandUndo";
-import { useRoomUiState } from "@/desk/roomUiState";
+import { useRoomUiSelector } from "@/desk/roomUiState";
 import { sanitizeDiagnosticsText } from "@/diagnosticsFormat";
-import { useAudiobookPlayer } from "./focus/audiobookPlayer";
+import { useAudiobookControls } from "./focus/audiobookPlayer";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { useOpenAgentDrawer, usePublishScope, useStoreRefresh } from "./conclave/deskScope";
 import {
@@ -68,9 +68,10 @@ export function Reader() {
   const { pushToast } = useDeskToast();
   const { registerUndo } = useCommandUndo();
   const openAgentDrawer = useOpenAgentDrawer();
-  const audiobook = useAudiobookPlayer();
+  const audiobook = useAudiobookControls();
   const [searchParams, setSearchParams] = useSearchParams();
-  const { state: roomUi } = useRoomUiState();
+  const libraryStudyCoachAgentId = useRoomUiSelector((s) => s.libraryStudyCoachAgentId);
+  const libraryResearchAgentId = useRoomUiSelector((s) => s.libraryResearchAgentId);
 
   const [space, setSpace] = useState<LibrarySpace>("hall");
   const [carrelSource, setCarrelSource] = useState<CarrelSourceMode>("local");
@@ -626,8 +627,12 @@ export function Reader() {
   );
 
   const resolvedAgents = useMemo(
-    () => resolveLibraryAgents(agents, roomUi),
-    [agents, roomUi],
+    () =>
+      resolveLibraryAgents(agents, {
+        libraryStudyCoachAgentId,
+        libraryResearchAgentId,
+      }),
+    [agents, libraryStudyCoachAgentId, libraryResearchAgentId],
   );
   const studyCoachLabel = libraryAgentRoleLabel("study_coach", resolvedAgents);
   const researchLabel = libraryAgentRoleLabel("research", resolvedAgents);

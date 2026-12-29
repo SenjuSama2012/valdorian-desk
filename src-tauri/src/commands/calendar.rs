@@ -2,10 +2,30 @@ use serde::Deserialize;
 use crate::{coordinator, HermesState, HostState};
 
 #[tauri::command]
-pub(crate) fn list_calendar_events(
+pub(crate) async fn list_calendar_events(
     state: tauri::State<'_, HostState>,
 ) -> Result<Vec<focus_core::CalendarEvent>, String> {
-    state.with_store_read(|store| store.list_calendar_events())
+    state
+        .with_store_read_async(|store| store.list_calendar_events())
+        .await
+}
+
+#[tauri::command]
+pub(crate) async fn list_calendar_events_range(
+    state: tauri::State<'_, HostState>,
+    from_day: String,
+    to_day: String,
+    limit: Option<i64>,
+) -> Result<Vec<focus_core::CalendarEvent>, String> {
+    let effective = match limit {
+        Some(v) if v > 0 => v.clamp(1, 500),
+        _ => 500,
+    };
+    state
+        .with_store_read_async(move |store| {
+            store.list_calendar_events_range(Some(&from_day), Some(&to_day), effective)
+        })
+        .await
 }
 
 #[tauri::command]

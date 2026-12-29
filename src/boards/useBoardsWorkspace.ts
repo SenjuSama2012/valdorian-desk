@@ -69,17 +69,13 @@ export function useBoardsWorkspace(options: {
   const reloadActiveBoard = useCallback(
     async (id: number) => {
       const ticket = ++loadSeqRef.current;
-      const [nextColumns, nextCards, nextArchived] = await Promise.all([
-        desk.listColumns(id),
-        desk.listBoardCards(id),
-        desk.listArchivedBoardCards(id),
-      ]);
+      const snap = await desk.getBoardSnapshot(id, true);
       if (ticket !== loadSeqRef.current) {
         return;
       }
-      setColumns(nextColumns);
-      setCards(nextCards);
-      setArchived(nextArchived);
+      setColumns(snap.columns);
+      setCards(snap.cards);
+      setArchived(snap.archived_cards ?? []);
     },
     [desk],
   );
@@ -123,17 +119,13 @@ export function useBoardsWorkspace(options: {
           onBoardSwitchedRef.current?.();
         }
 
-        const [nextColumns, nextCards, nextArchived] = await Promise.all([
-          desk.listColumns(chosen.id),
-          desk.listBoardCards(chosen.id),
-          desk.listArchivedBoardCards(chosen.id),
-        ]);
+        const snap = await desk.getBoardSnapshot(chosen.id, true);
         if (ticket !== loadSeqRef.current) {
           return;
         }
-        setColumns(nextColumns);
-        setCards(nextCards);
-        setArchived(nextArchived);
+        setColumns(snap.columns);
+        setCards(snap.cards);
+        setArchived(snap.archived_cards ?? []);
         setLoading(false);
       } catch (err: unknown) {
         if (ticket === loadSeqRef.current) {
