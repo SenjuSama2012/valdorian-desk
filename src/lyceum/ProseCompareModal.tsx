@@ -3,6 +3,7 @@ import { createPortal } from "react-dom";
 import { X } from "lucide-react";
 import { DISMISS_PRIORITY, useDismissLayer } from "@/hooks/use-global-shortcuts";
 import { Markdown } from "../markdown";
+import type { AssetContext } from "../markdown/parser";
 
 export function ProseCompareModal({
   heading,
@@ -15,6 +16,7 @@ export function ProseCompareModal({
   incomingBody,
   applyLabel = "Apply (Saves Checkpoint First)",
   keepLabel = "Keep Mine",
+  assetContext,
   onApply,
   onKeep,
   onDismiss,
@@ -29,6 +31,7 @@ export function ProseCompareModal({
   incomingBody: string;
   applyLabel?: string;
   keepLabel?: string;
+  assetContext?: AssetContext;
   onApply: () => void;
   onKeep: () => void;
   /** Optional cancel handler for Esc / X close without writing to disk. Falls back to `onKeep`. */
@@ -72,7 +75,7 @@ export function ProseCompareModal({
               <div className="truncate text-sm font-semibold">{currentTitle || "Untitled"}</div>
             </div>
             <div className="prose-sm max-h-[55vh] overflow-y-auto text-sm">
-              <Markdown source={currentBody} />
+              <Markdown source={currentBody} assetContext={assetContext} />
             </div>
           </div>
 
@@ -84,7 +87,7 @@ export function ProseCompareModal({
               <div className="truncate text-sm font-semibold">{incomingTitle || "Untitled"}</div>
             </div>
             <div className="prose-sm max-h-[55vh] overflow-y-auto text-sm">
-              <Markdown source={incomingBody} />
+              <Markdown source={incomingBody} assetContext={assetContext} />
             </div>
           </div>
         </div>

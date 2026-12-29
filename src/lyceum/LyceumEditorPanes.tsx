@@ -37,6 +37,10 @@ import {
 import { FactionWatermark } from "@/faction/FactionSeam";
 import { useLook } from "@/look";
 import { Markdown, setFenceLanguage } from "@/markdown";
+import type { AssetContext } from "@/markdown/parser";
+import type { TransclusionLookup } from "@/markdown/transclusion";
+import type { LyceumSnippet } from "@/desk";
+import { ReadabilityChip } from "./ReadabilityChip";
 import type { CiteCandidate, CodeMirrorEditorHandle } from "./CodeMirrorEditor";
 import { LazyCodeMirrorEditor } from "./LazyCodeMirrorEditor";
 import { OkfHoldingDraftBar } from "./OkfHoldingDraftBar";
@@ -62,6 +66,10 @@ export type LyceumEditorPanesProps = {
   vaults?: readonly MountedVault[];
   wikiCandidates: readonly string[];
   citeCandidates?: readonly CiteCandidate[];
+  customSnippets?: readonly LyceumSnippet[];
+  onOpenSnippetManager?: () => void;
+  onUploadImage?: (buf: DocBuffer, file: File) => Promise<string | null>;
+  transclusionLookup?: TransclusionLookup;
   onInsertCitationFootnote?: (docKey: string, key: string, referenceLine: string) => void;
   onOkfDraftCreated?: (
     target: { kind: "draft"; draftId: number } | { kind: "vault"; vaultId: string; relPath: string },
@@ -131,6 +139,10 @@ export function LyceumEditorPanes({
   vaults = [],
   wikiCandidates,
   citeCandidates = [],
+  customSnippets = [],
+  onOpenSnippetManager,
+  onUploadImage,
+  transclusionLookup,
   onInsertCitationFootnote,
   onOkfDraftCreated,
   onPipelineNotify,
@@ -698,6 +710,12 @@ export function LyceumEditorPanes({
                         <Markdown
                           source={buf.body}
                           headingIds
+                          assetContext={
+                            buf.ref.kind === "draft"
+                              ? ({ kind: "draft", draftId: buf.ref.draftId } satisfies AssetContext)
+                              : ({ kind: "vault", vaultId: buf.ref.vaultId } satisfies AssetContext)
+                          }
+                          transclusionLookup={transclusionLookup}
                           isWikiLinkResolved={isWikiLinkResolved}
                           onLanguage={
                             buf.readOnly
@@ -733,12 +751,18 @@ export function LyceumEditorPanes({
                     <LazyCodeMirrorEditor
                       paneId={pane.id}
                       docKey={buf.key}
+                      docTitle={buf.title}
                       value={buf.body}
                       livePreview={pane.mode === "live"}
                       focusDim={pane.focusDim}
                       readOnly={buf.readOnly}
                       wikiCandidates={wikiCandidates}
                       citeCandidates={citeCandidates}
+                      customSnippets={customSnippets}
+                      onOpenSnippetManager={onOpenSnippetManager}
+                      onUploadImage={
+                        onUploadImage ? (file) => onUploadImage(buf, file) : undefined
+                      }
                       onInsertCitationFootnote={(key, referenceLine) =>
                         onInsertCitationFootnote?.(buf.key, key, referenceLine)
                       }
@@ -883,6 +907,8 @@ export function LyceumEditorPanes({
                               {wpm} wpm
                             </span>
                           ) : null}
+
+                          <ReadabilityChip body={buf.body} />
                         </div>
 
                         <span>

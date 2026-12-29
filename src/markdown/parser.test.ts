@@ -1,7 +1,9 @@
 import { describe, expect, test } from "bun:test";
 import {
+  buildDeskAssetUrl,
   MAX_INLINE_TOKENS,
   parseMarkdownBlocks,
+  resolveAllowedMarkdownImageSrc,
   tokenizeInline,
 } from "./parser";
 
@@ -98,5 +100,60 @@ describe("Pure O(N) Markdown parser (src/markdown/parser.ts)", () => {
     const many = "`a` ".repeat(6_000);
     const tokens = tokenizeInline(many);
     expect(tokens.length).toBeLessThanOrEqual(MAX_INLINE_TOKENS + 2);
+  });
+
+  test("allows only confined desk-asset images (including Windows host) and blocks cross-draft & remote images", () => {
+    expect(buildDeskAssetUrl("draft", "7", "a.png", false)).toBe(
+      "desk-asset://localhost/draft/7/a.png",
+    );
+    expect(buildDeskAssetUrl("vault", "v1", "a.webp", true)).toBe(
+      "http://desk-asset.localhost/vault/v1/a.webp",
+    );
+    expect(
+      resolveAllowedMarkdownImageSrc("draft_assets/7/a.png", { kind: "draft", draftId: 7 }, false),
+    ).toBe("desk-asset://localhost/draft/7/a.png");
+    expect(
+      resolveAllowedMarkdownImageSrc("draft_assets/8/a.png", { kind: "draft", draftId: 7 }, false),
+    ).toBeNull();
+    expect(
+      resolveAllowedMarkdownImageSrc("_assets/pic.jpg", { kind: "vault", vaultId: "v_1" }, true),
+    ).toBe("http://desk-asset.localhost/vault/v_1/pic.jpg");
+    expect(
+      resolveAllowedMarkdownImageSrc("https://example.com/tracker.png", { kind: "draft", draftId: 7 }),
+    ).toBeNull();
+    expect(
+      resolveAllowedMarkdownImageSrc("_assets/bad.svg", { kind: "vault", vaultId: "v_1" }),
+    ).toBeNull();
+    expect(
+      resolveAllowedMarkdownImageSrc("http://desk-asset.localhost/vault/v_1/pic.png"),
+    ).toBe("http://desk-asset.localhost/vault/v_1/pic.png");
+  });
+
+  test("extracts footnotes once, suppresses duplicate ## References heading, and parses $$ math + ![[embed]]", () => {
+    const md = [
+      "Claim with citation[^src1] and inline $a^2 + b^2 = c^2$ plus $5 and $10.",
+      "",
+      "$$",
+      "E = mc^2",
+      "$$",
+      "",
+      "![[Alpha#Details]]",
+      "",
+      "## References",
+      "[^src1]: Example citation line.",
+    ].join("\n");
+    const blocks = parseMarkdownBlocks(md);
+    expect(blocks.some((b) => b.kind === "math" && b.expr === "E = mc^2")).toBe(true);
+    expect(blocks.some((b) => b.kind === "transclusion" && b.rawTarget === "Alpha#Details")).toBe(true);
+    expect(blocks.some((b) => b.kind === "heading" && b.text === "References")).toBe(false);
+    expect(blocks.find((b) => b.kind === "footnotes")).toEqual({
+      kind: "footnotes",
+      definitions: [{ key: "src1", text: "Example citation line.", lineIndex: 9 }],
+      lineIndex: 9,
+    });
+    const inlineTokens = tokenizeInline("Check $a^2$ and $5 and $10 plus [^src1]");
+    expect(inlineTokens.some((t) => t.kind === "math" && t.expr === "a^2")).toBe(true);
+    expect(inlineTokens.filter((t) => t.kind === "math")).toHaveLength(1);
+    expect(inlineTokens.some((t) => t.kind === "footnoteRef" && t.key === "src1")).toBe(true);
   });
 });

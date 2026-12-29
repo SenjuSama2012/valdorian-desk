@@ -1,5 +1,6 @@
 import type { LyceumTreeSortMode } from "@/desk/roomUiState";
 import { parseWikiLinkRaw } from "./wikilinkModel";
+import { expandTemplateTokens } from "./snippets";
 
 export type DocRef =
   | { kind: "draft"; draftId: number }
@@ -613,11 +614,12 @@ export function renderTemplate(
 ): { title: string; body: string } {
   const reviewDate = vars.reviewDate ?? addDaysIsoDate(new Date(), 30);
   const replace = (raw: string) =>
-    raw
-      .replace(/\{\{title\}\}/g, vars.title)
-      .replace(/\{\{date\}\}/g, vars.date)
-      .replace(/\{\{time\}\}/g, vars.time)
-      .replace(/\{\{reviewDate\}\}/g, reviewDate);
+    expandTemplateTokens(raw, {
+      title: vars.title,
+      date: vars.date,
+      time: vars.time,
+      reviewDate,
+    }).text;
   return {
     title: replace(template.defaultTitle),
     body: replace(template.body),

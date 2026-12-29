@@ -40,6 +40,7 @@ function EditorSkeleton() {
 export function LazyCodeMirrorEditor({
   paneId,
   docKey,
+  docTitle,
   value,
   livePreview,
   focusDim,
@@ -47,6 +48,9 @@ export function LazyCodeMirrorEditor({
   placeholder,
   wikiCandidates,
   citeCandidates,
+  customSnippets,
+  onOpenSnippetManager,
+  onUploadImage,
   onInsertCitationFootnote,
   isWikiLinkResolved,
   wikiVersion,
@@ -128,6 +132,7 @@ export function LazyCodeMirrorEditor({
           ref={setEditorRef}
           paneId={paneId}
           docKey={docKey}
+          docTitle={docTitle}
           value={value}
           livePreview={livePreview}
           focusDim={focusDim}
@@ -135,6 +140,9 @@ export function LazyCodeMirrorEditor({
           placeholder={placeholder}
           wikiCandidates={wikiCandidates}
           citeCandidates={citeCandidates}
+          customSnippets={customSnippets}
+          onOpenSnippetManager={onOpenSnippetManager}
+          onUploadImage={onUploadImage}
           onInsertCitationFootnote={onInsertCitationFootnote}
           isWikiLinkResolved={isWikiLinkResolved}
           wikiVersion={wikiVersion}

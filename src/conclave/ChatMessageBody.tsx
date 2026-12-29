@@ -523,6 +523,35 @@ export function ChatMessageBody({
             </ul>
           );
         }
+        if (block.kind === "math") {
+          return (
+            <pre
+              key={`math-${index}`}
+              className="overflow-x-auto rounded border border-border/70 bg-muted/40 px-2.5 py-1.5 font-mono text-xs"
+            >
+              {`$$${block.expr}$$`}
+            </pre>
+          );
+        }
+        if (block.kind === "transclusion") {
+          return (
+            <p key={`emb-${index}`} className="font-mono text-xs text-muted-foreground">
+              {`![[${block.rawTarget}]]`}
+            </p>
+          );
+        }
+        if (block.kind === "footnotes") {
+          return (
+            <ol key={`fns-${index}`} className="space-y-0.5 border-t border-border/60 pt-1.5 text-[11px] text-muted-foreground">
+              {block.definitions.map((def) => (
+                <li key={`fn-${def.key}`}>
+                  <span className="mr-1 font-mono text-[10px] font-semibold">[^{def.key}]</span>
+                  {def.text}
+                </li>
+              ))}
+            </ol>
+          );
+        }
         return (
           <p key={`p-${index}`} className="whitespace-pre-wrap break-words">
             {renderInline(block.lines.join("\n"), onLinkClick, openExternal, highlightQuery, budget)}

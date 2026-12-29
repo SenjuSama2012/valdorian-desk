@@ -34,6 +34,13 @@ import {
   isInsideInlineCodeSpan,
   parseWikiLinkRaw,
 } from "./wikilinkModel";
+import {
+  expandTemplateTokens,
+  formatLocalDateParts,
+  mergeSlashMenuItems,
+  type SlashMenuEntry,
+} from "./snippets";
+import type { LyceumSnippet } from "@/desk";
 
 export type CodeMirrorEditorHandle = {
   insertAtCursor: (text: string) => void;
@@ -334,8 +341,8 @@ function buildLivePreviewDecorations(
             }
           }
 
-          // Wikilinks (skip inside inline backtick code spans; support [[Target|Alias]] & [[Target#Heading]])
-          const wikiRe = /\[\[([^[\]\n]+)\]\]/g;
+          // Wikilinks (skip inside inline backtick code spans and skip ![[transclusion]]; support [[Target|Alias]] & [[Target#Heading]])
+          const wikiRe = /(?<!!)\[\[([^[\]\n]+)\]\]/g;
           let wm: RegExpExecArray | null;
           while ((wm = wikiRe.exec(text)) !== null) {
             if (isInsideInlineCodeSpan(text, wm.index)) {
@@ -543,6 +550,7 @@ const baseTheme = EditorView.theme({
 export type CodeMirrorEditorProps = {
   paneId: string;
   docKey: string;
+  docTitle?: string;
   value: string;
   livePreview: boolean;
   focusDim: boolean;
@@ -550,6 +558,9 @@ export type CodeMirrorEditorProps = {
   placeholder?: string;
   wikiCandidates: readonly string[];
   citeCandidates?: readonly CiteCandidate[];
+  customSnippets?: readonly LyceumSnippet[];
+  onOpenSnippetManager?: () => void;
+  onUploadImage?: (file: File) => Promise<string | null>;
   onInsertCitationFootnote?: (key: string, referenceLine: string) => void;
   isWikiLinkResolved?: (rawTarget: string) => boolean;
   wikiVersion?: number | string;
@@ -595,6 +606,7 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
     {
       paneId,
       docKey,
+      docTitle = "Untitled",
       value,
       livePreview,
       focusDim,
@@ -602,6 +614,9 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
       placeholder = "Write in Markdown… (type / for blocks, [[ for wiki-links)",
       wikiCandidates,
       citeCandidates = [],
+      customSnippets = [],
+      onOpenSnippetManager,
+      onUploadImage,
       onInsertCitationFootnote,
       isWikiLinkResolved,
       wikiVersion = 0,
@@ -684,12 +699,27 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
       return base.slice(0, 12);
     }, [citeCandidates, citeQuery]);
 
+    const allSlashItems = useMemo(
+      () => mergeSlashMenuItems(SLASH_ITEMS, customSnippets),
+      [customSnippets],
+    );
+
     const filteredSlash = useMemo(() => {
       const q = slashQuery.trim().toLowerCase();
       return q.length === 0
-        ? SLASH_ITEMS
-        : SLASH_ITEMS.filter((item) => item.label.toLowerCase().includes(q));
-    }, [slashQuery]);
+        ? allSlashItems
+        : allSlashItems.filter(
+            (item) =>
+              item.label.toLowerCase().includes(q) ||
+              item.trigger.toLowerCase().includes(q) ||
+              item.id.toLowerCase().includes(q),
+          );
+    }, [allSlashItems, slashQuery]);
+
+    const onUploadImageRef = useRef(onUploadImage);
+    onUploadImageRef.current = onUploadImage;
+    const docTitleRef = useRef(docTitle);
+    docTitleRef.current = docTitle;
 
     const filteredWiki = useMemo(() => {
       const q = wikiQuery.trim().toLowerCase();
@@ -723,14 +753,14 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
     const keyStateRef = useRef({
       slashOpen: false,
       slashIndex: 0,
-      filteredSlash: SLASH_ITEMS,
+      filteredSlash: allSlashItems,
       wikiOpen: false,
       wikiIndex: 0,
       wikiOptions: [] as Array<{ kind: "match" | "create"; title: string }>,
       citeOpen: false,
       citeIndex: 0,
       filteredCite: [] as CiteCandidate[],
-      applySlashItem: (_item: SlashItem) => {},
+      applySlashItem: (_item: SlashMenuEntry) => {},
       applyWikiItem: (_title: string) => {},
       applyCiteItem: (_item: CiteCandidate) => {},
       closeSlash: () => {},
@@ -775,7 +805,7 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
     );
 
     const applySlashItem = useCallback(
-      (item: SlashItem) => {
+      (item: SlashMenuEntry) => {
         const view = viewRef.current;
         if (!view || slashAnchorPos === null) {
           closeSlash();
@@ -792,9 +822,24 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
           return;
         }
         const cursor = view.state.selection.main.head;
+        let insertText = item.snippet;
+        let nextCaret = slashAnchorPos + insertText.length;
+        if (item.custom) {
+          const { date, time } = formatLocalDateParts();
+          const expanded = expandTemplateTokens(item.snippet, {
+            title: docTitleRef.current,
+            date,
+            time,
+          });
+          insertText = expanded.text;
+          nextCaret =
+            expanded.cursorOffset !== null
+              ? slashAnchorPos + expanded.cursorOffset
+              : slashAnchorPos + insertText.length;
+        }
         view.dispatch({
-          changes: { from: slashAnchorPos, to: cursor, insert: item.snippet },
-          selection: { anchor: slashAnchorPos + item.snippet.length },
+          changes: { from: slashAnchorPos, to: cursor, insert: insertText },
+          selection: { anchor: nextCaret },
         });
         closeSlash();
         view.focus();
@@ -1169,6 +1214,26 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
             if (view.state.readOnly) {
               return false;
             }
+            const uploader = onUploadImageRef.current;
+            const imageItem = Array.from(event.clipboardData?.items ?? []).find((it) =>
+              it.type.startsWith("image/"),
+            );
+            if (imageItem && uploader) {
+              const file = imageItem.getAsFile();
+              if (file) {
+                event.preventDefault();
+                void uploader(file).then((relPath) => {
+                  if (!relPath || viewRef.current !== view) return;
+                  const pos = view.state.selection.main.head;
+                  const md = `![image](${relPath})`;
+                  view.dispatch({
+                    changes: { from: pos, to: pos, insert: md },
+                    selection: { anchor: pos + md.length },
+                  });
+                });
+                return true;
+              }
+            }
             const pasted = event.clipboardData?.getData("text/plain")?.trim() ?? "";
             const { from, to } = view.state.selection.main;
             if (from !== to && /^https?:\/\/\S+$/i.test(pasted)) {
@@ -1182,6 +1247,28 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
               return true;
             }
             return false;
+          },
+          drop(event, view) {
+            const uploader = onUploadImageRef.current;
+            const file = Array.from(event.dataTransfer?.files ?? []).find(
+              (f) => f.type.startsWith("image/") || /\.(png|jpe?g|gif|webp|svg)$/i.test(f.name),
+            );
+            if (!file || !uploader) {
+              return false;
+            }
+            event.preventDefault();
+            const pos =
+              view.posAtCoords({ x: event.clientX, y: event.clientY }) ??
+              view.state.selection.main.head;
+            void uploader(file).then((relPath) => {
+              if (!relPath || viewRef.current !== view) return;
+              const md = `![image](${relPath})`;
+              view.dispatch({
+                changes: { from: pos, to: pos, insert: md },
+                selection: { anchor: pos + md.length },
+              });
+            });
+            return true;
           },
         }),
         EditorView.updateListener.of((update) => {
@@ -1237,7 +1324,7 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
             } else {
               setWikiOpen(false);
               if (update.docChanged) {
-                const slashMatch = !inFence ? /(?:^|\s)\/([a-z0-9]*)$/i.exec(beforeCursor) : null;
+                const slashMatch = !inFence ? /(?:^|\s)\/([a-z0-9-]*)$/i.exec(beforeCursor) : null;
                 if (slashMatch) {
                   const slashOffset = beforeCursor.lastIndexOf("/");
                   setSlashOpen(true);
@@ -1498,27 +1585,49 @@ export const CodeMirrorEditor = forwardRef<CodeMirrorEditorHandle, CodeMirrorEdi
         ) : null}
 
         {/* Slash Command Menu */}
-        {slashOpen && filteredSlash.length > 0 ? (
+        {slashOpen && (filteredSlash.length > 0 || onOpenSnippetManager) ? (
           <div
-            className="absolute bottom-4 left-4 z-30 w-56 rounded-[var(--desk-radius)] border border-border bg-popover p-1 text-xs shadow-md"
+            className="absolute bottom-4 left-4 z-30 w-60 rounded-[var(--desk-radius)] border border-border bg-popover p-1 text-xs shadow-md"
             role="listbox"
             aria-label="Slash commands"
           >
-            {filteredSlash.map((item, idx) => (
-              <button
-                key={item.id}
-                type="button"
-                role="option"
-                aria-selected={idx === slashIndex}
-                onMouseDown={(e) => e.preventDefault()}
-                onClick={() => applySlashItem(item)}
-                className={`flex w-full items-center justify-between rounded px-2 py-1 text-left ${
-                  idx === slashIndex ? "bg-accent font-medium text-accent-foreground" : "hover:bg-accent/50"
-                }`}
-              >
-                <span>{item.label}</span>
-              </button>
-            ))}
+            <div className="max-h-56 overflow-y-auto">
+              {filteredSlash.map((item, idx) => (
+                <button
+                  key={item.id}
+                  type="button"
+                  role="option"
+                  aria-selected={idx === slashIndex}
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => applySlashItem(item)}
+                  className={`flex w-full items-center justify-between gap-2 rounded px-2 py-1 text-left ${
+                    idx === slashIndex ? "bg-accent font-medium text-accent-foreground" : "hover:bg-accent/50"
+                  }`}
+                >
+                  <span className="truncate">{item.label}</span>
+                  {item.custom ? (
+                    <span className="shrink-0 font-mono text-[10px] text-muted-foreground">
+                      /{item.trigger}
+                    </span>
+                  ) : null}
+                </button>
+              ))}
+            </div>
+            {onOpenSnippetManager ? (
+              <div className="mt-1 border-t border-border pt-1">
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => {
+                    closeSlash();
+                    onOpenSnippetManager();
+                  }}
+                  className="flex w-full items-center justify-between rounded px-2 py-1 text-left text-[11px] font-medium text-primary hover:bg-accent/60"
+                >
+                  <span>Manage Snippets…</span>
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : null}
 
