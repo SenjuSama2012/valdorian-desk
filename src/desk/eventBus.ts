@@ -27,6 +27,7 @@ export type InProcessBus = ReturnType<typeof createInProcessBus>;
 export function createInProcessBus() {
   const listeners: ListenerMap = {
     "store-changed": new Set(),
+    "sync-updated": new Set(),
     "focus-changed": new Set(),
     "agent-stream": new Set(),
     "onboarding-updated": new Set(),

@@ -957,6 +957,7 @@ export type TraySettings = {
 
 export type DeskHostEvents = {
   "store-changed": DeskStoreNote | null;
+  "sync-updated": void;
   "focus-changed": void;
   "agent-stream": AgentStreamPayload;
   "onboarding-updated": void;

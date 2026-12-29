@@ -41,8 +41,14 @@ export async function loadAllBoardsAndCards(
   const reqGen = generation;
   const promise = (async (): Promise<BoardsCacheSnapshot> => {
     const boards = await desk.listBoards();
+    let hadCardError = false;
     const cardBatches = await Promise.all(
-      boards.map((board) => desk.listBoardCards(board.id).catch((): BoardCard[] => [])),
+      boards.map((board) =>
+        desk.listBoardCards(board.id).catch((): BoardCard[] => {
+          hadCardError = true;
+          return [];
+        }),
+      ),
     );
     const cardsByBoardId = new Map<number, BoardCard[]>();
     boards.forEach((board, idx) => {
@@ -53,7 +59,7 @@ export async function loadAllBoardsAndCards(
       cardsByBoardId,
       loadedAt: opts?.now ?? Date.now(),
     };
-    if (reqGen === generation) {
+    if (reqGen === generation && !hadCardError) {
       cachedSnapshot = snapshot;
     }
     return snapshot;

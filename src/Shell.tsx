@@ -177,11 +177,15 @@ function ShellFrame({ localLockEnabled, onLockNow }: { localLockEnabled: boolean
   const audiobook = useAudiobookControls();
 
   useEffect(() => {
-    const unsub = host.subscribe("store-changed", () => {
+    const unsubStore = host.subscribe("store-changed", () => {
+      invalidateBoardsCache();
+    });
+    const unsubSync = host.subscribe("sync-updated", () => {
       invalidateBoardsCache();
     });
     return () => {
-      unsub();
+      unsubStore();
+      unsubSync();
     };
   }, [host]);
   const [agentDrawerOpen, setAgentDrawerOpen] = useState(false);

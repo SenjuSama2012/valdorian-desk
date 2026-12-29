@@ -960,6 +960,21 @@ export function purgeCalibreUrlsFromSessionStorage(): void {
   }
 }
 
+export function createRoomUiSnapshotGetter<T>(
+  selector: (state: RoomUiState) => T,
+  isEqual: (a: T, b: T) => boolean = Object.is,
+): () => T {
+  let last: { has: false } | { has: true; value: T } = { has: false };
+  return () => {
+    const next = selector(readRoomUiState());
+    if (last.has && isEqual(last.value, next)) {
+      return last.value;
+    }
+    last = { has: true, value: next };
+    return next;
+  };
+}
+
 export function useRoomUiSelector<T>(
   selector: (state: RoomUiState) => T,
   isEqual: (a: T, b: T) => boolean = Object.is,
@@ -968,18 +983,14 @@ export function useRoomUiSelector<T>(
   selectorRef.current = selector;
   const isEqualRef = useRef(isEqual);
   isEqualRef.current = isEqual;
-  const lastRef = useRef<{ has: false } | { has: true; value: T }>({
-    has: false,
-  });
-
-  const getSnapshot = useCallback((): T => {
-    const next = selectorRef.current(readRoomUiState());
-    if (lastRef.current.has && isEqualRef.current(lastRef.current.value, next)) {
-      return lastRef.current.value;
-    }
-    lastRef.current = { has: true, value: next };
-    return next;
-  }, []);
+  const getSnapshot = useMemo(
+    () =>
+      createRoomUiSnapshotGetter(
+        (state) => selectorRef.current(state),
+        (a, b) => isEqualRef.current(a, b),
+      ),
+    [],
+  );
 
   const getServerSnapshot = useCallback((): T => selectorRef.current(SERVER_SNAPSHOT), []);
 

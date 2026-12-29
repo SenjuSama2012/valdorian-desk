@@ -1,6 +1,15 @@
 import { describe, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { createElement } from "react";
+import { renderToStaticMarkup } from "react-dom/server";
+import {
+  createRoomUiSnapshotGetter,
+  readRoomUiState,
+  subscribeRoomUiState,
+  updateRoomUiState,
+  useRoomUiSelector,
+} from "../desk/roomUiState";
 
 const readSrc = (rel: string): string =>
   readFileSync(resolve(import.meta.dir, "..", "..", rel), "utf8");
@@ -97,5 +106,46 @@ describe("Slice 3 tick isolation & narrow read regression invariants", () => {
     expect(src).toContain("instanceof Channel");
     expect(src).toContain("SLOW_IPC_THRESHOLD_MS = 100");
     expect(src).toContain("shouldLogSlowIpc");
+  });
+
+  test("createRoomUiSnapshotGetter keeps snapshot identity across unrelated slice mutations", () => {
+    const prevState = readRoomUiState();
+    const getZoomSlice = createRoomUiSnapshotGetter(
+      (s) => ({ zoom: s.appZoom }),
+      (a, b) => a.zoom === b.zoom,
+    );
+    const first = getZoomSlice();
+    let notifications = 0;
+    const unsub = subscribeRoomUiState(() => {
+      notifications += 1;
+    });
+    try {
+      updateRoomUiState((s) => ({
+        ...s,
+        ultrawideStudio: !s.ultrawideStudio,
+      }));
+      expect(notifications).toBe(1);
+      const afterUnrelated = getZoomSlice();
+      expect(Object.is(afterUnrelated, first)).toBe(true);
+
+      updateRoomUiState((s) => ({
+        ...s,
+        appZoom: s.appZoom === 1 ? 1.1 : 1,
+      }));
+      const afterRelated = getZoomSlice();
+      expect(Object.is(afterRelated, first)).toBe(false);
+    } finally {
+      unsub();
+      updateRoomUiState(() => prevState);
+    }
+  });
+
+  test("useRoomUiSelector renders server snapshot cleanly", () => {
+    function ZoomConsumer() {
+      const zoom = useRoomUiSelector((s) => s.appZoom);
+      return createElement("span", { "data-zoom": String(zoom) }, String(zoom));
+    }
+    const html = renderToStaticMarkup(createElement(ZoomConsumer));
+    expect(html).toContain('data-zoom="1"');
   });
 });

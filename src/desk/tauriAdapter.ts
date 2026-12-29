@@ -45,6 +45,10 @@ export function createTauriDeskClient(): DeskHost {
         return listen<unknown>("desk://store-changed", (event) => {
           bus.emit("store-changed", parseStoreChangedPayload(event.payload));
         });
+      case "sync-updated":
+        return listen<unknown>("desk://sync-updated", () => {
+          bus.emit("sync-updated", undefined);
+        });
       case "agent-stream":
         return listen<unknown>("desk://agent-stream", (event) => {
           const parsed = parseAgentStreamPayload(event.payload);

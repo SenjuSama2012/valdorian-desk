@@ -108,4 +108,27 @@ describe("boardsCache", () => {
     const after = await loadAllBoardsAndCards(desk, { now: 5_020 });
     expect(after.boards[0]?.name).toBe("Fresh");
   });
+
+  test("does not poison cache when a per-board card fetch fails", async () => {
+    let attempts = 0;
+    const desk = {
+      async listBoards() {
+        return [makeBoard(1, "Alpha")];
+      },
+      async listBoardCards(boardId: number) {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new Error("transient failure");
+        }
+        return [makeCard(101, boardId, "Recovered")];
+      },
+    };
+
+    const first = await loadAllBoardsAndCards(desk, { now: 10_000 });
+    expect(first.cardsByBoardId.get(1)).toEqual([]);
+
+    const second = await loadAllBoardsAndCards(desk, { now: 10_010 });
+    expect(attempts).toBe(2);
+    expect(second.cardsByBoardId.get(1)?.[0]?.title).toBe("Recovered");
+  });
 });
